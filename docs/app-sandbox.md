@@ -60,6 +60,7 @@ Before a run and on open, `crates/brightfield-shell/src/beyond_edition.rs` walks
 - a `command:` step, a shell precondition, or a tool precondition that runs a shell command;
 - an `arc` operator that spawns an outside program (such as `uv`), with `finetype` exempted because `Contents/Helpers/finetype` ships inside the bundle (any operator absent from `beyond_edition::OPERATORS` defaults to restricted rather than running unvetted);
 - an unbundled DuckDB extension declared in `extensions:`, loaded with `LOAD`, or installed with `INSTALL`, or any `FORCE INSTALL`, `UPDATE EXTENSIONS`, non-`core` repository install, `VERSION` clause, or extension file path;
+- a SQL step that copies rows out to an Azure address (`az://`, `azure://`, `azblob://` or `abfss://`), which DuckDB writes through its unbundled `azure` extension. A copy to a local path runs, and so does one to S3, R2 or Google Cloud Storage, through the built-in `httpfs`;
 - a top-level `connections:` or `secrets:` entry (or non-DuckDB `engine:`) whose service type needs an unbundled extension (`postgres`, `mysql`, `motherduck`, `bigquery`, `snowflake`, `athena`, `redshift`, `ai`, `azure`; `duckdb`, `sqlite`, `ducklake`, and `httpfs`-backed secrets run).
 
 Standalone `INSTALL [AND LOAD] <name>` and `INSTALL [AND LOAD] <name> FROM core` statements naming a built-in extension are allowed, because `arc` and Brightfield's in-process engine skip them before running against the managed DuckDB library (`docs/managed-duckdb.md`).
@@ -317,11 +318,28 @@ On 2026-12-21 the signed Store package 0.1.10, installed through TestFlight (int
 | A CSV in iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs`) | `titanic.csv` opened, made a Protocol, ran, typed its columns and drew the grid. |
 | A CSV in `~/Downloads` added as a source inside an existing Protocol (**Add sources**) | After macOS's one-time Downloads prompt (Allow), `runways.csv` previewed and was added to the existing Protocol's spine with `a`, with no open-panel grant. |
 | Finder's Open With on a CSV, both editions installed | Listed two entries, as Finder labelled them: `Brightfield` (the Store edition, marked default) and `Brightfield Studio` (the direct edition). Finder offers no Open With on a plain folder, even with `public.folder` declared. |
-| Brightfield as the default app for CSV | Double-clicking a CSV opened it in Brightfield once it was the default, set from Finder. Accepting the in-app default-app prompt failed under the sandbox with "The file couldn't be opened" for CSV, Parquet and DuckDB files; that failure is still open. |
+| Brightfield as the default app for CSV | Double-clicking a CSV opened it in Brightfield once it was the default, set from Finder. Accepting the in-app default-app prompt showed "The file couldn't be opened" for CSV, Parquet and DuckDB files; the next section says why. |
 | Share after a run | Offered `Save rows as Excel (.xlsx)...`, `Save rows as CSV (.csv)...` and `Save a copy (.zip)...`. |
 
 What it showed:
 
 - **The shared-identifier fix holds on real hardware.** With the bundle identifiers split, Finder lists the two editions as two apps, as the first TestFlight run said it must.
 - **A folder has no Open With in Finder.** The folder case in the hand list is covered by opening it from the window (Cmd+O) rather than from Finder.
-- **The in-app default-app prompt does not work in the Store edition.** Setting the default from Finder does.
+- **The in-app default-app prompt appeared to fail.** The next section measures it: the sandbox allows it.
+
+## Making Brightfield the default app
+
+App Sandbox allows an app to ask to be the default. On 2026-12-22, in a clean macOS 26.6.2 VM, a small app signed ad hoc with the Store entitlements and the same app with no sandbox each called `NSWorkspace`'s `setDefaultApplication(at:toOpen:)` for CSV while another app was the default:
+
+| Answer to macOS's confirmation | Sandboxed | Not sandboxed |
+| --- | --- | --- |
+| Use | Became the default, no error | Became the default, no error |
+| Keep | `NSCocoaErrorDomain` 256, "The file couldn't be opened.", over `NSOSStatusErrorDomain` -128 (`userCanceledErr`) | The same |
+
+Brightfield's own code, signed the same way over a rival app holding CSV, Parquet and DuckDB files, then became the default for all three on Use, and reported all three as kept on Keep.
+
+So the text the 0.1.10 run showed is what macOS says when its confirmation is answered Keep, in either edition. Keep is the button macOS preselects, so pressing Enter through the prompts keeps every app as it was. That run was on macOS 26.1 with the TestFlight signature, which the VM did not repeat, so another cause there is not ruled out.
+
+- **Brightfield reads the error beneath.** A cancelled confirmation is told from a failure by its code (`keeping_the_current_app_is_told_from_a_failure`), and macOS's text is never shown, since it names a file and there is none.
+- **It says which button to press.** The first-launch question and the button's hover text say to choose Use, not Keep.
+- **The banner gives the next step.** Kinds that were kept point back to the button in Preferences. Kinds macOS would not change for another reason point to Finder's Get Info, and the full error goes to stderr.

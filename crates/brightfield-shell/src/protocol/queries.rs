@@ -517,6 +517,26 @@ impl ProtocolModel {
         self.generated.as_ref()
     }
 
+    /// The name of the step that `node` stands for, when that step writes a
+    /// file and makes no table ([`crate::generated::writes_file`]): there are
+    /// no rows of its own to chart or save.
+    #[must_use]
+    pub fn exporting_step(&self, node: &AssetId) -> Option<&str> {
+        let label = self.label_of(node)?;
+        if self
+            .source()
+            .is_some_and(|source| source.name.eq_ignore_ascii_case(label))
+        {
+            return None;
+        }
+        let steps = &self.generated()?.steps;
+        crate::generated::find_step_for_label(steps, &label.to_lowercase(), |s| {
+            self.is_typed(&s.name)
+        })
+        .filter(|step| crate::generated::writes_file(step))
+        .map(|step| step.name.as_str())
+    }
+
     /// Why the folder's steps after the load were not laid out, when they
     /// were not. See [`super::ProtocolInputs::folder_refused`].
     #[must_use]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check that vendor/libduckdb-sys is crates.io's libduckdb-sys 1.20001.0 with
-# Brightfield's one change and nothing else.
+# Brightfield's two changes and nothing else.
 #
 #   scripts/check-vendored-libduckdb-sys.sh
 #
@@ -22,10 +22,11 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CRATE="libduckdb-sys"
 VERSION="1.20001.0"
 CRATE_SHA256="d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed"
-# Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml, src/lib.rs. Added: managed_linked.rs,
-# BRIGHTFIELD.md and the patch itself. Left out: .cargo-ok, Cargo's unpack marker.
-CHANGED="build.rs Cargo.toml src/lib.rs"
-ADDED="managed_linked.rs BRIGHTFIELD.md BRIGHTFIELD.patch"
+# Changed, by BRIGHTFIELD.patch: build.rs, build_bundled_cc.rs, Cargo.toml, src/lib.rs. Added:
+# managed_linked.rs, bundled_cache.rs, BRIGHTFIELD.md and the patch itself. Left out: .cargo-ok,
+# Cargo's unpack marker.
+CHANGED="build.rs build_bundled_cc.rs Cargo.toml src/lib.rs"
+ADDED="managed_linked.rs bundled_cache.rs BRIGHTFIELD.md BRIGHTFIELD.patch"
 LEFT_OUT=".cargo-ok"
 
 source "${HERE}/lib/check-vendored-crate.sh"

@@ -393,6 +393,7 @@ impl MeridianApp {
         // window to it, before the latch is reconciled against the documents.
         // A draft is left, or kept, before the canvas moves anywhere.
         self.follow_the_draft(&ctx);
+        self.settle_canvas_behind_step(&ctx);
         self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.settle_pending_foot_ask(&ctx);
@@ -956,19 +957,23 @@ impl MeridianApp {
         let mut run_in_full = false;
         // What the model inspector's buttons chose, dispatched once the canvas has drawn.
         let mut model_actions = Vec::new();
-        // The table whose row on the navigator rail was clicked beside the model pane.
-        let mut model_table_clicked: Option<String> = None;
+        // The table or step whose row on the navigator rail was clicked beside the model pane.
+        let mut model_row_clicked: Option<crate::protocol::SpineAsk> = None;
         self.empty_canvas_said = None;
         self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
-        // still lists the Protocol's spine, held by the model pane, with the table currently shown
-        // on the canvas marked (including a derived step table moved to after Run).
+        // still lists the Protocol's spine, held by the model pane, with the table or step currently
+        // shown on the canvas marked (including a derived step table moved to after Run).
         self.protocol.doc.spine_override = if self.model_behind_grid() {
             let canvas_table = match self.canvas_holds() {
                 CanvasHolds::View {
                     node,
                     view: NodeView::Grid,
                 } => self.protocol.doc.model.label_of(node).map(str::to_string),
+                _ => None,
+            };
+            let selected_step = match self.canvas_holds() {
+                CanvasHolds::Step { step } => Some(step.clone()),
                 _ => None,
             };
             let reveal_tables: Vec<String> = self
@@ -998,7 +1003,8 @@ impl MeridianApp {
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),
-                    selected_table,
+                    selected_table: selected_step.is_none().then_some(selected_table),
+                    selected_step,
                     tables: held.tables.clone(),
                     graph: held.graph.clone(),
                     statuses: held.statuses.clone(),
@@ -1311,7 +1317,7 @@ impl MeridianApp {
                 });
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
-            model_table_clicked = rail_clicked;
+            model_row_clicked = rail_clicked;
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
             }
@@ -2291,7 +2297,7 @@ impl MeridianApp {
                                             mode,
                                             &mut requests,
                                         );
-                                    self.pane_header = Some(drawn);
+                                    head.drawn = Some(drawn);
                                     step_pane_render = Some((step.clone(), step_body));
                                 }
                             } else if let Some(tiles) = tiles.as_mut().filter(|t| {
@@ -2887,20 +2893,32 @@ impl MeridianApp {
         for action in model_actions {
             self.perform_model_action(&ctx, action);
         }
-        if let Some(table) = model_table_clicked {
-            self.select_source(&ctx, &table);
+        match model_row_clicked {
+            Some(crate::protocol::SpineAsk::Table(table)) => {
+                self.select_source(&ctx, &table);
+            }
+            Some(crate::protocol::SpineAsk::Step(step)) => {
+                self.open_model_step(&ctx, &step);
+            }
+            Some(crate::protocol::SpineAsk::Model) | None => {}
         }
         // A click on the Protocol's spine while a table is in the grid: back to the model, and on
         // to another table's rows when that is what was clicked. Unsaved edits in the grid hold
-        // the way back, and then the click does nothing else.
+        // the way back, and then the click does nothing else. A step opens over the grid there,
+        // and a click on the row of the table behind it goes back to its rows as they were left.
         match self.protocol.doc.take_spine_ask() {
             Some(crate::protocol::SpineAsk::Model) => {
                 self.back_to_model();
             }
-            Some(crate::protocol::SpineAsk::Table(table)) if self.back_to_model() => {
-                self.select_source(&ctx, &table);
+            Some(crate::protocol::SpineAsk::Table(table)) => {
+                let rows = crate::spine::ModelPlace::Table(table.clone());
+                if !self.back_to_rows_behind_step(&ctx, &rows) && self.back_to_model() {
+                    self.select_source(&ctx, &table);
+                }
             }
-            Some(crate::protocol::SpineAsk::Table(_)) => {}
+            Some(crate::protocol::SpineAsk::Step(step)) => {
+                self.open_model_step(&ctx, &step);
+            }
             None => {}
         }
         // **Edit step** from the Step section or a step row's menu.
