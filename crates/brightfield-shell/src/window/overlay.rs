@@ -702,6 +702,14 @@ impl MeridianApp {
                     if let Some(left) = typed.pause_left(now) {
                         ctx.request_repaint_after(left);
                     }
+                    // Asked while the row this frame drew does not say the
+                    // refusal, though its wait may have ended since the row
+                    // was decided.
+                    if said.is_none() {
+                        if let Some(left) = typed.refusal_left(now) {
+                            ctx.request_repaint_after(left);
+                        }
+                    }
                 }
                 close = false;
                 match event {
@@ -733,7 +741,8 @@ impl MeridianApp {
                             }
                             None => {
                                 if let Some(typed) = self.typed.as_mut() {
-                                    typed.read_now();
+                                    typed.ask();
+                                    ctx.request_repaint();
                                 }
                             }
                         }
