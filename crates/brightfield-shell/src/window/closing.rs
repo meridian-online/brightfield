@@ -819,11 +819,12 @@ impl MeridianApp {
         edits.extend(
             self.editor_unsaved_name()
                 .or_else(|| {
-                    // Saved from the editor, but only into the generated file.
+                    // Saved from the editor, but only into the generated file. A step back since
+                    // is what a Save writes in place of that text, so it is not listed
+                    // (`the_close_question_leaves_out_editor_text_a_step_back_replaced`).
                     let name = target.as_deref()?.file_name()?.to_string_lossy();
-                    self.charts
-                        .doc
-                        .generated_text_saved()
+                    let doc = &self.charts.doc;
+                    (doc.generated_text_saved() && doc.stepped_back_to().is_none())
                         .then(|| name.into_owned())
                 })
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),

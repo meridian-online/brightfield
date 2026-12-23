@@ -421,7 +421,10 @@ fn save_while_moved_writes_no_chart_for_the_opened_table() {
         Some(BANDS)
     );
     assert!(!win.app.has_unsaved_work());
-    win.choose("save-protocol");
+    // Called directly: with nothing unsaved the window's own Save is greyed and would not run.
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "the save ran: {saved:?}");
     assert!(
         !dir.join("dashboards/prices.yaml").exists(),
         "Save wrote the moved node's chart as the opened table's"

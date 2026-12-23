@@ -471,45 +471,74 @@ fn cmd_s_in_the_editor_writes_text_typed_over_a_generated_chart_into_the_dashboa
     win.assert_the_dashboard_holds_the_text("Cmd+S in the editor");
 }
 
+impl Window {
+    /// A never-saved chart reopened from its folder, with one version kept by an earlier close.
+    fn reopened_with_a_kept_version(name: &str) -> Self {
+        let store = brightfield_protocol::HistoryStore::At(scratch().join(name));
+        let mut win = Self::opened(name);
+        win.app.set_history(Some(store));
+        win.click_into_the_editor();
+        win.type_text("# typed earlier\n");
+        win.leave_the_text();
+        win.click_in_the_inspector(SAVE_FILE);
+        win.close_request();
+        assert!(win.app.front_door_is_live(), "{}", win.said());
+        let dir = win.dir();
+        win.app.open_queue().push(OpenRequest::Path(dir));
+        win.settle();
+        win
+    }
+
+    /// Step back to the version the close kept, from the Versions panel.
+    fn step_back_to_the_kept_version(&mut self) {
+        let tab = self
+            .app
+            .rail_name_rect(LEDGER_RAIL, 2)
+            .expect("the ledger rail drew its Versions tab")
+            .center();
+        self.click(tab);
+        self.settle();
+        let listing = self.app.chart_doc().versions().listing().clone();
+        assert!(
+            self.app.chart_doc_mut().move_version_cursor(true),
+            "the panel lists the version the close kept: {listing:?}"
+        );
+        assert!(
+            self.app.chart_doc_mut().step_back_to_cursor(),
+            "stepped back to it: {}",
+            self.said()
+        );
+        self.settle();
+        assert!(self.app.chart_doc().stepped_back_to().is_some());
+    }
+}
+
 /// Text typed after a step back to a kept version is what the save writes, not the version.
 #[test]
 fn text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes() {
-    let store = brightfield_protocol::HistoryStore::At(scratch().join("stepped"));
-    let mut win = Window::opened("generated_stepped");
-    win.app.set_history(Some(store.clone()));
-    win.click_into_the_editor();
-    win.type_text("# typed earlier\n");
-    win.leave_the_text();
-    win.click_in_the_inspector(SAVE_FILE);
-    win.close_request();
-    assert!(win.app.front_door_is_live(), "{}", win.said());
-    let dir = win.dir();
-    win.app.open_queue().push(OpenRequest::Path(dir));
-    win.settle();
-
-    let tab = win
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("the ledger rail drew its Versions tab")
-        .center();
-    win.click(tab);
-    win.settle();
-    let listing = win.app.chart_doc().versions().listing().clone();
-    assert!(
-        win.app.chart_doc_mut().move_version_cursor(true),
-        "the panel lists the version the close kept: {listing:?}"
-    );
-    assert!(
-        win.app.chart_doc_mut().step_back_to_cursor(),
-        "stepped back to it: {}",
-        win.said()
-    );
-    win.settle();
-    assert!(win.app.chart_doc().stepped_back_to().is_some());
-
+    let mut win = Window::reopened_with_a_kept_version("generated_stepped");
+    win.step_back_to_the_kept_version();
     win.type_over_the_generated_chart();
     win.cmd_s();
     win.assert_the_dashboard_holds_the_text("Cmd+S after a step back");
+}
+
+/// A step back made after the editor's save replaces that text, so the close question names the
+/// step back and not the text.
+#[test]
+fn the_close_question_leaves_out_editor_text_a_step_back_replaced() {
+    let mut win = Window::reopened_with_a_kept_version("generated_replaced");
+    win.type_over_the_generated_chart();
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    win.step_back_to_the_kept_version();
+
+    win.close_request();
+    let edits = &win.app.close_question().expect("closing asks").edits;
+    assert!(
+        !edits.iter().any(|edit| edit.starts_with("YAML editor")),
+        "text no Save writes is listed: {edits:?}"
+    );
 }
 
 /// A dashboard written while the window shows a chart that was never saved is one the window never
