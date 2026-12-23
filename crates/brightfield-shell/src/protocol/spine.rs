@@ -11,7 +11,7 @@ use brightfield_protocol::collapse::{fold_graph, FoldState, FoldedGraph, GroupBa
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
 use brightfield_protocol::filter::FilterSignals;
-use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
 use brightfield_protocol::stage::{ClassificationInput, KindBadge, PlumbingDrawer, ResolvedStage};
@@ -719,6 +719,68 @@ struct SpineEmitCtx<'a> {
     emitted_nodes: BTreeSet<AssetId>,
     emitted_steps: BTreeSet<StepId>,
     rows: Vec<SpineRow>,
+}
+
+/// What a [`Warning`] is about. The same words about two steps are two
+/// warnings; about one asset they are one, however many steps carry them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WarningAbout<'a> {
+    /// An asset, which the words name.
+    Asset,
+    /// A step as a whole.
+    Step(&'a str),
+    /// One node, whose issue no step mark explains.
+    Node(&'a str),
+    /// A step's flagged check, which its row's outcome line words.
+    Check(&'a str),
+}
+
+/// One distinct warning, as a badge counts it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Warning<'a> {
+    about: WarningAbout<'a>,
+    words: String,
+}
+
+impl<'a> Warning<'a> {
+    fn of_mark(step: &'a str, mark: &StepMark) -> Self {
+        Self {
+            about: match mark.asset() {
+                Some(_) => WarningAbout::Asset,
+                None => WarningAbout::Step(step),
+            },
+            words: mark.words(),
+        }
+    }
+}
+
+/// A trailing badge's words: the failed rows, or else how many warnings.
+fn warning_badge(failed_rows: u64, warnings: &BTreeSet<Warning<'_>>) -> Option<String> {
+    if failed_rows > 0 {
+        return Some(format!(
+            "{} failed",
+            crate::column_header::thousands(failed_rows)
+        ));
+    }
+    (!warnings.is_empty()).then(|| format!("{} warn", warnings.len()))
+}
+
+/// Whether `step`'s `mark` is about `node`: the asset it names, the chip of
+/// the statement arc could not read, or else anything the step makes. These
+/// are the nodes the graph writes the mark's words on, and that chip.
+fn is_about(mark: &StepMark, step: &str, id: &str, node: &AssetNode) -> bool {
+    let own_step = node.step.as_deref() == Some(step);
+    if let StepMark::UnreadStatement { statement, .. } = mark {
+        return own_step
+            && node.kind == AssetKind::Opaque
+            && id.ends_with(&format!("#{}", statement.saturating_sub(1)));
+    }
+    match mark.asset() {
+        Some(asset) => {
+            node.kind != AssetKind::Opaque && node.label.to_lowercase() == asset.to_lowercase()
+        }
+        None => own_step && node.kind != AssetKind::Source,
+    }
 }
 
 impl ProtocolModel {
@@ -1707,15 +1769,8 @@ impl ProtocolModel {
                 "{} failed",
                 crate::column_header::thousands(quarantine_rows)
             ));
-        } else if !row.marks.is_empty() {
-            row.badge_text = Some(format!("{} warn", row.marks.len()));
-        } else if self
-            .steps
-            .get(step_id)
-            .and_then(|s| s.check.as_ref())
-            .is_some_and(|c| CheckOutcome::of(c).flagged())
-        {
-            row.badge_text = Some("1 warn".to_string());
+        } else {
+            row.badge_text = self.rolled_up_badge(std::slice::from_ref(step_id), &[]);
         }
         row
     }
@@ -1751,16 +1806,7 @@ impl ProtocolModel {
             .get(step_id)
             .and_then(|ks| ks.first())
             .map(|k| k.label().to_string());
-        if !row.marks.is_empty() {
-            row.badge_text = Some(format!("{} warn", row.marks.len()));
-        } else if self
-            .steps
-            .get(step_id)
-            .and_then(|s| s.check.as_ref())
-            .is_some_and(|c| CheckOutcome::of(c).flagged())
-        {
-            row.badge_text = Some("1 warn".to_string());
-        }
+        row.badge_text = self.rolled_up_badge(std::slice::from_ref(step_id), &[]);
         if self.filter_matches.active {
             row.dimmed = !self.step_matches_filter(step_id, &ctx.filter_signals);
         }
@@ -1885,14 +1931,6 @@ impl ProtocolModel {
             }
             row.state = Some(step_state);
             row.timing = ctx.timings.get(step).cloned();
-            if let Some(marks) = self.marks.get(step) {
-                row.marks.extend(marks.iter().map(StepMark::words));
-            }
-            if let Some(warning) = self.join_warnings.get(step) {
-                if !row.marks.contains(warning) {
-                    row.marks.push(warning.clone());
-                }
-            }
         }
 
         if node.kind == AssetKind::Report {
@@ -1910,13 +1948,17 @@ impl ProtocolModel {
             };
         }
 
-        if node.kind != AssetKind::Family {
-            if let Some(issue) = node.issue.as_ref() {
-                if !row.marks.iter().any(|m| m == issue) {
-                    row.marks.push(issue.clone());
-                }
-            }
-        }
+        let warnings = if node.kind == AssetKind::Family {
+            BTreeSet::new()
+        } else {
+            self.asset_warnings(node_id, node)
+        };
+        row.marks.extend(
+            warnings
+                .iter()
+                .filter(|w| !w.words.is_empty())
+                .map(|w| w.words.clone()),
+        );
 
         if node.kind == AssetKind::Family {
             let count = node.family_count.unwrap_or(0);
@@ -1940,13 +1982,11 @@ impl ProtocolModel {
         // Trailing amber quarantine / warning badge on the row (preserve a
         // collapsed Family tile's rolled-up badge set above).
         if row.badge_text.is_none() {
-            if node.label.ends_with("__failed") {
-                if let Some(n) = row.row_count.filter(|&n| n > 0) {
-                    row.badge_text = Some(format!("{} failed", crate::column_header::thousands(n)));
-                }
-            } else if !row.marks.is_empty() {
-                row.badge_text = Some(format!("{} warn", row.marks.len()));
-            }
+            let failed = row
+                .row_count
+                .filter(|_| node.label.ends_with("__failed"))
+                .unwrap_or(0);
+            row.badge_text = warning_badge(failed, &warnings);
         }
 
         if self.filter_matches.active {
@@ -2164,9 +2204,15 @@ impl ProtocolModel {
                                 failed_step_label(count_failed_steps(&failed_candidates))
                             });
                     drawer_failed.or_else(|| {
-                        let step_slice: Vec<StepId> = node.step.iter().cloned().collect();
-                        let node_slice = [id.clone()];
-                        self.rolled_up_badge(&step_slice, &node_slice)
+                        let mut failed = self.failed_rows(id, node);
+                        let mut warnings = self.asset_warnings(id, node);
+                        if let Some(drawer) = self.folded.classification.drawers.get(id) {
+                            let (hidden_failed, hidden) =
+                                self.rolled_up_warnings(&drawer.steps, &drawer.hidden_nodes);
+                            failed = failed.saturating_add(hidden_failed);
+                            warnings.extend(hidden);
+                        }
+                        warning_badge(failed, &warnings)
                     })
                 }
             };
@@ -2177,62 +2223,110 @@ impl ProtocolModel {
         badges
     }
 
-    fn rolled_up_badge(&self, step_ids: &[StepId], node_ids: &[AssetId]) -> Option<String> {
-        let mut checked_nodes: BTreeSet<&str> = BTreeSet::new();
-        let mut checked_steps: BTreeSet<&str> = BTreeSet::new();
-        for s in step_ids {
-            checked_steps.insert(s.as_str());
-        }
-        for nid in node_ids {
-            checked_nodes.insert(nid.as_str());
-            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
-                for hidden in &drawer.hidden_nodes {
-                    checked_nodes.insert(hidden.as_str());
+    /// The warnings `node` carries, one each: the step marks about it, and
+    /// whatever its issue says that none of them explains.
+    fn node_warnings<'a>(&'a self, id: &'a str, node: &AssetNode) -> BTreeSet<Warning<'a>> {
+        let mut rest: Vec<&str> = node.issue.iter().flat_map(|issue| issue.lines()).collect();
+        let mut found = BTreeSet::new();
+        for (step, marks) in &self.marks {
+            for mark in marks.iter().filter(|mark| is_about(mark, step, id, node)) {
+                let warning = Warning::of_mark(step, mark);
+                if matches!(mark, StepMark::UnreadStatement { .. }) {
+                    // The chip's issue is arc's reason, without the mark's words.
+                    rest.clear();
+                } else {
+                    rest.retain(|line| *line != warning.words);
                 }
-                for ds in &drawer.steps {
-                    checked_steps.insert(ds.as_str());
-                }
+                found.insert(warning);
             }
         }
-        let mut total_failed_rows = 0u64;
-        let mut issue_count = 0usize;
+        let rest = rest.join("\n");
+        if !rest.trim().is_empty() {
+            found.insert(Warning {
+                about: WarningAbout::Node(id),
+                words: rest.trim().to_string(),
+            });
+        }
+        found
+    }
+
+    /// The warnings on an open asset, for its Graph card and its Spine row
+    /// alike: its own, and its step's join warning and flagged check. A mark
+    /// about something else the step makes is on that asset instead.
+    fn asset_warnings<'a>(&'a self, id: &'a str, node: &'a AssetNode) -> BTreeSet<Warning<'a>> {
+        let mut warnings = self.node_warnings(id, node);
+        if let Some(step) = node
+            .step
+            .as_ref()
+            .filter(|_| node.kind != AssetKind::Source)
+        {
+            warnings.extend(self.join_and_check_warnings(step));
+        }
+        warnings
+    }
+
+    fn join_and_check_warnings<'a>(&'a self, step: &'a str) -> Vec<Warning<'a>> {
+        let join = self.join_warnings.get(step).map(|words| Warning {
+            about: WarningAbout::Step(step),
+            words: words.clone(),
+        });
+        let check = self
+            .steps
+            .get(step)
+            .and_then(|v| v.check.as_ref())
+            .filter(|c| CheckOutcome::of(c).flagged())
+            .map(|_| Warning {
+                about: WarningAbout::Check(step),
+                words: String::new(),
+            });
+        join.into_iter().chain(check).collect()
+    }
+
+    /// The rows `node` holds, when it is a `__failed` table.
+    fn failed_rows(&self, id: &str, node: &AssetNode) -> u64 {
+        self.assets
+            .get(id)
+            .filter(|_| node.label.ends_with("__failed"))
+            .and_then(|meta| meta.row_count)
+            .unwrap_or(0)
+    }
+
+    /// The failed rows and distinct warnings of these steps and nodes
+    /// together, with those of any plumbing drawer on the nodes.
+    fn rolled_up_warnings<'a>(
+        &'a self,
+        step_ids: &'a [StepId],
+        node_ids: &'a [AssetId],
+    ) -> (u64, BTreeSet<Warning<'a>>) {
+        let mut checked_nodes: BTreeSet<&str> = BTreeSet::new();
+        let mut checked_steps: BTreeSet<&str> = step_ids.iter().map(String::as_str).collect();
+        for nid in node_ids {
+            checked_nodes.insert(nid);
+            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                checked_nodes.extend(drawer.hidden_nodes.iter().map(String::as_str));
+                checked_steps.extend(drawer.steps.iter().map(String::as_str));
+            }
+        }
+        let mut failed_rows = 0u64;
+        let mut warnings = BTreeSet::new();
         for nid in checked_nodes {
             if let Some(node) = self.graph_full.nodes.get(nid) {
-                if node.label.ends_with("__failed") {
-                    if let Some(n) = self
-                        .assets
-                        .get(nid)
-                        .and_then(|m| m.row_count)
-                        .filter(|&n| n > 0)
-                    {
-                        total_failed_rows = total_failed_rows.saturating_add(n);
-                    }
-                }
-                if node.issue.is_some() {
-                    issue_count += 1;
-                }
+                failed_rows = failed_rows.saturating_add(self.failed_rows(nid, node));
+                warnings.extend(self.node_warnings(nid, node));
             }
         }
-        if total_failed_rows > 0 {
-            return Some(format!(
-                "{} failed",
-                crate::column_header::thousands(total_failed_rows)
-            ));
-        }
-        let mut warn_count = issue_count;
-        for s in checked_steps {
-            let has_mark = self.marks.get(s).is_some_and(|m| !m.is_empty());
-            let has_join_warn = self.join_warnings.contains_key(s);
-            let has_check_warn = self
-                .steps
-                .get(s)
-                .and_then(|v| v.check.as_ref())
-                .is_some_and(|c| CheckOutcome::of(c).flagged());
-            if has_mark || has_join_warn || has_check_warn {
-                warn_count += 1;
+        for step in checked_steps {
+            if let Some(marks) = self.marks.get(step) {
+                warnings.extend(marks.iter().map(|mark| Warning::of_mark(step, mark)));
             }
+            warnings.extend(self.join_and_check_warnings(step));
         }
-        (warn_count > 0).then(|| format!("{warn_count} warn"))
+        (failed_rows, warnings)
+    }
+
+    fn rolled_up_badge(&self, step_ids: &[StepId], node_ids: &[AssetId]) -> Option<String> {
+        let (failed_rows, warnings) = self.rolled_up_warnings(step_ids, node_ids);
+        warning_badge(failed_rows, &warnings)
     }
 
     fn rollup_band_kinds(&self, node_ids: &[AssetId], step_ids: &[StepId]) -> Vec<KindBadge> {
@@ -2781,6 +2875,222 @@ steps:
             "open asset row must expose node.issue in marks for hover text: {:?}",
             row.marks
         );
+    }
+
+    /// A Protocol of `(step, SQL)` pairs in one collapsed Shape stage, read
+    /// through arc's reading with `edit` applied to it first.
+    fn model_read_through_arc(
+        steps: &[(&str, &str)],
+        edit: impl FnOnce(&mut arc::spec::ProtocolReading),
+    ) -> ProtocolModel {
+        let dir = tempfile::TempDir::new().expect("a folder for the Protocol");
+        std::fs::create_dir(dir.path().join("models")).expect("models folder");
+        let mut yaml = String::from("name: marked\nengine: duckdb\nsteps:\n");
+        for (name, sql) in steps {
+            yaml.push_str(&format!(
+                "  - name: {name}\n    stage: shape\n    sql: models/{name}.sql\n"
+            ));
+            std::fs::write(dir.path().join(format!("models/{name}.sql")), sql).expect("model");
+        }
+        std::fs::write(dir.path().join("arcform.yaml"), yaml).expect("manifest");
+        let manifest = arc::spec::Manifest::load(dir.path()).expect("manifest loads");
+        let mut reading = arc::spec::read_protocol(dir.path(), &arc::spec::ReadOptions::default())
+            .expect("arc reads the Protocol");
+        edit(&mut reading);
+        let graph = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
+        let inputs = super::super::load::inputs_from_graph(
+            manifest.name.clone(),
+            graph,
+            &std::collections::BTreeMap::new(),
+            Some(reading),
+        );
+        ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    /// Give `step` an operator this arc does not know.
+    fn unknown_operator(reading: &mut arc::spec::ProtocolReading, step: &str) {
+        reading
+            .steps
+            .iter_mut()
+            .find(|s| s.name == step)
+            .expect("the step")
+            .operator = Some(arc::spec::OperatorRef {
+            name: "http_fetch".to_string(),
+            version: "9.0.0".to_string(),
+            known: false,
+        });
+    }
+
+    /// The badge on the one band's collapsed Graph tile and Spine header, which
+    /// must agree, then every badge once the band is open: the Graph's by node
+    /// label, and the Spine's by row label.
+    #[allow(clippy::type_complexity)]
+    fn badges(
+        model: &mut ProtocolModel,
+    ) -> (
+        Option<String>,
+        std::collections::BTreeMap<String, String>,
+        std::collections::BTreeMap<String, String>,
+    ) {
+        assert_eq!(model.folded.bands.len(), 1, "one stage");
+        let band = model.folded.bands[0].id.clone();
+        if model.fold_state.open_stages.contains(&band) {
+            model.toggle_stage_fold(&band);
+        }
+        let tile = model.graph_warning_badges().get(&band).cloned();
+        let header = model
+            .spine()
+            .into_iter()
+            .find(|r| r.role == SpineRole::StageHeader)
+            .expect("stage header");
+        assert_eq!(header.badge_text, tile, "header and tile agree");
+        model.toggle_stage_fold(&band);
+        let graph = model
+            .graph_warning_badges()
+            .into_iter()
+            .map(|(id, badge)| (model.folded.graph.nodes[&id].label.clone(), badge))
+            .collect();
+        let spine = model
+            .spine()
+            .into_iter()
+            .filter(|r| r.role != SpineRole::StageHeader)
+            .filter_map(|r| r.badge_text.map(|badge| (r.label, badge)))
+            .collect();
+        (tile, graph, spine)
+    }
+
+    #[test]
+    fn a_step_mark_counts_once_on_the_graph_card_the_spine_row_and_the_collapsed_stage() {
+        let mut model = model_read_through_arc(
+            &[("fetch", "CREATE TABLE orders AS SELECT 1 AS id;")],
+            |r| unknown_operator(r, "fetch"),
+        );
+        let (tile, graph, spine) = badges(&mut model);
+        assert_eq!(graph["orders"], "1 warn");
+        assert_eq!(spine["orders"], "1 warn");
+        assert_eq!(tile.as_deref(), Some("1 warn"));
+    }
+
+    #[test]
+    fn the_same_words_on_two_steps_are_two_warnings() {
+        let mut model = model_read_through_arc(
+            &[
+                ("fetch_a", "CREATE TABLE a AS SELECT 1 AS id;"),
+                ("fetch_b", "CREATE TABLE b AS SELECT 1 AS id;"),
+            ],
+            |r| {
+                unknown_operator(r, "fetch_a");
+                unknown_operator(r, "fetch_b");
+            },
+        );
+        let (tile, graph, spine) = badges(&mut model);
+        assert_eq!((&*graph["a"], &*graph["b"]), ("1 warn", "1 warn"));
+        assert_eq!((&*spine["a"], &*spine["b"]), ("1 warn", "1 warn"));
+        assert_eq!(tile.as_deref(), Some("2 warn"));
+    }
+
+    #[test]
+    fn two_marks_on_one_table_count_two_and_a_shared_asset_mark_counts_once() {
+        let mut model = model_read_through_arc(
+            &[
+                ("load", "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;"),
+                ("again", "CREATE OR REPLACE TABLE orders AS SELECT 2 AS id;"),
+            ],
+            |r| {
+                unknown_operator(r, "load");
+                unknown_operator(r, "again");
+            },
+        );
+        let (tile, graph, spine) = badges(&mut model);
+        assert_eq!(graph["orders"], "2 warn");
+        assert_eq!(spine["orders"], "2 warn");
+        // Each step's operator, and the one table two steps create.
+        assert_eq!(tile.as_deref(), Some("3 warn"));
+    }
+
+    #[test]
+    fn a_warning_stays_on_its_own_table_when_another_tables_name_ends_in_it() {
+        let both = "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n\
+                    CREATE OR REPLACE TABLE raw_orders AS SELECT 1 AS id;";
+        let mut model = model_read_through_arc(&[("a", both), ("b", both)], |_| {});
+        let (tile, graph, spine) = badges(&mut model);
+        for table in ["orders", "raw_orders"] {
+            assert_eq!(graph[table], "1 warn", "{table}");
+            assert_eq!(spine[table], "1 warn", "{table}");
+            let row = model
+                .spine()
+                .into_iter()
+                .find(|r| r.label == table)
+                .expect("the table's row");
+            assert_eq!(row.marks.len(), 1, "{:?}", row.marks);
+            assert!(
+                row.marks[0].starts_with(&format!("{table} is created")),
+                "{:?}",
+                row.marks
+            );
+        }
+        assert_eq!(tile.as_deref(), Some("2 warn"));
+    }
+
+    #[test]
+    fn an_unread_statement_counts_once_with_its_chip() {
+        let mut model = model_read_through_arc(
+            &[(
+                "weird",
+                "CREATE TABLE lost AS SELECT 1 AS id;\nCREATE TABLE orders AS SELECT 1 AS id;",
+            )],
+            |r| {
+                let statement = &mut r.steps[0].statements[0];
+                statement.read_by = "nothing".to_string();
+                statement.unread = Some("arc could not read it".to_string());
+                statement.creates.clear();
+            },
+        );
+        let (tile, graph, spine) = badges(&mut model);
+        assert_eq!(graph["statement 1"], "1 warn");
+        // The step's row and its chip's row each carry the one warning.
+        assert_eq!(spine["weird"], "1 warn");
+        assert_eq!(spine["statement 1"], "1 warn");
+        // The statement arc did read made `orders`, which has no warning.
+        assert_eq!((graph.get("orders"), spine.get("orders")), (None, None));
+        assert_eq!(tile.as_deref(), Some("1 warn"));
+    }
+
+    #[test]
+    fn an_issue_no_mark_explains_and_a_join_warning_still_count_and_failed_rows_lead() {
+        let mut model = model_read_through_arc(
+            &[("fetch", "CREATE TABLE orders__failed AS SELECT 1 AS id;")],
+            |r| unknown_operator(r, "fetch"),
+        );
+        let id = "asset.marked.orders__failed".to_string();
+        model
+            .graph_full
+            .nodes
+            .get_mut(&id)
+            .and_then(|node| node.issue.as_mut())
+            .expect("the mark on the table")
+            .push_str("\nnot materialised");
+        model
+            .join_warnings
+            .insert("fetch".to_string(), "3 keys match nothing".to_string());
+        let failed = |rows| brightfield_protocol::contract_graph::AssetMeta {
+            row_count: Some(rows),
+            materialized: true,
+            in_place: false,
+            bytes: None,
+            content_hash: None,
+        };
+        // The operator, the issue beside it and the join; then, once the
+        // table holds rows, those.
+        for (rows, badge) in [(None, "3 warn"), (Some(0), "3 warn"), (Some(7), "7 failed")] {
+            if let Some(rows) = rows {
+                model.assets.insert(id.clone(), failed(rows));
+            }
+            let (tile, graph, spine) = badges(&mut model);
+            assert_eq!(graph["orders__failed"], badge, "{rows:?}");
+            assert_eq!(spine["orders__failed"], badge, "{rows:?}");
+            assert_eq!(tile.as_deref(), Some(badge), "{rows:?}");
+        }
     }
 
     #[test]

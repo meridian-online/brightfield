@@ -713,6 +713,49 @@ fn exporting(name: &str) -> (own_files::OwnProtocol, PathBuf) {
 }
 
 #[test]
+fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
+    use brightfield_shell::run_lock;
+    let (p, _outside) = exporting("exporting-in-turn");
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let recorded = "SELECT step_name FROM _arcform_state WHERE step_name = 'export'";
+    assert_eq!(query_strings(&db, recorded), ["export"]);
+
+    // The source changes, so the next open's preview runs its steps again.
+    std::fs::write(
+        csv_folder("exporting-in-turn").join("orders.csv"),
+        "id,customer_id,total\n10,1,19.5\n11,2,20.0\n",
+    )
+    .unwrap();
+    // Another run waits for the preview's turn to end, and copies the database as it finds it:
+    // opening it here could meet the open's own reads.
+    let copy = scratch().join("exporting-in-turn.duckdb");
+    let (dir, from, to) = (p.dir.clone(), db, copy.clone());
+    let waiting = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while run_lock::try_take(&dir).is_some() {
+            assert!(std::time::Instant::now() < deadline, "no preview ran");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let _turn = run_lock::wait(&dir);
+        std::fs::copy(from, to).unwrap();
+    });
+    let _opened = own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    waiting.join().unwrap();
+
+    assert_eq!(
+        query_strings(&copy, "SELECT n FROM counted"),
+        ["2"],
+        "the turn ended before the preview ran"
+    );
+    assert!(
+        query_strings(&copy, recorded).is_empty(),
+        "the next run would skip the export as current"
+    );
+}
+
+#[test]
 fn opening_an_own_files_protocol_writes_no_export() {
     let (p, outside) = exporting("exporting");
     let before = std::fs::read(p.dir.join("arcform.yaml")).unwrap();
