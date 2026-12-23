@@ -107,10 +107,19 @@ The read is kept off the frame because it grows with depth: windows are taken un
 
 Which order that is depends on where the rows came from, when no `order by` is typed:
 
-- **A table a run made is shown in the order the run stored it**, so the grid of a sort step reads from the sort's first row down, as its CSV and Excel exports do. The table holds no record of what the order was, and sorting its rows again by their columns would hide it. Each row is numbered by its place in the table before any `where` or selection narrows it, and the windows are taken in that number (`Session::set_stored_row_order`). The window says each frame whether the held rows came from a run, and the grid hands that to the session it is about to read, because an edit on the shelf can put a new session behind the same table.
+- **A table a run made is shown in the order the run stored it**, so the grid of a sort step reads from the sort's first row down, as its CSV and Excel exports do. The table holds no record of what the order was, and sorting its rows again by their columns would hide it. Each row is numbered by its place in the table before any `where` or selection narrows it, and the windows are taken in that number (`Session::set_stored_row_order`).
 - **A data file, and a chart that reads a query of its own**, are sorted by every column from left to right. A query can hand its rows back in a different order on each read, so its rows have no stored order to keep.
 
-`a_ran_sorts_grid_shows_its_rows_in_the_sorts_order` (`tests/grid_any_table.rs`) holds the first in the window, and `a_session_in_stored_order_pages_the_rows_as_the_file_holds_them` and `a_query_source_keeps_the_fixed_order_in_a_session_in_stored_order` (`crates/brightfield-engine/tests/rows_under_view.rs`) hold the reads.
+A `where` that holds a star, such as `COLUMNS(*) > 0` or a subquery's `SELECT *`, is also sorted by every column, because the star would take the row numbers for a column of the table (`condition_has_star`).
+
+Which of the two holds is read off the file the rows come from, each time a session loads or reloads a spec (`LiveDashboard::rows_from_run`). Brightfield copies a run's table out of the Protocol's database before showing it, into the Protocol's `.grid/` folder or a temporary folder with a name of its own, and `node_rows::is_run_copy` knows those folders. The window keeps no flag for it, because a run's table opens in several ways (from the spine, from the Model view, in a hand-written Protocol, beside a saved chart) and a flag would have to be set and cleared in each. A new place to copy a run's tables to has to be added there. The preview of a typed filter over such a table is in the same order, so its rows do not move when the filter is applied.
+
+These tests hold it:
+
+- `a_ran_sorts_grid_shows_its_rows_in_the_sorts_order` (`tests/grid_any_table.rs`) and `a_ran_sort_in_a_multi_table_protocol_shows_its_rows_in_order` (`tests/multi_table_join_run.rs`) read the drawn rows.
+- `rows_from_run_follows_the_file_the_rows_are_read_from` (`src/pipeline/live.rs`) holds which files count.
+- `a_session_in_stored_order_pages_the_rows_as_the_file_holds_them` (`crates/brightfield-engine/tests/rows_under_view.rs`) holds the paged reads.
+- `an_unordered_filter_of_a_runs_table_previews_its_stored_order` (`tests/typed_sql_reads.rs`) holds the typed filter's preview.
 
 The red outlines a debug build draws around rows during a fast scroll are egui's debug check that a widget's rect kept its id (`warn_if_rect_changes_id`, on under `debug_assertions` only): a scrolled row lands on the rect another row had a frame before. A release build does not draw them.
 

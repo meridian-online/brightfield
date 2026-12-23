@@ -968,12 +968,6 @@ impl ChartDoc {
         self.tables_filed = 0;
     }
 
-    /// Say whether the rows the grid reads are a table a run made: see
-    /// [`Self::rows_from_run`].
-    pub(crate) fn set_rows_from_run(&mut self, from_run: bool) {
-        self.rows_from_run = from_run;
-    }
-
     /// Where the inspector's Column section drew the selected column's
     /// distribution bar on the last frame, while it drew one.
     #[must_use]

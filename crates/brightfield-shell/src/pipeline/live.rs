@@ -382,12 +382,20 @@ impl LiveDashboard {
     /// `dash`, with the text its source's casts keep beside each cast column
     /// hidden from the grid — see [`crate::flat_cast::raw_columns_declared`].
     fn raw_hidden(mut dash: Self) -> Self {
-        dash.hide_raw_columns();
+        dash.tell_session_of_rows();
         dash
     }
 
-    /// Hide from the grid the raw columns this dashboard's spec declares.
-    fn hide_raw_columns(&mut self) {
+    /// Tell the session what its spec says of the rows a grid reads: the raw
+    /// columns to hide, and whether they are read in the order a run stored
+    /// them ([`Self::rows_from_run`]). Each load and reload of a spec comes
+    /// through here, so a read made before the grid next draws, as `where` at
+    /// the cursor is, finds the same rows the grid will.
+    fn tell_session_of_rows(&mut self) {
+        let from_run = self.rows_from_run();
+        self.coordinator
+            .session_mut()
+            .set_stored_row_order(from_run);
         let raw = crate::flat_cast::raw_columns_declared(&self.spec);
         self.coordinator.session_mut().set_hidden_columns(raw);
     }
@@ -525,6 +533,30 @@ impl LiveDashboard {
             Some(MarkData::From { source, .. }) => Some(source.as_str()),
             _ => None,
         }
+    }
+
+    /// **Whether the rows at [`Self::rows_mark`] are a table a run made**, read
+    /// from the copy Brightfield took of it, which the grid then shows in the
+    /// order the run stored them.
+    ///
+    /// Read off the path of the source's file ([`crate::node_rows::is_run_copy`])
+    /// rather than kept by the window, so each way of opening a run's table
+    /// answers alike and nothing is left over when the document changes. A copy
+    /// opened with columns cast or derived is read under
+    /// [`crate::data_file::ROWS`], with [`crate::data_file::SOURCE`] a
+    /// projection of it that keeps its rows in place. A source that is any
+    /// other query answers `false`, because it may not.
+    fn rows_from_run(&self) -> bool {
+        use crate::data_file::{ROWS, SOURCE};
+        let file = |name: &str| match &self.spec.data.get(name)?.kind {
+            brightfield_spec::ast::DataSourceKind::File(path) => Some(path.as_str()),
+            _ => None,
+        };
+        self.rows_source()
+            .and_then(|source| {
+                file(source).or_else(|| (source == SOURCE).then(|| file(ROWS)).flatten())
+            })
+            .is_some_and(|path| crate::node_rows::is_run_copy(std::path::Path::new(path)))
     }
 
     /// The serial of the session behind this dashboard: another session is
@@ -846,7 +878,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         self.invalidate_mark_cache();
     }
 
@@ -1121,7 +1153,7 @@ impl LiveDashboard {
         self.spec = spec;
         self.plot_placements = None;
         self.unmatched.clear();
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
@@ -1943,6 +1975,67 @@ fn bound_position(value: &ScalarValue) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a run's table is known by the folder it is in, read whole or
+    /// through casts; a data file, and a query that groups a copy's rows, are
+    /// not one.
+    #[test]
+    fn rows_from_run_follows_the_file_the_rows_are_read_from() {
+        use crate::data_file::{ROWS, SOURCE};
+        let stored = |dash: &LiveDashboard| dash.coordinator.session().stored_row_order();
+        let root = tempfile::tempdir().expect("a scratch folder");
+        let from_run = |folder: &str, over: Option<&str>| {
+            let dir = root.path().join(folder);
+            std::fs::create_dir_all(&dir).expect("the copy's folder");
+            let file = dir.join("t.csv");
+            std::fs::write(&file, "a,b\n2,x\n1,y\n").expect("the rows");
+            let data = match over {
+                Some(sql) => format!(
+                    "  {ROWS}: {{ file: \"{}\" }}\n  {SOURCE}: {sql}\n",
+                    file.display()
+                ),
+                None => format!("  {SOURCE}: {{ file: \"{}\" }}\n", file.display()),
+            };
+            let spec = format!(
+                "data:\n{data}plot:\n  - {{ mark: dot, data: {{ from: {SOURCE} }}, x: a, y: a }}\n"
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        for folder in [
+            ".grid",
+            ".grid/chart-rows",
+            "brightfield-run-table-1-0",
+            "brightfield-table-sessions-1-1/00ff/gen-1",
+            "brightfield-protocol-tables-ab12",
+        ] {
+            assert!(from_run(folder, None), "{folder}");
+        }
+        let cast = format!("SELECT * REPLACE (CAST(a AS DOUBLE) AS a) FROM {ROWS}");
+        assert!(from_run(".grid", Some(&cast)), "a cast copy");
+        assert!(!from_run("data", None), "a data file");
+        assert!(!from_run("data", Some(&cast)), "a cast data file");
+
+        let copy = root.path().join(".grid/t.csv");
+        let grouped = format!(
+            "data:\n  {ROWS}: {{ file: \"{}\" }}\n  \
+             q: SELECT b, count(*) AS a FROM {ROWS} GROUP BY b\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        let mut dash = LiveDashboard::load_str(&grouped, None).expect("the spec loads");
+        assert!(!stored(&dash), "a query that groups the copy's rows");
+
+        // A reload in place says it again for the new spec.
+        let whole = format!(
+            "data:\n  q: {{ file: \"{}\" }}\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        dash.reload_str(&whole).expect("the spec reloads");
+        assert!(stored(&dash), "reloaded over the copy");
+        dash.reload_str(&grouped).expect("the spec reloads");
+        assert!(!stored(&dash), "reloaded over the query");
+    }
 
     #[test]
     fn set_page_widths_leaves_authored_two_column_dashboards_unchanged() {

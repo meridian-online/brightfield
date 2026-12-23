@@ -85,8 +85,8 @@ pub use sql_ast::{
     SqlToken, SqlTokenKind,
 };
 pub use sql_gate::{
-    condition_statement_count, order_statement_count, plain_select, read_only_statement,
-    statement_reading, PlainSelect, StatementReading,
+    condition_has_star, condition_statement_count, order_statement_count, plain_select,
+    read_only_statement, statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,

@@ -1,6 +1,6 @@
 //! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
 
-use brightfield_spec::ast::{DataSourceKind, MarkData, SpecValue};
+use brightfield_spec::ast::{MarkData, SpecValue};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::emit::{collect_marks, emit_rows_query, RowsAudience};
 use brightfield_sql::ir::SelectionPredicate;
@@ -11,8 +11,8 @@ use crate::error::{self, EngineError};
 use crate::nearest;
 
 use super::{
-    collect_column_refs, escape_ident, gate_condition, gate_order, ordered_window_sql,
-    serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
+    collect_column_refs, condition_has_star, escape_ident, gate_condition, gate_order,
+    ordered_window_sql, serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
 };
 
 /// The ordered distinct values of a source column, resolved for a
@@ -615,8 +615,8 @@ impl Session {
     /// identical rows yields byte-identical windows.
     ///
     /// A session told its rows have an order of their own
-    /// ([`Self::set_stored_row_order`]) pages a file source by each row's place
-    /// in it instead, which is as total an order.
+    /// ([`Self::set_stored_row_order`]) pages by each row's place in the source
+    /// instead, which is as total an order.
     ///
     /// The order makes a deep offset cost an ordered scan of the prefix on
     /// every read. That cost is carried on the same terms as this read being
@@ -721,6 +721,11 @@ impl Session {
         }
         let rows_sql = self.step_rows_sql_view(index, audience, view)?;
         let Some(order) = &view.order else {
+            // The stored order numbers the rows beneath the condition, where a
+            // star would read the number as one more column.
+            if view.condition.as_deref().is_some_and(condition_has_star) {
+                return Ok(unordered_window_sql(&rows_sql, offset, limit));
+            }
             return Ok(self.own_order_window_sql(index, &rows_sql, offset, limit));
         };
         // DuckDB rejects `ALL` after an order list, so the tie-break lists
@@ -900,9 +905,11 @@ impl Session {
     /// run made: a sort step's order is the order its rows are stored in, and
     /// nothing else says what it was.
     ///
-    /// It holds for a mark that reads a `file:` source. A mark that reads a
-    /// query keeps `ORDER BY ALL`, because a query can hand its rows back in a
-    /// different order on each read.
+    /// **The caller vouches for the source it reads.** Turn this on only while
+    /// reading a mark whose source hands its rows back in the same order when
+    /// read again: a file, the session's copy of one, or a projection of
+    /// either. A source that groups or joins can hand them back in another
+    /// order, and its pages would then repeat and lose rows.
     pub fn set_stored_row_order(&mut self, stored: bool) {
         self.stored_row_order = stored;
     }
@@ -915,8 +922,8 @@ impl Session {
 
     /// The SQL of a window over `rows_sql`, the rows of the mark at `index`,
     /// when the view gives no order: in stored order where
-    /// [`Self::set_stored_row_order`] asks for it and the mark reads a file,
-    /// and in `ORDER BY ALL` otherwise.
+    /// [`Self::set_stored_row_order`] asks for it, and in `ORDER BY ALL`
+    /// otherwise.
     fn own_order_window_sql(
         &self,
         index: usize,
@@ -925,21 +932,14 @@ impl Session {
         limit: u64,
     ) -> String {
         if self.stored_row_order {
-            if let Some(source) = self.file_source_of(index) {
-                return stored_order_window_sql(rows_sql, &source, offset, limit);
+            let marks = collect_marks(&self.spec);
+            if let Some(MarkData::From { source, .. }) =
+                marks.get(index).and_then(|mark| mark.data.as_ref())
+            {
+                return stored_order_window_sql(rows_sql, source, offset, limit);
             }
         }
         unordered_window_sql(rows_sql, offset, limit)
-    }
-
-    /// The name of the `file:` source the mark at `index` reads, if it reads
-    /// one.
-    fn file_source_of(&self, index: usize) -> Option<String> {
-        let marks = collect_marks(&self.spec);
-        let Some(MarkData::From { source, .. }) = &marks.get(index)?.data else {
-            return None;
-        };
-        matches!(self.spec.data.get(source)?.kind, DataSourceKind::File(_)).then(|| source.clone())
     }
 
     /// The window of `rows_sql` at `offset`, for the mark at `index`: the read

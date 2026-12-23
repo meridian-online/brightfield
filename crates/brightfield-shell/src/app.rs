@@ -436,12 +436,6 @@ pub struct ChartDoc {
     /// one when the grid drew, zero when it drew nowhere, and two when a frame
     /// drew the grid twice, which is the defect this exists to make visible.
     pub tables_filed: usize,
-    /// Whether the rows this document's grid reads are a table a run made,
-    /// which the grid then shows in the order the run stored them. The window
-    /// says so each frame ([`Self::set_rows_from_run`]), and the grid hands it
-    /// to whichever session it is about to read, because an edit on the shelf
-    /// can put a new session behind the same document.
-    pub(crate) rows_from_run: bool,
     /// **Which density the grid pane's column header band draws at**, or
     /// `None` for the plain header this module drew before the band existed.
     ///
@@ -953,7 +947,6 @@ impl ChartDoc {
             hero_pane: None,
             table_drawn: None,
             tables_filed: 0,
-            rows_from_run: false,
             grid_density: None,
             grid_cursor: None,
             grid_cursor_reveal: false,
@@ -1068,7 +1061,6 @@ impl ChartDoc {
             hero_pane: None,
             table_drawn: None,
             tables_filed: 0,
-            rows_from_run: false,
             grid_density: None,
             grid_cursor: None,
             grid_cursor_reveal: false,

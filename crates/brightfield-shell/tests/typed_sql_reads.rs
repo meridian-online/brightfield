@@ -599,3 +599,49 @@ fn an_edit_kills_an_arc_that_does_not_answer() {
     drop(r);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Over a copy of a table a run made, the filter's preview page is in the order
+/// the run stored the rows, as the applied view of that table is.
+#[test]
+fn an_unordered_filter_of_a_runs_table_previews_its_stored_order() {
+    let _beside = beside_the_others();
+    use_own_preview_gate_on_this_thread();
+    let dir = std::env::temp_dir().join(format!("bf_stored_filter_{}", std::process::id()));
+    let grid = dir.join(".grid");
+    std::fs::create_dir_all(&grid).expect("a scratch directory");
+    let data = grid.join("tally.csv");
+    let body: String = (1..=1000).rev().map(|n| format!("{n}\n")).collect();
+    std::fs::write(&data, format!("v\n{body}")).expect("the file");
+    let source = TypedSource {
+        data,
+        reader: FileReader::Csv,
+        root_table: "tally".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
+    };
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, "select * from tally where v <= 900");
+    let a = r.current().expect("the filter was answered").clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(a.filter_rows, Some(900));
+    let page = a.filter_page.as_ref().expect("a page for the filter");
+    assert_eq!(
+        page.columns.len(),
+        1,
+        "the page shows only the table's columns"
+    );
+    let got: Vec<&str> = page.rows.iter().map(|row| row[0].full()).collect();
+    let want: Vec<String> = (1..=900)
+        .rev()
+        .take(got.len())
+        .map(|n: u32| n.to_string())
+        .collect();
+    assert!(got.len() > 10);
+    assert_eq!(got, want);
+}

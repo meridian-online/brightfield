@@ -131,8 +131,8 @@ pub(super) fn unordered_window_sql(rows_sql: &str, offset: u64, limit: u64) -> S
 }
 
 /// The window SQL over `rows_sql` in the order `source` holds its rows, for a
-/// `source` whose rows come back in the same order when read again (a file, or the
-/// session's copy of one).
+/// `source` whose rows come back in the same order when read again: see
+/// `Session::set_stored_row_order`.
 ///
 /// The row number is taken inside a CTE that takes `source`'s name, so it is
 /// the row's place in the source, before any selection or condition in
@@ -499,6 +499,36 @@ fn name_column_of(node: &serde_json::Value) -> Option<String> {
         [one] => Some(one.clone()),
         _ => None,
     }
+}
+
+/// Whether `condition` holds a star that expands to the columns of a table: a
+/// `COLUMNS(*)`, or a subquery's `SELECT *` or bare `FROM t`. A read that adds
+/// a column of its own beneath the condition would change what one means. A
+/// product and `count(*)` hold none. Text DuckDB cannot parse answers `true`.
+#[must_use]
+pub fn condition_has_star(condition: &str) -> bool {
+    fn star(node: &serde_json::Value) -> bool {
+        match node {
+            serde_json::Value::Object(map) => {
+                map.get("class").and_then(serde_json::Value::as_str) == Some("STAR")
+                    || map.values().any(star)
+            }
+            serde_json::Value::Array(items) => items.iter().any(star),
+            _ => false,
+        }
+    }
+    // Text with none of these has no star, so most conditions need no parse.
+    let lower = condition.to_lowercase();
+    if !["*", "columns", "from", "table"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return false;
+    }
+    duckdb::Connection::open_in_memory()
+        .map_err(|e| e.to_string())
+        .and_then(|conn| serialized_sql(&conn, &format!("SELECT 1 FROM t WHERE (\n{condition}\n)")))
+        .map_or(true, |tree| star(&tree))
 }
 
 /// The rule a condition is held to, as the error a read returns.

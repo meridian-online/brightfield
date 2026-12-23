@@ -4882,9 +4882,7 @@ impl Item<ChartDoc> for DataGridItem {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            let from_run = doc.rows_from_run;
             if let Some(coordinator) = doc.live_coordinator() {
-                coordinator.session_mut().set_stored_row_order(from_run);
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
                 let session = coordinator.session();

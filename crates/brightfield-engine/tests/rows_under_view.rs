@@ -525,6 +525,28 @@ fn a_session_in_stored_order_pages_the_rows_as_the_file_holds_them() {
             "{condition}"
         );
     }
+    // A star in a condition reads the table's own columns and no other, so the
+    // pages hold the rows the count found.
+    for (condition, rows) in [
+        ("COLUMNS(*) >= 3", None),
+        ("(a, id, b) IN (SELECT * FROM t WHERE id < 50)", Some(50)),
+        ("(a, id, b) IN (FROM t WHERE id < 50)", Some(50)),
+    ] {
+        let starred = view(Some(condition), None);
+        let count = session
+            .step_rows_count_view(0, RowsAudience::Reader, &starred)
+            .unwrap();
+        assert_eq!(ids(&session, &starred, 3_000).len() as u64, count);
+        assert!(rows.is_none_or(|rows| rows == count), "{condition}");
+    }
+    // A product and `count(*)` hold no such star.
+    for condition in ["b * 2 = 6", "b = 3 AND (SELECT count(*) FROM t) > 0"] {
+        assert_eq!(
+            ids(&session, &view(Some(condition), None), 300),
+            kept,
+            "{condition}"
+        );
+    }
     // The cell under the cursor is read from the row the page shows there.
     assert_eq!(
         session
@@ -537,23 +559,4 @@ fn a_session_in_stored_order_pages_the_rows_as_the_file_holds_them() {
     session.set_stored_row_order(false);
     assert_eq!(by_a, ids(&session, &all, 700));
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn a_query_source_keeps_the_fixed_order_in_a_session_in_stored_order() {
-    let spec = format!(
-        "data:\n  t: {{ file: \"{HOUSING}\" }}\n  \
-         q: SELECT house_age, count(*)::DOUBLE AS n FROM t GROUP BY house_age\n\
-         plot:\n  - mark: dot\n    data: {{ from: q }}\n    x: house_age\n    y: n\n"
-    );
-    let parsed = parse_spec(&spec, Format::Yaml).expect("the spec parses");
-    let analysis = analyse_spec(&parsed.spec).expect("the spec analyses");
-    let mut session = Engine::new()
-        .load_spec(parsed.spec, analysis, None)
-        .expect("the spec loads")
-        .session;
-    session.set_stored_row_order(true);
-    let ages = doubles(&pages(&session, &view(None, None), 7), "house_age");
-    assert_eq!(ages.len(), 52);
-    assert!(ages.windows(2).all(|w| w[0] < w[1]), "{ages:?}");
 }
