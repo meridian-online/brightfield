@@ -356,12 +356,17 @@ pub(super) fn ranges_to_auto(
     Ok(edits)
 }
 
-/// Whether `mark` is a bar already drawing a plain column on each axis: its
-/// summary was taken out, or its file wrote none.
-fn bar_of_rows(mark: &Mark) -> bool {
-    mark.kind.band_aggregate_axes().is_some()
-        && column_of(mark, "x").is_some()
-        && column_of(mark, "y").is_some()
+/// Whether `mark` is a bar drawing the rows of a number over another column:
+/// its summary was taken out, or its file wrote none. A bar whose length is a
+/// name, a date or the column it is grouped by could draw no summary, so its
+/// rows were not chosen.
+fn bar_of_rows(mark: &Mark, table: &[ColumnProfile]) -> bool {
+    mark.kind
+        .band_aggregate_axes()
+        .is_some_and(|(value, group)| {
+            let (value, group) = (column_of(mark, value), column_of(mark, group));
+            group.is_some() && value != group && value.is_some_and(|c| !holds_no_numbers(c, table))
+        })
 }
 
 /// A layer whose marks an edit has just changed, as the edits that follow it
@@ -412,7 +417,7 @@ pub(super) fn settle(
         };
         let starts = !projected
             && all_could
-            && !before.get(i).is_some_and(bar_of_rows)
+            && !before.get(i).is_some_and(|m| bar_of_rows(m, table))
             && column_of(mark, value) != column_of(mark, group);
         if let Some(column) = column_of(mark, value)
             .filter(|c| starts && classify_column(c, table) == ColClass::Numeric)

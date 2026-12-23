@@ -672,3 +672,54 @@ fn the_cell_says_the_summary_of_bars_drawn_over_a_ghost_in_another_mark() {
         assert_eq!(channels.says(ShelfChannel::X).0, "weather");
     }
 }
+
+#[test]
+fn a_bar_that_lost_its_summary_to_a_column_starts_on_the_average_again() {
+    let on = |text: &str, axis: PlotAxis, column: &'static str| {
+        after(text, |spec, plot| {
+            put_column_layer(
+                spec,
+                plot,
+                0,
+                axis,
+                column,
+                &columns(),
+                &RuleWritten::default(),
+            )
+        })
+    };
+    let bars = |y: &str| {
+        chart(
+            "",
+            &format!("- mark: barY\n  data: {{ from: days }}\n  x: weather\n  y: {y}\n"),
+        )
+    };
+    // A column of names has no average; the number after it has.
+    let names = on(&bars("{ avg: wind }"), PlotAxis::Y, "month");
+    assert!(names.contains("y: month"), "{names}");
+    let number = on(&names, PlotAxis::Y, "goal");
+    assert!(number.contains("y: { avg: goal }"), "{number}");
+    // Nor has the column the groups are of.
+    let same = on(&bars("{ avg: wind }"), PlotAxis::X, "wind");
+    assert!(same.contains("y: wind"), "{same}");
+    let apart = on(&same, PlotAxis::X, "month");
+    assert!(apart.contains("y: { avg: wind }"), "{apart}");
+    // Rows that were chosen stay.
+    let rows = on(&bars("wind"), PlotAxis::Y, "goal");
+    assert!(rows.contains("y: goal"), "{rows}");
+}
+
+#[test]
+fn a_line_draws_a_summary_on_y_and_a_line_x_on_x() {
+    let drawn = |mark: &str, axis: PlotAxis| {
+        let spec = parsed(&chart(
+            "",
+            &format!("- mark: {mark}\n  data: {{ from: days }}\n  x: wind\n  y: goal\n"),
+        ));
+        brightfield_shell::shelf_edit::axis_summary(plot_of(&spec), 0, axis).is_some()
+    };
+    // `line` joins its points in x order, so a figure on x would be joined by size.
+    assert!(drawn("line", PlotAxis::Y) && !drawn("line", PlotAxis::X));
+    assert!(drawn("lineX", PlotAxis::X) && !drawn("lineX", PlotAxis::Y));
+    assert!(drawn("dot", PlotAxis::X) && drawn("dot", PlotAxis::Y));
+}

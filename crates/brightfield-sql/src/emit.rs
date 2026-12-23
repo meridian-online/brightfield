@@ -2593,6 +2593,42 @@ plot:
         );
     }
 
+    /// A bar that counts a column counts the selected rows that hold one, a
+    /// count of rows counts them all, and a summarised dot or line has no
+    /// selected part to draw.
+    #[test]
+    fn a_highlight_over_a_count_of_a_column_counts_that_column() {
+        let sql = |mark: &str, y: &str| {
+            let yaml = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n  - select: highlight\n    by: $brush\n"
+            );
+            let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("temp > 1".to_string()),
+                )],
+            )];
+            emit_query(&spec, 0, None, Some(&selections))
+                .expect("emit")
+                .sql
+        };
+        let column = sql("barY", "{ count: wind }");
+        assert!(
+            column.contains(&format!(
+                "CAST(COUNT(\"wind\") FILTER (WHERE temp > 1) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+            )),
+            "{column}"
+        );
+        let rows = sql("barY", "{ count: }");
+        assert!(rows.contains("SUM(CAST((temp > 1) AS INT))"), "{rows}");
+        for mark in ["dot", "line"] {
+            let drawn = sql(mark, "{ count: wind }");
+            assert!(!drawn.contains(SELECTED_COUNT_COLUMN), "{mark}: {drawn}");
+        }
+    }
+
     /// The same binned rect, at rest, emits SQL byte-identical to the plot
     /// without any highlight interactor.
     #[test]
