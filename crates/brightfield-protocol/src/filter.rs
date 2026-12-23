@@ -51,8 +51,12 @@ pub struct FilterSignals<'a> {
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     /// Quarantine row counts keyed by asset id.
     pub quarantine_rows: &'a BTreeMap<AssetId, u64>,
-    /// Steps carrying non-fatal warnings or failed checks.
+    /// Steps carrying non-fatal warnings or failed checks, which match with
+    /// the nodes they make.
     pub warning_steps: &'a BTreeSet<StepId>,
+    /// Steps with a warning about one table or statement. That node matches by
+    /// its own issue and the step by this, and the step's other nodes do not.
+    pub one_item_warning_steps: &'a BTreeSet<StepId>,
 }
 
 /// Result of evaluating a [`FilterState`] against the full and folded graphs.
@@ -420,7 +424,9 @@ pub fn evaluate_filter(
 /// (`step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates`).
 ///
 /// Steps that produce nodes in the evaluation graph defer to
-/// `matches.matched_full_nodes`. Nodeless steps (such as publish-gate operators
+/// `matches.matched_full_nodes`, unless the `Warnings` filter is on and the step
+/// has a warning about one item, which may be a node another step makes. Those
+/// and nodeless steps (such as publish-gate operators
 /// or standalone SQL checks/measures) evaluate lineage against
 /// `matches.lineage_nodes`, warnings via `step_has_warning`, stage, kind, and
 /// query directly.
@@ -449,7 +455,8 @@ pub fn step_matches_filter(
             }
         }
     }
-    if produced_any {
+    let warned_itself = filter.warnings_only && signals.one_item_warning_steps.contains(step_id);
+    if produced_any && !warned_itself {
         return false;
     }
 
@@ -494,7 +501,10 @@ fn nodeless_step_matches(
         }
     }
 
-    if filter.warnings_only && !step_has_warning(step_id, signals) {
+    if filter.warnings_only
+        && !step_has_warning(step_id, signals)
+        && !signals.one_item_warning_steps.contains(step_id)
+    {
         return false;
     }
 
@@ -579,6 +589,7 @@ mod tests {
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &BTreeSet::new(),
         };
 
         let filter = FilterState {
@@ -771,6 +782,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &BTreeSet::new(),
         };
         let filter = FilterState {
             warnings_only: true,
@@ -818,6 +830,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &BTreeSet::new(),
         };
 
         // Searching a fragment of the protocol name ("gleif") must match only
@@ -920,6 +933,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &BTreeSet::new(),
         };
 
         // Substring query on the CTE name matches the visible CTE node and dims unrelated nodes.
@@ -1062,6 +1076,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &BTreeSet::new(),
         };
 
         // 1. Query match / non-match (step name and operator name).

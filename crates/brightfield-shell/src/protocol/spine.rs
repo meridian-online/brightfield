@@ -959,15 +959,17 @@ impl ProtocolModel {
             }
         }
 
-        let (quarantine_rows, warning_steps) = if self.filter_matches.active {
+        let (quarantine_rows, warning_steps, one_item_warning_steps) = if self.filter_matches.active
+        {
             self.filter_signal_maps()
         } else {
-            (BTreeMap::new(), BTreeSet::new())
+            (BTreeMap::new(), BTreeSet::new(), BTreeSet::new())
         };
         let filter_signals = FilterSignals {
             statuses: &self.statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &one_item_warning_steps,
         };
 
         let mut ctx = SpineEmitCtx {
@@ -2238,20 +2240,6 @@ impl ProtocolModel {
         warnings
     }
 
-    /// Whether `mark` is about one thing `step` makes, whose own issue says so.
-    /// The `Warnings` filter finds it there, so the step's other tables are left
-    /// out (`the_warnings_filter_keeps_the_table_a_warning_is_about_and_not_its_siblings`).
-    pub(super) fn is_on_its_own_node(&self, step: &str, mark: &StepMark) -> bool {
-        let about_one = mark.asset().is_some() || matches!(mark, StepMark::UnreadStatement { .. });
-        about_one
-            && self.graph_full.nodes.iter().any(|(id, node)| {
-                node.issue.is_some()
-                    && is_about(mark, step, id, node)
-                    && (node.step.as_deref() == Some(step)
-                        || self.graph_full.earliest_producer(id) == Some(step))
-            })
-    }
-
     fn join_and_check_warnings<'a>(&'a self, step: &'a str) -> Vec<Warning<'a>> {
         let join = self.join_warnings.get(step).map(|words| Warning {
             about: WarningAbout::Step(step),
@@ -3071,6 +3059,29 @@ steps:
         let again = "CREATE OR REPLACE TABLE orders AS SELECT 2 AS id;";
         let mut second = model_read_through_arc(&[("a", two), ("b", again)], |_| {});
         assert_eq!(kept(&mut second), ["orders"]);
+
+        // The step that changes `orders` makes only `customers`.
+        let changes = "CREATE OR REPLACE TABLE customers AS SELECT 1 AS id;\n\
+                       INSERT INTO orders VALUES (1);";
+        let mut uncreated = model_read_through_arc(&[("a", changes)], |_| {});
+        assert_eq!(kept(&mut uncreated), ["orders"]);
+
+        // `b` is neither the first nor the last step to create `orders`.
+        let mut middle = model_read_through_arc(&[("a", again), ("b", two), ("c", again)], |_| {});
+        assert_eq!(kept(&mut middle), ["orders"]);
+
+        // The steps carry the warning, so their own rows stay lit.
+        for (model, step) in [(&uncreated, "a"), (&middle, "b")] {
+            let (quarantine_rows, warning_steps, one_item_warning_steps) =
+                model.filter_signal_maps();
+            let signals = brightfield_protocol::filter::FilterSignals {
+                statuses: &model.statuses,
+                quarantine_rows: &quarantine_rows,
+                warning_steps: &warning_steps,
+                one_item_warning_steps: &one_item_warning_steps,
+            };
+            assert!(model.step_matches_filter(step, &signals), "{step}");
+        }
 
         // An unknown operator is about everything its step makes.
         let mut whole = model_read_through_arc(&[("a", two)], |r| unknown_operator(r, "a"));

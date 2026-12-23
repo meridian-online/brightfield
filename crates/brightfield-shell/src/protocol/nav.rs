@@ -10,6 +10,7 @@ use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::filter::{evaluate_filter, FilterSignals, FilterState, LineageDirection};
 use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::Flow;
+use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::stage::{ClassificationInput, KindBadge, ResolvedStage};
 use brightfield_protocol::{fold_graph, Dir, FoldState, ProtocolNav};
 use brightfield_workbench::channel::ShelfChannel;
@@ -328,9 +329,12 @@ impl ProtocolModel {
         self.recompute_layout();
     }
 
-    /// Collect per-asset quarantine row counts and per-step warning flags used
-    /// by graph and Spine filter evaluation.
-    pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
+    /// Collect per-asset quarantine row counts, the steps with a warning about
+    /// the whole step, and the steps with one about a single table or
+    /// statement, for graph and Spine filter evaluation.
+    pub(super) fn filter_signal_maps(
+        &self,
+    ) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>, BTreeSet<StepId>) {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
             if node.kind.is_tabular() && node.label.ends_with("__failed") {
@@ -345,12 +349,16 @@ impl ProtocolModel {
             }
         }
         let mut warning_steps: BTreeSet<StepId> = BTreeSet::new();
+        let mut one_item_warning_steps: BTreeSet<StepId> = BTreeSet::new();
         for (step, marks) in &self.marks {
-            if marks
-                .iter()
-                .any(|mark| !self.is_on_its_own_node(step, mark))
-            {
-                warning_steps.insert(step.clone());
+            for mark in marks {
+                let one_item =
+                    mark.asset().is_some() || matches!(mark, StepMark::UnreadStatement { .. });
+                if one_item {
+                    one_item_warning_steps.insert(step.clone());
+                } else {
+                    warning_steps.insert(step.clone());
+                }
             }
         }
         warning_steps.extend(self.join_warnings.keys().cloned());
@@ -363,17 +371,18 @@ impl ProtocolModel {
                 warning_steps.insert(step.clone());
             }
         }
-        (quarantine_rows, warning_steps)
+        (quarantine_rows, warning_steps, one_item_warning_steps)
     }
 
     /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
     /// run/warning signals without re-laying-out the graph.
     pub(super) fn recompute_filter_matches(&mut self) {
-        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
+        let (quarantine_rows, warning_steps, one_item_warning_steps) = self.filter_signal_maps();
         let signals = FilterSignals {
             statuses: &self.statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warning_steps: &one_item_warning_steps,
         };
         let next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
         if next != self.filter_matches {

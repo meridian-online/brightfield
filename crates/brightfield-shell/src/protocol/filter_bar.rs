@@ -121,11 +121,12 @@ fn present_kinds(doc: &ProtocolDoc) -> Vec<KindBadge> {
 /// step whose target node or drawer anchor is not already matched in
 /// `matched_full_nodes`, so no item is counted twice.
 fn warning_count(doc: &ProtocolDoc) -> usize {
-    let (quarantine_rows, warning_steps) = doc.model.filter_signal_maps();
+    let (quarantine_rows, warning_steps, one_item_warning_steps) = doc.model.filter_signal_maps();
     let signals = FilterSignals {
         statuses: &doc.model.statuses,
         quarantine_rows: &quarantine_rows,
         warning_steps: &warning_steps,
+        one_item_warning_steps: &one_item_warning_steps,
     };
     let filter = FilterState {
         warnings_only: true,
