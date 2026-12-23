@@ -258,8 +258,8 @@ fn activity_reaches_the_rail_as_the_one_indicator() {
 /// activity, no watcher notice, no navigation refusal — the only thing
 /// standing between "nothing running" and an empty rail is the idle line.
 ///
-/// To see this test fail, short-circuit `idle_status_entry` back to always
-/// returning `None`, its earlier behaviour.
+/// That line is the `IDLE_STATUS_ID` entry the window pushes when it composes
+/// the rail with no activity running.
 #[test]
 fn an_idle_chart_window_names_what_it_loaded() {
     let path = temp_dashboard("idle-load");
