@@ -261,7 +261,7 @@ pub struct FileWrites {
     /// The statements that write a file, in order.
     pub writes: Vec<FileWrite>,
     /// Whether another statement may change the database: one that does not
-    /// open with one of [`SESSION_WORDS`].
+    /// open with one of `SESSION_WORDS`.
     pub makes_more: bool,
 }
 

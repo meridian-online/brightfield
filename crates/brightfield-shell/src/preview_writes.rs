@@ -58,36 +58,19 @@ const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 /// [`NOT_PREVIEWED`].
 #[must_use]
 pub fn run(dir: &Path, runner: &Runner) -> Finished {
-    run_leaving_out(dir, runner, Writes::All)
+    run_in(dir, runner, false)
 }
 
-/// [`run`] for a sample's copy of a Protocol, in `dir`: a file written inside
-/// the copy goes with it and may be what the node is made from, so only the
-/// writing that would land outside it is left out.
+/// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
+/// copy is not the analyst's, so it is written, for a step that reads it. One
+/// that would land outside the copy is left out, and so is any lake.
 #[must_use]
-pub(crate) fn run_copy(dir: &Path, runner: &Runner) -> Finished {
-    run_leaving_out(dir, runner, Writes::Outside)
+pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
+    run_in(dir, runner, true)
 }
 
-/// Which writing a preview leaves out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Writes {
-    /// Any.
-    All,
-    /// What lands outside the folder the run is in.
-    Outside,
-}
-
-impl Writes {
-    /// Whether writing to `to` is left out; `None` is a place not known.
-    fn covers(self, to: Option<&str>) -> bool {
-        self == Self::All || !to.is_some_and(crate::node_preview::names_inside)
-    }
-}
-
-/// [`run`], leaving out the writing `writes` says.
-fn run_leaving_out(dir: &Path, runner: &Runner, writes: Writes) -> Finished {
-    let without = match Without::of(dir, writes) {
+fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+    let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
             let finished = Run::begin(runner, dir, || {}).wait();
@@ -244,7 +227,8 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 impl Without {
     /// The manifest of the Protocol in `dir` without its writing, or `None`
     /// when no step or hook writes a file, or when arc would refuse to load it.
-    fn of(dir: &Path, writes: Writes) -> Result<Option<Self>, String> {
+    /// In `a_copy`, a write that stays inside the folder is not left out.
+    fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, String> {
         if arc::spec::Manifest::load(dir).is_err() {
             return Ok(None);
         }
@@ -257,6 +241,8 @@ impl Without {
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
 
+        let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
+
         // The step `step` without its writing; whether any of it is left.
         let mut strip = |step: &mut Value| -> Result<bool, String> {
             let op = step.get("op").and_then(Value::as_str);
@@ -268,7 +254,7 @@ impl Without {
                     .collect();
                 // A lake may be on a server, whatever its catalogue is named.
                 let lake = op.is_some_and(|op| op.starts_with("ducklake_"));
-                if !lake && !to.iter().any(|to| writes.covers(Some(to))) {
+                if a_copy && !lake && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -290,7 +276,7 @@ impl Without {
                 Err(why) => return Err(why),
             };
             let all = found.writes.len();
-            found.writes.retain(|w| writes.covers(w.to.as_deref()));
+            found.writes.retain(|w| !w.to.as_deref().is_some_and(stays));
             // A statement that stays is work the step still does.
             found.makes_more |= found.writes.len() < all;
             if found.writes.is_empty() {
@@ -595,7 +581,7 @@ mod tests {
                 ("b.sql", "-- COPY a TO 'x.csv'\nCREATE TABLE b AS FROM a;"),
             ],
         );
-        assert!(Without::of(dir.path(), Writes::All).unwrap().is_none());
+        assert!(Without::of(dir.path(), false).unwrap().is_none());
     }
 
     #[test]
@@ -610,7 +596,7 @@ mod tests {
                 ("b.sql", "COPY a TO 'b.csv';"),
             ],
         );
-        let without = Without::of(dir.path(), Writes::All)
+        let without = Without::of(dir.path(), false)
             .unwrap()
             .expect("it writes files");
         assert_eq!(without.left_out, BTreeSet::from(["b".to_string()]));
@@ -631,7 +617,7 @@ mod tests {
                 ("b.sql", "EXPORT DATABASE 'all';"),
             ],
         );
-        let without = Without::of(dir.path(), Writes::All)
+        let without = Without::of(dir.path(), false)
             .unwrap()
             .expect("it writes files");
         assert!(
@@ -651,7 +637,7 @@ mod tests {
                 ("b.sql", "COPY a TO 'b.csv';"),
             ],
         );
-        assert!(Without::of(dir.path(), Writes::All).is_err());
+        assert!(Without::of(dir.path(), false).is_err());
     }
 
     #[test]
@@ -662,14 +648,14 @@ mod tests {
         ];
         let step = "steps:\n  - name: b\n    sql: models/b.sql\n";
         let alone = protocol(step, &models);
-        assert!(Without::of(alone.path(), Writes::All).unwrap().is_some());
+        assert!(Without::of(alone.path(), false).unwrap().is_some());
         for more in [
             "hooks:\n  on_init:\n    name: first\n    sql: models/a.sql\n",
             "inputs:\n  given:\n    path: given.csv\n",
         ] {
             let dir = protocol(&format!("{more}{step}"), &models);
             arc::spec::Manifest::load(dir.path()).expect("arc loads it");
-            assert!(Without::of(dir.path(), Writes::All).is_err(), "{more}");
+            assert!(Without::of(dir.path(), false).is_err(), "{more}");
         }
     }
 
@@ -690,7 +676,7 @@ mod tests {
                     ("back.sql", "CREATE TABLE back AS FROM read_csv('b.csv');"),
                 ],
             );
-            let without = Without::of(dir.path(), Writes::All)
+            let without = Without::of(dir.path(), false)
                 .unwrap()
                 .expect("it writes files");
             assert!(!without.manifest.contains("on_success"), "{hook}");
@@ -715,13 +701,38 @@ mod tests {
                 ("more.sql", "INSERT INTO back VALUES (2);"),
             ],
         );
-        let without = Without::of(dir.path(), Writes::All)
+        let without = Without::of(dir.path(), false)
             .unwrap()
             .expect("it writes files");
         assert_eq!(
             without.left_out,
             BTreeSet::from(["b", "back", "count", "more"].map(String::from))
         );
+    }
+
+    #[test]
+    fn a_copy_writes_what_stays_inside_it() {
+        let dir = protocol(
+            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: back\n    \
+             sql: models/back.sql\n",
+            &[
+                (
+                    "b.sql",
+                    "COPY (SELECT 1 AS n) TO 'b.csv';\nCOPY (SELECT 1 AS n) TO '/nowhere/b.csv';",
+                ),
+                ("back.sql", "CREATE TABLE back AS FROM read_csv('b.csv');"),
+            ],
+        );
+        let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        assert_eq!(
+            own.left_out,
+            BTreeSet::from(["b".to_string(), "back".to_string()])
+        );
+        let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
+        assert!(copy.left_out.is_empty(), "{:?}", copy.left_out);
+        assert_eq!(copy.files.len(), 1);
+        assert!(copy.files[0].1.contains("TO 'b.csv'"));
+        assert!(!copy.files[0].1.contains("/nowhere"));
     }
 
     #[test]
@@ -735,7 +746,7 @@ mod tests {
         );
         let theirs = dir.path().join(".preview-0.sql");
         std::fs::write(&theirs, "theirs").unwrap();
-        let without = Without::of(dir.path(), Writes::All)
+        let without = Without::of(dir.path(), false)
             .unwrap()
             .expect("it writes files");
         StandIn::make(dir.path(), &without).unwrap();
@@ -778,37 +789,27 @@ mod tests {
             &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
         );
         arc::spec::Manifest::load(dir.path()).expect("arc loads it");
-        let held = Without::of(dir.path(), Writes::All).err();
+        let held = Without::of(dir.path(), false).err();
         assert_eq!(held.as_deref(), Some("child does not run over links"));
     }
 
     #[test]
-    fn a_copy_keeps_the_writing_that_lands_inside_it() {
+    fn a_copy_runs_an_operator_that_writes_inside_it() {
         let dir = protocol(
-            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: both\n    \
-             sql: models/both.sql\n  - name: export\n    op: parquet_export@1\n    with:\n      \
+            "steps:\n  - name: export\n    op: parquet_export@1\n    with:\n      \
              input: a\n      dest: out/a.parquet\n  - name: away\n    op: parquet_export@1\n    \
              with:\n      input: a\n      dest: /elsewhere/a.parquet\n  - name: publish\n    \
              op: ducklake_publish@1\n    with:\n      file: out/a.parquet\n      \
              catalog: lake.ducklake\n      table: a\n",
-            &[
-                ("b.sql", "COPY (SELECT 1) TO 'b.csv';"),
-                (
-                    "both.sql",
-                    "COPY (SELECT 1) TO 'c.csv';\nCOPY (SELECT 1) TO 's3://b/c.csv';",
-                ),
-            ],
+            &[],
         );
-        let without = Without::of(dir.path(), Writes::Outside)
+        let without = Without::of(dir.path(), true)
             .unwrap()
             .expect("it writes outside");
         assert_eq!(
             without.left_out,
             BTreeSet::from(["away", "publish"].map(String::from))
         );
-        assert_eq!(without.files.len(), 1);
-        assert!(without.files[0].1.contains("c.csv"));
-        assert!(!without.files[0].1.contains("s3://"));
     }
 
     #[test]
@@ -839,7 +840,7 @@ mod tests {
             ],
         );
         let left_out = || {
-            Without::of(dir.path(), Writes::All)
+            Without::of(dir.path(), false)
                 .unwrap()
                 .expect("it publishes")
                 .left_out

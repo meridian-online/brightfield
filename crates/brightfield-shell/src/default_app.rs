@@ -139,8 +139,18 @@ pub fn available() -> Result<(), String> {
     }
 }
 
-/// macOS's answer for one kind: its place in [`KINDS`], and `Ok` or macOS's reason.
-type KindAnswer = (usize, Result<(), String>);
+/// Why macOS left a kind of file with the app it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotMade {
+    /// Its confirmation was answered Keep, which is the button Enter presses there.
+    Kept,
+    /// It did not make the change for another reason, in words for the log. macOS's own text is
+    /// not shown in the window: it describes a file that could not be opened, whatever the cause.
+    Failed(String),
+}
+
+/// macOS's answer for one kind: its place in [`KINDS`], and `Ok` or why it was not made.
+type KindAnswer = (usize, Result<(), NotMade>);
 
 /// macOS's answers for each kind, as they arrive: shared with the completion handlers, which run
 /// off the window's thread.
@@ -149,7 +159,7 @@ pub struct Asking(Arc<Mutex<Vec<KindAnswer>>>);
 
 impl Asking {
     /// Keep the answer for the kind at `index` in [`KINDS`].
-    fn answer(&self, index: usize, answer: Result<(), String>) {
+    fn answer(&self, index: usize, answer: Result<(), NotMade>) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -188,6 +198,10 @@ pub fn ask(wake: impl Fn() + Send + Sync + 'static) -> Result<Asking, String> {
         let asking = Asking::default();
         let answers = asking.clone();
         crate::mac_open::ask_default_app(&CONTENT_TYPES, move |index, answer| {
+            if let Err(NotMade::Failed(why)) = &answer {
+                let kind = KINDS.get(index).map_or("these", |kind| kind.name);
+                eprintln!("warning: macOS did not make Brightfield the default for {kind}: {why}");
+            }
             answers.answer(index, answer);
             wake();
         })?;
@@ -202,7 +216,7 @@ pub fn ask(wake: impl Fn() + Send + Sync + 'static) -> Result<Asking, String> {
 
 /// What asking macOS came to: each kind's name with macOS's answer for it, in [`KINDS`]' order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome(pub Vec<(&'static str, Result<(), String>)>);
+pub struct Outcome(pub Vec<(&'static str, Result<(), NotMade>)>);
 
 impl Outcome {
     /// Whether Brightfield is now the default for each kind it asked about.
@@ -211,30 +225,39 @@ impl Outcome {
         self.0.iter().all(|(_, answer)| answer.is_ok())
     }
 
-    /// What it came to, in sentences for a banner: the kinds Brightfield now opens, then each kind
-    /// macOS left with the app it had, with macOS's reason.
+    /// What it came to, in sentences for a banner: the kinds Brightfield now opens, the kinds kept
+    /// with the app they had and how to be asked again, and the kinds macOS would not change, with
+    /// the way to change them in Finder.
     #[must_use]
     pub fn said(&self) -> String {
-        let made: Vec<&str> = self
-            .0
-            .iter()
-            .filter(|(_, answer)| answer.is_ok())
-            .map(|(name, _)| *name)
-            .collect();
+        let named = |wanted: fn(&Result<(), NotMade>) -> bool| {
+            let names: Vec<&str> = self
+                .0
+                .iter()
+                .filter(|(_, answer)| wanted(answer))
+                .map(|(name, _)| *name)
+                .collect();
+            (!names.is_empty()).then(|| listed(&names))
+        };
         let mut said = Vec::new();
-        if !made.is_empty() {
+        if let Some(made) = named(Result::is_ok) {
             said.push(format!(
-                "Brightfield now opens {} files when you double-click them.",
-                listed(&made)
+                "Brightfield now opens {made} files when you double-click them."
             ));
         }
-        for (name, answer) in &self.0 {
-            if let Err(why) = answer {
-                said.push(format!(
-                    "macOS left {name} files with the app they had: {}",
-                    sentence(why)
-                ));
-            }
+        if let Some(kept) = named(|answer| matches!(answer, Err(NotMade::Kept))) {
+            said.push(format!(
+                "{kept} files kept the app they had. To change that, open Preferences, click \
+                 {}, then choose Use when macOS asks.",
+                crate::preferences::MAKE_DEFAULT
+            ));
+        }
+        if let Some(failed) = named(|answer| matches!(answer, Err(NotMade::Failed(_)))) {
+            said.push(format!(
+                "macOS did not make Brightfield the default for {failed} files. To do it in Finder, \
+                 select a file, choose File > Get Info, pick Brightfield under Open with, then \
+                 click Change All."
+            ));
         }
         said.join(" ")
     }
@@ -246,16 +269,6 @@ fn listed(names: &[&str]) -> String {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-/// `text` ending in a full stop, as macOS's reasons sometimes do not.
-fn sentence(text: &str) -> String {
-    let text = text.trim();
-    if text.ends_with(['.', '!', '?']) {
-        text.to_owned()
-    } else {
-        format!("{text}.")
     }
 }
 
@@ -331,20 +344,39 @@ mod tests {
             "Brightfield now opens CSV, Parquet and DuckDB files when you double-click them."
         );
         let some = Outcome(vec![
-            ("CSV", Err("The user declined".to_owned())),
+            ("CSV", Err(NotMade::Kept)),
             ("Parquet", Ok(())),
             ("DuckDB", Ok(())),
         ]);
         assert!(!some.complete());
         assert_eq!(
             some.said(),
-            "Brightfield now opens Parquet and DuckDB files when you double-click them. macOS \
-             left CSV files with the app they had: The user declined."
+            "Brightfield now opens Parquet and DuckDB files when you double-click them. CSV files \
+             kept the app they had. To change that, open Preferences, click Make Brightfield the \
+             default, then choose Use when macOS asks."
         );
-        let none = Outcome(vec![("CSV", Err("No.".to_owned()))]);
+    }
+
+    /// A failure sends the reader to Finder, once for all the kinds it covers, and leaves macOS's
+    /// text, which speaks of a file that could not be opened, out of the window.
+    #[test]
+    fn a_failure_points_to_finder_without_macos_text() {
+        let failed = || {
+            Err(NotMade::Failed(
+                "The file couldn\u{2019}t be opened.".to_owned(),
+            ))
+        };
+        let said = Outcome(vec![
+            ("CSV", failed()),
+            ("Parquet", failed()),
+            ("DuckDB", failed()),
+        ])
+        .said();
         assert_eq!(
-            none.said(),
-            "macOS left CSV files with the app they had: No."
+            said,
+            "macOS did not make Brightfield the default for CSV, Parquet and DuckDB files. To do it \
+             in Finder, select a file, choose File > Get Info, pick Brightfield under Open with, \
+             then click Change All."
         );
     }
 
@@ -354,7 +386,7 @@ mod tests {
         asking.answer(2, Ok(()));
         asking.answer(0, Ok(()));
         assert_eq!(asking.finished(), None, "one is still to come");
-        asking.answer(1, Err("kept".to_owned()));
+        asking.answer(1, Err(NotMade::Kept));
         let outcome = asking.finished().expect("each has answered");
         let names: Vec<&str> = outcome.0.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["CSV", "Parquet", "DuckDB"]);
