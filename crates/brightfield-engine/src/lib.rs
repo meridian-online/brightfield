@@ -54,10 +54,11 @@ pub use extensions::Extensions;
 pub use join_profile::{
     compute_join_profile_in_db, compute_join_profile_on_conn,
     compute_join_profile_on_conn_stoppable, describe_query_columns, diagnostic_subgrid_query,
-    diagnostic_subgrid_query_for_tab, normalised_key_expr, rank_fuzzy_suggestions,
-    surviving_slice_predicate, tab_mode, DuplicateKeyEntry, JoinClause, JoinCleaningSpec,
-    JoinGridTab, JoinKeyMapping, JoinKind, JoinNormaliseFlags, JoinProfile, JoinProfileRequest,
-    KeySuggestion, MatchedKeyEntry, ObservedCardinality, ProfileScope, TabMode, UnmatchedKeyEntry,
+    diagnostic_subgrid_query_for_tab, explain_join_error, normalised_key_expr,
+    rank_fuzzy_suggestions, surviving_slice_predicate, tab_mode, DuplicateKeyEntry, JoinClause,
+    JoinCleaningSpec, JoinGridTab, JoinKeyMapping, JoinKind, JoinNormaliseFlags, JoinProfile,
+    JoinProfileRequest, KeySuggestion, MatchedKeyEntry, ObservedCardinality, ProfileScope, TabMode,
+    UnmatchedKeyEntry,
 };
 pub use load::{Engine, LoadOptions, LoadResult, NetworkPolicy};
 pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;

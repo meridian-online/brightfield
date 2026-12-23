@@ -14,10 +14,12 @@ use std::time::SystemTime;
 use arrow::array::RecordBatch;
 use brightfield_engine::join_profile::{
     compute_join_profile_on_conn_stoppable, describe_query_columns,
-    diagnostic_subgrid_query_for_tab, JoinGridTab, JoinKind, JoinProfile, JoinProfileRequest,
-    ProfileScope,
+    diagnostic_subgrid_query_for_tab, explain_join_error, JoinGridTab, JoinKind, JoinProfile,
+    JoinProfileRequest, ProfileScope,
 };
-use brightfield_engine::{PreviewOp, PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES};
+use brightfield_engine::{
+    PreviewOp, PreviewRefusal, PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
+};
 
 use crate::data_grid::{page_of, GridColumn, GridPage, PreviewHooks, Shown};
 use crate::typed_sql::TypedSource;
@@ -412,7 +414,7 @@ pub fn query_subgrid_in_db(
     let sql = build_subgrid_sql(req, tab, limit, None)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let conn = attach_read_only_db(db_path)?;
-    query_sql_page_on_conn(&conn, &sql)
+    query_sql_page_on_conn(&conn, &sql).map_err(|err| explain_join_error(&conn, req, &err))
 }
 
 fn query_sql_page_on_conn(conn: &duckdb::Connection, sql: &str) -> Result<GridPage, String> {
@@ -571,7 +573,13 @@ fn query_subgrid_with_fallback(
             set_active_interrupt(active, conn.interrupt_handle(), stop);
             match query_sql_page_on_conn(&conn, &sql) {
                 Ok(page) => return Ok(page),
-                Err(err) if stop.is_stopped() || fallback.is_none() => return Err(err),
+                Err(err) if stop.is_stopped() || fallback.is_none() => {
+                    return Err(if stop.is_stopped() {
+                        err
+                    } else {
+                        explain_join_error(&conn, req, &err)
+                    });
+                }
                 Err(_) => {}
             }
         }
@@ -612,10 +620,15 @@ fn query_subgrid_with_fallback(
     let page = hooks
         .read_inside_until(
             || stop.is_stopped(),
-            || warm.read("__bf_subgrid", None, &op, limit.max(1), stop),
+            || {
+                warm.read("__bf_subgrid", None, &op, limit.max(1), stop)
+                    .map_err(|why| match why {
+                        PreviewRefusal::Engine(raw) => warm.explain_join_error(req, &raw, stop),
+                        other => other.to_string(),
+                    })
+            },
         )
-        .ok_or_else(|| "sub-grid preview stopped".to_string())?
-        .map_err(|e| e.to_string())?;
+        .ok_or_else(|| "sub-grid preview stopped".to_string())??;
     Ok(page_of(&page.batches, &Shown::new()))
 }
 
@@ -1497,6 +1510,60 @@ mod tests {
         assert_eq!(dup_cols, vec!["code", "label"]);
         assert_eq!(dup_page.rows.len(), 2);
         assert!(dup_page.rows.iter().all(|row| row[0].full() == "US"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mismatched_keys_read_the_same_in_the_profile_and_a_diagnostic_tab() {
+        let dir =
+            std::env::temp_dir().join(format!("bf-join-worker-mismatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db = dir.join("test.duckdb");
+        create_test_db(&db);
+
+        let mut worker = JoinProfileWorker::new();
+        let req = JoinProfileRequest::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("order_id", "code")],
+        );
+        let key = JoinProfileCacheKey::for_db_path(&dir, &db, "orders_countries", &req);
+        let _ = worker.request_profile_with_db(
+            key.clone(),
+            Some(db.clone()),
+            req.clone(),
+            None,
+            PreviewHooks::isolated(),
+            || {},
+        );
+        let profile_err = wait_profile(&mut worker, &key).expect_err("keys cannot be compared");
+        assert!(
+            profile_err.starts_with(
+                "Cannot join these columns: `orders.order_id` contains whole numbers, but \
+                 `countries.code` contains text such as 'DE'."
+            ),
+            "{profile_err}"
+        );
+
+        let tab_key = SubGridCacheKey {
+            profile_key: key,
+            tab: JoinGridTab::RightUnmatched,
+            limit: DEFAULT_SUBGRID_LIMIT,
+            filter_where: None,
+        };
+        let _ = worker.request_subgrid_with_db(
+            tab_key.clone(),
+            Some(db),
+            req,
+            None,
+            PreviewHooks::isolated(),
+            || {},
+        );
+        let tab_err = wait_subgrid(&mut worker, &tab_key).expect_err("keys cannot be compared");
+        assert_eq!(tab_err, profile_err);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

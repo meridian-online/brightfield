@@ -11,9 +11,8 @@
 # window's layout can send one astray, and the capture still succeeds. Look at
 # both pictures before publishing them.
 #
-# 1320x814 is about as small as the window goes with all nine column names
-# drawn whole; a smaller one would make the text larger on the page but clips
-# them. The crop leaves out the run log and status bands, for 2640x1516.
+# A smaller window would make the text larger on the page and still draws all
+# nine column names whole, but it flattens the histograms. The crop leaves out the run log and status bands, for 2640x1516.
 set -eu
 
 if [ $# -ne 2 ]; then
