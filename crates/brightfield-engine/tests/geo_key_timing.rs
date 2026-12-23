@@ -66,6 +66,7 @@ fn lowered(mark: &Mark, keys: &IndexMap<String, GeometryKey>) -> String {
         plot_px: None,
         scales: PlotScales::default(),
         stack_offset: StackOffset::default(),
+        facets: brightfield_spec::layout::MarkFacets::default(),
         geometry_keys: keys,
     };
     let plan = GeoLowerer.lower(mark, &ctx).expect("lowers");

@@ -1837,7 +1837,7 @@ impl MeridianApp {
     /// `GridPage` from `DraftAnswer` into the active `GridDraft` workbench.
     pub(super) fn apply_join_draft_answer(
         &mut self,
-        profile: Option<JoinProfile>,
+        profile: Option<Result<JoinProfile, String>>,
         subgrid: Option<GridPage>,
     ) {
         if !matches!(
@@ -1847,10 +1847,34 @@ impl MeridianApp {
             return;
         }
         if let Some(state) = self.join_workbench.state.as_mut() {
-            if let Some(p) = profile {
-                state.profile = Some(p);
-                state.loading = false;
-                state.error = None;
+            match profile {
+                Some(Ok(p)) => {
+                    state.profile = Some(p);
+                    state.loading = false;
+                    state.error = None;
+                    self.join_workbench.subgrid_error = None;
+                }
+                Some(Err(why))
+                    if !state.kind.needs_keys()
+                        || !state.clauses.is_empty()
+                        || state.is_custom_condition_active() =>
+                {
+                    self.join_workbench.subgrid_page = None;
+                    self.join_workbench.subgrid_loading = false;
+                    self.join_workbench.subgrid_error = Some(why.clone());
+                    state.show_profile_error(why);
+                    state.loading = false;
+                }
+                // A draft still to be given its keys is unfinished, not at fault, so
+                // what an earlier condition left goes and nothing replaces it.
+                Some(Err(_)) => {
+                    state.profile = None;
+                    state.loading = false;
+                    state.error = None;
+                    self.join_workbench.subgrid_page = None;
+                    self.join_workbench.subgrid_error = None;
+                }
+                None => {}
             }
         }
         if let Some(page) = subgrid {
@@ -1963,7 +1987,7 @@ impl MeridianApp {
                                         state.error = None;
                                     }
                                     Err(err) => {
-                                        state.error = Some(err);
+                                        state.show_profile_error(err);
                                     }
                                 }
                             }
@@ -2241,7 +2265,7 @@ impl MeridianApp {
                                     state.error = None;
                                 }
                                 Err(err) => {
-                                    state.error = Some(err);
+                                    state.show_profile_error(err);
                                 }
                             }
                         } else {
@@ -2806,7 +2830,7 @@ impl MeridianApp {
                                 state.error = None;
                             }
                             Err(err) => {
-                                state.error = Some(err);
+                                state.show_profile_error(err);
                             }
                         }
                     }
@@ -3306,6 +3330,36 @@ impl MeridianApp {
 mod tests {
     use super::*;
     use brightfield_engine::join_profile::{ObservedCardinality, ProfileScope};
+
+    /// A cross join is a finished draft with no keys, so its error shows; a
+    /// left join with no keys is unfinished, so its error does not.
+    #[test]
+    fn a_draft_without_keys_shows_its_error_only_when_its_kind_needs_none() {
+        for (kind, shown) in [
+            (JoinKind::Cross, Some("the read failed")),
+            (JoinKind::Left, None),
+        ] {
+            let mut app =
+                MeridianApp::headless(super::super::Boot::empty(), crate::design::Mode::Light);
+            app.join_workbench.context_key = Some(JoinWorkbenchContextKey::GridDraft {
+                left_table: "a".into(),
+                right_table: "b".into(),
+            });
+            let mut state = JoinWorkbenchState::new("a", "b", kind, Vec::new());
+            state.error = Some("an earlier error".into());
+            app.join_workbench.state = Some(state);
+
+            app.apply_join_draft_answer(Some(Err("the read failed".into())), None);
+
+            let state = app.join_workbench.state.as_ref().expect("the draft stays");
+            assert_eq!(state.error.as_deref(), shown, "{kind:?}");
+            assert_eq!(
+                app.join_workbench.subgrid_error.as_deref(),
+                shown,
+                "{kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn parse_clauses_from_draft_handles_non_ascii_and_quoted_and_conditions() {
