@@ -303,6 +303,10 @@ pub struct Session {
     /// path gets forgotten and a brush quietly restores the full picture under
     /// a notice that still says otherwise.
     sample: Option<SampleRate>,
+    /// For each stacked bar, the last statement that added up its rows and
+    /// what it counted, `None` where DuckDB refused it. See
+    /// `Session::bar_sum_marks`.
+    bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -600,6 +604,7 @@ impl Session {
         self.cache.clear();
         self.sql_cache.invalidate();
         self.facts_cache.clear();
+        self.bar_sums.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
     }
@@ -884,9 +889,9 @@ impl Session {
     ///
     /// **The funnels that hand a statement to the connection call it** — the
     /// mark execute, the cube serve, the unsampled facts, the colour category
-    /// read, the band order read, the cube build, `query_arrow_raw`, and the
-    /// copy [`Session::materialise_source`] makes. Each of those eight is
-    /// driven once, and its contribution to the tally asserted, by
+    /// read, the band order read, the count behind a summed bar, the cube
+    /// build, `query_arrow_raw`, and the copy [`Session::materialise_source`]
+    /// makes. Each of those nine is driven once, and its contribution to the tally asserted, by
     /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. Nobody is
     /// counting unless [`Session::profile_sources_counting_scans`] or
     /// [`Session::begin_scan_tally`] is the enclosing caller; when one of them
