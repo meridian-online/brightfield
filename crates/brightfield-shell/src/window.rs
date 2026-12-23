@@ -2428,6 +2428,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::AddToDashboard(_))) {
             self.overlay = None;
         }
+        self.drop_destination();
         self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {

@@ -314,6 +314,12 @@ fn after_scheme(address: &str) -> &str {
     address.split_once("://").map_or(address, |(_, rest)| rest)
 }
 
+/// Whether `address` names a bucket.
+fn names_a_bucket(address: &str) -> bool {
+    let bucket = after_scheme(address).split('/').next();
+    bucket.is_some_and(|bucket| !bucket.trim().is_empty())
+}
+
 /// Whether `address` already names the file: its last part, past the bucket, has an
 /// extension. A folder with a dot in its name is told apart by its closing `/`.
 fn names_a_file(address: &str) -> bool {
@@ -347,11 +353,7 @@ pub fn compose_remote(
     if RemoteService::of_address(&address).is_none() {
         return Err("Enter an address that starts with s3://, r2://, gcs:// or az://.");
     }
-    if after_scheme(&address)
-        .split('/')
-        .next()
-        .is_none_or(|bucket| bucket.trim().is_empty())
-    {
+    if !names_a_bucket(&address) {
         return Err("Enter a bucket.");
     }
     if !directory && names_a_file(&address) {
@@ -793,7 +795,8 @@ impl DestinationModal {
     pub fn browse_remote(&mut self, vault: &CredentialsVault, ctx: &egui::Context) {
         self.remote.keep_fitting_credential(vault);
         let uri = listed_folder(self.remote.service, &self.remote.address);
-        if after_scheme(&uri).trim_matches('/').is_empty() {
+        if !names_a_bucket(&uri) {
+            self.remote.forget_listing();
             self.remote.failure = Some(("Enter a bucket to browse.".to_string(), String::new()));
             return;
         }
@@ -985,7 +988,8 @@ impl DestinationModal {
         let place = place_note(&self.local, protocol_dir);
         // Continue says why an address, or a path outside for a step that may not write
         // there, is refused.
-        if !is_elsewhere(&self.local) && !(self.options.inside_only && place == OUTSIDE) {
+        let refused = is_elsewhere(&self.local) || (self.options.inside_only && place == OUTSIDE);
+        if !refused {
             note(ui, place);
         }
         ui.add_space(spacing::SPACE_2);

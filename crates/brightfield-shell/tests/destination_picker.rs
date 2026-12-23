@@ -223,8 +223,15 @@ fn storage_browser_cancels_in_flight_request_and_drops_stale_responses() {
     modal.pick_credential(None);
     modal.browse_remote(&vault, &ctx);
     let (_, fourth) = begun.recv_timeout(PATIENCE).expect("the fourth begins");
+    modal.set_remote("s3://", "orders.csv");
+    modal.browse_remote(&vault, &ctx);
+    assert!(fourth.is_stopped(), "an address with no bucket stops it");
+    assert!(!modal.is_listing());
+    modal.set_remote("s3://bucket/c/", "orders.csv");
+    modal.browse_remote(&vault, &ctx);
+    let (_, fifth) = begun.recv_timeout(PATIENCE).expect("the fifth begins");
     drop(modal);
-    assert!(fourth.is_stopped(), "closing the modal stops its listing");
+    assert!(fifth.is_stopped(), "closing the modal stops its listing");
 }
 
 /// A store on this machine that answers every request with `status` and `body`,
@@ -522,6 +529,7 @@ fn an_address_with_no_bucket_is_not_listed() {
         Some(""),
         Some("s3:///"),
         Some("s3:///a.csv"),
+        Some("s3://  /"),
         Some("r2://"),
     ] {
         if let Some(address) = address {
@@ -695,6 +703,38 @@ fn the_credentials_sheet_gives_the_modal_back_as_it_was() {
         modal.destination(None).map(|chosen| chosen.path).as_deref(),
         Ok("s3://bucket/kept/kept.csv")
     );
+}
+
+#[test]
+fn another_document_closes_the_modal_and_the_one_set_aside() {
+    for set_aside in [false, true] {
+        let mut win = window();
+        let second = win.dir().join("second.csv");
+        std::fs::copy(win.dir().join("with_nulls.csv"), &second).expect("a second file");
+        let held = win.app.held_protocol_dir();
+        start_writer(&mut win);
+        assert_eq!(win.app.open_overlay(), Some("destination"));
+        if set_aside {
+            win.click_text("Remote");
+            win.click_text(picker::ADD_CREDENTIALS);
+            assert_eq!(win.app.open_overlay(), Some("credentials"));
+        }
+
+        let ctx = win.ctx.clone();
+        win.app.open_data_file(&ctx, &second.to_string_lossy());
+        win.settle();
+        assert_eq!(
+            win.app.held_protocol_dir(),
+            held,
+            "the folder alone does not tell the two documents apart"
+        );
+        if win.app.open_overlay() == Some("credentials") {
+            win.key(egui::Key::Escape);
+            win.settle();
+        }
+        assert_eq!(win.app.open_overlay(), None, "set aside: {set_aside}");
+        assert!(win.app.destination_modal_mut().is_none());
+    }
 }
 
 #[test]

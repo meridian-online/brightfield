@@ -273,6 +273,16 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Close the modal, or drop it while the Credentials sheet stands over it, when
+    /// another document arrives: what it was opened for was the last one's
+    /// (`another_document_closes_the_modal_and_the_one_set_aside`).
+    pub(super) fn drop_destination(&mut self) {
+        self.destination.aside = None;
+        if matches!(self.overlay, Some(Overlay::Destination(_))) {
+            self.overlay = None;
+        }
+    }
+
     /// **The modal's part of a frame**: drop it once the Protocol it was opened over
     /// has gone, bring it back when the Credentials sheet closes, and raise or read the
     /// system's panel.
