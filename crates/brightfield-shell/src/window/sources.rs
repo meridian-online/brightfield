@@ -3,7 +3,7 @@
 //! sources, and selecting a source on the spine.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
@@ -63,6 +63,18 @@ pub(super) struct AddAsked {
 pub(super) struct AddedRead {
     asked: AddAsked,
     added: Result<AddedProtocol, String>,
+}
+
+impl AddedRead {
+    /// Work in the window now is not what the analyst agreed to drop as the add began.
+    pub(super) fn keep_work_made_since(&mut self) {
+        self.asked.drops_draft = false;
+    }
+
+    /// The Protocol's folder now, when the sources were added.
+    pub(super) fn dir(&self) -> Option<&Path> {
+        self.added.as_ref().ok().map(|a| a.protocol.dir.as_path())
+    }
 }
 
 /// The Protocol with its sources added.
@@ -316,7 +328,7 @@ impl MeridianApp {
     /// Whether `A` opens the sources browser where the keys are, away from the spine and the
     /// graph, which answer it themselves: over a Protocol that takes sources, with the keys on its
     /// canvas, or in its grid while the Protocol has no other table. A grid's `A` is Append
-    /// rows', which needs that second table and could only say to add one. The model's `A` is Add
+    /// rows', which needs that second table and would say to add one. The model's `A` is Add
     /// join's.
     ///
     /// The key and the ribbon's keycaps both read this.
@@ -673,6 +685,7 @@ impl MeridianApp {
         };
         let joins = joins.unwrap_or_default().to_vec();
         let mode = self.mode;
+        let dir = asked.was.clone();
         let read = move || {
             let added = add_and_open(protocol, &asked.paths, &joins, runner, mode);
             AddedRead { asked, added }
@@ -693,7 +706,7 @@ impl MeridianApp {
             ProtocolOpenTelemetry::Internal,
             AfterOpen::Nothing,
         ) {
-            self.opening_adds(what);
+            self.opening_adds(what, dir);
         }
     }
 

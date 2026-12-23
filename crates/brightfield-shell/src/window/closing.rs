@@ -1236,6 +1236,10 @@ impl MeridianApp {
         ctx: &egui::Context,
         reopen_promoted: PromoteReopen,
     ) -> bool {
+        // An add's worker is rewriting the files each of these writes.
+        if self.refuse_save_while_adding(ctx).is_some() {
+            return false;
+        }
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
         // only unsaved work was the buffer has nothing left to write. The model pane's draft and
         // dirty step SQL buffers are settled with it.

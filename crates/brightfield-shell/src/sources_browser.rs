@@ -409,7 +409,7 @@ pub struct Browser {
     /// The column that holds the keys.
     pub focus: Pane,
     /// The glob typed after `/`, while one is: the list shows the files under the folder it
-    /// matches. `Some` and empty while it is being typed and holds no text yet. Text with none of
+    /// matches. `Some` and empty while it is being typed and holds no text yet. Text without
     /// a glob's marks is a name to find in the folder ([`Browser::active_find`]).
     glob: Option<String>,
     /// The order the list is in, kept from folder to folder.
@@ -744,6 +744,8 @@ impl Browser {
                 if self.focus == Pane::Canvas {
                     self.focus = Pane::List;
                 }
+                // The list it sorts is hidden while the preview fills the browser.
+                self.full = false;
                 return Effect::None;
             }
             _ => {}
@@ -1601,7 +1603,9 @@ mod tests {
         let names = |b: &Browser| b.entries().iter().map(Entry::name).collect::<Vec<_>>();
         let mut b = at("shop", &fs);
         let by_name = names(&b);
+        b.full = true;
         b.press("s", &fs);
+        assert!(!b.full, "the list it sorted is shown");
         assert_eq!(b.order(), Order::Newest);
         assert_eq!(
             names(&b),
