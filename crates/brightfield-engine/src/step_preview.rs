@@ -1001,8 +1001,8 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
     ))
 }
 
-/// Whether `sql` holds a literal `read_xlsx` call, which only DuckDB's `excel`
-/// extension can read, so the preview loads that before it is locked.
+/// Whether `sql` holds a literal `read_xlsx` call. The function comes with
+/// DuckDB's `excel` extension, so the preview loads that before it is locked.
 fn reads_a_workbook(sql: &str) -> bool {
     let tokens = lex_sql(sql);
     (0..tokens.len()).any(|i| {
