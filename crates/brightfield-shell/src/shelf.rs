@@ -264,11 +264,12 @@ pub struct ShelfChannels {
 impl ShelfChannels {
     /// The channels `plot`'s marks take, or `None` when it has no mark.
     ///
-    /// The mark is the kind of the first mark that binds x or y, or of the
-    /// first mark when none does, so a map's countries drawn behind its points
-    /// do not name the map's mark. x and y are read from the first mark
-    /// that binds them, as [`crate::shelf_edit::put_column`] moves each mark
-    /// that binds the channel. Colour is read where
+    /// The mark is the kind of the first mark that binds x or y and reads
+    /// through a selection, of the first that binds either when none does, or of
+    /// the first mark when no mark binds one, so neither a map's countries nor
+    /// the ghost drawn behind its selected rows names the map's mark. x and y
+    /// are read from the first mark that binds them, as
+    /// [`crate::shelf_edit::put_column`] moves each mark that binds the channel. Colour is read where
     /// [`crate::shelf_edit::put_colour`] writes it: the first mark that reads
     /// through a selection, or the first mark when no mark does, so the map's
     /// ghost layer, which takes a literal ink and no column, is not the layer
