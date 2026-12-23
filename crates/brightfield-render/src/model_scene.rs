@@ -16,7 +16,9 @@
 //! scene draws.
 
 use brightfield_ossie::{Card, EdgeLabel, Grade, Model, ModelLayout, Role};
-use kurbo::{Affine, BezPath, Circle, CubicBez, Line, ParamCurve, Point, Rect, Stroke};
+use kurbo::{
+    Affine, BezPath, Circle, CubicBez, Line, ParamCurve, ParamCurveExtrema, Point, Rect, Stroke,
+};
 use meridian_design::{semantic, viz};
 use peniko::{Color, Fill};
 use vello::Scene;
@@ -102,6 +104,9 @@ const PILL_HEIGHT: f64 = 20.0;
 const PILL_PAD: f64 = 8.0;
 const BADGE: f64 = 14.0;
 const EDGE_WIDTH: f64 = 1.5;
+/// The least space kept between a join's label or curve and the canvas's edge: room for the
+/// badge on a label's corner and its rim.
+const JOIN_CLEARANCE: f64 = 10.0;
 const DASH: [f64; 2] = [6.0, 4.0];
 const PORT_RADIUS: f64 = 7.0;
 const PORT_HIT_RADIUS: f64 = 9.0;
@@ -330,6 +335,50 @@ fn pill_rects(layout: &ModelLayout) -> Vec<Option<Rect>> {
             best
         })
         .collect()
+}
+
+/// Where each join's label is drawn, in edge order, in layout coordinates.
+#[must_use]
+pub fn label_rects(layout: &ModelLayout) -> Vec<Option<Rect>> {
+    pill_rects(layout)
+}
+
+/// Lay `model` out for drawing: [`brightfield_ossie::layout`], with the canvas widened on each
+/// side that a join's label or curve would run past.
+///
+/// That layout sizes the canvas to its cards, since it cannot measure text. A join between two
+/// cards of one band swings outside the band, and its label, centred on the swing, reaches
+/// further still. Cards and joins keep their places relative to each other.
+#[must_use]
+pub fn lay_out(model: &Model) -> ModelLayout {
+    let mut layout = brightfield_ossie::layout(model);
+    let labels = pill_rects(&layout).into_iter().flatten();
+    let curves = layout
+        .edges
+        .iter()
+        .flat_map(curves)
+        .map(|c| c.bounding_box());
+    let Some(reach) = labels.chain(curves).reduce(|a, b| a.union(b)) else {
+        return layout;
+    };
+    // Whole pixels, so cards and labels stay on the grid they were laid out on.
+    let past = |by: f64| (by + JOIN_CLEARANCE).ceil().max(0.0);
+    let (left, top) = (past(-reach.x0), past(-reach.y0));
+    let (right, foot) = (
+        past(reach.x1 - layout.width),
+        past(reach.y1 - layout.height),
+    );
+    for c in &mut layout.cards {
+        c.x += left;
+        c.y += top;
+        c.open_grid_y = c.open_grid_y.map(|y| y + top);
+    }
+    for p in layout.edges.iter_mut().flat_map(|e| &mut e.points) {
+        *p = (p.0 + left, p.1 + top);
+    }
+    layout.width += left + right;
+    layout.height += top + foot;
+    layout
 }
 
 /// Dataset names a relationship joins, by relationship name.
