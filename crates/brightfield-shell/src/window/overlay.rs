@@ -1346,7 +1346,7 @@ impl MeridianApp {
     /// Read off the delegate this window is holding rather than rebuilt from
     /// an allow table, because the allow table is the thing a test of this
     /// needs to be independent of: what a window offers is a property of that
-    /// window's state (`Self::has_protocol_to_save`), and a test that
+    /// window's state (`Self::availability_of`), and a test that
     /// re-derived the list from the same table could not see the two coming
     /// apart.
     #[must_use]

@@ -116,7 +116,8 @@ impl MeridianApp {
 
     /// **Save the YAML editor's buffer when it holds edits its file does not,
     /// whether or not the editor has the keyboard**: the first half of Cmd+S,
-    /// answering whether the save may go on to the Protocol.
+    /// answering whether the save may go on to the Protocol, and the whole of
+    /// `save-spec` chosen from a palette or the Inspector.
     ///
     /// The save is the window's, made away from the editor, so it never
     /// confirms an overwrite of a change made to the file on disk: only the
@@ -131,7 +132,7 @@ impl MeridianApp {
         }
         let name = self.editor_unsaved_name().unwrap_or_default();
         self.charts.doc.ask_editor_save();
-        self.perform_on_editor("save-spec");
+        self.perform_on_editor(super::SAVE_SPEC);
         let why = match self.charts.doc.take_editor_save_report() {
             None
             | Some(
