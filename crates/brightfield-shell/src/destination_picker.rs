@@ -886,9 +886,9 @@ impl DestinationModal {
                 let path = if target.is_absolute() {
                     normalise_local(&target, protocol_dir, self.directory)
                 } else if self.directory {
-                    as_folder(text)
+                    as_folder(&target.to_string_lossy())
                 } else {
-                    text.to_string()
+                    target.to_string_lossy().into_owned()
                 };
                 Ok(ChosenDestination {
                     path,

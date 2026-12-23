@@ -127,6 +127,7 @@ fn destination_modal_defaults_to_portable_relative_path_and_normalises_local_pic
     };
     assert_eq!(at("~/a-protocol-of-this-test/out/a.csv"), "out/a.csv");
     assert_eq!(at("~/a.csv"), home.join("a.csv").to_string_lossy());
+    assert_eq!(at("file://exports/a.csv"), "exports/a.csv");
 
     // With no folder yet, the panel opens on Downloads; then the Protocol, then exports.
     assert!(picker::browse_from(None).ends_with("Downloads"));
