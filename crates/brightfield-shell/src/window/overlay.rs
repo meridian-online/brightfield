@@ -686,7 +686,10 @@ impl MeridianApp {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
                 let before = card.text().to_owned();
-                let event = card.show(ctx, place, said.as_ref());
+                let typed = &mut self.typed;
+                let event = card.show(ctx, place, said.as_ref(), &mut |text, caret, asked| {
+                    typed.as_mut()?.names_at(text, caret, asked)
+                });
                 if let Some(typed) = self.typed.as_mut() {
                     let now = std::time::Instant::now();
                     if card.text() != before {
@@ -701,6 +704,14 @@ impl MeridianApp {
                     // for.
                     if let Some(left) = typed.pause_left(now) {
                         ctx.request_repaint_after(left);
+                    }
+                    // Asked while the row this frame drew does not say the
+                    // refusal, though its wait may have ended since the row
+                    // was decided.
+                    if said.is_none() {
+                        if let Some(left) = typed.refusal_left(now) {
+                            ctx.request_repaint_after(left);
+                        }
                     }
                 }
                 close = false;
@@ -733,7 +744,8 @@ impl MeridianApp {
                             }
                             None => {
                                 if let Some(typed) = self.typed.as_mut() {
-                                    typed.read_now();
+                                    typed.ask();
+                                    ctx.request_repaint();
                                 }
                             }
                         }
@@ -1326,7 +1338,7 @@ impl MeridianApp {
     /// Read off the delegate this window is holding rather than rebuilt from
     /// an allow table, because the allow table is the thing a test of this
     /// needs to be independent of: what a window offers is a property of that
-    /// window's state (`Self::has_protocol_to_save`), and a test that
+    /// window's state (`Self::availability_of`), and a test that
     /// re-derived the list from the same table could not see the two coming
     /// apart.
     #[must_use]

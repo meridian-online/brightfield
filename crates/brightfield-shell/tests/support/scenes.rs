@@ -513,8 +513,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
                 keep_a_column(win)
             }
             Condition::ShelfDrawn => show_chart(win),
+            Condition::EditorChanges => type_in_the_editor(win),
             Condition::ProtocolToRun
-            | Condition::ProtocolToSave
             | Condition::ProtocolFolder
             | Condition::Trusted
             | Condition::TakesSources
@@ -1083,6 +1083,22 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
             }
         }
     }
+}
+
+/// Type a comment into the YAML editor and leave its text, so the editor holds
+/// changes its file does not and no text field holds the keys. Answers whether
+/// the window then holds them.
+fn type_in_the_editor(win: &mut Window) -> bool {
+    show_chart(win);
+    hold_keys(win, BindingContext::Editor, "save-spec");
+    win.type_text("# typed in the editor\n");
+    win.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    win.settle();
+    win.app.chart_doc().editor_buffer().is_some()
 }
 
 /// Where the ledger strip names the editor and the Versions panel.

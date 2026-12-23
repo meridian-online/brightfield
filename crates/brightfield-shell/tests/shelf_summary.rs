@@ -14,18 +14,26 @@ use arrow::array::{Float64Array, StringArray};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use brightfield_protocol::chart_text::write_chart_edit;
-use brightfield_render::scale::ScaleSet;
+use brightfield_protocol::layout::Flow;
+use brightfield_render::scale::{own_diverging_range, ScaleSet};
+use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
-    Binding, ChannelSettings, ListTab, RowEdit, SettingRowDrawn, SettingValue, ShelfChannels,
-    RANGE_ROW, SUMMARY_ROW,
+    Binding, ChannelSettings, ColourScaleWrite, ListTab, RowEdit, SettingRowDrawn, SettingValue,
+    ShelfChannels, RANGE_ROW, SCALE_ROW, SUMMARY_ROW,
 };
 use brightfield_shell::shelf_edit::{
-    put_column_layer, put_mark, put_summary, RuleWritten, ShelfRefusal,
+    put_colour, put_colour_scale, put_column_layer, put_mark, put_summary, RuleWritten,
+    ShelfRefusal,
 };
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{AggregateFunc, PlotNode, Spec};
 use brightfield_spec::edit::{plot_at_path, ChartEdit};
-use brightfield_spec::layout::PlotAxis;
+use brightfield_spec::layout::{
+    resolve_colour_domain, resolve_colour_scale_log, resolve_colour_scale_quantize,
+    resolve_colour_steps, PlotAxis,
+};
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
@@ -534,6 +542,147 @@ fn a_colour_that_names_another_column_stays_when_the_groups_change() {
 }
 
 #[test]
+fn a_colour_scale_stays_when_the_groups_change_to_the_column_it_is_of() {
+    let text = chart(
+        "colorDomain: [1, 50]\ncolorScale: log\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n  fill: goal\n- mark: barY\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  fill: weather\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "goal",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    // The bars' colour follows them to the goals the dot paints by already.
+    assert_eq!(saved.matches("fill: goal").count(), 2, "{saved}");
+    for kept in ["colorDomain: [1, 50]", "colorScale: log"] {
+        assert!(saved.contains(kept), "{kept} went:\n{saved}");
+    }
+}
+
+#[test]
+fn a_stroke_that_names_the_groups_takes_their_colour_scale_with_it() {
+    let text = chart(
+        "colorDomain: [rain, sun]\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  stroke: weather\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "month",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    assert!(saved.contains("stroke: month"), "{saved}");
+    assert!(!saved.contains("fill:"), "a fill was written:\n{saved}");
+    assert!(
+        !saved.contains("colorDomain"),
+        "the months are held to the kinds of weather:\n{saved}"
+    );
+}
+
+#[test]
+fn a_colour_scale_the_plot_defaults_set_goes_and_the_chart_still_saves() {
+    for key in ["fill", "stroke"] {
+        let text = chart(
+            "plotDefaults:\n  colorDomain: [1, 50]\n  colorScale: quantize\n  colorN: 4\n",
+            &format!(
+                "- mark: dot\n  data: {{ from: days }}\n  x: goal\n  y: {{ avg: wind }}\n  {key}: goal\n"
+            ),
+        );
+        // `after` writes each edit to the text, as Save does, and reads it back.
+        let saved = after(&text, |spec, plot| {
+            put_column_layer(
+                spec,
+                plot,
+                0,
+                PlotAxis::X,
+                "month",
+                &columns(),
+                &RuleWritten::default(),
+            )
+        });
+        assert!(saved.contains(&format!("{key}: month")), "{saved}");
+        let parsed = parse_spec(&saved, Format::Yaml).expect("the saved chart parses");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let (spec, plot) = (&parsed.spec, plot_of(&parsed.spec));
+        assert_eq!(resolve_colour_domain(plot, &spec.params), None, "{saved}");
+        assert!(
+            !resolve_colour_scale_quantize(plot, &spec.params),
+            "{saved}"
+        );
+        assert_eq!(resolve_colour_steps(plot, &spec.params), None, "{saved}");
+    }
+}
+
+#[test]
+fn a_colour_scale_chosen_over_the_plot_defaults_saves_and_holds() {
+    let text = chart(
+        "plotDefaults:\n  colorScale: quantize\n  colorN: 4\n",
+        "- mark: dot\n  data: { from: days }\n  x: goal\n  y: wind\n  fill: goal\n",
+    );
+    for (write, log) in [
+        (ColourScaleWrite::Linear, false),
+        (ColourScaleWrite::Log, true),
+    ] {
+        // Once with the defaults in force, and once after a column of names has
+        // put nulls over them.
+        for by_names in [false, true] {
+            let saved = after(&text, |spec, plot| {
+                let mut edits = Vec::new();
+                if by_names {
+                    edits.extend(put_colour(spec, plot, "month", &columns())?);
+                    edits.extend(put_colour(spec, plot, "wind", &columns())?);
+                }
+                edits.extend(put_colour_scale(spec, plot, &write)?);
+                Ok(edits)
+            });
+            let spec = parsed(&saved);
+            let plot = plot_of(&spec);
+            assert!(
+                !resolve_colour_scale_quantize(plot, &spec.params),
+                "{saved}"
+            );
+            assert_eq!(resolve_colour_steps(plot, &spec.params), None, "{saved}");
+            assert_eq!(resolve_colour_scale_log(plot, &spec.params), log, "{saved}");
+        }
+    }
+}
+
+#[test]
+fn a_ramp_after_the_plot_defaults_own_range_went_names_its_scheme() {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let pair: Vec<String> = own_diverging_range()
+        .iter()
+        .map(|c| format!("'#{:02x}{:02x}{:02x}'", byte(c[0]), byte(c[1]), byte(c[2])))
+        .collect();
+    let text = chart(
+        &format!(
+            "plotDefaults:\n  colorScale: diverging\n  colorRange: [{}]\n",
+            pair.join(", ")
+        ),
+        "- mark: dot\n  data: { from: days }\n  x: goal\n  y: wind\n  fill: goal\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        let mut edits = put_colour(spec, plot, "month", &columns())?;
+        edits.extend(put_colour(spec, plot, "wind", &columns())?);
+        Ok(edits)
+    });
+    assert!(saved.contains("colorRange: null"), "{saved}");
+    assert!(saved.contains("colorScheme: viridis"), "{saved}");
+}
+
+#[test]
 fn a_plain_grey_mark_behind_the_groups_does_not_hold_their_colour_scale() {
     let text = chart(
         "colorDomain: [rain, sun]\n",
@@ -584,10 +733,15 @@ fn bars_split_by_a_colour_start_on_their_rows_with_the_bars_behind_them() {
     assert_eq!(whole.matches("avg: wind").count(), 2, "{whole}");
 }
 
-#[test]
-fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
-    let mut win = weather_bars("sumrange");
-    open_summary(&mut win);
+/// What the window says its last kept shelf edit was.
+fn last_edit(win: &Window) -> String {
+    let said = win.app.chart_doc().last_shelf_edit();
+    said.expect("an edit was kept").to_string()
+}
+
+/// Set y's range to 0 to 9, typed into its row by key.
+fn set_y_range(win: &mut Window) {
+    open_summary(win);
     for _ in 0..12 {
         let list = win.app.protocol_model().column_list().expect("y's list");
         if list.setting_cursor().map(|r| r.name) == Some(RANGE_ROW) {
@@ -601,21 +755,43 @@ fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
     win.type_text("9");
     win.press("enter");
     win.settle();
-    close_list(&mut win);
-    let words = |win: &Window| {
-        let said = win.app.chart_doc().last_shelf_edit();
-        said.expect("an edit was kept").to_string()
-    };
-    let ranged = words(&win);
+    close_list(win);
+    let ranged = last_edit(win);
     assert!(
         ranged.contains("0 \u{2013} 9"),
         "no range was set: {ranged}"
     );
+}
+
+#[test]
+fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
+    let mut win = weather_bars("sumrange");
+    set_y_range(&mut win);
 
     // Bars by wind draw no average of wind, so y goes back to its rows.
     put(&mut win, "x", "wind");
     assert_eq!(cell(&win, ShelfChannel::Y), "wind");
-    let said = words(&win);
+    let said = last_edit(&win);
+    assert!(
+        said.ends_with(", and the y range 0 \u{2013} 9 \u{2192} auto"),
+        "the edit said {said}"
+    );
+}
+
+#[test]
+fn a_mark_that_starts_a_summary_says_whose_range_went() {
+    let mut win = new_chart("markrange");
+    put(&mut win, "m", "dot");
+    set_y_range(&mut win);
+
+    // A dot and a line both draw the rows, so the range stands and goes unnamed.
+    put(&mut win, "m", "line");
+    let said = last_edit(&win);
+    assert!(!said.contains("range"), "the edit said {said}");
+
+    put(&mut win, "m", "barY");
+    assert_eq!(cell(&win, ShelfChannel::Y), "wind, average");
+    let said = last_edit(&win);
     assert!(
         said.ends_with(", and the y range 0 \u{2013} 9 \u{2192} auto"),
         "the edit said {said}"
@@ -688,4 +864,47 @@ fn a_line_draws_a_summary_on_y_and_a_line_x_on_x() {
     assert!(drawn("line", PlotAxis::Y) && !drawn("line", PlotAxis::X));
     assert!(drawn("lineX", PlotAxis::X) && !drawn("lineX", PlotAxis::Y));
     assert!(drawn("dot", PlotAxis::X) && drawn("dot", PlotAxis::Y));
+}
+
+#[test]
+fn a_range_the_plot_defaults_set_is_named_when_a_row_puts_it_back_to_auto() {
+    let spec = "\
+plotDefaults: { yDomain: [1, 50] }
+data:
+  t:
+    - { cat: A, val: 15 }
+    - { cat: B, val: 25 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: cat
+    y: val
+";
+    for (row, word) in [(SCALE_ROW, "log"), (SUMMARY_ROW, "average")] {
+        let dir = std::env::temp_dir().join(format!("bf-sumdefaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the chart");
+        let path = dir.join("chart.yaml");
+        std::fs::write(&path, spec).expect("the chart is written");
+        let boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+            .expect("the chart opens");
+        let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+        let _ = std::fs::remove_dir_all(&dir);
+        let doc = app.chart_doc_mut();
+        let edit = |row, value| RowEdit {
+            channel: ShelfChannel::Y,
+            row,
+            value,
+        };
+        assert!(doc.set_axis_row(0, &edit(row, SettingValue::Word(word.to_string()))));
+        let said = doc.last_shelf_edit().expect("an edit was kept");
+        assert!(
+            said.ends_with(", and its range 1 \u{2013} 50 \u{2192} auto"),
+            "the {row} edit said {said}"
+        );
+
+        // With the range at auto already, the next edit has none to name.
+        assert!(doc.set_axis_row(0, &edit(row, SettingValue::Auto)));
+        let said = doc.last_shelf_edit().expect("an edit was kept");
+        assert!(!said.contains("range"), "the {row} edit said {said}");
+    }
 }
