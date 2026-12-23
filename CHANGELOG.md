@@ -11,6 +11,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Added
 
 - The Add sources sheet sorts a folder with the newest first (`s`), and typing a name after `/` finds it in the folder.
+- A number on a chart's x or y can be drawn as its average, total, smallest, largest or count for each group, chosen on its own cell of the chart shelf, which names the one in use (`wind, average`). Bars start on the average; dots, lines and areas draw every row until you choose a summary. `y: { count: column }` in a chart file now counts the rows that hold a value.
 - A chart file whose marks name `fx` or `fy` draws a grid of small charts, one for each value of the column, all on the same axes.
 - Outcome-first Protocol grouping and folding: the Spine groups steps under uniform collapsible stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, and custom stages), merges 1:1 `(Step, Asset)` rows, nests optional authored `group:` headers, and tucks mechanical ingest, key-cleaning, and publish-gate scaffolding into collapsible plumbing drawers beneath their outcome nodes with rolled-up warning and quarantine badges.
 - Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
@@ -41,7 +42,9 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.
 - Join labels at the edge of the Model diagram are no longer cut off.
+- The Join Profile offers a match in one click only where the other table's value begins the unmatched one, word for word, such as "Fiji" for "Fiji region" or "Solomon Is." for "Solomon Islands". Near spellings, such as "Togo" for "Tonga", now wait behind Choose. A value that has already matched is still suggested for other spellings of it.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- Two Brightfield processes opening the same gallery start for the first time no longer run it at once, where the second could delete the database the first was writing. The second waits, then opens on the first one's run. A Run and a preview of one Protocol folder in two processes take turns too.
 - Preferences takes a folder that holds the current Protocols folder, so a subfolder chosen by mistake can be set back to its parent. The Protocols already inside it stay where they are.
 - In a short window, a dashboard's tiles keep their column names whole instead of cutting them in half. A tile too short for its name leaves it out.
 - With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.

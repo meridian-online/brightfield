@@ -25,6 +25,7 @@ mod warnings;
 
 pub use serialise::{serialise_spec, serialise_value, MERIDIAN_COLOR_RANGE_HEX};
 pub use transforms::AGGREGATE_CHANNEL_FIELDS;
+pub(crate) use transforms::PER_ROW_FIELDS;
 use walk::Walker;
 pub use warnings::{ChartRef, ParseWarning};
 

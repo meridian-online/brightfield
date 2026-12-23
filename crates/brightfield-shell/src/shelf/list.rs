@@ -10,10 +10,10 @@ use super::settings::{
     end_number, end_text, format_specifier, log_refusal, opacity_number, pivot_number, row_key,
     size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends, Number,
     RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT,
-    NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, TITLE_NEEDS_TEXT,
-    TITLE_ROW,
+    NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
+    TITLE_NEEDS_TEXT, TITLE_ROW,
 };
-use super::{chord_token, key_token, shelf_keys, Binding, ShelfChannels, UNDO};
+use super::{chord_token, key_token, shelf_keys, ShelfChannels, UNDO};
 use crate::shelf_edit::{default_marks, ListMark};
 
 // ---------------------------------------------------------------------------
@@ -265,8 +265,9 @@ impl ColumnList {
         self.channel == ShelfChannel::Mark
     }
 
-    /// Hand the list what the settings of each channel read. The cursor's row stays where
-    /// it is, as an index, and moves to the first row if the rows are fewer. On the set tab,
+    /// Hand the list what the settings of each channel read. The cursor stays
+    /// on its row by name; if that row is gone it stays where it was, as an index, and
+    /// moves to the first row if the rows are fewer. On the set tab,
     /// the cursor stays on the same `(channel, row)` if still set, else lands on the same
     /// visual position among the remaining set rows (or clears to `None` once the list empties,
     /// as `window_set_tab_lists_resets_and_undoes_across_channels` checks).
@@ -278,8 +279,22 @@ impl ColumnList {
         let prev_set_target = self
             .set_row
             .and_then(|(ch, i)| self.settings.rows(ch).get(i).map(|r| (ch, r.name)));
+        // The cursor stays on its row by name: the summary row comes and goes at
+        // the head of an axis, which moves the rows under it.
+        let on = self
+            .row
+            .and_then(|r| self.settings.rows(self.channel).get(r))
+            .map(|row| row.name);
         self.settings = settings;
         let rows = self.settings.rows(self.channel).len();
+        self.row = on
+            .and_then(|name| {
+                self.settings
+                    .rows(self.channel)
+                    .iter()
+                    .position(|row| row.name == name)
+            })
+            .or(self.row);
         if self.tab != ListTab::Columns && rows == 0 {
             self.tab = ListTab::Columns;
         }
@@ -586,10 +601,8 @@ impl ColumnList {
                 .iter()
                 .position(|m| m.kind.wire_name() == self.channels.mark);
         }
-        let Some(Binding::Column(name)) = self.channels.binding(self.channel) else {
-            return None;
-        };
-        self.columns.iter().position(|c| &c.name == name)
+        let name = self.channels.binding(self.channel)?.column()?;
+        self.columns.iter().position(|c| c.name == name)
     }
 
     /// The columns (or marks) in drawing order, and how many of them the query
@@ -901,10 +914,11 @@ impl ColumnList {
                 .map(end_text)
                 .unwrap_or_default()
         } else if row.name == TITLE_ROW && row.value == NO_TITLE {
-            match self.channels.binding(channel) {
-                Some(Binding::Column(name)) => name.clone(),
-                _ => String::new(),
-            }
+            self.channels
+                .binding(channel)
+                .and_then(|held| held.derived_title())
+                .unwrap_or_default()
+                .to_string()
         } else {
             row.value.clone()
         };
@@ -1212,7 +1226,10 @@ impl ColumnList {
         // Colour's scale row has no key of its own: it takes three out, and the
         // window answers it by writing linear. Its legend row has none either,
         // and the window answers it by placing the legend at the right.
+        // The summary is an option of the mark, and its auto is what the mark
+        // starts on, which the window works out.
         let writes = row_key(channel, row.name).is_some()
+            || row.name == SUMMARY_ROW
             || (channel == ShelfChannel::Colour && matches!(row.name, SCALE_ROW | LEGEND_ROW));
         if row.reason.is_some() || !writes {
             return None;

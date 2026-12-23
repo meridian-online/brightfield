@@ -1364,7 +1364,7 @@ fn a_selected_column_with_no_tile_keeps_the_outlines_cursor_there() {
     }
 }
 
-/// **A column with no tile: `z` puts it.** `z x`, `z y` and `z c` with
+/// **A column with no tile: `z` puts it.** `z x` and `z y` with
 /// `sensor` picked change the spec, the band's cell for the channel names the
 /// column, and the title is marked unsaved.
 #[test]
@@ -1372,7 +1372,6 @@ fn z_puts_a_column_with_no_tile_on_each_channel() {
     for (key, letter, channel) in [
         (egui::Key::X, "x", ShelfChannel::X),
         (egui::Key::Y, "y", ShelfChannel::Y),
-        (egui::Key::C, "c", ShelfChannel::Colour),
     ] {
         let before = Window::baseline().spec();
 
@@ -1395,6 +1394,23 @@ fn z_puts_a_column_with_no_tile_on_each_channel() {
             "z {letter} with {SENSOR} selected left the spec as it was"
         );
     }
+}
+
+/// **A colour that would split a counted bar is refused, and says why.** The
+/// baseline's hero counts the rows of each group, so `z c` with `sensor` picked
+/// would ask for a count a sensor within each bar, which the chart cannot draw.
+#[test]
+fn z_c_over_a_bar_that_counts_rows_is_refused_with_its_reason() {
+    let mut win = Window::baseline();
+    let before = win.spec();
+    win.select_in_outline(SENSOR);
+    win.chord(egui::Key::C, "c");
+    assert_eq!(win.spec(), before);
+    let fault = win.app.chart_doc().chart_fault().expect("a refusal");
+    assert!(
+        fault.detail.contains("counts the rows in each group"),
+        "{fault:?}"
+    );
 }
 
 /// **A name the table does not have is not selected, and a press on no tile
