@@ -1,6 +1,8 @@
 //! Scene builder — orchestrates data -> scales -> marks + axes + legend
 //! into a single vello::Scene.
 
+mod facet;
+
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
     AxisEnd, AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats,
@@ -17,6 +19,7 @@ use crate::axis::{
     YAxisOptions,
 };
 use crate::channel::{Channel, ChannelMap};
+use crate::facet::{missing_split_column, FacetGrid};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
@@ -105,6 +108,11 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
     // the reason the `beyond_frame` branch below is: a third builder cannot
     // quietly acquire the wrong half.
     if entry.channel_map.mark_projection().is_undrawable() {
+        return;
+    }
+    // Drawn whole, a layer split by a column its data lacks would read as one
+    // the file left out of the split. Blank, it is named by `why_drew_nothing`.
+    if missing_split_column(entry.batch, entry.channel_map.facets()).is_some() {
         return;
     }
     if entry.beyond_frame {
@@ -566,6 +574,11 @@ pub struct PlotOptions<'a> {
     /// notices (used for compact mini-map previews) while preserving all mark
     /// layers including geographic backdrops.
     pub strip_chrome: bool,
+    /// The panels of a plot split into small multiples; `None` for any other.
+    /// The entries of a split plot carry its first panel's layout
+    /// ([`FacetGrid::panel_layout`]), which is what its scales are inferred
+    /// over, and the grid carries the whole plot's.
+    pub facets: Option<&'a FacetGrid>,
 }
 
 /// [`build_multi_mark_scene`] with the positional domains a sampled plot must
@@ -596,6 +609,7 @@ pub fn build_multi_mark_scene_with_domains(
         colour_reverse: false,
         ink,
         strip_chrome: false,
+        facets: None,
     };
     build_multi_mark_scene_pinned(entries, &opts)
 }
@@ -668,6 +682,10 @@ pub struct DrawnPlot {
     /// Rows lying past each fixed positional axis end, counted over the layers
     /// the caller marked as counting.
     pub rows_past: PastEnds,
+    /// Where a split plot's axes are, over all its panels. `None` for a plot
+    /// that is not split, whose axes [`plot_axis_targets_with_rows_past`]
+    /// reports.
+    pub split_axes: Option<PlotAxes>,
 }
 
 /// [`build_multi_mark_scene_pinned`], keeping which layers laid down no ink.
@@ -739,6 +757,7 @@ pub fn draw_plot_with_counting(
             scales: ScaleSet::in_ink(opts.ink),
             blank: Vec::new(),
             rows_past: PastEnds::default(),
+            split_axes: None,
         };
     }
     let active_pins = pins_yielding_to_navigation(opts.pins, entries[0]);
@@ -756,7 +775,10 @@ pub fn draw_plot_with_counting(
         }
     };
     let axis_ends = ends_left_to_written_pins(opts.axis_ends, &active_pins, &scales);
-    apply_axis_ends(&mut scales, axis_ends, opts.tick_counts, entries[0]);
+    let tick_counts = opts
+        .facets
+        .map_or(opts.tick_counts, |grid| grid.tick_counts(opts.tick_counts));
+    apply_axis_ends(&mut scales, axis_ends, tick_counts, entries[0]);
     apply_axis_reverse(&mut scales, opts.axis_reverse);
     // After `apply_unsampled_domains`, which puts a sampled plot's categories
     // back in their own order, so the file's domain and colours win there as they
@@ -772,19 +794,31 @@ pub fn draw_plot_with_counting(
     let frame = FrameOptions {
         draw_inline_legend: opts.draw_inline_legend,
         titles: opts.titles,
-        tick_counts: opts.tick_counts,
+        tick_counts,
         tick_formats: opts.tick_formats,
         grid: opts.grid,
         rows_past,
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
         strip_chrome: opts.strip_chrome,
     };
+    if let Some(grid) = opts.facets {
+        scales.set_split();
+        let drawn = facet::draw_grid(entries, &frame, &scales, grid);
+        return DrawnPlot {
+            scene: drawn.scene,
+            scales,
+            blank: drawn.blank,
+            rows_past,
+            split_axes: Some(drawn.axes),
+        };
+    }
     let (scene, blank) = draw_multi_mark_scene(entries, &frame, &scales);
     DrawnPlot {
         scene,
         scales,
         blank,
         rows_past,
+        split_axes: None,
     }
 }
 
@@ -1466,6 +1500,29 @@ struct FrameOptions<'a> {
     strip_chrome: bool,
 }
 
+/// The top and bottom a y title is held between: below the plot's heading,
+/// and above the sampling notice and any x title drawn under it.
+fn y_title_bounds(
+    layout: &ChartLayout,
+    frame: &FrameOptions<'_>,
+    x_title: Option<Rect>,
+) -> (f64, f64) {
+    let top = frame
+        .titles
+        .plot
+        .as_deref()
+        .map_or(0.0, |title| y_title_top_bound(title, layout.width));
+    let mut bottom = if frame.has_sample_notice {
+        (layout.height - crate::sample_notice::NOTICE_BAND).max(0.0)
+    } else {
+        layout.height
+    };
+    if let Some(x_title) = x_title.filter(|t| t.x0 <= y_title_right_edge() + 4.0) {
+        bottom = bottom.min((x_title.y0 - 4.0).max(0.0));
+    }
+    (top, bottom)
+}
+
 /// Draw a plot's two positional axes into `scene` and say where their parts
 /// are: the one routine the drawn scene and [`plot_axis_targets`] both run, so
 /// what a pointer is told is an axis's title, labels and line is what was drawn.
@@ -1499,23 +1556,6 @@ fn draw_axes(
             frame.tick_formats.y.as_ref(),
         );
         let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-        let top_bound = frame
-            .titles
-            .plot
-            .as_deref()
-            .map_or(0.0, |title| y_title_top_bound(title, layout.width));
-        let mut bottom_bound = if frame.has_sample_notice {
-            (layout.height - crate::sample_notice::NOTICE_BAND).max(0.0)
-        } else {
-            layout.height
-        };
-        if let Some(x_title) = x
-            .as_ref()
-            .and_then(|axis| axis.title)
-            .filter(|x_title| x_title.x0 <= y_title_right_edge() + 4.0)
-        {
-            bottom_bound = bottom_bound.min((x_title.y0 - 4.0).max(0.0));
-        }
         render_y_axis_with_options(
             scene,
             layout,
@@ -1523,7 +1563,7 @@ fn draw_axes(
             YAxisOptions {
                 title: frame.titles.y.as_deref(),
                 title_reserves: reserves,
-                title_bounds: (top_bound, bottom_bound),
+                title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
                 ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
             },
             ink,
@@ -1691,10 +1731,24 @@ fn draw_multi_mark_scene(
         crate::axis::render_graticule_labels(&mut scene, layout, &meridians, &parallels, ink);
     }
 
+    draw_overlays(&mut scene, layout, entries, frame, scales);
+    (scene, blank)
+}
+
+/// What a plot draws over its marks and axes: its title, an inline colour
+/// legend and the sampling notice.
+fn draw_overlays(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    entries: &[&ChartData<'_>],
+    frame: &FrameOptions<'_>,
+    scales: &ScaleSet,
+) {
+    let ink = scales.ink();
     // Per-plot title, above the frame (the top margin has grown to make room).
     if !frame.strip_chrome {
         if let Some(plot_title) = frame.titles.plot.as_deref() {
-            render_plot_title(&mut scene, layout, plot_title, ink);
+            render_plot_title(scene, layout, plot_title, ink);
         }
     }
 
@@ -1704,7 +1758,7 @@ fn draw_multi_mark_scene(
             .get(Channel::Fill)
             .or_else(|| scales.get(Channel::Stroke))
         {
-            render_colour_legend(&mut scene, layout, fill_scale, ink);
+            render_colour_legend(scene, layout, fill_scale, ink);
         }
     }
 
@@ -1713,11 +1767,9 @@ fn draw_multi_mark_scene(
     // complete one, and a page-level device would mark the complete one too.
     if !frame.strip_chrome {
         if let Some(fact) = entries.iter().find_map(|e| e.sample) {
-            render_sample_notice(&mut scene, layout, fact);
+            render_sample_notice(scene, layout, fact);
         }
     }
-
-    (scene, blank)
 }
 
 /// Why a layer that had rows laid down no ink, in words, for the note its
@@ -1728,6 +1780,7 @@ fn draw_multi_mark_scene(
 /// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
 /// The first answer that holds is the one given:
 ///
+/// - its `fx` or `fy` names a column its rows do not have;
 /// - a channel the mark draws as bands is on a scale with no bands (a written
 ///   `xScale` on a bar's band axis, say);
 /// - a channel it binds names a column its rows do not have;
@@ -1739,6 +1792,9 @@ fn draw_multi_mark_scene(
 #[must_use]
 pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind) -> String {
     let cm = entry.channel_map;
+    if let Some((key, col)) = missing_split_column(entry.batch, cm.facets()) {
+        return format!("its `{key}` uses the column `{col}`, which its data does not have");
+    }
     for channel in crate::channel::band_channels_of(kind) {
         if !cm.has(channel) {
             continue;
@@ -3342,6 +3398,7 @@ mod tests {
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
                     strip_chrome: false,
+                    facets: None,
                 },
             );
             for channel in [Channel::X, Channel::Y] {
@@ -3462,6 +3519,7 @@ mod tests {
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
                     strip_chrome: false,
+                    facets: None,
                 },
             )
         };
@@ -3807,6 +3865,7 @@ mod tests {
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
                 strip_chrome: false,
+                facets: None,
             },
         )
         .1
@@ -4150,6 +4209,7 @@ mod tests {
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
                 strip_chrome: false,
+                facets: None,
             },
         )
         .1
