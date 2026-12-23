@@ -43,7 +43,7 @@
 #                   says exactly why it could not.
 #
 # The disk image is what a download button hands a stranger: a window holding
-# Brightfield.app and an /Applications alias. A notarization ticket cannot be
+# Brightfield Studio.app and an /Applications alias. A notarization ticket cannot be
 # stapled to a `.tar.gz` at any signing state — `stapler` refuses the format —
 # so the bundle is the artifact that can carry one. The bundle keeps its own
 # copy of `examples/`, `LICENSE` and `licenses/` under Contents/Resources,
@@ -100,7 +100,7 @@
 #                               The engine joins the two parts again before
 #                               DuckDB loads them. The tarball keeps the joined
 #                               file, since no ticket can be stapled to it.
-#   Brightfield.app             sealing everything inside it. The DuckDB CLI in
+#   Brightfield Studio.app      sealing everything inside it. The DuckDB CLI in
 #                               Contents/Helpers keeps the DuckDB Foundation's
 #                               own signature.
 #
@@ -620,7 +620,7 @@ rm -rf "$STAGE"
 case "$TARGET" in
   *-apple-darwin)
     APPSTAGE="dist/${NAME}.image"
-    APP="$APPSTAGE/Brightfield.app"
+    APP="$APPSTAGE/Brightfield Studio.app"
 
     echo "== bundle: ${APP}"
     rm -rf "$APPSTAGE"
@@ -681,6 +681,16 @@ case "$TARGET" in
       echo "package.sh: ${APP} names the Store edition's bundle identifier," >&2
       echo "  online.meridian.brightfield; the full edition needs its own." >&2
       exit 1; }
+
+    # Finder shows CFBundleDisplayName only when it matches the bundle's file
+    # name, and the Dock and Spotlight read the plist, so a name that differs
+    # from the file's would show the app under two names.
+    for key in CFBundleName CFBundleDisplayName; do
+      BUNDLE_NAME=$(plutil -extract "$key" raw "$APP/Contents/Info.plist")
+      [ "$BUNDLE_NAME" = "$(basename "$APP" .app)" ] || {
+        echo "package.sh: ${key} is '${BUNDLE_NAME}', but the bundle is ${APP}." >&2
+        exit 1; }
+    done
 
     # CFBundleIconFile is a name, not a path, and a name that resolves to
     # nothing costs an icon rather than a build. Resolve it here so it costs a
@@ -761,7 +771,7 @@ case "$TARGET" in
     # do not survive it.
     rm -f "dist/${NAME}.dmg"
     stage_kb=$(du -sk "$APPSTAGE" | awk '{print $1}')
-    hdiutil create -volname Brightfield -srcfolder "$APPSTAGE" \
+    hdiutil create -volname "Brightfield Studio" -srcfolder "$APPSTAGE" \
       -size "$((stage_kb + 65536))k" -format ULFO -ov "dist/${NAME}.dmg"
     (cd dist && shasum -a 256 "${NAME}.dmg" > "${NAME}.dmg.sha256")
     rm -rf "$APPSTAGE"

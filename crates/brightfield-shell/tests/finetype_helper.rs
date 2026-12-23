@@ -21,10 +21,10 @@ use std::path::{Path, PathBuf};
 
 use brightfield_shell::run::{arc_with_args, Runner, FINETYPE_ENV, MODEL_ENV};
 
-/// The program inside a fake `Brightfield.app` under `root`: a script that
+/// The program inside a fake `Brightfield Studio.app` under `root`: a script that
 /// prints the `FINETYPE_BIN` it was started with, or `unset`.
 fn fake_app(root: &Path) -> PathBuf {
-    let contents = root.join("Brightfield.app/Contents");
+    let contents = root.join("Brightfield Studio.app/Contents");
     std::fs::create_dir_all(contents.join("MacOS")).unwrap();
     let program = contents.join("MacOS/brightfield");
     executable(
@@ -43,7 +43,7 @@ fn executable(path: &Path, script: &str) {
 fn arc_is_pointed_at_the_bundled_finetype() {
     let root = tempfile::tempdir().unwrap();
     let program = fake_app(root.path());
-    let helpers = root.path().join("Brightfield.app/Contents/Helpers");
+    let helpers = root.path().join("Brightfield Studio.app/Contents/Helpers");
     std::fs::create_dir_all(&helpers).unwrap();
     executable(
         &helpers.join("finetype"),
@@ -72,7 +72,7 @@ fn without_a_bundled_finetype_the_child_keeps_what_it_inherits() {
     // A directory by the helper's name is not a helper.
     std::fs::create_dir_all(
         root.path()
-            .join("Brightfield.app/Contents/Helpers/finetype"),
+            .join("Brightfield Studio.app/Contents/Helpers/finetype"),
     )
     .unwrap();
 
@@ -127,7 +127,7 @@ fn same_dir(named: &str, expected: &Path) {
 #[test]
 fn arc_is_pointed_at_the_model_the_app_bundle_carries() {
     let root = tempfile::tempdir().unwrap();
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     prints_model_dir(&program);
     bundle(&contents.join("Resources/finetype"), true);
@@ -144,7 +144,7 @@ fn arc_is_pointed_at_the_model_the_app_bundle_carries() {
 #[test]
 fn the_store_helper_is_pointed_at_the_same_model() {
     let root = tempfile::tempdir().unwrap();
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let helper = contents.join("Helpers/brightfield-helper");
     prints_model_dir(&helper);
     bundle(&contents.join("Resources/finetype"), true);
@@ -173,7 +173,7 @@ fn arc_is_pointed_at_the_model_beside_a_tarball_binary() {
 #[test]
 fn a_model_the_manifest_contradicts_is_not_handed_on() {
     let root = tempfile::tempdir().unwrap();
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     prints_model_dir(&program);
     let dir = contents.join("Resources/finetype");
@@ -219,7 +219,7 @@ fn a_model_the_manifest_agrees_with_is_handed_on() {
 #[test]
 fn without_a_bundled_model_the_child_keeps_what_it_inherits() {
     let root = tempfile::tempdir().unwrap();
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     prints_model_dir(&program);
     bundle(&contents.join("Resources/finetype"), false);
@@ -244,7 +244,7 @@ fn descriptions_drop_cancels_children_and_does_not_block_on_held_model_check() {
 
     // Part 1: worker held inside `verified_model_dir` on a FIFO entry in the manifest.
     let root = tempfile::tempdir().unwrap();
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     prints_model_dir(&program);
     let dir = contents.join("Resources/finetype");

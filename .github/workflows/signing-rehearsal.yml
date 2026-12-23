@@ -198,7 +198,7 @@ jobs:
           NAME="brightfield-${TAG}-aarch64-apple-darwin"
           mkdir -p "${RUNNER_TEMP}/unpacked"
           tar -xzf "dist/${NAME}.tar.gz" -C "${RUNNER_TEMP}/unpacked"
-          for code in "${RUNNER_TEMP}/unpacked/${NAME}/brightfield" "dist/${NAME}.image/Brightfield.app"; do
+          for code in "${RUNNER_TEMP}/unpacked/${NAME}/brightfield" "dist/${NAME}.image/Brightfield Studio.app"; do
             echo "== ${code}"
             codesign --verify --strict "$code"
             info=$(codesign -dvv "$code" 2>&1)
@@ -223,7 +223,7 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          APP="dist/brightfield-${TAG}-aarch64-apple-darwin.image/Brightfield.app"
+          APP="dist/brightfield-${TAG}-aarch64-apple-darwin.image/Brightfield Studio.app"
           lib="$APP/Contents/Resources/finetype/finetype.dylib"
           echo "== ${lib}"
           codesign --verify --strict "$lib"
@@ -255,7 +255,7 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          APP="dist/brightfield-${TAG}-aarch64-apple-darwin.image/Brightfield.app"
+          APP="dist/brightfield-${TAG}-aarch64-apple-darwin.image/Brightfield Studio.app"
           {
             echo "### Nested code in the rehearsal bundle"
             echo
