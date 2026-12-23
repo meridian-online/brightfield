@@ -1234,36 +1234,37 @@ impl ProtocolModel {
         self.manifest_dir.as_deref()
     }
 
-    /// The producing step of the node the Step section describes when that step
-    /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
-    /// and unselected states.
+    /// The step the Step section describes: the picked step, or the one that
+    /// makes the selected node, or the canvas's where nothing is selected.
+    fn inspected_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        let node = match self.pick.as_ref() {
+            Some(super::Pick::Step(step)) => return Some(step.as_str()),
+            Some(super::Pick::Asset(id)) => id,
+            None => canvas_node?,
+        };
+        self.folded
+            .graph
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?
+            .step
+            .as_deref()
+    }
+
+    /// The step the Step section describes when it is an operator step
+    /// (`SeamKind::Op`), or `None` for non-operator steps and unselected
+    /// states.
     #[must_use]
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
-        let step = match self.pick.as_ref() {
-            Some(super::Pick::Step(step)) => step.as_str(),
-            Some(super::Pick::Asset(id)) => self
-                .folded
-                .graph
-                .nodes
-                .get(id)
-                .or_else(|| self.graph_full.nodes.get(id))?
-                .step
-                .as_deref()?,
-            None => self
-                .folded
-                .graph
-                .nodes
-                .get(canvas_node?)
-                .or_else(|| self.graph_full.nodes.get(canvas_node?))?
-                .step
-                .as_deref()?,
-        };
-        let seam = self
-            .graph_full
-            .seams
-            .get(step)
-            .or_else(|| self.folded.graph.seams.get(step))?;
-        matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
+        self.inspected_step(canvas_node)
+            .filter(|step| matches!(self.step_seam_kind(step), Some(SeamKind::Op { .. })))
+    }
+
+    /// The step the Step section describes when it is a SQL step.
+    #[must_use]
+    pub fn inspected_sql_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        self.inspected_step(canvas_node)
+            .filter(|step| matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })))
     }
 
     /// Whether `step` is an operator step (`op:`) the Protocol's manifest

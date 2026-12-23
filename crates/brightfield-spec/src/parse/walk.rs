@@ -726,7 +726,48 @@ impl Walker {
             }
         }
         self.warn_plot_projection(&node);
+        self.warn_plot_split(&node);
         Ok(node)
+    }
+
+    /// Name what a plot's `fx` / `fy` split does not do: the split itself, on
+    /// a plot that cannot be drawn as small charts
+    /// ([`crate::layout::plot_can_split`]), and otherwise the drag or click
+    /// that filters, which `crate::analysis::build_brushable_bindings` leaves
+    /// out of a split plot.
+    fn warn_plot_split(&mut self, node: &PlotNode) {
+        if !crate::layout::plot_can_split(node) {
+            for item in &node.items {
+                let Component::Mark(mark) = item else {
+                    continue;
+                };
+                if mark.status != ImplStatus::Implemented {
+                    continue;
+                }
+                let named = crate::layout::named_mark_facets(mark);
+                for (key, column) in [("fx", named.fx), ("fy", named.fy)] {
+                    if column.is_some() {
+                        self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                            mark: mark.kind.wire_name().to_string(),
+                            key: key.to_string(),
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        if !crate::layout::plot_is_split(node) {
+            return;
+        }
+        for item in &node.items {
+            if let Component::Interactor(interactor) = item {
+                if crate::analysis::BrushKind::from_interactor_kind(interactor.kind).is_some() {
+                    self.warnings.push(ParseWarning::BrushOnSplitPlot {
+                        interactor: interactor.kind.wire_name().to_string(),
+                    });
+                }
+            }
+        }
     }
 
     /// Name what a plot's `projectionType` costs the items inside it.
@@ -1577,6 +1618,28 @@ mod tests {
     use crate::ast::{Component, SpecValue, ValueOrParamRef};
     use crate::error::NameSurface;
     use crate::vocab::InteractorKind;
+
+    /// On a map, which is drawn whole: a column asked for is named once, an
+    /// empty name once, and a mark that switched its split off not at all.
+    #[test]
+    fn a_split_a_map_cannot_draw_is_named_once() {
+        let noted = |mark: &str| {
+            let yaml = format!(
+                "plot:\n- {{ mark: dot, data: {{ from: t }}, x: a, y: b, {mark} }}\n\
+                 projectionType: mercator\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            out.warnings
+                .iter()
+                .filter(
+                    |w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "fx"),
+                )
+                .count()
+        };
+        assert_eq!(noted("fx: region"), 1);
+        assert_eq!(noted("fx: ''"), 1);
+        assert_eq!(noted("fx: region, facet: null"), 0);
+    }
 
     #[test]
     fn nonnumeric_plot_inset_warns_but_param_defers() {
