@@ -346,7 +346,10 @@ impl ProtocolModel {
         }
         let mut warning_steps: BTreeSet<StepId> = BTreeSet::new();
         for (step, marks) in &self.marks {
-            if !marks.is_empty() {
+            if marks
+                .iter()
+                .any(|mark| !self.is_on_its_own_node(step, mark))
+            {
                 warning_steps.insert(step.clone());
             }
         }

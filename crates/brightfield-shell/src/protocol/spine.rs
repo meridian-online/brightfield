@@ -2238,6 +2238,20 @@ impl ProtocolModel {
         warnings
     }
 
+    /// Whether `mark` is about one thing `step` makes, whose own issue says so.
+    /// The `Warnings` filter finds it there, without matching everything else
+    /// the step makes.
+    pub(super) fn is_on_its_own_node(&self, step: &str, mark: &StepMark) -> bool {
+        let about_one = mark.asset().is_some() || matches!(mark, StepMark::UnreadStatement { .. });
+        about_one
+            && self.graph_full.nodes.iter().any(|(id, node)| {
+                node.issue.is_some()
+                    && is_about(mark, step, id, node)
+                    && (node.step.as_deref() == Some(step)
+                        || self.graph_full.earliest_producer(id) == Some(step))
+            })
+    }
+
     fn join_and_check_warnings<'a>(&'a self, step: &'a str) -> Vec<Warning<'a>> {
         let join = self.join_warnings.get(step).map(|words| Warning {
             about: WarningAbout::Step(step),
@@ -3027,6 +3041,40 @@ steps:
         // The statement arc did read made `orders`, which has no warning.
         assert_eq!((graph.get("orders"), spine.get("orders")), (None, None));
         assert_eq!(tile.as_deref(), Some("1 warn"));
+    }
+
+    #[test]
+    fn the_warnings_filter_keeps_the_table_a_warning_is_about_and_not_its_siblings() {
+        let kept = |model: &mut ProtocolModel| -> Vec<String> {
+            model.filter.warnings_only = true;
+            model.recompute_filter_matches();
+            let mut labels: Vec<String> = model
+                .filter_matches
+                .matched_full_nodes
+                .iter()
+                .map(|id| model.graph_full.nodes[id].label.clone())
+                .collect();
+            labels.sort();
+            labels
+        };
+        let two = "CREATE OR REPLACE TABLE customers AS SELECT 1 AS id;\n\
+                   CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;";
+
+        let mut unread = model_read_through_arc(&[("weird", two)], |r| {
+            let statement = &mut r.steps[0].statements[0];
+            statement.read_by = "nothing".to_string();
+            statement.unread = Some("arc could not read it".to_string());
+            statement.creates.clear();
+        });
+        assert_eq!(kept(&mut unread), ["statement 1"]);
+
+        let again = "CREATE OR REPLACE TABLE orders AS SELECT 2 AS id;";
+        let mut second = model_read_through_arc(&[("a", two), ("b", again)], |_| {});
+        assert_eq!(kept(&mut second), ["orders"]);
+
+        // An unknown operator is about everything its step makes.
+        let mut whole = model_read_through_arc(&[("a", two)], |r| unknown_operator(r, "a"));
+        assert_eq!(kept(&mut whole), ["customers", "orders"]);
     }
 
     #[test]
