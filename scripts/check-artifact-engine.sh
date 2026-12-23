@@ -125,8 +125,8 @@ case "$ARTIFACT" in
     attach_image "$ARTIFACT" "$TMP/volume" || fail "could not attach ${ARTIFACT}"
     MOUNT="$TMP/volume"
     PKG="$MOUNT"
-    ENGINE_REL="Brightfield.app/Contents/Helpers/duckdb"
-    EXE="./Brightfield.app/Contents/MacOS/brightfield"
+    ENGINE_REL="Brightfield Studio.app/Contents/Helpers/duckdb"
+    EXE="./Brightfield Studio.app/Contents/MacOS/brightfield"
     ;;
   *)
     fail "not an artifact this script knows: ${ARTIFACT} (expected .tar.gz or .dmg)"
