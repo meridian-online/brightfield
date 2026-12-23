@@ -302,10 +302,9 @@ pub struct Session {
     /// path gets forgotten and a brush quietly restores the full picture under
     /// a notice that still says otherwise.
     sample: Option<SampleRate>,
-    /// For each stacked bar, the last statement that added up its rows and what
-    /// it counted, `None` where DuckDB refused it. See
-    /// `Session::bar_sum_marks`.
-    bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// For each stacked bar, the last statement that added up its rows and
+    /// what counting them came to. See `Session::bar_sum_marks`.
+    bar_sums: std::cell::RefCell<HashMap<usize, (String, execute::BarSumAnswer)>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
