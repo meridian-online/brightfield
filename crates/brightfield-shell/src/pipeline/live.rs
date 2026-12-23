@@ -540,8 +540,8 @@ impl LiveDashboard {
     /// order the run stored them.
     ///
     /// Read off the path of the source's file ([`crate::node_rows::is_run_copy`])
-    /// rather than kept by the window, so each way of opening a run's table
-    /// answers alike and nothing is left over when the document changes. A copy
+    /// rather than kept by the window, so the answer changes with the document
+    /// and does not depend on how a run's table was opened. A copy
     /// opened with columns cast or derived is read under
     /// [`crate::data_file::ROWS`], with [`crate::data_file::SOURCE`] a
     /// projection of it that keeps its rows in place. A source that is any
