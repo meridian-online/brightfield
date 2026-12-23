@@ -7,8 +7,6 @@ use brightfield_spec::ast::SpecValue;
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
-use crate::error::EngineError;
-
 use super::{DispatchResult, Session};
 
 impl Session {
@@ -403,6 +401,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::EngineError;
     use crate::tests::{column_as_f64_vec, parse_and_analyse};
     use crate::Engine;
     use brightfield_spec::analysis::analyse_spec;
