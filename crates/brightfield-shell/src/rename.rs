@@ -28,6 +28,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use brightfield_engine::file_pattern::reader_path;
 use serde_json::Value;
 
 use crate::discovery::MODEL_FILE;
@@ -399,6 +400,14 @@ pub(crate) fn rewrite_sql_literals(
     sql: &str,
     mut rewrite: impl FnMut(&str) -> Option<String>,
 ) -> (String, usize) {
+    rewrite_sql_literals_in_place(sql, |_, value| rewrite(value))
+}
+
+/// [`rewrite_sql_literals`], where `rewrite` is also given the SQL before the literal.
+fn rewrite_sql_literals_in_place(
+    sql: &str,
+    mut rewrite: impl FnMut(&str, &str) -> Option<String>,
+) -> (String, usize) {
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut changed = 0;
@@ -457,7 +466,7 @@ pub(crate) fn rewrite_sql_literals(
                 };
                 let written = &sql[open + 1..end];
                 let value = written.replace("''", "'");
-                match rewrite(&value) {
+                match rewrite(&sql[..open], &value) {
                     Some(replacement) => {
                         let fixed = replacement.replace('\'', "''");
                         if fixed != written {
@@ -486,11 +495,38 @@ pub(crate) fn rewrite_sql_literals(
 
 /// `sql` with each single-quoted literal naming a path inside `was` written again inside `dir`,
 /// and how many were. A doubled quote inside a literal is a quote, as SQL writes it.
+///
+/// A file reader takes its path as a pattern ([`brightfield_engine::file_pattern`]), so a path it
+/// is given is found by either spelling of `was`, and `dir` is written so that it names that folder
+/// alone. The part inside the folder is kept as the step has it, pattern or plain. Other literals,
+/// such as the lineage column's or an attached database's, take the plain path.
 fn moved_sql_literals(sql: &str, dir: &Path, was: &Path) -> (String, usize) {
-    rewrite_sql_literals(sql, |value| {
-        inside_of(Path::new(value), was)
-            .map(|inside| dir.join(inside).to_string_lossy().into_owned())
+    let pattern_of = |path: &Path| reader_path(&path.to_string_lossy()).map(PathBuf::from);
+    let (dir_pattern, was_pattern) = (pattern_of(dir), pattern_of(was));
+    rewrite_sql_literals_in_place(sql, |before, value| {
+        let path = Path::new(value);
+        let read = is_reader_argument(before);
+        let inside = inside_of(path, was).or_else(|| {
+            let was = was_pattern.as_deref().filter(|_| read)?;
+            inside_of(path, was)
+        })?;
+        let to = dir_pattern.as_deref().filter(|_| read).unwrap_or(dir);
+        Some(to.join(inside).to_string_lossy().into_owned())
     })
+}
+
+/// Whether a literal straight after `before` is the first argument of one of DuckDB's file
+/// readers, `read_csv('` or `read_parquet(['`.
+fn is_reader_argument(before: &str) -> bool {
+    let before = before.trim_end();
+    let before = before.strip_suffix('[').unwrap_or(before).trim_end();
+    let Some(call) = before.strip_suffix('(') else {
+        return false;
+    };
+    call.trim_end()
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("read_"))
 }
 
 /// The data a saved chart reads, which Save writes as an absolute path to the grid copy inside the
@@ -1366,5 +1402,23 @@ mod tests {
             rewritten.contains("'data/hugh''s.csv' FROM read_csv('data/hugh''s.csv')"),
             "{rewritten}"
         );
+    }
+
+    #[test]
+    fn a_reader_follows_a_folder_named_like_a_pattern_and_other_literals_stay_plain() {
+        let step = |lineage: &str, read: &str| {
+            format!(
+                "SELECT '{lineage}/a.csv' AS f, * FROM read_csv('{read}/data [[]x]/a.csv'); \
+                 ATTACH '{lineage}/b.duckdb' AS s; SELECT * FROM READ_PARQUET (['{read}/*.parquet']);"
+            )
+        };
+        let plain = step("/p/sales", "/p/sales");
+        let bracketed = step("/p/sales [1]", "/p/sales [[]1]");
+        let (to, from) = (Path::new("/p/sales [1]"), Path::new("/p/sales"));
+        assert_eq!(moved_sql_literals(&plain, to, from), (bracketed.clone(), 4));
+        assert_eq!(moved_sql_literals(&bracketed, from, to), (plain.clone(), 4));
+        // A step saved before a reader's path was written as a pattern.
+        let older = step("/p/sales [1]", "/p/sales [1]");
+        assert_eq!(moved_sql_literals(&older, from, to), (plain, 4));
     }
 }

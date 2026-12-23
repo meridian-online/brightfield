@@ -157,6 +157,10 @@
 //! and the character is the answer that cannot silently be wrong, and it is the
 //! same answer a URL gets.
 //!
+//! A load step is different: Brightfield writes its SQL itself, so it knows the
+//! path is a name, and it does write that spelling
+//! ([`brightfield_engine::file_pattern`]), held to it by a test over each reader.
+//!
 //! The control-character half is the YAML side: a line break inside a
 //! single-quoted scalar is **folded to a space** by the parser, so
 //! `sales<LF>2026.csv` would come back as `sales 2026.csv` and open that file

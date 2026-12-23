@@ -171,6 +171,8 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 
 Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor`, and scoped completion context for live step preview.
 
+`crates/brightfield-engine/src/file_pattern.rs` writes a file's path so that DuckDB's file readers read that file alone, and reads such a path back. `sources.rs` (load steps), and the shell's `share_protocol.rs` and `rename.rs`, use it.
+
 Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups.
 
 ## The spec crate's layout and parse modules

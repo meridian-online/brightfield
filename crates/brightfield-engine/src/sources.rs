@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use duckdb::Connection;
 
 use crate::extensions::Extensions;
+use crate::file_pattern::{check_readable_as_pattern, reader_path};
 
 /// What a file holds: each table's schema (unset for the main schema, or for a file with no
 /// schemas), its sheet or table name (unset for a flat file) and the reader that loads it.
@@ -117,8 +118,8 @@ fn discover_files(files: Vec<(PathBuf, bool)>) -> SourceSet {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        // A reader resolves a path as a glob, so a name with pattern syntax could load another
-        // file's rows; such a file is left out rather than read.
+        // A file whose own name has pattern syntax is left out. One in a folder whose name has it
+        // is read, by a path written so that it names that file alone ([`reader_literal`]).
         if let Some(found) = file
             .file_name()
             .and_then(|n| n.to_str())
@@ -191,6 +192,8 @@ pub fn extensions_needed(set: &SourceSet) -> Vec<&'static str> {
 
 /// The SQL that loads `table` as `"raw_<name>"` with the three lineage columns: the file (relative
 /// to `protocol_dir` when it lies inside, else absolute), the sheet or table, and the 1-based row.
+/// The lineage names the file by its plain path, where the reader's own argument may be written as
+/// a pattern ([`crate::file_pattern`]).
 ///
 /// A step that needs an extension starts with its `INSTALL` and `LOAD`, so the Protocol records it,
 /// unless this build's extensions are built in: see [`load_sql_for`].
@@ -218,7 +221,13 @@ pub fn load_sql_for(table: &SourceTable, protocol_dir: &Path, extensions: Extens
         ("", "")
     };
     let shown = table.file.strip_prefix(protocol_dir).unwrap_or(&table.file);
-    let file = literal(&table.file.to_string_lossy());
+    let file = match table.reader {
+        Reader::Csv | Reader::Tsv | Reader::Parquet | Reader::Json | Reader::XlsxSheet => {
+            reader_literal(&table.file)
+        }
+        // These two take a path as it is, never as a pattern.
+        Reader::SqliteTable | Reader::DuckdbTable => literal(&table.file.to_string_lossy()),
+    };
     let lineage_file = literal(&shown.to_string_lossy());
     // The lineage part is the table's name; one outside `main` is `schema.table`. A name holding a
     // `.` is quoted, so `"sales.2024"` in `main` and `sales."2024"`-style pairs stay distinct.
@@ -281,6 +290,14 @@ pub fn load_sql_for(table: &SourceTable, protocol_dir: &Path, extensions: Extens
 /// A SQL string literal.
 fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The argument that has a file reader read `file` alone. Discovery leaves out a file no pattern
+/// can name ([`check_readable_as_pattern`]), so the plain path stands in only for a table that
+/// discovery did not find.
+fn reader_literal(file: &Path) -> String {
+    let plain = file.to_string_lossy();
+    literal(&reader_path(&plain).unwrap_or_else(|| plain.into_owned()))
 }
 
 /// A quoted SQL identifier.
@@ -367,7 +384,8 @@ impl Probe {
     /// Reads the first row through the reader that will load the file; whatever DuckDB refuses
     /// (an unreadable encoding, a truncated Parquet) is the reason it is skipped.
     fn flat(&self, file: &Path, reader: Reader) -> Result<Parts, String> {
-        let f = literal(&file.to_string_lossy());
+        check_readable_as_pattern(file)?;
+        let f = reader_literal(file);
         let from = match reader {
             Reader::Tsv => format!("read_csv({f}, delim = '\\t')"),
             Reader::Parquet => format!("read_parquet({f})"),
@@ -383,8 +401,9 @@ impl Probe {
         file: &Path,
         skipped: &mut Vec<(PathBuf, String)>,
     ) -> Result<Parts, String> {
+        check_readable_as_pattern(file)?;
         self.extension("excel")?;
-        let f = literal(&file.to_string_lossy());
+        let f = reader_literal(file);
         let mut parts = Vec::new();
         for sheet in workbook_sheets(file)? {
             let sql = format!(
