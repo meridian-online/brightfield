@@ -538,9 +538,9 @@ impl Session {
     /// # Errors
     ///
     /// The emit or DuckDB error of the first mark whose rows cannot be counted.
-    /// A failed [`Self::bar_sum_marks`] is not one: the bar's rows are counted
-    /// in its place. A caller that
-    /// cannot get a count has no basis to sample and should draw complete.
+    /// A failed count of a stacked bar's summed rows is not one: the bar's own
+    /// rows are counted in its place. A caller that cannot get a count has no
+    /// basis to sample and should draw complete.
     pub fn drawn_primitive_estimate(&self) -> Result<u64, EngineError> {
         // Any rate at all: the comparison asks whether the clause REACHED the
         // mark, and the emitter's guard on that is `plan_aggregates`, which does
