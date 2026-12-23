@@ -13,7 +13,11 @@
 
 use egui::{Key, Modifiers, RichText};
 use meridian_design::{semantic, spacing};
-use meridian_egui::{key_chip, overlay_frame, MeridianUi as _, ModalChrome};
+use meridian_egui::{key_chip, overlay_frame, Anchor, MeridianUi as _, ModalChrome, Popover};
+
+use crate::design::Mode;
+use crate::step_editor::{paint_completion_row, MAX_VISIBLE_COMPLETIONS, POPUP_MAX_WIDTH};
+use crate::typed_sql::NamesOffered;
 
 /// The area the card is drawn in, which is also how the frame names it.
 pub const STATEMENT_CARD_ID: &str = "bf-overlay-statement";
@@ -95,6 +99,42 @@ pub struct StatementCard {
     /// the field's room is worked out from.
     chrome_height: f32,
     rect: Option<egui::Rect>,
+    names: NameList,
+}
+
+/// The list of names at the caret.
+#[derive(Clone, Debug, Default)]
+struct NameList {
+    /// Whether names are wanted: from an edit or Ctrl+Space until one is
+    /// taken, the list is closed or the caret moves.
+    wanted: bool,
+    /// Whether Ctrl+Space asked for them.
+    asked: bool,
+    /// What the last frame listed, for the text as it stood at its end.
+    listed: Option<NamesOffered>,
+    /// The row Enter takes.
+    chosen: usize,
+    /// The caret's byte in the text and where it was drawn, as last seen.
+    caret: Option<(usize, egui::Rect)>,
+    /// Each drawn row's rect, in order.
+    rows: Vec<egui::Rect>,
+}
+
+impl NameList {
+    /// How many rows are drawn of those listed.
+    fn len(&self) -> usize {
+        self.listed
+            .as_ref()
+            .map_or(0, |l| l.items.len().min(MAX_VISIBLE_COMPLETIONS))
+    }
+
+    fn close(&mut self) {
+        self.wanted = false;
+        self.asked = false;
+        self.listed = None;
+        self.chosen = 0;
+        self.rows.clear();
+    }
 }
 
 impl StatementCard {
@@ -109,6 +149,7 @@ impl StatementCard {
             held: false,
             chrome_height: spacing::SPACE_9 * 2.0,
             rect: None,
+            names: NameList::default(),
         }
     }
 
@@ -142,23 +183,198 @@ impl StatementCard {
         self.rect
     }
 
+    /// The names listed at the caret on the last frame, in order, each with
+    /// where its row was drawn: a test hook.
+    #[must_use]
+    pub fn names_listed(&self) -> Vec<(String, egui::Rect)> {
+        let items = self.names.listed.iter().flat_map(|l| &l.items);
+        items
+            .map(|item| item.label.clone())
+            .zip(self.names.rows.iter().copied())
+            .collect()
+    }
+
+    /// Take the keys the list of names answers while it is drawn. A key that
+    /// arrives with text is left alone: the list was made before that text.
+    fn names_take_keys(&mut self, ctx: &egui::Context, field: egui::Id) {
+        let count = self.names.len();
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+            self.names.wanted = true;
+            self.names.asked = true;
+        }
+        if count == 0 {
+            return;
+        }
+        let key = ctx.input_mut(|i| {
+            let typed = i.events.iter().any(|e| matches!(e, egui::Event::Text(_)));
+            if typed || i.modifiers.any() {
+                return None;
+            }
+            [
+                Key::ArrowDown,
+                Key::ArrowUp,
+                Key::Enter,
+                Key::Tab,
+                Key::Escape,
+            ]
+            .into_iter()
+            .find(|key| i.consume_key(Modifiers::NONE, *key))
+        });
+        match key {
+            Some(Key::ArrowDown) => self.names.chosen = (self.names.chosen + 1) % count,
+            Some(Key::ArrowUp) => self.names.chosen = (self.names.chosen + count - 1) % count,
+            Some(Key::Enter | Key::Tab) => self.take_name(ctx, field, self.names.chosen),
+            Some(_) => self.names.close(),
+            None => {}
+        }
+    }
+
+    /// Put the listed name `at` in place of the word being typed, with the
+    /// caret after it, and close the list.
+    fn take_name(&mut self, ctx: &egui::Context, field: egui::Id, at: usize) {
+        let Some(listed) = self.names.listed.take() else {
+            return;
+        };
+        self.names.close();
+        let Some(item) = listed.items.get(at) else {
+            return;
+        };
+        if self.text.get(listed.span.clone()).is_none() {
+            return;
+        }
+        let name = item.insert_text();
+        let end = listed.span.start + name.len();
+        self.text.replace_range(listed.span, &name);
+        if let Some((byte, _)) = &mut self.names.caret {
+            *byte = end;
+        }
+        let caret = egui::text::CCursor::new(self.text[..end].chars().count());
+        let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(caret)));
+        egui::TextEdit::store_state(ctx, field, state);
+        ctx.memory_mut(|m| m.request_focus(field));
+        ctx.request_repaint();
+    }
+
+    /// Ask `offer` for the names that fit at the caret and list them under it,
+    /// taking the one clicked. `edited` is whether this frame typed into the
+    /// field, and `caret` the byte its caret is at, where that is drawn and
+    /// whether text is selected, while the field has the keyboard.
+    fn list_names(
+        &mut self,
+        ctx: &egui::Context,
+        field: egui::Id,
+        edited: bool,
+        caret: Option<(usize, egui::Rect, bool)>,
+        offer: &mut dyn FnMut(&str, usize, bool) -> Option<NamesOffered>,
+    ) {
+        if let Some((byte, at, selected)) = caret {
+            let moved = self.names.caret.is_some_and(|(before, _)| before != byte);
+            if selected || (moved && !edited) {
+                self.names.close();
+            } else if edited {
+                self.names.wanted = true;
+                self.names.asked = false;
+            }
+            self.names.caret = Some((byte, at));
+        }
+        // A press on the list takes the keyboard from the field for a frame,
+        // so the caret is then where it was last seen.
+        let Some((byte, at)) = self.names.caret else {
+            return;
+        };
+        let listed = self
+            .names
+            .wanted
+            .then(|| offer(&self.text, byte, self.names.asked))
+            .flatten();
+        if listed != self.names.listed {
+            self.names.chosen = 0;
+            self.names.listed = listed;
+        }
+        self.names.rows.clear();
+        let Some(listed) = &self.names.listed else {
+            return;
+        };
+        // Tab, the arrows and Esc are the list's while it is drawn, so egui
+        // does not move or drop the keyboard on them.
+        ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                field,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+        let mode = if ctx.global_style().visuals.dark_mode {
+            Mode::Dark
+        } else {
+            Mode::Light
+        };
+        let row = meridian_design::control::binding(spacing::ROW_DENSE).row;
+        let width = POPUP_MAX_WIDTH.min(ctx.content_rect().width());
+        let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let (rows, chosen) = (&mut self.names.rows, &mut self.names.chosen);
+        let mut clicked = None;
+        let shown = Popover::show(ctx, "statement-names", at, Anchor::Below, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::same(spacing::SPACE_2 as i8))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (n, item) in listed
+                        .items
+                        .iter()
+                        .take(MAX_VISIBLE_COMPLETIONS)
+                        .enumerate()
+                    {
+                        let size = egui::vec2(width - 2.0 * spacing::SPACE_2, row);
+                        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::CLICK);
+                        rows.push(rect);
+                        // A pointer lying still under the list as it opens
+                        // chooses nothing.
+                        if moved && response.hovered() {
+                            *chosen = n;
+                        }
+                        if response.clicked() {
+                            clicked = Some(n);
+                        }
+                        paint_completion_row(ui.painter(), rect, item, n == *chosen, mode);
+                    }
+                });
+        });
+        if let Some(n) = clicked {
+            self.take_name(ctx, field, n);
+        } else if shown.dismissed {
+            self.names.close();
+        }
+    }
+
     /// **Draw the card at the top left of `place`**, as wide as `place` and
     /// growing no taller than it, with `said` in the row under the field.
     /// Cmd+Enter and Esc are taken before the field draws, so neither reaches
-    /// it.
+    /// it. `offer` answers the names that fit at a byte of the text, and
+    /// whether they were asked for; the names it gives are listed at the
+    /// caret, and Esc closes that list before it closes the form.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         place: egui::Rect,
         said: Option<&TypedSaid>,
+        offer: &mut dyn FnMut(&str, usize, bool) -> Option<NamesOffered>,
     ) -> Option<CardEvent> {
+        let id = egui::Id::new(STATEMENT_CARD_ID);
+        let field = id.with("statement");
         let keep = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        self.names_take_keys(ctx, field);
         let close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if close {
             return Some(CardEvent::Close);
         }
-        let id = egui::Id::new(STATEMENT_CARD_ID);
-        let field = id.with("statement");
         // The caret goes to the end of the text (a held statement is
         // selected whole instead), and the field is asked for
         // the keyboard, until the field first has it: on the frame the palette
@@ -185,6 +401,8 @@ impl StatementCard {
         let field_room = (tallest - self.chrome_height).max(0.0);
         let chrome = ModalChrome::new().title("SQL").without_esc_hint();
         let mut field_height = 0.0;
+        let mut edited = false;
+        let mut caret = None;
         let shown = egui::Area::new(egui::Id::new(STATEMENT_CARD_ID))
             .order(egui::Order::Foreground)
             .fixed_pos(place.min)
@@ -208,17 +426,30 @@ impl StatementCard {
                         .auto_shrink([false, true])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.text)
-                                    .id(field)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_rows(1)
-                                    .desired_width(f32::INFINITY),
-                            )
+                            egui::TextEdit::multiline(&mut self.text)
+                                .id(field)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(1)
+                                .desired_width(f32::INFINITY)
+                                .show(ui)
                         });
-                    if scrolled.inner.has_focus() {
+                    let output = scrolled.inner;
+                    if output.response.has_focus() {
                         self.focus = false;
                     }
+                    edited = output.response.changed();
+                    caret = output.cursor_range.map(|c| {
+                        let drawn = output
+                            .galley
+                            .pos_from_cursor(c.primary)
+                            .translate(output.galley_pos.to_vec2());
+                        let byte = self
+                            .text
+                            .char_indices()
+                            .nth(c.primary.index.0)
+                            .map_or(self.text.len(), |(byte, _)| byte);
+                        (byte, drawn, !c.is_empty())
+                    });
                     field_height = scrolled.inner_rect.height();
                     ui.add_space(t.section_gap);
                     let line = said.map(TypedSaid::line).unwrap_or_default();
@@ -244,6 +475,7 @@ impl StatementCard {
         let rect = shown.response.rect;
         self.rect = Some(rect);
         self.chrome_height = (rect.height() - field_height).max(0.0);
+        self.list_names(ctx, field, edited, caret, offer);
         if keep {
             return Some(CardEvent::Keep);
         }

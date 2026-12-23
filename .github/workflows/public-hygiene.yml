@@ -152,6 +152,17 @@ jobs:
       - name: the release reads back what it publishes
         run: cargo xtask ci --step release-readback
 
+      # A pull request's changelog entry is a file of its own in changelog.d/,
+      # so two pull requests do not clash over CHANGELOG.md. The self-test
+      # covers gathering the files at a release and merges two branches that
+      # each add one; the check refuses a malformed file, and a line still added
+      # under CHANGELOG.md's Unreleased heading.
+      - name: changelog entries — self-test
+        run: cargo xtask ci --step changelog-selftest
+
+      - name: changelog entries are files that read as they should
+        run: cargo xtask ci --step changelog-entries
+
       # A release tag is checked only when one is pushed, so these stand in for
       # it on every pull request. The self-test proves each mutation of the
       # guard or its wiring turns the check red; --wiring reads release.yml's

@@ -109,21 +109,12 @@ impl Selection {
 // ---------------------------------------------------------------------------
 
 /// The subset of `entries` this rail may draw: an entry passes when its verb
-/// is one `MeridianApp::apply`'s Charts arm dispatches, per
-/// [`CHART_PALETTE_VERBS`] — the verbs whose meaning does not depend on which
-/// window they are pressed over.
+/// is one `MeridianApp::apply` dispatches over a chart, per
+/// [`CHART_PALETTE_VERBS`].
 ///
-/// **`save-spec` is not among them, on any window**, and the reason is that
-/// the name carries two writes. `EditorPane` declares a Save entry for its own
-/// buffer, and `MeridianApp::apply`'s arm writes the Protocol; this rail draws
-/// the *editor's* entry, so passing it here put a control on screen that is
-/// dead while the buffer is clean and, when the buffer is dirty, dispatches the
-/// **Protocol** save and reports success over an edit that was never written.
-/// The palette is the surface that offers the Protocol save, because there the
-/// row is the verb rather than a pane's button: it is listed through
-/// [`crate::overlays::chart_palette_verbs`] and greyed from what the window
-/// holds ([`crate::overlays::CommandPalette::with_situation`]). Splitting the verb is what would let this
-/// rail offer either one honestly, and that is not this change.
+/// Both saves pass. The YAML editor declares a button for each, and each has a
+/// verb of its own: `save-spec` writes the editor's file and `save-protocol`
+/// the Protocol, so what a click writes is what its button names.
 ///
 /// This is the pane's whole answer to "what can be done with it": a
 /// declared-but-undispatchable entry would look live while doing nothing if
@@ -1505,26 +1496,23 @@ mod tests {
         );
     }
 
-    /// **This rail never offers `save-spec`, whatever the window is.**
-    ///
-    /// The entry it would draw is the *editor's* — its own buffer's Save,
-    /// declared on `EditorPane`'s subject — while the verb, dispatched, writes
-    /// the **Protocol**. On a chart-spec window that is a dead button; on a
-    /// data-file window with a dirty buffer it is worse, because the click
-    /// saves the Protocol and reports success over an edit that was never
-    /// written. One name, two writes, and this rail cannot tell a reader which
-    /// it is about — so it draws neither, and the palette carries the Protocol
-    /// save instead.
+    /// The rail draws the editor's save and the Protocol's, each under its own
+    /// verb.
     #[test]
-    fn dispatchable_never_offers_save_because_the_verb_means_two_writes() {
-        let save = ToolbarEntry::button("editor-save", "Save", Verb::new("save-spec"));
-        assert_eq!(
-            dispatchable(std::slice::from_ref(&save)),
-            Vec::new(),
-            "the rail drew a Save button; the entry is the editor's and the \
-             dispatch is the Protocol's, so whichever the reader meant, one of \
-             the two silently does not happen"
-        );
+    fn dispatchable_keeps_each_save_under_its_own_verb() {
+        let saves = [
+            ToolbarEntry::button(
+                "editor-save",
+                "Save file",
+                Verb::new(crate::window::SAVE_SPEC),
+            ),
+            ToolbarEntry::button(
+                "protocol-save",
+                "Save Protocol",
+                Verb::new(crate::window::SAVE_PROTOCOL),
+            ),
+        ];
+        assert_eq!(dispatchable(&saves), saves);
     }
 
     #[test]

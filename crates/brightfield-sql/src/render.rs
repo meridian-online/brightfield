@@ -244,6 +244,33 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 order_parts.join(", ")
             )
         }
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => {
+            let inner = render_query(input, bindings);
+            let dir = match dir {
+                SortDir::Asc => "ASC",
+                SortDir::Desc => "DESC",
+            };
+            let kept = limit.map_or(String::new(), |n| {
+                format!(
+                    " QUALIFY dense_rank() OVER \
+                     (ORDER BY __bf_band_total {dir}, {band} ASC) <= {n}"
+                )
+            });
+            format!(
+                "SELECT * EXCLUDE (__bf_band_total, __bf_band_row) FROM \
+                 (SELECT *, SUM(TRY_CAST({value} AS DOUBLE)) \
+                 FILTER (WHERE isfinite(TRY_CAST({value} AS DOUBLE))) \
+                 OVER (PARTITION BY {band}) AS __bf_band_total, \
+                 row_number() OVER () AS __bf_band_row FROM ({inner}) AS _r) AS _t{kept} \
+                 ORDER BY __bf_band_total {dir}, {band} ASC, __bf_band_row ASC"
+            )
+        }
         QueryPlan::Limit {
             input,
             limit,
