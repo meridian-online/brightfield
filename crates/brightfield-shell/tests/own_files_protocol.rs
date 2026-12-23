@@ -888,6 +888,50 @@ fn opening_an_own_files_protocol_runs_no_operator_that_exports_or_publishes() {
 }
 
 #[test]
+fn a_table_read_from_an_export_is_not_added_to_twice_by_a_later_step() {
+    let p = own_files::create(&csv_folder("exporting-more").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str(
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n  - name: back\n    sql: models/back.sql\n  \
+         - name: more\n    sql: models/more.sql\n",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    std::fs::write(
+        p.dir.join("models/back.sql"),
+        "CREATE OR REPLACE TABLE back AS SELECT id FROM read_parquet('out/orders.parquet');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.dir.join("models/more.sql"),
+        "INSERT INTO back SELECT id FROM raw_orders;\n",
+    )
+    .unwrap();
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let back = || query_strings(&db, "SELECT count(*)::VARCHAR FROM back");
+
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    assert_eq!(back(), ["4"]);
+
+    // Two rows from the file as the Run left it, and one from the source as it is now.
+    std::fs::write(
+        csv_folder("exporting-more").join("orders.csv"),
+        "id,customer_id,total\n10,1,19.5\n",
+    )
+    .unwrap();
+    for open in ["first", "second"] {
+        own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+        assert_eq!(back(), ["3"], "after the {open} open");
+    }
+
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    assert_eq!(back(), ["2"]);
+}
+
+#[test]
 fn declared_outputs_and_a_report_do_not_stop_a_preview_without_its_export() {
     let (p, _) = exporting("exporting-outputs");
     let manifest = p.dir.join("arcform.yaml");

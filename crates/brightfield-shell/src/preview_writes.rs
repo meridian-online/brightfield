@@ -25,7 +25,8 @@
 //!   yet, and each step that reads or changes what such a step makes, since the
 //!   run would stop at it;
 //! - a step that reads such a file once it is there and has run before, whose
-//!   tables stand as they are until the next Run.
+//!   tables stand as they are until the next Run, when no other step makes or
+//!   changes them.
 //!
 //! A hook is left out for the same reasons.
 //!
@@ -348,17 +349,20 @@ impl Without {
         // arc counts a file no step makes among what the step reading it is
         // judged by, so without the export that step would run again at each
         // open, and a match or a model can take hours. One that has run keeps
-        // what it made until the next Run.
+        // what it made until the next Run, unless another step has a hand in it.
         if !written.is_empty() {
             let ran = crate::own_files::recorded_steps(&db);
             if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-                steps.retain(|step| {
-                    let stands = ran.contains(name_of(step)) && reads_one_of(step, &written);
-                    if stands {
-                        left_out.insert(name_of(step).to_string());
-                    }
-                    !stands
-                });
+                let stand: BTreeSet<String> = steps
+                    .iter()
+                    .map(|step| (step, name_of(step)))
+                    .filter(|(step, name)| ran.contains(*name) && reads_one_of(step, &written))
+                    .map(|(_, name)| name.to_string())
+                    .collect();
+                if !stand.is_empty() {
+                    left_out.extend(alone_in_what_they_make(dir, stand)?);
+                    steps.retain(|step| !left_out.contains(name_of(step)));
+                }
             }
         }
         let mut unmade = BTreeSet::new();
@@ -437,6 +441,39 @@ fn may_write(sql: &str) -> bool {
     sql.contains("copy") || sql.contains("export")
 }
 
+/// arc's reading of the Protocol in `dir`.
+fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
+    let options = arc::spec::ReadOptions {
+        duckdb: crate::run::reading_duckdb(),
+    };
+    arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())
+}
+
+/// Those of `steps` that no other step of the Protocol in `dir` shares a table
+/// with, each making or changing it. Were one that does left out, the other
+/// would add its rows to the table again at each preview, or make it afresh
+/// without this one's (`a_table_read_from_an_export_is_not_added_to_twice_by_a_later_step`).
+fn alone_in_what_they_make(
+    dir: &Path,
+    mut steps: BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let reading = reading_of(dir)?;
+    for step in &reading.steps {
+        let shared = reading.steps.iter().any(|other| {
+            other.name != step.name
+                && step
+                    .creates
+                    .iter()
+                    .chain(&step.changes)
+                    .any(|table| other.creates.contains(table) || other.changes.contains(table))
+        });
+        if shared {
+            steps.remove(&step.name);
+        }
+    }
+    Ok(steps)
+}
+
 /// The steps `out` of the Protocol in `dir`, with each step that reads or
 /// changes what one of them makes, as arc reads the Protocol; and what those
 /// steps make.
@@ -444,10 +481,7 @@ fn with_what_reads_them(
     dir: &Path,
     mut out: BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let options = arc::spec::ReadOptions {
-        duckdb: crate::run::reading_duckdb(),
-    };
-    let reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let reading = reading_of(dir)?;
     let mut unmade = BTreeSet::new();
     // In run order, so one pass meets each step after what it reads.
     for step in &reading.steps {
