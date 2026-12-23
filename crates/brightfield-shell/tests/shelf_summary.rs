@@ -15,14 +15,15 @@ use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_protocol::layout::Flow;
-use brightfield_render::scale::ScaleSet;
+use brightfield_render::scale::{own_diverging_range, ScaleSet};
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
-    Binding, ChannelSettings, ListTab, RowEdit, SettingRowDrawn, SettingValue, ShelfChannels,
-    RANGE_ROW, SCALE_ROW, SUMMARY_ROW,
+    Binding, ChannelSettings, ColourScaleWrite, ListTab, RowEdit, SettingRowDrawn, SettingValue,
+    ShelfChannels, RANGE_ROW, SCALE_ROW, SUMMARY_ROW,
 };
 use brightfield_shell::shelf_edit::{
-    put_column_layer, put_mark, put_summary, RuleWritten, ShelfRefusal,
+    put_colour, put_colour_scale, put_column_layer, put_mark, put_summary, RuleWritten,
+    ShelfRefusal,
 };
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -30,7 +31,8 @@ use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{AggregateFunc, PlotNode, Spec};
 use brightfield_spec::edit::{plot_at_path, ChartEdit};
 use brightfield_spec::layout::{
-    resolve_colour_domain, resolve_colour_scale_quantize, resolve_colour_steps, PlotAxis,
+    resolve_colour_domain, resolve_colour_scale_log, resolve_colour_scale_quantize,
+    resolve_colour_steps, PlotAxis,
 };
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::MarkKind;
@@ -619,6 +621,64 @@ fn a_colour_scale_the_plot_defaults_set_goes_and_the_chart_still_saves() {
         );
         assert_eq!(resolve_colour_steps(plot, &spec.params), None, "{saved}");
     }
+}
+
+#[test]
+fn a_colour_scale_chosen_over_the_plot_defaults_saves_and_holds() {
+    let text = chart(
+        "plotDefaults:\n  colorScale: quantize\n  colorN: 4\n",
+        "- mark: dot\n  data: { from: days }\n  x: goal\n  y: wind\n  fill: goal\n",
+    );
+    for (write, log) in [
+        (ColourScaleWrite::Linear, false),
+        (ColourScaleWrite::Log, true),
+    ] {
+        // Once with the defaults in force, and once after a column of names has
+        // put nulls over them.
+        for by_names in [false, true] {
+            let saved = after(&text, |spec, plot| {
+                let mut edits = Vec::new();
+                if by_names {
+                    edits.extend(put_colour(spec, plot, "month", &columns())?);
+                    edits.extend(put_colour(spec, plot, "wind", &columns())?);
+                }
+                edits.extend(put_colour_scale(spec, plot, &write)?);
+                Ok(edits)
+            });
+            let spec = parsed(&saved);
+            let plot = plot_of(&spec);
+            assert!(
+                !resolve_colour_scale_quantize(plot, &spec.params),
+                "{saved}"
+            );
+            assert_eq!(resolve_colour_steps(plot, &spec.params), None, "{saved}");
+            assert_eq!(resolve_colour_scale_log(plot, &spec.params), log, "{saved}");
+        }
+    }
+}
+
+#[test]
+fn a_ramp_after_the_plot_defaults_own_range_went_names_its_scheme() {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let pair: Vec<String> = own_diverging_range()
+        .iter()
+        .map(|c| format!("'#{:02x}{:02x}{:02x}'", byte(c[0]), byte(c[1]), byte(c[2])))
+        .collect();
+    let text = chart(
+        &format!(
+            "plotDefaults:\n  colorScale: diverging\n  colorRange: [{}]\n",
+            pair.join(", ")
+        ),
+        "- mark: dot\n  data: { from: days }\n  x: goal\n  y: wind\n  fill: goal\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        let mut edits = put_colour(spec, plot, "month", &columns())?;
+        edits.extend(put_colour(spec, plot, "wind", &columns())?);
+        Ok(edits)
+    });
+    assert!(saved.contains("colorRange: null"), "{saved}");
+    assert!(saved.contains("colorScheme: viridis"), "{saved}");
 }
 
 #[test]
