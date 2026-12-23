@@ -1343,6 +1343,7 @@ pub struct ScaleSet {
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
+    split: bool,
     hex_lattice: Option<HexLattice>,
 }
 
@@ -1370,6 +1371,20 @@ pub struct HexLattice {
 }
 
 impl ScaleSet {
+    /// Whether the plot these scales belong to is split into small multiples.
+    /// The positional scales then place its FIRST panel, so a pixel anywhere
+    /// else on the plot does not invert through them, and whatever reads a
+    /// pointer back asks this first.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        self.split
+    }
+
+    /// Record that the plot is split ([`Self::is_split`]).
+    pub fn set_split(&mut self) {
+        self.split = true;
+    }
+
     /// Whether a pan or zoom has installed the plot's positional domains: the
     /// frame the reader chose, which a mark re-fitting its aspect fits on its
     /// own rather than widening back to its data. Set by the scene builder
@@ -1412,6 +1427,7 @@ impl ScaleSet {
             geo_extent: None,
             shape_frame: None,
             navigated: false,
+            split: false,
             hex_lattice: None,
         }
     }

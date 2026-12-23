@@ -149,7 +149,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 
-In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`.
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
 
 ## The engine crate's modules
 
@@ -175,12 +175,13 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 
 ## The spec crate's layout and parse modules
 
-`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its six child modules under `crates/brightfield-spec/src/layout/` hold:
+`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its seven child modules under `crates/brightfield-spec/src/layout/` hold:
 
 | Module | Holds |
 | --- | --- |
 | `axis.rs` | `FixedDomains`, `resolve_fixed_domains`, `DomainReading`, `DomainReadings`, `read_domains_in`, `resolve_domains`, `TickCounts`, `tick_count_target`, `resolve_tick_counts*`, `AxisFormat`, `TickFormats`, `TickFormatReading`, `read_tick_format`, `resolve_tick_formats*`, `GridLines`, `grid_switch`, `resolve_grid_lines*`, `AxisEnd`, `AxisEnds`, `axis_end_switch`, `resolve_axis_ends*`, `AxisReverse`, `axis_reverse_switch`, `resolve_axis_reverse*`, and `param_held_axis_warnings`. |
 | `colour.rs` | `DRAWN_COLOUR_SCHEMES`, `ColourSchemeReading`, `read_colour_scheme`, `resolve_colour_scheme_name`, `DRAWN_COLOUR_SCALES`, `ColourScaleReading`, `read_colour_scale`, `resolve_colour_scale_*`, `ColourStepsReading`, `read_colour_steps`, `resolve_colour_steps`, `colour_pivot`, `resolve_colour_pivot`, `colour_reverse_switch`, `resolve_colour_reverse`, `ColourDomain`, `colour_domain`, `resolve_colour_domain`, `colour_range`, `resolve_colour_range`, and `param_held_colour_warnings`. |
+| `facet.rs` | `FACET_OPTION_KEYS`, `MarkFacets`, `mark_kind_splits`, `plot_can_split`, `plot_is_split`, and `resolve_mark_facets`: which columns a mark is split into small multiples by. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
 | `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, and `below_legends*`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |

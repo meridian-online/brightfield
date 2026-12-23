@@ -594,6 +594,18 @@ pub enum ParseWarning {
         projection: String,
     },
 
+    /// A plot split into small multiples by `fx` or `fy` carries an interactor
+    /// that filters by a drag or a click.
+    ///
+    /// The pointer's position is read through scales that place the first
+    /// small chart, so a sweep over any other would name values the reader
+    /// never swept. **The interactor is not installed**, and this is what says
+    /// so.
+    BrushOnSplitPlot {
+        /// The interactor kind's wire name.
+        interactor: String,
+    },
+
     /// A mark carried an option key that **no lowerer and no renderer reads**
     /// — see [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`]. The key is parsed,
     /// held in the AST and serialised back out faithfully, and then dropped:
@@ -731,6 +743,18 @@ pub enum ParseWarning {
         /// Why, in words: what the mark needed that its rows or its scales did
         /// not give it.
         reason: String,
+    },
+
+    /// A plot is split into more small charts than it has room for, so the
+    /// first of them are drawn and the rest are not.
+    ///
+    /// Raised by composition, which is where the size of the chart and the
+    /// values it is split by are both known.
+    SmallChartsLeftOut {
+        /// How many were drawn.
+        drawn: usize,
+        /// How many the split asks for.
+        total: usize,
     },
 }
 
@@ -1078,6 +1102,16 @@ impl fmt::Display for ParseWarning {
                 "Drag-to-filter (`{interactor}`) is not available on a curved `{projection}` map \
                  projection."
             ),
+            Self::BrushOnSplitPlot { interactor } => write!(
+                f,
+                "Filtering from a chart split into small charts (`{interactor}`) is not \
+                 available yet."
+            ),
+            Self::SmallChartsLeftOut { drawn, total } => write!(
+                f,
+                "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
+                 split it by a column with fewer values."
+            ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,
                 "The `{key}` option on `{mark}` is not supported yet, so it had no effect."
@@ -1277,6 +1311,13 @@ mod tests {
                 interactor: s("intervalXY"),
                 projection: s("orthographic"),
             },
+            W::BrushOnSplitPlot {
+                interactor: s("intervalXY"),
+            },
+            W::SmallChartsLeftOut {
+                drawn: 12,
+                total: 40,
+            },
             W::UnconsumedMarkOption {
                 mark: s("areaY"),
                 key: s("curve"),
@@ -1315,7 +1356,7 @@ mod tests {
         let all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 45, "one of each variant");
+        assert_eq!(all.len(), 47, "one of each variant");
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");
