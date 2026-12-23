@@ -691,6 +691,9 @@ impl MeridianApp {
                     let now = std::time::Instant::now();
                     if card.text() != before {
                         typed.edit(card.text(), now);
+                        // The grid drew before the edit, which may have
+                        // brought back the statement its rows are of.
+                        ctx.request_repaint();
                     }
                     typed.tick(now);
                     if typed.poll() {

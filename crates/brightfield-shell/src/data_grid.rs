@@ -3270,6 +3270,9 @@ pub struct GridPreview {
     /// ([`Self::with_statistics`]): `None` for any other preview, which draws
     /// the plain header.
     statistics: Option<PreviewStatistics>,
+    /// Whether the rows are an earlier edit's, kept on screen while the edit
+    /// as it stands is refused.
+    faded: bool,
 }
 
 /// What the preview of an operation being made carries beside its page.
@@ -3277,14 +3280,55 @@ pub struct GridPreview {
 struct DraftShown {
     /// Each column of the page with its count of missing values.
     missing: Vec<(String, u64)>,
-    /// Whether the rows are an earlier edit's, kept on screen while the edit
-    /// as it stands is refused.
-    faded: bool,
 }
 
-/// The opacity an operation's preview is drawn at while its rows are an
-/// earlier edit's: present, and plainly not the answer to what is typed.
+/// The opacity the preview of an operation or a typed statement is drawn at
+/// while its rows are an earlier edit's: present, and plainly not the answer
+/// to what is typed.
 pub const FADED_PREVIEW_OPACITY: f32 = 0.45;
+
+/// What the grid says under the header when a typed statement was read and
+/// returned nothing, so the empty table is not taken for one still being read.
+pub const TYPED_NO_ROWS: &str = "This statement returned no rows.";
+
+/// Say [`TYPED_NO_ROWS`] at the leading edge of `table_rect`, under the header
+/// `drawn` drew, clear of the statement form that stands over the grid's
+/// head. `faded` as the table is, when the statement is an earlier one.
+fn say_no_rows(
+    ui: &mut egui::Ui,
+    table_rect: egui::Rect,
+    drawn: &TableDrawn,
+    faded: bool,
+    mode: Mode,
+) {
+    let header = drawn
+        .header_cells
+        .iter()
+        .map(|(_, rect, _)| rect.bottom())
+        .fold(table_rect.top(), f32::max);
+    let at = egui::Rect::from_min_max(
+        egui::pos2(
+            table_rect.left() + spacing::SPACE_2,
+            header + spacing::SPACE_2,
+        ),
+        table_rect.max,
+    );
+    // A pane too short for a row under its header has no room for the words,
+    // which are kept off the row at the foot.
+    if !at.is_positive() {
+        return;
+    }
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    inside.shrink_clip_rect(table_rect);
+    if faded {
+        inside.multiply_opacity(FADED_PREVIEW_OPACITY);
+    }
+    inside.label(
+        egui::RichText::new(TYPED_NO_ROWS)
+            .font(cell_font())
+            .color(chrome::colour(semantic(mode.is_dark()).text.muted)),
+    );
+}
 
 /// The words before the missing counts of an operation's preview.
 pub const PREVIEW_MISSING: &str = "Missing values";
@@ -3337,6 +3381,7 @@ impl GridPreview {
             typed: true,
             draft: None,
             statistics: None,
+            faded: false,
         }
     }
 
@@ -3366,15 +3411,16 @@ impl GridPreview {
         faded: bool,
     ) -> Self {
         let mut preview = Self::of_typed(step, page);
-        preview.draft = Some(DraftShown { missing, faded });
+        preview.draft = Some(DraftShown { missing });
+        preview.faded = faded;
         preview
     }
 
-    /// Whether the rows are drawn faded: an operation's preview whose rows
-    /// are an earlier edit's.
+    /// Whether the rows are drawn faded: the preview of an operation or a
+    /// typed statement whose rows are an earlier edit's.
     #[must_use]
-    pub fn is_faded(&self) -> bool {
-        self.draft.as_ref().is_some_and(|draft| draft.faded)
+    pub const fn is_faded(&self) -> bool {
+        self.faded
     }
 
     /// How many values of `column` are missing in an operation's preview:
@@ -3724,6 +3770,7 @@ impl ChartDoc {
             typed: false,
             draft: None,
             statistics: None,
+            faded: false,
         });
     }
 
@@ -3741,6 +3788,22 @@ impl ChartDoc {
             .filter(|p| p.typed && p.draft.is_none())
         {
             preview.statistics = Some(statistics);
+        }
+    }
+
+    /// Draw the typed statement's rows the grid previews, its own or those a
+    /// typed filter keeps, faded or whole: the rows, the cursor and a field
+    /// being edited stay as they are.
+    pub(crate) fn set_typed_faded(&mut self, faded: bool) {
+        if let Some(preview) = self
+            .grid_preview
+            .as_mut()
+            .filter(|p| p.typed && p.draft.is_none())
+        {
+            preview.faded = faded;
+        }
+        if let Some(typed) = self.grid_foot.typed.as_mut() {
+            typed.faded = faded;
         }
     }
 
@@ -4275,6 +4338,14 @@ impl DataGridItem {
                     )
                     .inner,
                 );
+                // Not an operation's preview, whose page is also empty when
+                // its rows were not read.
+                if let Some(table) = drawn
+                    .as_ref()
+                    .filter(|_| preview.typed && preview.draft.is_none() && page.rows.is_empty())
+                {
+                    say_no_rows(ui, table_rect, table, faded, mode);
+                }
             }
             (None, Some(refusal)) => {
                 let mut inside = ui.new_child(
@@ -4810,12 +4881,16 @@ impl Item<ChartDoc> for DataGridItem {
         // the widths are the grid's wherever it is — see `grid_state_id`.
         let set = &self.set_widths;
         let validators = &self.validators;
+        let faded = typed.as_ref().is_some_and(|typed| typed.faded);
         let draw = |ui: &mut egui::Ui, source: &mut dyn RowSource, column_roles: &ColumnRoles| {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id(grid_state_id())
                     .max_rect(table_rect),
                 |ui| {
+                    if faded {
+                        ui.multiply_opacity(FADED_PREVIEW_OPACITY);
+                    }
                     show_table_inner(
                         ui,
                         DATA.as_str(),
@@ -4834,7 +4909,6 @@ impl Item<ChartDoc> for DataGridItem {
             )
             .inner
         };
-        let mut typed_empty = None;
         let mut patch_cursor_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         let mut patch_dbl_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         if let Some(typed) = &typed {
@@ -4846,7 +4920,9 @@ impl Item<ChartDoc> for DataGridItem {
             // The table scrolls through the page it holds; the rows recorded
             // as drawn are the condition's, which the bands say.
             table.rows = typed.rows.unwrap_or(table.rows);
-            typed_empty = Some(table.rows == 0);
+            if table.rows == 0 {
+                say_no_rows(ui, table_rect, &table, faded, mode);
+            }
             drawn = Some(table);
             if doc.making().is_some_and(|m| m.patch.is_some()) {
                 let cursor = drawn
@@ -4921,6 +4997,7 @@ impl Item<ChartDoc> for DataGridItem {
                 doc.activity.end(Activity::EngineQuery);
             }
         }
+        let typed_drawn = typed.is_some();
         doc.grid_foot.typed = typed;
         // The band reads the counts off the table this frame drew, and the
         // columns a key on the cursor's cell names.
@@ -5009,11 +5086,11 @@ impl Item<ChartDoc> for DataGridItem {
         // `ChartDoc::table_drawn`.
         doc.file_table_drawn(drawn);
 
-        if typed_empty.unwrap_or(self.cache.error.is_none() && self.cache.total == 0) {
+        if !typed_drawn && self.cache.error.is_none() && self.cache.total == 0 {
             // A real answer, not an empty pane: the query ran and selected
             // nothing, under the grid's own condition when it has one and
             // otherwise under the current interaction state.
-            let said = if typed_empty.is_some() || self.cache.view.condition.is_some() {
+            let said = if self.cache.view.condition.is_some() {
                 "0 rows match the grid's condition."
             } else {
                 "0 rows under the current selection."
@@ -5024,7 +5101,7 @@ impl Item<ChartDoc> for DataGridItem {
                     .color(chrome::colour(sem.text.muted)),
             );
         }
-        if let Some(error) = self.cache.error.as_ref().filter(|_| typed_empty.is_none()) {
+        if let Some(error) = self.cache.error.as_ref().filter(|_| !typed_drawn) {
             ui.add_space(spacing::SPACE_2);
             ui.label(
                 egui::RichText::new(format!("Grid read failed: {error}"))
@@ -5604,6 +5681,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                faded: false,
             };
             if preview.reading_label() == Some("Installing fts\u{2026}") {
                 assert_eq!(
@@ -5636,6 +5714,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                faded: false,
             };
             if !preview.is_reading() {
                 final_preview = Some(preview);
@@ -5665,6 +5744,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                faded: false,
             };
             if !preview.is_reading() {
                 second_preview = Some(preview);

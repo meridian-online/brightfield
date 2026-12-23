@@ -87,6 +87,15 @@ Every place the window names a column by its type - the compact and full column 
 - **Unrun steps**: a step whose table is `NodeRows::NotReached` keeps its 128-row `GridPreview` in the grid, and the Columns tab describes the preview's columns from `preview_profile_stoppable` via `ColumnProfiles`, saying it is a preview. Asking to filter or sort a recorded unrun step (with `w`, `o`, a menu/palette command, or a click on the foot band) starts a run of the Protocol first and opens the field on the run's real table once it lands, never on the preview; without a runner or on an unrecorded step, the status band says why.
 - **Wide tables**: a generated dashboard composes its hero alone (`docs/charts-and-dashboards.md`), so a table of hundreds of columns composes one plot, and `Profiler::profile_described` profiles wide tables in 64-column chunks.
 
+## Typed SQL that is refused, or returns nothing
+
+- **A refusal fades the last good rows.** While a statement is on the statement form, the grid shows the rows of the last text that read. Once the text is refused (incomplete, or failing in DuckDB), those rows stay, drawn at the opacity a refused operation's preview is (`FADED_PREVIEW_OPACITY`), with DuckDB's reason on the form. The fade says they are an earlier statement's; clearing them would make the grid jump at each pause. Before any text has read there are no such rows, and the grid shows its own, whole.
+- **How long it lasts** (`TypedReads::faded`): an edit of text that read fades nothing until it is refused, as for an operation. An edit of refused text leaves the rows faded while it is read, because someone part way through a clause is refused at pause after pause and the rows would flicker between. A text that answers, or a return to the statement the rows are of, draws them whole.
+- **When the grid gives the rows up**: when the form closes, or its text stops being a statement and the palette is a search again.
+- **No rows is an answer.** A statement that reads and returns nothing says `This statement returned no rows.` under the header, at the leading edge, clear of the form.
+
+A filter of the loaded table and any other statement are drawn by different paths, and both follow these rules (`a_refused_statement_fades_the_last_rows_until_the_line_returns_to_theirs`, `a_refused_statement_fades_the_rows_of_the_last_typed_filter` and `a_statement_that_returns_no_rows_says_so` in `tests/typed_sql_palette.rs`).
+
 ## The column band over typed SQL
 
 While a statement is on the statement form, the grid's column band (the statistics row: each column's valid and missing counts, range, histogram and summaries) describes the statement's own rows, never the loaded table's.

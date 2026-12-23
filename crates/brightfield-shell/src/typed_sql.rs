@@ -29,6 +29,14 @@
 //! refused before it runs, and the row under the query line gives DuckDB's
 //! reason.
 //!
+//! **A refused statement fades the last good rows** ([`TypedReads::faded`]).
+//! They stay in the grid, drawn at [`crate::data_grid::FADED_PREVIEW_OPACITY`],
+//! from the first refusal until a text answers or the line returns to the
+//! statement they are of. The grid gives them up only when the form closes or
+//! its text stops being a statement and the palette is a search again. A
+//! statement that reads but returns nothing is an answer, and the grid says so
+//! ([`crate::data_grid::TYPED_NO_ROWS`]).
+//!
 //! **The file is loaded once for the form.** The reader keeps one preview
 //! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
 //! when [`TypedReads::warm_up`] loads the data file, until it closes. It holds
@@ -975,6 +983,11 @@ impl TypedReads {
             text.clone_into(&mut self.text);
             self.stop_profiling();
             self.profile_again();
+            // Back at the statement the rows are of, they are its answer
+            // again, and a refusal of the text in between is of no use.
+            if self.current().is_some() {
+                self.refused = None;
+            }
             if self
                 .in_flight
                 .as_ref()
@@ -1241,6 +1254,16 @@ impl TypedReads {
             .as_ref()
             .filter(|(text, _)| *text == self.text)
             .map(|(_, reason)| reason.as_str())
+    }
+
+    /// Whether the grid draws [`Self::shown`] faded: the text has been refused
+    /// since those rows were read, so they are an earlier statement's. They
+    /// stay faded while an edit of refused text is being read, so the grid
+    /// does not flicker at each pause of a statement being written, and are
+    /// drawn whole again once a text answers or the line returns to theirs.
+    #[must_use]
+    pub fn faded(&self) -> bool {
+        self.refused.is_some() && self.shown.is_some()
     }
 
     /// Whether a read is under way.
