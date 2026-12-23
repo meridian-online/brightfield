@@ -1262,17 +1262,19 @@ impl MeridianApp {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {
-                let title = if self.held_protocol_dir().is_some() {
-                    "Could not save changes"
+                // A held Protocol's failure goes up under the banner its next
+                // good Save takes down.
+                let (banner, title) = if self.held_protocol_dir().is_some() {
+                    ("save-protocol", "Could not save changes")
                 } else {
-                    "Could not save this chart"
+                    ("save-chart", "Could not save this chart")
                 };
                 let why = match self.availability_of(super::SAVE_PROTOCOL) {
                     Some(brightfield_keys::Availability::Missing(why)) => why,
                     _ => super::situation::NO_PROTOCOL_TO_SAVE_INTO.to_string(),
                 };
                 self.notifications.raise(
-                    Notification::new(NotificationId::new("save-chart"), Severity::Error, title)
+                    Notification::new(NotificationId::new(banner), Severity::Error, title)
                         .body(why),
                 );
                 false

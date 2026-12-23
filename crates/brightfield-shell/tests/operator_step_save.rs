@@ -718,7 +718,7 @@ fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
 }
 
 /// The close question's Save, over a Protocol whose file cannot be written, gives the greyed
-/// Save's reason and keeps the window and its step.
+/// Save's reason and keeps the window and its step. A Save that then works takes the reason down.
 #[test]
 fn save_and_close_over_a_read_only_protocol_says_its_folder_cannot_be_written() {
     let (_held, root) = isolate("manifest_read_only_close");
@@ -745,6 +745,24 @@ fn save_and_close_over_a_read_only_protocol_says_its_folder_cannot_be_written() 
                 && body.as_deref()
                     == Some("Brightfield cannot save changes to this Protocol's folder.")),
         "the close question's Save says something else: {said:?}"
+    );
+
+    let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+    let mut permissions = std::fs::metadata(&manifest_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&manifest_path, permissions).unwrap();
+    win.app
+        .save_protocol(&ctx)
+        .expect("a Protocol to save")
+        .expect("the Save works once the file can be written");
+    win.settle();
+    assert!(
+        !win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not save changes"),
+        "the failure outlived the Save that worked"
     );
 }
 
