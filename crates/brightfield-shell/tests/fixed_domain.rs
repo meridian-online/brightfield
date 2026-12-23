@@ -555,7 +555,7 @@ fn vendored_splom() -> Spec {
     splom_spec_from(&vendored_splom_source())
 }
 
-/// **AC2.** The vendored `splom.yaml` declares `xDomain: Fixed` and
+/// The vendored `splom.yaml` declares `xDomain: Fixed` and
 /// `yDomain: Fixed` under `plotDefaults` and nowhere else — no plot sets
 /// either key itself. `the_vendored_splom_spec_pins_both_axes_from_plot_defaults`
 /// loads it through `LiveDashboard::load` and checks that every one of its
@@ -609,7 +609,7 @@ fn unsetting_the_splom_plot_defaults_block_removes_the_pin() {
     }
 }
 
-/// **AC1's third precedence pair, sourced from `plotDefaults` instead of a
+/// **A pan or zoom outranks a pin, sourced from `plotDefaults` instead of a
 /// plot's own attributes.** The same rule the earlier per-plot-pin test in
 /// this file exercises: a reader's pan or zoom outranks a pin whether that
 /// pin came from the plot itself or, as here, instead reached the plot

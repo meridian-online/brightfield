@@ -40,6 +40,19 @@ fn a_split_bar_and_cell_group_by_the_columns_they_are_split_by() {
     assert!(cell.contains("GROUP BY 1, 2, 3)"), "{cell}");
 }
 
+/// A dot, a line and an area draw a figure a group in each panel, as a bar does.
+#[test]
+fn a_split_summary_is_worked_out_for_each_panel() {
+    for mark in ["dot", "line", "areaY"] {
+        let plain = format!("mark: {mark}, x: site, y: {{ avg: load }}");
+        let whole = sql(&plain, "");
+        assert!(whole.contains("GROUP BY 1)"), "{whole}");
+        let split = sql(&format!("{plain}, fx: year"), "");
+        assert!(split.contains("SELECT \"site\", \"year\", "), "{split}");
+        assert!(split.contains("GROUP BY 1, 2)"), "{split}");
+    }
+}
+
 /// The unsplit statement is the split one's control: naming a column the mark
 /// may not be split by leaves the query as it was.
 #[test]

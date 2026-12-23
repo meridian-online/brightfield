@@ -219,7 +219,7 @@ fn circle_drawn_at(points: &[(f64, f64)], centre: (f64, f64)) -> bool {
     .all(|cardinal| points.iter().any(|p| near(*p, cardinal, 0.05)))
 }
 
-/// **AC1.** A point map of two coordinate columns is drawn through a named
+/// A point map of two coordinate columns is drawn through a named
 /// projection: Reykjavík's dot is at the Mercator position and NOT at the linear
 /// `(lon, lat)` one an unprojected scatter would put it at.
 ///
@@ -261,7 +261,7 @@ fn a_dot_lands_at_its_projected_position_and_not_its_linear_one() {
     );
 }
 
-/// **AC2, the pure half.** The graticule's lines come from the extent, and the
+/// **The pure half.** The graticule's lines come from the extent, and the
 /// extent alone decides which of them exist.
 #[test]
 fn the_graticule_lines_are_the_whole_degrees_the_extent_contains() {
@@ -290,7 +290,7 @@ fn the_graticule_lines_are_the_whole_degrees_the_extent_contains() {
     assert_eq!(parallels, vec![-90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0]);
 }
 
-/// **AC2, the half that stops the extent being ignored.** A narrower extent must
+/// **The half that stops the extent being ignored.** A narrower extent must
 /// produce DIFFERENT lines — a finer step and a different set of degrees — and
 /// not the same world graticule redrawn.
 ///
@@ -340,7 +340,7 @@ fn narrowing_the_extent_changes_the_graticule_rather_than_redrawing_it() {
     );
 }
 
-/// **AC2, read off the drawn record.** The meridians the renderer strokes are at
+/// **Read off the drawn record.** The meridians the renderer strokes are at
 /// the pixel columns the projection puts them at, and there are exactly as many
 /// of them as the extent asks for.
 ///
@@ -448,7 +448,7 @@ fn an_unprojected_dot_mark_draws_no_graticule() {
     );
 }
 
-/// **AC4.** A mark that asks for both an equal-aspect frame and a projection is
+/// A mark that asks for both an equal-aspect frame and a projection is
 /// refused the combination, and the refusal is the PROJECTION winning rather
 /// than both applying or both being dropped.
 ///

@@ -439,7 +439,7 @@ impl Session {
     fn save(&mut self) {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(self.app.open_overlay(), None);
@@ -542,15 +542,15 @@ fn bullet_rows(s: &Session) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — what the question says
+// What the question says
 // ---------------------------------------------------------------------------
 
-/// **AC1.** The question names the chart file, says how many edits are unsaved,
+/// The question names the chart file, says how many edits are unsaved,
 /// lists each in the shelf's words, `x axis: longitude → median_income` for a
 /// column put on x, and says what closing without saving keeps.
 #[test]
 fn the_question_names_the_file_counts_and_lists_the_edits_and_says_what_closing_keeps() {
-    let mut s = Session::open_saved_protocol("ac1");
+    let mut s = Session::open_saved_protocol("says");
     s.put("median_income", ShelfChannel::X);
     s.request_close();
 
@@ -573,15 +573,15 @@ fn the_question_names_the_file_counts_and_lists_the_edits_and_says_what_closing_
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the answers and their keys
+// The answers and their keys
 // ---------------------------------------------------------------------------
 
-/// **AC2, the words.** The answers read *Save and close*, *Close without
+/// **The words.** The answers read *Save and close*, *Close without
 /// saving* and *Keep editing*, left to right, each with its key in a chip
 /// beside it, and the card has no footer stating a key a second time.
 #[test]
 fn the_answers_read_in_order_each_with_its_key_beside_it_and_no_footer() {
-    let mut s = Session::open_saved_protocol("ac2-words");
+    let mut s = Session::open_saved_protocol("words");
     s.put("median_income", ShelfChannel::X);
     s.request_close();
 
@@ -618,13 +618,13 @@ fn the_answers_read_in_order_each_with_its_key_beside_it_and_no_footer() {
     }
 }
 
-/// **AC2, Enter with nothing focused.** Enter in the frame the question opens,
+/// **Enter with nothing focused.** Enter in the frame the question opens,
 /// before an answer holds the focus, saves and closes; so does Enter on a
 /// later frame, with *Save and close* holding it.
 #[test]
 fn enter_saves_and_closes_with_nothing_focused_and_with_save_focused() {
     for later in [false, true] {
-        let mut s = Session::open_saved_protocol(&format!("ac2-enter-{later}"));
+        let mut s = Session::open_saved_protocol(&format!("enter-{later}"));
         s.put("median_income", ShelfChannel::X);
         s.forget_sent();
         if later {
@@ -646,11 +646,11 @@ fn enter_saves_and_closes_with_nothing_focused_and_with_save_focused() {
     }
 }
 
-/// **AC2, D and Esc.** D closes without saving, recording the chart; Esc keeps
+/// **D and Esc.** D closes without saving, recording the chart; Esc keeps
 /// editing, with the question down and the edit still held.
 #[test]
 fn d_closes_without_saving_and_esc_keeps_editing() {
-    let mut d = Session::open_saved_protocol("ac2-d");
+    let mut d = Session::open_saved_protocol("d");
     d.put("median_income", ShelfChannel::X);
     d.request_close();
     d.forget_sent();
@@ -663,7 +663,7 @@ fn d_closes_without_saving_and_esc_keeps_editing() {
         "D kept no unsaved version"
     );
 
-    let mut esc = Session::open_saved_protocol("ac2-esc");
+    let mut esc = Session::open_saved_protocol("esc");
     esc.put("median_income", ShelfChannel::X);
     esc.request_close();
     esc.forget_sent();
@@ -675,17 +675,17 @@ fn d_closes_without_saving_and_esc_keeps_editing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — what a close without saving writes and records
+// What a close without saving writes and records
 // ---------------------------------------------------------------------------
 
-/// **AC3.** *Close without saving* closes the window and leaves the chart file
+/// *Close without saving* closes the window and leaves the chart file
 /// and `arcform.yaml` byte-identical, with one `unsaved` line added to arc's
 /// log; the chart file's versions list one more,
 /// the newest, of the unsaved kind, and its text is what Save would have
 /// written from the same window.
 #[test]
 fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
-    let mut s = Session::open("ac3");
+    let mut s = Session::open("close");
     s.save();
     s.put("median_income", ShelfChannel::X);
     let on_disk = files(&s.folder);
@@ -734,13 +734,13 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     assert_eq!(kept, saved, "the version kept is not what Save writes");
 }
 
-/// **AC3, before any Save.** Casual exploration of an unsaved dropped file
+/// **Before any Save.** Casual exploration of an unsaved dropped file
 /// (no chart file and no `arcform.yaml`) closes straight to the front door
 /// without prompting, writes no file in the data folder, and still records a
 /// Versions entry against the chart file the first Save would write.
 #[test]
 fn close_without_saving_before_any_save_writes_no_file_and_records_a_version() {
-    let mut s = Session::open("ac3-first");
+    let mut s = Session::open("close-first");
     s.put("median_income", ShelfChannel::X);
     let on_disk = files(&s.folder);
     s.request_close();
@@ -758,16 +758,16 @@ fn close_without_saving_before_any_save_writes_no_file_and_records_a_version() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — what reopening shows
+// What reopening shows
 // ---------------------------------------------------------------------------
 
-/// **AC4.** Opening the file again draws the chart the file holds. The Versions
+/// Opening the file again draws the chart the file holds. The Versions
 /// panel lists the closed chart in a row reading `closed unsaved`; with the
 /// cursor on it the hero's header ends `as closed unsaved 14:02`, and Enter
 /// steps the chart to it as an unsaved edit.
 #[test]
 fn reopening_draws_the_file_and_the_panel_steps_to_the_closed_unsaved_version() {
-    let mut s = Session::open("ac4");
+    let mut s = Session::open("reopen");
     s.save();
     let saved = s.drawn();
     s.put("median_income", ShelfChannel::X);
@@ -825,10 +825,10 @@ fn reopening_draws_the_file_and_the_panel_steps_to_the_closed_unsaved_version() 
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a chart that cannot be kept
+// A chart that cannot be kept
 // ---------------------------------------------------------------------------
 
-/// **AC5.** When the unsaved chart cannot be recorded, *Close without saving*
+/// When the unsaved chart cannot be recorded, *Close without saving*
 /// leaves the window open with the question up, saying the chart could not be
 /// kept and why; the same answer given again closes with nothing kept. Held for
 /// a store that cannot be opened, and for a window given none.
@@ -840,7 +840,7 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
         } else {
             "unopenable"
         };
-        let mut s = Session::open_saved_protocol_as(&format!("ac5-{tag}"), store);
+        let mut s = Session::open_saved_protocol_as(&format!("unkept-{tag}"), store);
         s.put("median_income", ShelfChannel::X);
         let on_disk = files(&s.folder);
         s.request_close();
@@ -890,22 +890,22 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — more edits than the card lists
+// More edits than the card lists
 // ---------------------------------------------------------------------------
 
-/// **AC6.** With more unsaved edits than the card lists, the list ends in a row
+/// With more unsaved edits than the card lists, the list ends in a row
 /// that counts the rest, the edits listed and that count add up to the edits
 /// the headline counts, and the card is no taller than it is over the two edits
 /// the accepted frame draws.
 #[test]
 fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
-    let mut two = Session::open_saved_protocol("ac6-two");
+    let mut two = Session::open_saved_protocol("two");
     two.put("median_income", ShelfChannel::X);
     two.request_close();
     assert_eq!(bullet_rows(&two), X_PUT, "the two-edit card lists both");
     let framed = two.card();
 
-    let mut many = Session::open_saved_protocol("ac6-many");
+    let mut many = Session::open_saved_protocol("many");
     many.put("median_income", ShelfChannel::X);
     many.put("median_house_value", ShelfChannel::Colour);
     many.throw("population", ScaleType::Log);

@@ -1,4 +1,4 @@
-//! AC4: a shipped run tells a complete render from a degraded one **without
+//! A shipped run tells a complete render from a degraded one **without
 //! anyone comparing pictures**.
 //!
 //! `brightfield-protocol`'s `degrades` already enumerated the stand-ins, and
@@ -167,7 +167,7 @@ fn report_and_summary(dir: &Path) -> (Vec<String>, String) {
     (report, summary)
 }
 
-/// AC4, pure tier. A complete render reports nothing and its summary claims
+/// With no window opened, a complete render reports nothing and its summary claims
 /// nothing; each fault reports exactly one stand-in, names its class at the
 /// head of the line, and moves the summary.
 #[test]

@@ -72,7 +72,7 @@ const FAR_LAND: &str =
     r#"{"type":"Polygon","coordinates":[[[140,-10],[160,-10],[160,10],[140,10],[140,-10]]]}"#;
 
 /// Earthquakes, as the `dot` mark's two coordinate columns. Reykjavik is the
-/// far-from-equator one AC1 asks about; Sydney is on the far hemisphere and must
+/// far-from-equator one; Sydney is on the far hemisphere and must
 /// not be drawn at all.
 const REYKJAVIK: (f64, f64) = (-21.94, 64.15);
 const QUITO: (f64, f64) = (-78.47, -0.18);

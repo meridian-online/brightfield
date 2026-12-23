@@ -33,13 +33,16 @@ use super::{MeridianApp, Notification, NotificationId, Overlay, Severity};
 /// The banner a download that failed raises.
 pub(super) const DOWNLOAD_FAILED_BANNER: &str = "asset-download";
 
-/// Which of the window's two run paths a held run goes on to.
+/// Which of the window's run paths a held run goes on to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunKind {
     /// A Protocol the window holds as its document ([`MeridianApp::run_protocol`]).
     Document,
     /// A Protocol the window holds as panel tiles.
     Panel,
+    /// A shipped start's Protocol, held as panel tiles and not run yet
+    /// ([`crate::run::Run::begin_first`]).
+    FirstPanel,
 }
 
 /// A run held back for its packs.

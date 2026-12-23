@@ -125,7 +125,7 @@ fn collect_placed_text(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Rect, 
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the graph carries a run
+// The graph carries a run
 // ---------------------------------------------------------------------------
 
 /// The door offers a crosswalk start whose click lands on a graph carrying a
@@ -211,7 +211,7 @@ fn the_run_less_start_still_reports_every_step_as_never_run() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the spine and the ledger's strip
+// The spine and the ledger's strip
 // ---------------------------------------------------------------------------
 
 /// The spine's step rows read the states the run recorded, and the ledger's
@@ -312,7 +312,7 @@ fn a_protocol_with_no_run_still_summarises_its_one_step() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — one artefact, not a copy
+// One artefact, not a copy
 // ---------------------------------------------------------------------------
 
 /// The contract the start ships is the file in `brightfield-protocol`'s
@@ -439,7 +439,7 @@ fn the_run_start_draws_the_contract_it_ships() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — the run-less start is unchanged
+// The run-less start is unchanged
 // ---------------------------------------------------------------------------
 
 /// The set holds a manifest start of **each** kind (the declaration, which is

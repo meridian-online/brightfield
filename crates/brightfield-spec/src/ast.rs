@@ -410,7 +410,8 @@ impl ExpressionNode {
 /// lowerer can dispatch on it and the renderer reads the aggregated column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AggregateFunc {
-    /// `{count:}` — row count per group (no source column).
+    /// `{count:}` — row count per group, or `{count: col}` — how many of the
+    /// group's rows hold a value in `col`.
     Count,
     /// `{sum: col}`.
     Sum,
@@ -484,7 +485,7 @@ pub enum SpecValue {
     Aggregate {
         /// The aggregate function.
         func: AggregateFunc,
-        /// The source column (`None` for `count`).
+        /// The source column. `None` for a `count` of rows.
         column: Option<String>,
     },
     /// A **positional** bin transform, lifted from `x: {bin: col}` /

@@ -46,7 +46,7 @@ fn rows_of(spec: &Spec, layer: usize) -> Vec<SettingRow> {
     let plot = plot_at_path(spec, "root").expect("the root plot");
     let channels = ShelfChannels::of_plot(plot).expect("a mark");
     ChannelSettings::of_plot(spec, plot, "root", &channels)
-        .with_mark_layer(plot, layer)
+        .with_mark_layer(plot, layer, &brightfield_render::scale::ScaleSet::new())
         .rows(ShelfChannel::Mark)
         .to_vec()
 }
@@ -389,8 +389,9 @@ impl Window {
         self.press(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.text("save-spec");
+        self.text("save-protocol");
         self.press(egui::Key::Enter);
+        assert_eq!(self.app.open_overlay(), None, "the palette ran the save");
         self.settle();
     }
 

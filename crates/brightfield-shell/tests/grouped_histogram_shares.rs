@@ -149,7 +149,7 @@ fn distinct_tops(tops: &[(u32, u32)]) -> Vec<u32> {
     rows
 }
 
-/// **AC2.** Every occupied bin's stack reaches the same height, before a brush
+/// Every occupied bin's stack reaches the same height, before a brush
 /// and after one, and the two layers reach it independently.
 ///
 /// Replacing the bin's total with the layer's — `PARTITION BY <bin low edge>`

@@ -27,6 +27,11 @@ pub fn reader_path(path: &str) -> Option<String> {
     if std::path::MAIN_SEPARATOR != '\\' && path.contains('\\') {
         return None;
     }
+    Some(escaped(path))
+}
+
+/// `path` with each wildcard written as a class of itself.
+pub(crate) fn escaped(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 2);
     for c in path.chars() {
         if WILDCARDS.contains(&c) {
@@ -35,7 +40,7 @@ pub fn reader_path(path: &str) -> Option<String> {
             out.push(c);
         }
     }
-    Some(out)
+    out
 }
 
 /// The plain path `pattern` names when it is one [`reader_path`] wrote with a wildcard in it;

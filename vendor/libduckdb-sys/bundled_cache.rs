@@ -270,6 +270,9 @@ pub fn store(root: &Path, key: &str, recipe: &str, libraries: &[&Path]) -> io::R
 /// read again once the lock is held, so an entry a build is looking up or has
 /// just marked as used is left. Lock files stay: removing one another build
 /// holds would let a third build lock a new file of the same name.
+///
+/// [`SETTING`] may name a directory that holds other things, so a folder the
+/// store did not make is left as it is, with no lock file made for it.
 pub fn prune(root: &Path, keep: &str, max_age: Duration, now: SystemTime) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -282,10 +285,13 @@ pub fn prune(root: &Path, keep: &str, max_age: Duration, now: SystemTime) {
         if name == keep || !path.is_dir() {
             continue;
         }
-        if name.starts_with(STAGING) {
+        if is_staging_name(name) {
             if is_old(&path, max_age, now) {
                 let _ = fs::remove_dir_all(&path);
             }
+            continue;
+        }
+        if !is_entry(name, &path) {
             continue;
         }
         let used = path.join(USED);
@@ -304,6 +310,28 @@ pub fn prune(root: &Path, keep: &str, max_age: Duration, now: SystemTime) {
             let _ = fs::remove_dir_all(&path);
         }
     }
+}
+
+/// Whether `path`, a folder called `name`, is an entry the store made: named
+/// by a key, with at least one of the store's own files in it. The name alone
+/// is not enough, since other caches name folders by a SHA-256 too. Any one of
+/// the files will do, so an entry that lost some of them is still pruned.
+fn is_entry(name: &str, path: &Path) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && [RECIPE, USED, COMPLETE]
+            .iter()
+            .any(|file| path.join(file).is_file())
+}
+
+/// Whether `name` is one [`Staging::new`] gives: a process id and a number.
+fn is_staging_name(name: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    name.strip_prefix(STAGING)
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, id)| is_number(process) && is_number(id))
 }
 
 fn lock_path(root: &Path, key: &str) -> PathBuf {

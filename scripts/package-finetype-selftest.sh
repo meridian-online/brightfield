@@ -2,8 +2,8 @@
 # Regression test for the type-source refusals in scripts/package.sh.
 #
 # scripts/check-bundled-extension-selftest.sh already proves the CHECK reddens.
-# This proves PACKAGING reddens, which is a different claim and the one the
-# acceptance criterion is about: a deliberate mismatch must fail the packaging
+# This proves PACKAGING reddens, which is a different claim and the one that
+# matters: a deliberate mismatch must fail the packaging
 # run rather than produce an artifact that loads nothing. A check that is
 # correct and never reached is the failure this file exists to keep out, and it
 # is not hypothetical here — for as long as no workflow set

@@ -197,7 +197,7 @@ fn painted_dot_y(composed: &Composed, near: (f64, f64)) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — yZero
+// yZero
 // ---------------------------------------------------------------------------
 
 /// **With `yZero: true`, a plot of dots whose y values run from 40 to 90 draws
@@ -250,7 +250,7 @@ fn y_zero_starts_a_dot_plots_y_axis_at_zero() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — yNice
+// yNice
 // ---------------------------------------------------------------------------
 
 /// **With `yNice: true`, a plot of dots whose y values run from 3 to 97 draws a
@@ -362,7 +362,7 @@ fn zero_is_applied_before_round_ends() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the x axis
+// The x axis
 // ---------------------------------------------------------------------------
 
 /// **The same two hold on the x axis with `xZero` and `xNice`.** Each is paired
@@ -432,7 +432,7 @@ fn x_zero_and_x_nice_hold_on_the_x_axis() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a bar's own zero
+// A bar's own zero
 // ---------------------------------------------------------------------------
 
 /// **A bar's value axis starts at 0 with `yZero` set to `true`, set to `false`
@@ -454,7 +454,7 @@ fn a_bars_value_axis_starts_at_zero_whatever_y_zero_says() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a spec that asks for nothing
+// A spec that asks for nothing
 // ---------------------------------------------------------------------------
 
 /// **A spec that sets none of the four draws the axis ends it drew before the
