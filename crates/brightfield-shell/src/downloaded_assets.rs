@@ -17,7 +17,8 @@
 //!   with Expand and Clear.
 //! - **Runtime artefacts** (collapsed by default): aggregate size with Expand
 //!   showing the 2 to 4 runtime-managed stores (omitting `uv` cache and DuckDB
-//!   extensions in [`Edition::Managed`]) and Clear where safe.
+//!   extensions in [`Edition::Managed`]), the earlier versions of examples when
+//!   there are any, and Clear where safe.
 //!
 //! Downloaded assets is a pure machine-store manager: its actions drive `arc
 //! assets` only and never edit an open Protocol's `arcform.yaml`. The one

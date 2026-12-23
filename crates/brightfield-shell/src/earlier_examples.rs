@@ -14,12 +14,11 @@
 //! - Its files, less what a run makes, hash to the value recorded for that
 //!   revision in [`SHIPPED_FOLDER_HASHES`]. An edit, a saved chart or any
 //!   other added file changes the hash.
-//! - Each file its steps fetched or unpacked is as the run left it: no newer
-//!   than the first successful run's record, or matching the SHA-256 arc
-//!   noted beside a fetched file.
+//! - Each file its steps fetched matches the SHA-256 arc noted beside it, and
+//!   each file they unpacked matches its member in the archive. A file's date
+//!   is not asked, since a copy put in its place can keep an older one.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -228,16 +227,18 @@ pub struct EarlierExamples {
 }
 
 impl EarlierExamples {
-    /// The bytes Clear gives back.
+    /// The bytes in the folders Clear removes. Their working databases go
+    /// too, and are counted in the sheet's Working databases row.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         self.removable.iter().map(|(_, bytes)| bytes).sum()
     }
 
-    /// The sheet's row, or `None` when no earlier version is on disk.
+    /// The sheet's row, or `None` when there is nothing to say: no earlier
+    /// version on disk, or only the empty folders of a removal that stopped.
     #[must_use]
     pub fn row(&self) -> Option<RuntimeArtefactItem> {
-        if self.removable.is_empty() && self.kept == 0 {
+        if self.bytes() == 0 && self.kept == 0 {
             return None;
         }
         let note = match self.kept {
@@ -361,11 +362,10 @@ fn is_real_dir(path: &Path) -> bool {
 }
 
 /// A file in a folder: its path relative to the folder with `/` between
-/// parts, its size and when it was last written.
+/// parts, and its size.
 struct Held {
     path: String,
     bytes: u64,
-    modified: SystemTime,
 }
 
 fn size_of(files: &[Held]) -> u64 {
@@ -388,7 +388,6 @@ fn files_under(dir: &Path) -> Option<Vec<Held>> {
                 out.push(Held {
                     path,
                     bytes: meta.len(),
-                    modified: meta.modified().ok()?,
                 });
             } else {
                 return None;
@@ -412,10 +411,10 @@ fn is_unchanged(dir: &Path, files: &[Held], hash: &str) -> bool {
             continue;
         }
         let fetched = file.path.strip_suffix(".arcmeta").unwrap_or(&file.path);
-        if !made.iter().any(|m| m == fetched) {
-            shipped.push(file);
-        } else if fetched == file.path {
-            from_steps.push(file);
+        match made.iter().find(|m| m.path == fetched) {
+            None => shipped.push(file),
+            Some(step_file) if fetched == file.path => from_steps.push(step_file),
+            Some(_) => {}
         }
     }
     let mut contents = Vec::new();
@@ -429,9 +428,9 @@ fn is_unchanged(dir: &Path, files: &[Held], hash: &str) -> bool {
         return false;
     }
     // The hash covers the manifest, so `made` is the shipped steps' own list.
-    let first_run = first_success(dir);
-    from_steps.iter().all(|file| {
-        first_run.is_some_and(|at| file.modified <= at) || matches_fetch_note(dir, &file.path)
+    from_steps.iter().all(|file| match &file.unpacked_from {
+        None => matches_fetch_note(dir, &file.path),
+        Some((archive, member)) => matches_member(dir, &file.path, archive, member),
     })
 }
 
@@ -443,11 +442,23 @@ fn is_bookkeeping(path: &str) -> bool {
         || path.rsplit('/').next() == Some(".DS_Store")
 }
 
+/// A file a step writes into the folder.
+struct StepFile {
+    path: String,
+    /// The archive it came out of and its name there, or `None` when it was
+    /// fetched.
+    unpacked_from: Option<(String, String)>,
+}
+
 /// The files the fetch and unpack steps of `manifest` write.
-fn files_steps_make(manifest: &str) -> Vec<String> {
-    let mut made: Vec<String> = starts::fetch_steps(manifest)
+fn files_steps_make(manifest: &str) -> Vec<StepFile> {
+    let mut made: Vec<StepFile> = starts::fetch_steps(manifest)
         .into_iter()
         .filter_map(|step| step.out)
+        .map(|path| StepFile {
+            path,
+            unpacked_from: None,
+        })
         .collect();
     let parsed: serde_yaml::Value = serde_yaml::from_str(manifest).unwrap_or_default();
     let steps = parsed.get("steps").and_then(serde_yaml::Value::as_sequence);
@@ -459,86 +470,91 @@ fn files_steps_make(manifest: &str) -> Vec<String> {
         let Some(with) = step.get("with") else {
             continue;
         };
+        let archive = with.get("archive").and_then(serde_yaml::Value::as_str);
         let dest = with.get("dest").and_then(serde_yaml::Value::as_str);
         let members = with.get("members").and_then(serde_yaml::Value::as_sequence);
-        if let (Some(dest), Some(members)) = (dest, members) {
+        if let (Some(archive), Some(dest), Some(members)) = (archive, dest, members) {
             made.extend(
                 members
                     .iter()
                     .filter_map(serde_yaml::Value::as_str)
-                    .map(|member| format!("{dest}/{member}")),
+                    .map(|member| StepFile {
+                        path: format!("{dest}/{member}"),
+                        unpacked_from: Some((archive.to_string(), member.to_string())),
+                    }),
             );
         }
     }
     made
 }
 
-/// When the first successful run of the Protocol in `dir` was recorded.
-fn first_success(dir: &Path) -> Option<SystemTime> {
-    crate::run::record_paths_newest_first(dir)
-        .into_iter()
-        .rev()
-        .find(|path| {
-            brightfield_protocol::load_contract(path).is_ok_and(|view| {
-                view.run.outcome == brightfield_protocol::contract::Outcome::Success
-            })
-        })
-        .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
-}
-
 /// Whether the fetched file at `path` matches the SHA-256 arc noted in the
 /// `.arcmeta` file beside it.
 fn matches_fetch_note(dir: &Path, path: &str) -> bool {
     let note = std::fs::read_to_string(dir.join(format!("{path}.arcmeta"))).unwrap_or_default();
-    let Some(noted) = note.lines().find_map(|line| line.strip_prefix("sha256: ")) else {
-        return false;
+    let noted = note.lines().find_map(|line| line.strip_prefix("sha256: "));
+    noted.is_some_and(|noted| file_sha(&dir.join(path)).is_some_and(|sha| sha == noted.trim()))
+}
+
+/// Whether the file at `path` holds what `member` does in the zip `archive`.
+/// The archive is itself a fetched or shipped file, so it is checked as one.
+fn matches_member(dir: &Path, path: &str, archive: &str, member: &str) -> bool {
+    let packed = || {
+        let file = std::io::BufReader::new(std::fs::File::open(dir.join(archive)).ok()?);
+        let mut zip = zip::ZipArchive::new(file).ok()?;
+        let mut entry = zip.by_name(member).ok()?;
+        sha_of(&mut entry)
     };
+    packed().is_some_and(|sha| file_sha(&dir.join(path)) == Some(sha))
+}
+
+fn file_sha(path: &Path) -> Option<String> {
+    sha_of(&mut std::fs::File::open(path).ok()?)
+}
+
+fn sha_of(reader: &mut impl std::io::Read) -> Option<String> {
     let mut hasher = Sha256::new();
-    std::fs::File::open(dir.join(path))
-        .and_then(|mut file| std::io::copy(&mut file, &mut hasher))
-        .is_ok_and(|_| format!("{:x}", hasher.finalize()) == noted.trim())
+    std::io::copy(reader, &mut hasher).ok()?;
+    Some(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::io::Write as _;
 
     const MANIFEST: &str = "name: sample\nsteps:\n  - name: fetch\n    op: http_fetch@1\n    \
         with: { url: 'https://example.invalid/a.zip', out: data/a.zip }\n  - name: unpack\n    \
         op: archive_extract@1\n    with: { archive: data/a.zip, dest: data, members: [a.csv] }\n";
 
-    fn write(path: &Path, text: &str, at: SystemTime) {
+    fn write(path: &Path, bytes: impl AsRef<[u8]>) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(at).unwrap();
+        std::fs::write(path, bytes).unwrap();
     }
 
-    fn record(dir: &Path, name: &str, outcome: &str, at: SystemTime) {
-        let text = format!(
-            r#"{{"contract_version":"b5/1","run":{{"run_id":"{name}","outcome":"{outcome}","protocol":{{"name":"sample"}}}}}}"#
-        );
-        let path = dir.join(format!("build/.arcform/runs/{name}.json"));
-        write(&path, &text, at);
-        brightfield_protocol::load_contract(&path).expect("a record the reader accepts");
+    /// A zip holding `a.csv` with `text` in it.
+    fn zipped(text: &str) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("a.csv", options).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
     }
 
-    fn sha(text: &str) -> String {
-        format!("{:x}", Sha256::digest(text))
-    }
-
-    /// A folder that fetched and unpacked its data at `start + 10` and
-    /// recorded a successful run at `start + 20`.
-    fn ran(start: SystemTime) -> tempfile::TempDir {
+    /// A folder that fetched its archive, unpacked it and recorded the run.
+    fn ran() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let at = |secs| start + Duration::from_secs(secs);
-        write(&dir.path().join("arcform.yaml"), MANIFEST, at(0));
-        write(&dir.path().join("data/a.zip"), "zip", at(10));
-        let note = format!("url: x\nsha256: {}\n", sha("zip"));
-        write(&dir.path().join("data/a.zip.arcmeta"), &note, at(10));
-        write(&dir.path().join("data/a.csv"), "1,2", at(10));
-        record(dir.path(), "first", "success", at(20));
+        let at = |path: &str| dir.path().join(path);
+        write(&at("arcform.yaml"), MANIFEST);
+        write(&at("data/a.zip"), zipped("1,2"));
+        let sha = file_sha(&at("data/a.zip")).unwrap();
+        write(
+            &at("data/a.zip.arcmeta"),
+            format!("url: x\nsha256: {sha}\n"),
+        );
+        write(&at("data/a.csv"), "1,2");
+        write(&at("build/.arcform/runs/first.json"), "{}");
         dir
     }
 
@@ -547,66 +563,58 @@ mod tests {
         files_under(dir).is_some_and(|files| is_unchanged(dir, &files, &hash))
     }
 
+    /// Put `bytes` at `path` with a date before any run, as a copy that keeps
+    /// its original's date does.
+    fn replace_with_an_older_file(path: &Path, bytes: impl AsRef<[u8]>) {
+        write(path, bytes);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+    }
+
     #[test]
     fn a_folder_its_run_filled_is_unchanged() {
-        let dir = ran(SystemTime::UNIX_EPOCH);
+        let dir = ran();
         assert!(unchanged(dir.path()));
         // What Finder and Brightfield keep there is nobody's work.
-        std::fs::write(dir.path().join(".DS_Store"), "x").unwrap();
-        std::fs::write(dir.path().join(crate::run::PREVIEWS_FILE), "x").unwrap();
+        write(&dir.path().join(".DS_Store"), "x");
+        write(&dir.path().join(crate::run::PREVIEWS_FILE), "x");
         assert!(unchanged(dir.path()));
-        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
-        assert!(!unchanged(dir.path()));
-    }
-
-    /// An unpacked file has no hash to check, so a later run must not make an
-    /// edit to it look like the run's own work.
-    #[test]
-    fn an_edited_unpacked_file_is_a_change_even_after_another_run() {
-        let start = SystemTime::UNIX_EPOCH;
-        let dir = ran(start);
-        let edited = start + Duration::from_secs(30);
-        write(&dir.path().join("data/a.csv"), "mine", edited);
-        assert!(!unchanged(dir.path()));
-        record(
-            dir.path(),
-            "second",
-            "success",
-            start + Duration::from_secs(40),
-        );
+        write(&dir.path().join("notes.md"), "x");
         assert!(!unchanged(dir.path()));
     }
 
     #[test]
-    fn a_fetched_file_newer_than_the_run_is_judged_by_its_hash() {
-        let start = SystemTime::UNIX_EPOCH;
-        let dir = ran(start);
-        let later = start + Duration::from_secs(30);
-        write(&dir.path().join("data/a.zip"), "zip", later);
-        assert!(unchanged(dir.path()), "fetched again, the same bytes");
-        write(&dir.path().join("data/a.zip"), "mine", later);
+    fn a_replaced_unpacked_file_is_a_change_whatever_its_date() {
+        let dir = ran();
+        replace_with_an_older_file(&dir.path().join("data/a.csv"), "3,4");
+        assert!(!unchanged(dir.path()));
+    }
+
+    /// The archive's own note is what holds it, so a file that agrees with a
+    /// replaced archive is still a change.
+    #[test]
+    fn a_replaced_fetched_file_is_a_change_whatever_its_date() {
+        let dir = ran();
+        replace_with_an_older_file(&dir.path().join("data/a.zip"), zipped("3,4"));
+        write(&dir.path().join("data/a.csv"), "3,4");
         assert!(!unchanged(dir.path()));
     }
 
     #[test]
-    fn a_failed_run_does_not_date_the_files() {
-        let start = SystemTime::UNIX_EPOCH;
-        let dir = ran(start);
-        let runs = dir.path().join("build/.arcform/runs");
-        std::fs::remove_file(runs.join("first.json")).unwrap();
-        record(
-            dir.path(),
-            "failed",
-            "error",
-            start + Duration::from_secs(20),
-        );
-        assert!(!unchanged(dir.path()));
+    fn a_step_file_with_nothing_to_check_it_against_is_a_change() {
+        let dir = ran();
+        std::fs::remove_file(dir.path().join("data/a.zip.arcmeta")).unwrap();
+        assert!(!unchanged(dir.path()), "a fetched file with no note");
+        let dir = ran();
+        std::fs::remove_file(dir.path().join("data/a.zip")).unwrap();
+        assert!(!unchanged(dir.path()), "an unpacked file with no archive");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_link_in_the_folder_is_a_change() {
-        let dir = ran(SystemTime::UNIX_EPOCH);
+        let dir = ran();
         std::os::unix::fs::symlink("/", dir.path().join("link")).unwrap();
         assert!(!unchanged(dir.path()));
     }
@@ -617,7 +625,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let id = starts::PALMER_PENGUINS;
         let left = root.path().join(format!("v1/{id}{REMOVING_SUFFIX}"));
-        write(&left.join("data/a.csv"), "1,2", SystemTime::UNIX_EPOCH);
+        write(&left.join("data/a.csv"), "1,2");
         clear_under(root.path(), None).unwrap();
         assert!(!left.exists());
     }
@@ -630,11 +638,7 @@ mod tests {
                 continue;
             };
             let dir = root.path().join(format!("v{}", protocol.revision));
-            write(
-                &dir.join(protocol.dir_name).join("arcform.yaml"),
-                "x",
-                SystemTime::UNIX_EPOCH,
-            );
+            write(&dir.join(protocol.dir_name).join("arcform.yaml"), "x");
         }
         assert_eq!(find(root.path(), None).row(), None);
     }

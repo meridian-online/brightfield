@@ -4,7 +4,9 @@
 //! Mutating operations (`Download`, `Update`, `RemovePack`, `RemoveRevision`,
 //! `ClearCategory`) drive `arc assets` via [`crate::assets`] on background
 //! workers and leave open `arcform.yaml` files untouched
-//! (`downloaded_assets_never_edits_open_protocol_yaml`). A transfer started from the
+//! (`downloaded_assets_never_edits_open_protocol_yaml`). `ClearCategory` for the
+//! earlier versions of examples is the exception: [`crate::earlier_examples`]
+//! removes them on a worker without arc. A transfer started from the
 //! sheet lives on [`MeridianApp`] rather than inside [`Overlay::DownloadedAssets`]
 //! so closing the sheet with Esc lets the download finish in the background with
 //! title-band progress and Cancel.
