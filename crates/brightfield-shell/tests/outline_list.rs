@@ -331,7 +331,7 @@ fn drawn_names(frame: &Frame) -> Vec<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: the heading, the query line, the columns, the cursor.
+// The heading, the query line, the columns, the cursor.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -667,7 +667,7 @@ fn a_rug_in_the_list_is_drawn_from_the_values_the_grid_heads_rug_is() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2: `j` and `k` move the cursor, and each move reports the column.
+// `j` and `k` move the cursor, and each move reports the column.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -733,7 +733,7 @@ fn the_row_the_cursor_moves_to_is_the_row_drawn_with_the_bar() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3: `/` then `inc`, `Enter` in the query, `Esc` in the query.
+// `/` then `inc`, `Enter` in the query, `Esc` in the query.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -891,7 +891,7 @@ fn the_slash_that_arrives_as_text_alone_opens_the_query_too() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4: `y` switches the list to y's, and writes nothing into the query.
+// `y` switches the list to y's, and writes nothing into the query.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -939,7 +939,7 @@ fn the_channel_letters_name_their_channel_and_the_one_the_list_is_on_names_nothi
 }
 
 // ---------------------------------------------------------------------------
-// AC5: `Enter`, `Esc`, `h` and `l`.
+// `Enter`, `Esc`, `h` and `l`.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1035,7 +1035,7 @@ fn a_key_with_a_modifier_held_is_not_the_lists() {
 }
 
 // ---------------------------------------------------------------------------
-// AC6: the bar in the channel's hue, and the foot's keys.
+// The bar in the channel's hue, and the foot's keys.
 // ---------------------------------------------------------------------------
 
 #[test]

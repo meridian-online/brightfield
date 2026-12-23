@@ -78,3 +78,4 @@ Colour in Brightfield means only what kind of column something is: stages are to
     1. Blur and clear the filter search input if focused.
     2. Clear active lineage focus and filter chips if any filter is active.
     3. Close the Steps sheet if open.
+  - **A reload of the same Protocol** (a run landing, a save, a step kept) keeps the search's focus along with its query and chips, so letters typed across a landing stay in the field and never reach the graph's keys. Opening another Protocol clears all three.

@@ -161,7 +161,7 @@ fn field(typed: &str, selected: bool, refusal: Option<&str>) -> RowField {
     }
 }
 
-/// **AC1.** `l` steps auto, number, short, percent and currency, and each writes
+/// `l` steps auto, number, short, percent and currency, and each writes
 /// the specifier its name stands for: `,f`, `~s`, `%` and `$,f`.
 #[test]
 fn l_steps_through_the_presets_and_each_writes_its_specifier() {
@@ -179,7 +179,7 @@ fn l_steps_through_the_presets_and_each_writes_its_specifier() {
     }
 }
 
-/// **AC1.** `h` steps back, and back from the first preset puts the key out: the
+/// `h` steps back, and back from the first preset puts the key out: the
 /// number preset steps to auto, which writes nothing and takes the key away.
 #[test]
 fn h_steps_back_through_the_presets_and_number_steps_to_auto() {
@@ -201,7 +201,7 @@ fn h_steps_back_through_the_presets_and_number_steps_to_auto() {
     }
 }
 
-/// **AC1.** `l` onto custom opens the field on the current specifier, selected,
+/// `l` onto custom opens the field on the current specifier, selected,
 /// and writes nothing yet; `Esc` leaves the row as it was.
 #[test]
 fn l_onto_custom_opens_the_field_on_the_current_specifier_selected() {
@@ -215,7 +215,7 @@ fn l_onto_custom_opens_the_field_on_the_current_specifier_selected() {
     assert_eq!(list.setting_cursor().map(|r| r.name), Some(FORMAT_ROW));
 }
 
-/// **AC1.** `Enter` on any preset opens the same field, on the specifier the file
+/// `Enter` on any preset opens the same field, on the specifier the file
 /// holds; on auto the file holds none, so the field opens empty.
 #[test]
 fn enter_on_any_preset_opens_the_field_on_its_specifier() {
@@ -239,7 +239,7 @@ fn enter_on_any_preset_opens_the_field_on_its_specifier() {
     }
 }
 
-/// **AC1.** The foot names the specifier the file gets, on a preset and on custom.
+/// The foot names the specifier the file gets, on a preset and on custom.
 #[test]
 fn the_foot_names_the_specifier_the_file_gets() {
     let drawn = ScaleSet::new();
@@ -269,7 +269,7 @@ fn the_foot_names_the_specifier_the_file_gets() {
     }
 }
 
-/// **AC3.** A specifier no preset matches, `$,.2f`, reads as custom, set, with the
+/// A specifier no preset matches, `$,.2f`, reads as custom, set, with the
 /// specifier the file holds, and the foot says what `h` and `l` would do to it.
 #[test]
 fn a_specifier_no_preset_matches_reads_as_custom_and_the_foot_says_what_h_and_l_do() {
@@ -305,7 +305,7 @@ fn a_specifier_no_preset_matches_reads_as_custom_and_the_foot_says_what_h_and_l_
     );
 }
 
-/// **AC4.** A type letter d3-format does not name is refused under the row, naming
+/// A type letter d3-format does not name is refused under the row, naming
 /// the letters it takes, and the field stays open: `Enter` keeps no refused
 /// specifier.
 #[test]
@@ -354,7 +354,7 @@ fn a_type_letter_d3_format_does_not_name_is_refused_naming_the_letters_and_stays
     );
 }
 
-/// **AC4.** Text that is no specifier at all is refused as well, in words that
+/// Text that is no specifier at all is refused as well, in words that
 /// say it is no specifier; an empty field is refused on `Enter` with the letters.
 #[test]
 fn text_that_is_no_specifier_is_refused_and_an_empty_field_says_what_it_takes() {
@@ -384,7 +384,7 @@ fn text_that_is_no_specifier_is_refused_and_an_empty_field_says_what_it_takes() 
     );
 }
 
-/// **AC4.** The field's judge and the reader take the same specifiers apart at the
+/// The field's judge and the reader take the same specifiers apart at the
 /// type: the reader takes a letter that names no type (the row reads the file's
 /// `.2q` as custom, set, since the axis draws it), and the field refuses it.
 #[test]
@@ -415,7 +415,7 @@ fn the_field_refuses_what_the_reader_takes_exactly_at_a_type_no_format_names() {
     }
 }
 
-/// **AC1, AC3.** The presets the row steps are the presets it names, in the order
+/// The presets the row steps are the presets it names, in the order
 /// the foot lists them, and each specifier is one the row reads back as its name.
 #[test]
 fn each_preset_reads_back_as_its_own_name() {
@@ -439,7 +439,7 @@ fn each_preset_reads_back_as_its_own_name() {
     assert_eq!((row.value.as_str(), row.set), (DEFAULT_FORMAT, false));
 }
 
-/// **AC2.** The sample is what the axis's top drawn tick prints as under the row's
+/// The sample is what the axis's top drawn tick prints as under the row's
 /// preset, read off the scale the chart was drawn against: a column that runs to
 /// 5,565 draws its top tick at 5,000, and the sample under percent is that tick as
 /// a percent, not the column's maximum.
@@ -515,7 +515,7 @@ fn drawn_format_row(mut list: ColumnList) -> brightfield_shell::shelf::SettingRo
         .expect("the format row was drawn")
 }
 
-/// **AC1, AC2.** The row's chips, sample and field in a drawn frame: a preset's
+/// The row's chips, sample and field in a drawn frame: a preset's
 /// chips and sample stand together; the sample is drawn whole or not at all, never
 /// clipped; the open field takes the chips away, though the row under it reads a
 /// preset that steps; and a custom value draws no chips, so its sample has the room.
@@ -813,7 +813,7 @@ impl Window {
     }
 }
 
-/// **AC1, AC2.** On population, `l` four times writes `,f`, `~s`, `%` and `$,f` in
+/// On population, `l` four times writes `,f`, `~s`, `%` and `$,f` in
 /// turn, the plot holds each, the row reads its name, and the axis paints the tick
 /// text the render crate prints under it. Under percent the sample is the top
 /// drawn tick as a percent, and the tick is below the column's maximum.
@@ -905,7 +905,7 @@ fn l_writes_each_preset_to_the_plot_and_the_axis_repaints_under_it() {
     assert_ne!(sample, maximum, "and not the column's maximum");
 }
 
-/// **AC1, AC3, AC4.** A specifier typed into the field is previewed on the axis,
+/// A specifier typed into the field is previewed on the axis,
 /// refused when its type is no format's and kept by `Enter`; it reads as custom,
 /// and `h` leaves it for currency where `u` puts the typed specifier back.
 #[test]

@@ -106,7 +106,7 @@ fn ink_bounds(img: &RgbaImage) -> (u32, u32, u32, u32) {
 const EDGE_TOL: u32 = 2;
 
 // ---------------------------------------------------------------------------
-// AC1 — a box smaller than the declared size
+// A box smaller than the declared size
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -169,7 +169,7 @@ fn a_chart_handed_a_smaller_box_redraws_into_it_rather_than_being_cropped() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — no declared size
+// No declared size
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -206,7 +206,7 @@ fn a_chart_with_no_declared_size_is_composed_into_the_box_it_is_given() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the box moves under a running window
+// The box moves under a running window
 // ---------------------------------------------------------------------------
 
 /// One frame of a chart window at `size`, with what that frame asked for next.
@@ -375,7 +375,7 @@ fn a_legend_bearing_chart_and_its_band_together_fill_the_pane() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a shipped start, and the frame the re-layout needs
+// A shipped start, and the frame the re-layout needs
 // ---------------------------------------------------------------------------
 
 #[test]

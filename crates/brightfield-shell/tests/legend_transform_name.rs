@@ -131,7 +131,7 @@ const HEXBIN: &str = "hexbin\nfill: { count: }";
 const RASTER: &str = "raster\nbins: 20";
 const HEATMAP: &str = "heatmap\nbins: 20";
 
-/// **AC1.** A hexbin coloured by its count names its legend `count`.
+/// A hexbin coloured by its count names its legend `count`.
 #[test]
 fn a_hexbin_filled_by_its_count_names_its_legend_count() {
     let composed = compose(&at_right(HEXBIN));
@@ -139,7 +139,7 @@ fn a_hexbin_filled_by_its_count_names_its_legend_count() {
     assert_eq!(name_of(&band_text(&composed)), "count");
 }
 
-/// **AC1.** A raster with no fill colours by the count in each bin, and says so.
+/// A raster with no fill colours by the count in each bin, and says so.
 #[test]
 fn a_raster_with_no_fill_names_its_legend_count() {
     let composed = compose(&at_right(RASTER));
@@ -147,7 +147,7 @@ fn a_raster_with_no_fill_names_its_legend_count() {
     assert_eq!(name_of(&band_text(&composed)), "count");
 }
 
-/// **AC1.** A heatmap's legend carries the word for a density, not a count.
+/// A heatmap's legend carries the word for a density, not a count.
 #[test]
 fn a_heatmap_names_its_legend_density() {
     let composed = compose(&at_right(HEATMAP));
@@ -155,7 +155,7 @@ fn a_heatmap_names_its_legend_density() {
     assert_eq!(name_of(&band_text(&composed)), "density");
 }
 
-/// **AC1, under the plot.** The legend that sits under its plot reads the same
+/// **Under the plot.** The legend that sits under its plot reads the same
 /// name through its own drawing function, so it is held on its own.
 #[test]
 fn a_legend_under_the_plot_names_the_transform_too() {
@@ -170,7 +170,7 @@ fn a_legend_under_the_plot_names_the_transform_too() {
     }
 }
 
-/// **AC2.** A fill that is a column keeps the column's name: a hexbin filled by
+/// A fill that is a column keeps the column's name: a hexbin filled by
 /// the average of `z` is named `z`, not `count` and not nothing.
 #[test]
 fn a_hexbin_filled_by_a_column_aggregate_still_names_the_column() {

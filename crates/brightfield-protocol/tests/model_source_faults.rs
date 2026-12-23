@@ -121,7 +121,7 @@ fn refusal_is_impossible(path: &Path) -> bool {
     fs::read_to_string(path).is_ok()
 }
 
-/// AC1 + AC3. Both cases are built for real — models readable, then models
+/// Both cases are built for real — models readable, then models
 /// present and refused — and what the renderer would draw differs. Making the
 /// two identical again reddens this.
 #[test]
@@ -185,7 +185,7 @@ fn a_refused_model_does_not_render_like_a_readable_one() {
     let _ = fs::remove_dir_all(&refused_dir);
 }
 
-/// AC2. A model that was never there and a model that is there and refused are
+/// A model that was never there and a model that is there and refused are
 /// two different chips, and the difference sits at the head of the label —
 /// where a card too narrow for the whole path still shows it.
 #[test]
@@ -232,7 +232,7 @@ fn absent_and_refused_models_draw_different_chips() {
     let _ = fs::remove_dir_all(&refused_dir);
 }
 
-/// AC4. The channel that answers "did this draw everything it was asked for"
+/// The channel that answers "did this draw everything it was asked for"
 /// without anyone looking at the picture, and says which class of problem it
 /// hit when it did not.
 #[test]

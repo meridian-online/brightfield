@@ -288,7 +288,7 @@ fn drop_projection(path: &ComponentPath) -> ChartEdit {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 and AC5 — the spec: both layers move, the projection goes, and the list
+// The spec: both layers move, the projection goes, and the list
 // ---------------------------------------------------------------------------
 
 /// **`median_income` on the map's x**: both dot layers read it, their y is
@@ -362,7 +362,7 @@ fn the_edit_is_the_list_of_chart_edits_applied_and_replays_to_the_same_spec() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the pair put back is the generator's map
+// The pair put back is the generator's map
 // ---------------------------------------------------------------------------
 
 /// **`longitude` back on x, with `latitude` on y, is the generator's spec.**
@@ -393,7 +393,7 @@ fn putting_longitude_back_on_x_gives_the_spec_the_generator_wrote() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — y moves both layers the same way
+// y moves both layers the same way
 // ---------------------------------------------------------------------------
 
 /// **A column on y moves both layers' y, and one that is not the pair's
@@ -455,7 +455,7 @@ fn the_latitude_put_on_the_maps_y_leaves_the_map_as_it_is() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a column the table does not have
+// A column the table does not have
 // ---------------------------------------------------------------------------
 
 /// **A column the table does not have is refused in words that name it**, and
@@ -480,7 +480,7 @@ fn a_column_the_table_does_not_have_is_refused_by_name() {
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — the reload-from-disk path is unchanged
+// The reload-from-disk path is unchanged
 // ---------------------------------------------------------------------------
 
 /// **The reload-from-disk path still refuses the same change.** `edit::apply`
@@ -500,7 +500,7 @@ fn the_reload_from_disk_path_still_refuses_the_edit_that_changes_an_axis_title()
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the page: a dot plot of median_income, and a sweep that narrows
+// The page: a dot plot of median_income, and a sweep that narrows
 // ---------------------------------------------------------------------------
 
 fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {

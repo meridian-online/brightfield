@@ -1230,7 +1230,7 @@ impl LiveDashboard {
         // choosing the rate, and going through it here would flip
         // `sample_is_automatic` to false on the very re-derivation meant to
         // keep it true — the next zoom would then find the flag off and stop
-        // re-asking, which is the one-way ratchet AC3 exists to rule out.
+        // re-asking, which is the one-way ratchet this line rules out.
         if navigated && self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
