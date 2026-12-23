@@ -1171,8 +1171,8 @@ impl MeridianApp {
             // It is the *canvas* region, drawn and recorded as one. The door
             // stands exactly where the canvas would, takes the box the canvas
             // declares, stands on a sheet as any content does, and adds the
-            // padding a region leaves around an occupant that brings none of
-            // its own: a pane brings `chrome::pane_content_inset`, the
+            // padding a region leaves around an occupant that brings no
+            // padding itself: a pane brings `chrome::pane_content_inset`, the
             // door's cards are drawn straight onto the sheet. No rail stands
             // at the door's right, so its sheet meets the window's edge
             // there. Recording it is what puts this branch

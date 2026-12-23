@@ -381,8 +381,8 @@ pub fn region_frame(frame: RegionFrame, mode: Mode) -> egui::Frame {
 /// [`sheet`], and [`orphan_pane`]'s fill for a tile whose item is missing.
 ///
 /// [`radius::PANEL`]. A sheet stands on the frame tone with a [`region_gap`]
-/// between it and the next, so no side of it is flush against a sibling and a
-/// rounded corner shows the frame through it, never another pane. Floating
+/// between it and the next, so a rounded corner shows the frame through it
+/// and not another pane. Floating
 /// chrome (the command palette, the help sheet, popovers) takes the same rung
 /// through `meridian_egui`'s own modal frame.
 const SHEET_RADIUS: f32 = radius::PANEL;
