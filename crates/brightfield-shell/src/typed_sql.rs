@@ -21,8 +21,8 @@
 //! once the text has rested for [`TYPED_PAUSE`], 300 ms. It parses the
 //! statement, runs it on the isolated connection with external access off and
 //! under the preview's file limit and deadline, reads its first page, and asks
-//! arc what it makes of the statement in a process of its own, which is killed
-//! when the read is stopped or after [`RECOGNISE_DEADLINE`]. So it runs on a
+//! arc's library what it makes of the statement, which ends when the read is
+//! stopped or after [`RECOGNISE_DEADLINE`]. So it runs on a
 //! worker, and a frame starts, stops and collects reads without waiting on
 //! one. An edit while a read is under way stops that read, and so does closing
 //! the form. A statement that is not exactly one query that reads rows is
@@ -620,8 +620,7 @@ pub struct TypedAnswer {
     pub page: GridPage,
     /// The tables it reads and the column it turns on.
     pub reading: StatementReading,
-    /// What arc makes of it: [`Recognised::Other`] when there is no runner or
-    /// arc could not say.
+    /// What arc makes of it: [`Recognised::Other`] when arc could not say.
     pub recognised: Recognised,
     /// The rows of the root table the condition keeps, counted on their own,
     /// when arc reads the statement as a filter of the root table.
@@ -1520,16 +1519,10 @@ fn read_typed(
         return None;
     }
     let reading = parsed.unwrap_or_default();
-    let recognised = source
-        .runner
-        .as_ref()
-        .and_then(|runner| {
-            recognise_until(runner, text, RECOGNISE_DEADLINE, || {
-                over.is_stopped() || stop.is_stopped()
-            })
-            .ok()
-        })
-        .unwrap_or(Recognised::Other);
+    let recognised = recognise_until(text, RECOGNISE_DEADLINE, || {
+        over.is_stopped() || stop.is_stopped()
+    })
+    .unwrap_or(Recognised::Other);
     if over.is_stopped() || stop.is_stopped() {
         return None;
     }

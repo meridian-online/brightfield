@@ -991,16 +991,16 @@ fn empty_analysis(sql: &str) -> CursorAnalysis {
     }
 }
 
-/// Quiet background worker running `arc sql recognise` for valid statements.
+/// Quiet background worker asking arc's library what valid statements are read as.
 #[derive(Default)]
 struct RecogniseWorker {
-    tx: Option<Sender<(StepId, String, crate::run::Runner)>>,
+    tx: Option<Sender<(StepId, String)>>,
     rx: Option<Receiver<(StepId, String, Option<String>)>>,
     last_sent: Option<(StepId, String)>,
 }
 
 impl RecogniseWorker {
-    fn ask(&mut self, ctx: &egui::Context, runner: &crate::run::Runner, step: &str, sql: &str) {
+    fn ask(&mut self, ctx: &egui::Context, step: &str, sql: &str) {
         let trimmed = sql.trim();
         if trimmed.is_empty()
             || self
@@ -1011,14 +1011,14 @@ impl RecogniseWorker {
             return;
         }
         if self.tx.is_none() {
-            let (req_tx, req_rx) = mpsc::channel::<(StepId, String, crate::run::Runner)>();
+            let (req_tx, req_rx) = mpsc::channel::<(StepId, String)>();
             let (res_tx, res_rx) = mpsc::channel::<(StepId, String, Option<String>)>();
             let wake = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("step-sql-recognise".to_owned())
                 .spawn(move || {
-                    while let Ok((step_id, stmt, runner)) = req_rx.recv() {
-                        let badge = match crate::operation::recognise(&runner, &stmt) {
+                    while let Ok((step_id, stmt)) = req_rx.recv() {
+                        let badge = match crate::operation::recognise(&stmt) {
                             Ok(crate::operation::Recognised::FilterRows { .. }) => {
                                 Some("Recognised: filter-rows".to_owned())
                             }
@@ -1033,7 +1033,7 @@ impl RecogniseWorker {
         }
         self.last_sent = Some((step.to_owned(), trimmed.to_owned()));
         if let Some(tx) = &self.tx {
-            let _ = tx.send((step.to_owned(), trimmed.to_owned(), runner.clone()));
+            let _ = tx.send((step.to_owned(), trimmed.to_owned()));
         }
     }
 
@@ -1718,11 +1718,9 @@ impl MeridianApp {
                     });
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
-                    if let Some(runner) = self.runner.as_ref() {
-                        self.step_pane
-                            .recognise_worker
-                            .ask(ctx, runner, &reply.step, &preview_sql);
-                    }
+                    self.step_pane
+                        .recognise_worker
+                        .ask(ctx, &reply.step, &preview_sql);
                 }
                 WorkerOutcome::Error(msg) => {
                     self.step_pane.error_line = Some(msg.clone());
