@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AggregateFunc, BinOperand, Component, Input, Interactor, Mark, ParamNode, ParamRef, Spec,
-    SpecValue, ValueOrParamRef,
+    AggregateFunc, BinOperand, Component, DataSource, DataSourceKind, Input, Interactor, Mark,
+    ParamNode, ParamRef, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::error::ParseError;
 use crate::parse::ParseWarning;
@@ -2603,25 +2603,33 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
 /// The rows an empty page stands for: see [`rows_page`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowsPage<'a> {
-    /// The page's one data source.
+    /// The data source the rows are read from.
     pub source: &'a str,
     /// The first selection the page declares, which filters those rows.
     pub filter_by: Option<&'a str>,
 }
 
 /// **The rows of a page with nothing laid out on it**: an empty `vconcat` or
-/// `hconcat` over exactly one data source, which is how a table none of whose
-/// columns can be charted is written. Its rows are that source's, filtered by
-/// the first selection the page declares. `None` for a page with a component on
-/// it, and for an empty one over no source or several, which does not say whose
-/// rows it is.
+/// `hconcat` over one table, which is how a table with no column to chart is
+/// written. Its rows are filtered by the first selection the page declares.
+///
+/// A source another source selects from is a step towards that one and not a
+/// table of its own: a file whose text columns are cast is declared as the file
+/// and a query over it, and the rows are the query's. `None` for a page with a
+/// component on it, and for an empty one that leaves no source or several,
+/// which does not say whose rows it is.
 #[must_use]
 pub fn rows_page(spec: &Spec) -> Option<RowsPage<'_>> {
     match spec.root.as_ref()? {
         Component::VConcat(page) | Component::HConcat(page) if page.items.is_empty() => {}
         _ => return None,
     }
-    let mut sources = spec.data.keys();
+    let mut sources = spec.data.keys().filter(|name| {
+        !spec
+            .data
+            .iter()
+            .any(|(other, from)| other != *name && selects_from(from, name))
+    });
     let source = sources.next()?;
     if sources.next().is_some() {
         return None;
@@ -2632,6 +2640,22 @@ pub fn rows_page(spec: &Spec) -> Option<RowsPage<'_>> {
         .find(|(_, node)| matches!(node, ParamNode::Selection(_)))
         .map(|(name, _)| name.as_str());
     Some(RowsPage { source, filter_by })
+}
+
+/// Whether `source` is a query with `name` straight after a `FROM` or `JOIN`,
+/// bare or quoted. It reads words and not SQL, so it misses a table named any
+/// other way, such as second in a comma list.
+fn selects_from(source: &DataSource, name: &str) -> bool {
+    let (DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql)) = &source.kind else {
+        return false;
+    };
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        let table = pair[1].trim_end_matches([')', ';', ',']);
+        (pair[0].eq_ignore_ascii_case("from") || pair[0].eq_ignore_ascii_case("join"))
+            && (table == name || table == quoted)
+    })
 }
 
 /// Run all static analyses on a parsed Spec.
@@ -3060,7 +3084,25 @@ plot:
             .collect();
         assert_eq!(dead, ["k"], "only the parameter nothing reads is unused");
 
-        // Two sources do not say whose rows, and a page with a plot has marks.
+        // A file read through a query over it is one table, the query's,
+        // whether or not a second select wraps the first.
+        for sql in [
+            r#"SELECT * REPLACE (x AS "a") FROM "t""#,
+            r#"SELECT *, b FROM (SELECT * FROM "t")"#,
+            "select * from t",
+        ] {
+            let cast = format!("  t: {{ file: t.csv }}\n  u: '{sql}'\n");
+            assert_eq!(
+                rows_page(&page(&cast, "vconcat: []\n")).map(|p| p.source.to_string()),
+                Some("u".to_string()),
+                "{sql}"
+            );
+        }
+
+        // Two tables do not say whose rows, and a page with a plot has marks.
+        // A name that only starts with another's is a different table.
+        let apart = "  t: { file: t.csv }\n  u: 'SELECT * FROM t_old'\n";
+        assert_eq!(rows_page(&page(apart, "vconcat: []\n")), None);
         let two = "  t: { file: t.parquet }\n  u: { file: u.parquet }\n";
         assert_eq!(rows_page(&page(two, "vconcat: []\n")), None);
         let plot = "vconcat:\n  - plot:\n    - { mark: dot, data: { from: t }, x: a, y: b }\n";

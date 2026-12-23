@@ -1505,7 +1505,7 @@ pub fn emit_rows_query(
 ) -> Result<EmittedQuery, EmitError> {
     let marks_with_paths = collect_marks_with_paths(spec);
     // A page of rows alone has no mark to read them at, and is read as though
-    // its one source were mark 0. No plot publishes into its selection, so
+    // its source were mark 0. No plot publishes into its selection, so
     // both audiences drop nothing.
     if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
         let plan = QueryPlan::Source {
