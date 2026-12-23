@@ -867,6 +867,113 @@ pub fn put_colour_layer(
     paint_marks(spec, plot, &painted, column, table)
 }
 
+/// The edit that takes `key` off the plot at `plot`: its line taken out, or,
+/// where `plotDefaults:` holds the key, a null written on the plot. A default has
+/// no line of the plot's own to take out, and the null, which draws as no key,
+/// stands over it.
+fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+    if spec.plot_defaults.0.contains_key(key) {
+        ChartEdit::SetPlotAttribute {
+            plot: plot.clone(),
+            key: key.to_string(),
+            value: SpecValue::Null,
+        }
+    } else {
+        ChartEdit::RemovePlotAttribute {
+            plot: plot.clone(),
+            key: key.to_string(),
+        }
+    }
+}
+
+/// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
+fn names_key(plot: &PlotNode, key: &str) -> bool {
+    plot.attributes
+        .get(key)
+        .is_some_and(|value| *value != SpecValue::Null)
+}
+
+/// The edits that take out of the plot's colour scale what was set for the column
+/// its colour held, as `column` takes its place.
+///
+/// A domain and a pivot belong to the column they were set against: a new column
+/// takes a set domain out and a diverging scale's pivot is read afresh.
+fn scale_leaves_column(
+    spec: &Spec,
+    plot: &ComponentPath,
+    target: &PlotNode,
+    column: &str,
+    table: &[ColumnProfile],
+) -> Vec<ChartEdit> {
+    let ramp = is_ramp_column(column, table);
+    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let unset = |key: &str| unset_key(spec, plot, key);
+    let mut edits = Vec::new();
+    // A domain the domain row writes goes, `Fixed` or two ends, as
+    // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
+    // shelf does not offer is the file's own.
+    if matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::Array(_))
+    ) || matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::String(word)) if word == "Fixed"
+    ) {
+        edits.push(unset("colorDomain"));
+    }
+    if !ramp {
+        // A column of names paints by category, so the scale brightfield
+        // wrote for a ramp goes with it: its kind where it is the literal
+        // word the scale row writes, the pivot and count written as numbers
+        // beside it, and its own pair. A `$param`, a scale the shelf does not
+        // write, and an analyst's own range stay.
+        let shelfs_scale = matches!(
+            target.attributes.get("colorScale"),
+            Some(SpecValue::String(word)) if matches!(
+                word.as_str(),
+                "diverging" | "quantize" | "quantile" | "log"
+            )
+        );
+        let written_number = |key: &str| {
+            matches!(
+                target.attributes.get(key),
+                Some(SpecValue::Integer(_) | SpecValue::Float(_))
+            )
+        };
+        let keys = ["colorScale", "colorPivot", "colorN"]
+            .into_iter()
+            .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
+        for key in keys {
+            edits.push(unset(key));
+        }
+        if holds_own_pair(target.attributes.get("colorRange")) {
+            edits.push(unset("colorRange"));
+        }
+    } else if diverging {
+        let moments = table
+            .iter()
+            .find(|c| c.name == column)
+            .and_then(|c| c.moments.as_ref());
+        edits.push(match moments {
+            Some(moments) => ChartEdit::SetPlotAttribute {
+                plot: plot.clone(),
+                key: "colorPivot".to_string(),
+                value: number_value(auto_pivot(moments)),
+            },
+            None => unset("colorPivot"),
+        });
+    }
+    edits
+}
+
+/// Whether `table` holds `column` as one the colour paints along a ramp.
+fn is_ramp_column(column: &str, table: &[ColumnProfile]) -> bool {
+    table
+        .iter()
+        .find(|c| c.name == column)
+        .is_some_and(|c| is_ramp_type(&c.type_name))
+}
+
 /// Put `column` on the colour of the plot's marks `painted`, with what follows
 /// from it on the plot: its scheme, domain, scale and legend, as [`put_colour`]
 /// says.
@@ -892,10 +999,7 @@ fn paint_marks(
         })
         .collect();
 
-    let ramp = table
-        .iter()
-        .find(|c| c.name == column)
-        .is_some_and(|c| is_ramp_type(&c.type_name));
+    let ramp = is_ramp_column(column, table);
     let diverging = resolve_colour_scale_diverging(target, &spec.params);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
@@ -903,8 +1007,8 @@ fn paint_marks(
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
-        && !target.attributes.contains_key(SCHEME_KEY)
-        && !target.attributes.contains_key("colorRange");
+        && !names_key(target, SCHEME_KEY)
+        && !names_key(target, "colorRange");
     if names_scheme {
         edits.push(ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -913,75 +1017,8 @@ fn paint_marks(
         });
     }
 
-    // A domain and a pivot belong to the column they were set against: a new
-    // column takes a set domain out and a diverging scale's pivot is read afresh.
     if !edits.is_empty() {
-        // A domain the domain row writes goes, `Fixed` or two ends, as
-        // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
-        // shelf does not offer is the file's own.
-        if matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::Array(_))
-        ) || matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::String(word)) if word == "Fixed"
-        ) {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: "colorDomain".to_string(),
-            });
-        }
-        if !ramp {
-            // A column of names paints by category, so the scale brightfield
-            // wrote for a ramp goes with it: its kind where it is the literal
-            // word the scale row writes, the pivot and count written as numbers
-            // beside it, and its own pair. A `$param`, a scale the shelf does not
-            // write, and an analyst's own range stay.
-            let shelfs_scale = matches!(
-                target.attributes.get("colorScale"),
-                Some(SpecValue::String(word)) if matches!(
-                    word.as_str(),
-                    "diverging" | "quantize" | "quantile" | "log"
-                )
-            );
-            let written_number = |key: &str| {
-                matches!(
-                    target.attributes.get(key),
-                    Some(SpecValue::Integer(_) | SpecValue::Float(_))
-                )
-            };
-            let keys = ["colorScale", "colorPivot", "colorN"]
-                .into_iter()
-                .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
-            for key in keys {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: key.to_string(),
-                });
-            }
-            if holds_own_pair(target.attributes.get("colorRange")) {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorRange".to_string(),
-                });
-            }
-        } else if diverging {
-            let moments = table
-                .iter()
-                .find(|c| c.name == column)
-                .and_then(|c| c.moments.as_ref());
-            edits.push(match moments {
-                Some(moments) => ChartEdit::SetPlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                    value: number_value(auto_pivot(moments)),
-                },
-                None => ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                },
-            });
-        }
+        edits.extend(scale_leaves_column(spec, plot, target, column, table));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -1032,7 +1069,7 @@ pub fn put_colour_scale(
     let pair = own_pair_value();
     let holds_pair = holds_own_pair(target.attributes.get("colorRange"));
     let own_colours = own_colour_range(spec, target).is_some();
-    let names_scheme = target.attributes.contains_key(SCHEME_KEY);
+    let names_scheme = names_key(target, SCHEME_KEY);
     let viridis = || SpecValue::String(SequentialScheme::default().wire_name().to_string());
     let set = |key: &str, value: SpecValue| ChartEdit::SetPlotAttribute {
         plot: plot.clone(),
@@ -1166,7 +1203,7 @@ pub fn put_scheme_over_range(
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let names_scheme = target.attributes.contains_key(SCHEME_KEY);
+    let names_scheme = names_key(target, SCHEME_KEY);
     let mut wanted = Vec::new();
     let named = match scheme {
         Some(scheme) => Some(scheme),
@@ -1188,8 +1225,8 @@ pub fn put_scheme_over_range(
 
 /// Apply each of `wanted` to `spec` through [`edit::apply_for_fresh_load`], and
 /// return those that changed it: a removal of a key the plot lacks is dropped,
-/// and so is a set to the value already held. `spec` is left as it was on a
-/// refusal.
+/// and so is a set to the value already held. A removal of a key `plotDefaults:`
+/// holds is made as [`unset_key`] makes it. `spec` is left as it was on a refusal.
 fn apply_present(
     spec: &mut Spec,
     plot: &ComponentPath,
@@ -1198,6 +1235,10 @@ fn apply_present(
     let mut edited = spec.clone();
     let mut kept = Vec::new();
     for e in wanted {
+        let e = match e {
+            ChartEdit::RemovePlotAttribute { plot, key } => unset_key(&edited, &plot, &key),
+            e => e,
+        };
         let held = plot_at_path(&edited, &plot.0).map(|p| &p.attributes);
         let changes = match &e {
             ChartEdit::SetPlotAttribute { key, value, .. } => {

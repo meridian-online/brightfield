@@ -15,13 +15,13 @@
 //! One test per funnel, each asserting that the statement that funnel issues
 //! is present in the tally, matched on a fragment of its own SQL rather than
 //! on the total. A total moves when any funnel moves and so pins none of them.
-//! Removing `record_scan` from any one of the eight reddens the test that
+//! Removing `record_scan` from any one of the nine reddens the test that
 //! names it and no other, which is the measurement this file is for.
 //!
 //! # What this does not cover
 //!
 //! A funnel added after this file was written. The set below is the set named
-//! in the rustdoc, checked against it by hand, and an eighth place that
+//! in the rustdoc, checked against it by hand, and a further place that
 //! handed a statement to the connection would go unnoticed here.
 //!
 //! `FinetypeBundle` reads a column per label from inside the profile pass and
@@ -44,6 +44,18 @@ plot:
     x: label
     y: value
     fill: kind
+"#;
+
+/// A `barY` over 100 rows a category, which the session counts before it
+/// draws.
+const STACKED: &str = r#"
+data:
+  t: { query: "SELECT ('cat_' || (i % 4))::VARCHAR AS label, (i % 50) AS value FROM range(400) t(i)" }
+plot:
+  - mark: barY
+    data: { from: t }
+    x: label
+    y: value
 "#;
 
 /// A brushable pair whose subscriber aggregates, so the pre-aggregation layer
@@ -156,6 +168,20 @@ fn the_unsampled_facts_and_both_category_funnels_count() {
     });
     counted(&tally, "unsampled band order", |sql| {
         sql.contains("__bf_band")
+    });
+}
+
+/// **The count behind a summed bar counts.** A bar over rows that share a
+/// category is measured before it is drawn, to choose between drawing its rows
+/// and drawing their sums.
+#[test]
+fn the_summed_bar_count_funnel_counts() {
+    let mut live = session(STACKED);
+    live.begin_scan_tally();
+    live.execute_mark(0).expect("the mark executes");
+    let tally = live.take_scan_tally();
+    counted(&tally, "summed bar count", |sql| {
+        sql.contains("__bf_bar_rows") && sql.contains("__bf_sums")
     });
 }
 

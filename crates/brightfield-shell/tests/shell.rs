@@ -354,6 +354,7 @@ mod typed_sql_baseline;
 mod typed_sql_end_to_end;
 mod typed_sql_keep;
 mod typed_sql_name;
+mod typed_sql_names;
 mod typed_sql_nodes;
 mod typed_sql_palette;
 mod typed_sql_reads;

@@ -547,7 +547,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 58] = [
+pub const OPERATIONS: [(&str, Slot); 62] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -606,7 +606,17 @@ pub const OPERATIONS: [(&str, Slot); 58] = [
     ("read-columnar", read_columnar::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
+    ("write-file", unbuilt),
+    ("write-delimited", unbuilt),
+    ("write-json", unbuilt),
+    ("write-columnar", unbuilt),
 ];
+
+/// The slot of an operation arc holds and the window has no form for yet: no
+/// key, palette row or ribbon command starts it.
+fn unbuilt() -> Option<&'static OperationUi> {
+    None
+}
 
 /// The built operation arc calls `long_name`.
 #[must_use]

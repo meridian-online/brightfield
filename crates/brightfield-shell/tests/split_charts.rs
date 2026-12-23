@@ -187,6 +187,22 @@ fn a_split_bar_totals_the_rows_of_its_own_small_chart() {
     );
 }
 
+/// The same bars from their plain rows, which stack: Alder's rows end at 80 in
+/// its taller year, and the value axis reaches that and not its 120 over both.
+#[test]
+fn a_split_bar_over_plain_rows_stacks_them_in_its_own_small_chart() {
+    let bars = BARS.replace("{ sum: load }", "load");
+    let all = compose(&bars.replace("SORT", ""));
+    let top = all.plots[0]
+        .scales
+        .get(Channel::Y)
+        .and_then(Scale::domain_max)
+        .expect("a value axis");
+    assert!((80.0..100.0).contains(&top), "{top}");
+    let kept = compose(&bars.replace("SORT", "sort: { x: -y, limit: 2 }"));
+    assert_eq!(bands(&kept), ["Alder", "Cedar"]);
+}
+
 /// The two largest sites by their best year are Alder (80) and Cedar (60).
 /// Four rows hold their bars, so a limit on rows would keep other bands.
 #[test]

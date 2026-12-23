@@ -26,6 +26,17 @@ Filtered to one file, `cargo test` is what it was before the suites: that file's
 
 The `gpu` suite, run this way one test at a time, took 1,406 s for its 536 tests on a machine busy with other builds; the nightly's one-thread step, which ran the same files as 48 executables plus the unit tests, has taken 16 to 25 minutes. Running the suite as one process under `cargo test` would start fewer processes, and would also let one file's statics and environment reach another's tests, so it stays under cargo-nextest.
 
+## Each test binary has a temporary folder of its own
+
+Many tests keep a scratch folder named for their process under `std::env::temp_dir()` and leave it there. With a process per test, that filled the Mac Studio's internal disk: 204 GB in a week.
+
+So cargo starts every binary in the workspace through `scripts/run-test-binary.sh`, the `runner` in `.cargo/config.toml`, which `cargo test` and `cargo nextest run` both use. It gives a test binary a `TMPDIR` of its own, `brightfield-runs-<uid>/<pid>-<random>` under the system's temporary folder, and removes it when the binary ends, whether it passed, failed, crashed or was stopped. A run killed outright cannot do that, so each start first removes the folders whose process has ended. Tests need do nothing for this. To look at what a test left, start its binary directly, from `target/debug/deps/`.
+
+- `cargo run` and `cargo xtask` go through the same script, which hands over to the program at once.
+- `cargo xtask`'s test steps make one temporary folder for the whole run (`RunTmp` in `xtask/src/steps.rs`), and the script leaves a test under them to that.
+- macOS drops `DYLD_*` variables when a script starts, so the script puts back the library path cargo set, which the managed edition's unit tests find `libduckdb.dylib` by. A `DYLD_*` variable of your own does not reach a program started with `cargo run`; start the built program directly.
+- Windows has no such runner.
+
 ## Running a file's tests
 
 ```text

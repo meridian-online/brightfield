@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
+use brightfield_shell::earlier_examples::{folder_hash, SHIPPED_FOLDER_HASHES};
 use brightfield_shell::run::{Run, Runner};
 use brightfield_shell::run_lock;
 use brightfield_shell::starts;
@@ -397,6 +398,100 @@ fn a_shipped_protocol_of_a_new_revision_is_written_afresh() {
         .expect("the new revision opened on its panels");
     assert!(panels.tiles[0].source.contains("Revised: mass by flipper"));
     assert_ne!(panels.db, arc::spec::protocol_db_path(&older_dir).unwrap());
+}
+
+/// Palmer Penguins as it shipped at revision 4, from the committed copy of
+/// that folder: an earlier version whose hash is on record.
+fn penguins_v4() -> &'static starts::ShippedProtocol {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/earlier-example")
+        .join(starts::PALMER_PENGUINS);
+    let files = files_under(&dir)
+        .into_iter()
+        .map(|file| {
+            let bytes = std::fs::read(dir.join(&file)).expect("a fixture file");
+            (file, bytes)
+        })
+        .collect();
+    shipped_protocol::shipped(starts::PALMER_PENGUINS, 4, files)
+}
+
+/// **Clear removes an earlier version that was only opened and run**, with
+/// the working database the run made. The current version stays.
+#[test]
+fn clearing_earlier_examples_removes_one_that_was_opened_and_run_and_its_database() {
+    let _config = datasets_into_scratch("earlier_clear");
+    let older = penguins_v4();
+    let older_dir = starts::write_protocol(older).expect("the older version writes");
+    Boot::shipped_protocol(
+        starts::PALMER_PENGUINS,
+        older,
+        Flow::Vertical,
+        Some(&runner()),
+    )
+    .expect("the older version runs and opens");
+    let db = arc::spec::protocol_db_path(&older_dir).unwrap();
+    assert!(db.is_file(), "the run made no database");
+
+    let current = starts::find(starts::PALMER_PENGUINS)
+        .and_then(|start| start.protocol.as_ref())
+        .expect("the start ships a Protocol");
+    let current_dir = starts::write_protocol(current).expect("the current version writes");
+
+    brightfield_shell::earlier_examples::clear(None).expect("the clear finishes");
+    assert!(!older_dir.exists(), "the earlier version is still there");
+    assert!(
+        !db.exists(),
+        "the earlier version's database is still there"
+    );
+    assert_eq!(
+        std::fs::read_dir(older_dir.parent().unwrap())
+            .unwrap()
+            .count(),
+        0,
+        "the clear left something beside the folder"
+    );
+    assert!(
+        current_dir.join("arcform.yaml").is_file(),
+        "the clear took the current version"
+    );
+}
+
+/// **Clear keeps an earlier version the analyst changed, has open or is
+/// running.** A changed step, an added chart, the window's own folder and one
+/// whose run lock is held are each kept.
+#[test]
+fn clearing_earlier_examples_keeps_one_that_was_changed_or_is_open() {
+    let _config = datasets_into_scratch("earlier_kept");
+    let dir = starts::write_protocol(penguins_v4()).expect("the older version writes");
+    let clear = brightfield_shell::earlier_examples::clear;
+
+    let step = dir.join("models/02_penguins.sql");
+    let shipped = std::fs::read_to_string(&step).unwrap();
+    std::fs::write(&step, format!("{shipped}-- mine\n")).unwrap();
+    clear(None).unwrap();
+    assert!(step.is_file(), "a changed step was cleared");
+    std::fs::write(&step, shipped).unwrap();
+
+    let chart = dir.join("charts/mine.yaml");
+    std::fs::create_dir_all(chart.parent().unwrap()).unwrap();
+    std::fs::write(&chart, "title: Mine\n").unwrap();
+    clear(None).unwrap();
+    assert!(chart.is_file(), "a saved chart was cleared");
+    std::fs::remove_file(&chart).unwrap();
+
+    clear(Some(&dir)).unwrap();
+    assert!(step.is_file(), "the open Protocol was cleared");
+
+    let running = run_lock::try_take(&dir).expect("no run holds the folder");
+    let refused = clear(None).expect_err("a folder a run holds was cleared");
+    assert!(refused.contains("another Brightfield"), "{refused}");
+    assert!(step.is_file(), "a folder a run holds was cleared");
+    drop(running);
+
+    // Each of those was the only thing keeping it.
+    clear(None).unwrap();
+    assert!(!dir.exists(), "the unchanged folder was kept");
 }
 
 /// **No network on the first click of a fetched Protocol start**: the banner
@@ -1123,37 +1218,6 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
     );
 }
 
-/// The content hash of each shipped Protocol start's folder at the revision it
-/// ships, as `(start id, revision, sha256)`: see
-/// `every_shipped_protocol_folder_ships_whole_and_bumps_its_revision_when_it_changes`.
-const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
-    (
-        starts::PALMER_PENGUINS,
-        5,
-        "8bc159e49669807756ef60c39d55aa05fde53e8379d4f6f910e28ee460125e7c",
-    ),
-    (
-        starts::USGS_EARTHQUAKES,
-        7,
-        "b59f8f4d44b1cae3ba84eb8e009e02d6cea1c2fa1cc9bb88c12072ecd819e591",
-    ),
-    (
-        starts::NYC_YELLOW_TAXI,
-        6,
-        "dde787bfaa116acde7d973ed0e8913bbc2046dbfda145303c2a870b7c275e5a3",
-    ),
-    (
-        starts::ONLINE_RETAIL,
-        6,
-        "5bdc0e8367ee8c9c3f6de7b1a30f4540bcb0da0fe25fb27c4c95f5ef6fa5299f",
-    ),
-    (
-        starts::EPOCH_AI_MODELS,
-        6,
-        "438ee28e53ea0fbccde164b123a410e62fdc6b40456a189aebdee4026f1bd03c",
-    ),
-];
-
 /// Every file under `dir`, as a path relative to it with `/` between parts.
 fn files_under(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -1175,26 +1239,6 @@ fn files_under(dir: &Path) -> Vec<String> {
     }
     out.sort();
     out
-}
-
-/// The SHA-256 of a shipped folder's files: each path, a NUL, its length and
-/// its bytes, in path order.
-fn folder_hash(protocol: &starts::ShippedProtocol) -> String {
-    use sha2::{Digest, Sha256};
-    let mut files: Vec<&(&str, &[u8])> = protocol.files.iter().collect();
-    files.sort_by_key(|(path, _)| *path);
-    let mut hasher = Sha256::new();
-    for (path, bytes) in files {
-        hasher.update(path.as_bytes());
-        hasher.update([0]);
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// **Each shipped Protocol start ships its whole folder, and a change to it
@@ -1237,7 +1281,7 @@ fn every_shipped_protocol_folder_ships_whole_and_bumps_its_revision_when_it_chan
             start.id,
             dir.display()
         );
-        let hash = folder_hash(protocol);
+        let hash = folder_hash(protocol.files);
         let recorded = SHIPPED_FOLDER_HASHES
             .iter()
             .find(|(id, revision, _)| *id == start.id && *revision == protocol.revision);
