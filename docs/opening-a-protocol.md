@@ -38,7 +38,7 @@ Why: the folder was readable, since its manifest was, so a refused file in it is
 
 ## Two Brightfield processes over one folder
 
-A run writes the Protocol's DuckDB database, which DuckDB lets one process write at a time. The window's own checks stop it starting a second run of a folder, but say nothing to another Brightfield process. So a run holds an OS lock on `build/.arcform/brightfield-run.lock` in the Protocol's folder until it finishes (`crates/brightfield-shell/src/run_lock.rs`), and a run asked for meanwhile, from any Brightfield process, waits its turn on its worker. The window reads as running while it waits.
+A run writes the Protocol's DuckDB database, which DuckDB lets one process write at a time. The window's own checks stop it starting a second run of a folder, but say nothing to another Brightfield process. So a run holds an OS lock on `build/.arcform/brightfield-run.lock` in the Protocol's folder until it finishes (`crates/brightfield-shell/src/run_lock.rs`), and a run asked for meanwhile, from any Brightfield process, waits its turn on its worker. The window reads as running while it waits. A preview that leaves out a step's file keeps the lock until arc's record of that step is forgotten.
 
 A shipped start that has not run needs more than turns:
 

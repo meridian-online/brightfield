@@ -52,8 +52,9 @@
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
 //! `<dir>` the Protocol's own directory — for a data file, the file's
 //! directory, where [`crate::one_step::OneStepProtocol::save_to`] writes the
-//! spec. Brightfield adds the file a run locks beside it
-//! ([`crate::run_lock`]). [`records_newest_first`]
+//! spec. The file a run locks is Brightfield's own,
+//! `<dir>/build/.arcform/brightfield-run.lock` ([`crate::run_lock`]).
+//! [`records_newest_first`]
 //! is the read side, and it is what a launch reads as well as what a finished
 //! run reads, so the strip after a run and the strip on the next launch come
 //! out of one function.
@@ -703,6 +704,17 @@ impl Drop for ZeroizingSecrets {
     }
 }
 
+/// How a run comes by its folder's run lock ([`crate::run_lock`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// It waits for the lock.
+    Wait,
+    /// It waits, and does not run when the run it waited for made the tables.
+    WaitForFirst,
+    /// Its caller holds the lock until after the run.
+    Held,
+}
+
 /// A run on a worker thread.
 ///
 /// The shape [`crate::remote::Fetch`] has, for the reason it has it: the
@@ -740,7 +752,7 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        Self::start(runner, dir, secrets, false, wake)
+        Self::start(runner, dir, secrets, Turn::Wait, wake)
     }
 
     /// [`Self::begin_with_secrets`] for a shipped Protocol that has not run
@@ -756,15 +768,27 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        Self::start(runner, dir, secrets, true, wake)
+        Self::start(runner, dir, secrets, Turn::WaitForFirst, wake)
     }
 
-    /// Start the worker of a run: `first` when it is [`Self::begin_first`]'s.
+    /// Run `runner` on the folder `dir` to its end, under the run lock the caller holds: for a
+    /// caller with work of its own to do on the Protocol's database before another process runs
+    /// it ([`crate::preview_writes`]).
+    #[must_use]
+    pub(crate) fn finish_under(
+        _lock: &crate::run_lock::RunLock,
+        runner: &Runner,
+        dir: &Path,
+    ) -> Finished {
+        Self::start(runner, dir, BTreeMap::new(), Turn::Held, || {}).wait()
+    }
+
+    /// Start the worker of a run, which comes by the folder's run lock as `turn` says.
     fn start(
         runner: &Runner,
         dir: &Path,
         secrets: BTreeMap<String, String>,
-        first: bool,
+        turn: Turn,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let secrets = ZeroizingSecrets::new(secrets);
@@ -811,8 +835,8 @@ impl Run {
         let earlier = Arc::clone(&earlier_streams);
         std::thread::spawn(move || {
             // One run of a folder at a time, whichever Brightfield process asks.
-            let lock = crate::run_lock::wait(&worker_dir);
-            if first && !crate::starts::clear_unless_ran(&worker_dir) {
+            let lock = (turn != Turn::Held).then(|| crate::run_lock::wait(&worker_dir));
+            if turn == Turn::WaitForFirst && !crate::starts::clear_unless_ran(&worker_dir) {
                 let record = record_paths_newest_first(&worker_dir).into_iter().next();
                 drop(lock);
                 tx.send(Finished {
