@@ -82,7 +82,8 @@ jobs:
   # or written into the tap. scripts/check-release-tag.py refuses a tag whose
   # number differs from the version in crates/brightfield-shell/Cargo.toml
   # (exit 4) or has no heading in CHANGELOG.md (exit 5, or 6 when the heading
-  # is empty), and sets that heading's section as the `notes` output, which
+  # is empty), or a tree with entries left in changelog.d/ (exit 9), and sets
+  # that heading's section as the `notes` output, which
   # `Create release` puts at the head of the release body.
   #
   # This job runs only on a pushed tag. Pull requests run the script's
