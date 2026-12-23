@@ -250,7 +250,7 @@ impl TypedReads {
 
     /// Whether the part's rows the grid shows are drawn faded: rows of the
     /// part at the cursor whose refusal has been said since they were read
-    /// ([`Self::fade_part_once_said`]), kept faded while later edits of it are
+    /// (`fade_part_once_said`), kept faded while later edits of it are
     /// read, as a refused statement's last rows are.
     #[must_use]
     pub fn part_faded(&self) -> bool {

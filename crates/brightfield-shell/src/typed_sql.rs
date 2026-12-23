@@ -59,7 +59,7 @@
 //! closes the list and not the form; Ctrl+Space lists them with no letter
 //! typed. With no list, those keys do what they do on the form.
 //!
-//! **The part at the cursor is previewed** ([`part`]): with the cursor in a
+//! **The part at the cursor is previewed** (`typed_sql/part.rs`): with the cursor in a
 //! CTE or a bracketed subquery, the grid shows that part's rows and its column
 //! band, under a line naming the part by the CTE's name or the subquery's
 //! alias. The field washes the query the cursor is in and boxes the
