@@ -66,11 +66,6 @@ pub(super) struct AddedRead {
 }
 
 impl AddedRead {
-    /// Work in the window now is not what the analyst agreed to drop as the add began.
-    pub(super) fn keep_work_made_since(&mut self) {
-        self.asked.drops_draft = false;
-    }
-
     /// The Protocol's folder now, when the sources were added.
     pub(super) fn dir(&self) -> Option<&Path> {
         self.added.as_ref().ok().map(|a| a.protocol.dir.as_path())

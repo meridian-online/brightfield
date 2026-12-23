@@ -1120,90 +1120,79 @@ fn unsaved_versions(dir: &Path) -> usize {
         .count()
 }
 
-/// An add the window has left goes on under no sheet. Over the same Protocol opened again it shows
-/// its sources, and work made since is kept in Versions first, whatever was dropped as it began.
+/// A Protocol left while sources are added to it is not opened again until they are in: its files
+/// are half written until then. It opens on them once the add ends.
 #[test]
-fn an_add_left_and_come_back_to_keeps_the_work_made_since() {
+fn a_protocol_being_added_to_is_not_opened_again_until_the_add_ends() {
     let (mut win, place) = one_table("worker-add-return");
     let dir = win.app.own_protocol().expect("one table").dir.clone();
     let ctx = win.ctx.clone();
-    let filter = |win: &mut Window, condition: &str| {
-        win.app
-            .chart_doc_mut()
-            .apply_grid_view(brightfield_engine::RowsView {
-                condition: Some(condition.to_string()),
-                order: None,
-            });
-        win.settle();
-        assert!(win.app.carries_unsaved_mark(), "the filter is unsaved");
-    };
-    // Unsaved work as the add begins is what the analyst agrees to drop.
-    filter(&mut win, "magnitude > 3");
     let second = place.join("customers.csv");
     std::fs::write(&second, CUSTOMERS).expect("a CSV");
-    win.app.set_opening_protocols_on_a_worker(true);
-    win.app.hold_worker_opens(true);
-    win.app.open_queue().push(OpenRequest::AddSource(second));
-    win.settle();
-    if win.app.open_overlay() == Some("close-question") {
-        win.app.answer_close_question(
-            &ctx,
-            brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
-        );
-    }
-    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    hold_an_add(&mut win, second);
     win.app
         .leave(&ctx, brightfield_shell::window::Leaving::Home);
     win.settle();
-    if win.app.open_overlay() == Some("close-question") {
-        win.app.answer_close_question(
-            &ctx,
-            brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
-        );
-        win.settle();
-    }
     assert!(win.app.front_door_is_live(), "{}", win.said());
     assert_ne!(win.app.open_overlay(), Some("adding-sources"));
 
+    for on_a_worker in [false, true] {
+        win.app.set_opening_protocols_on_a_worker(on_a_worker);
+        for named in [dir.clone(), dir.join("arcform.yaml")] {
+            win.app.open_queue().push(OpenRequest::Path(named));
+            win.settle();
+            assert!(win.app.front_door_is_live(), "{}", win.said());
+            assert!(win.app.opening_protocol().is_none());
+            assert!(win.said().contains("still being added"), "{}", win.said());
+        }
+    }
+
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert!(win.app.front_door_is_live(), "the add lands on no canvas");
     win.app.set_opening_protocols_on_a_worker(false);
     win.app.open_protocol_path(&ctx, &dir.to_string_lossy());
     win.settle();
-    let pane = win.app.model_pane_mut().expect("the two tables on disk");
-    let typed = format!("{}\n# typed since\n", pane.file_text());
-    pane.set_file_draft(typed);
-    assert!(win.app.carries_unsaved_mark(), "the model edit is unsaved");
-    // Save, chosen on the way out, writes nothing under the add's worker.
-    let model = dir.join(brightfield_shell::discovery::MODEL_FILE);
-    let on_disk = std::fs::read_to_string(&model).expect("a model file");
-    ask_to_close(&mut win);
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    win.app
-        .answer_close_question(&ctx, brightfield_shell::overlays::CloseAnswer::SaveAndClose);
-    win.run(Vec::new());
-    assert!(win.said().contains("still being added"), "{}", win.said());
-    assert_eq!(std::fs::read_to_string(&model).expect("a model"), on_disk);
-    assert!(win.app.model_pane().is_some(), "the window stayed");
-    if win.app.open_overlay() == Some("close-question") {
-        win.app
-            .answer_close_question(&ctx, brightfield_shell::overlays::CloseAnswer::KeepEditing);
-    }
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
 
-    // Typed as the add lands, before the file view's pause has read it.
-    let pane = win.app.model_pane_mut().expect("the two tables on disk");
-    let typed = format!("{}\n# typed as it lands\n", pane.file_text());
-    pane.set_file_draft(typed);
-    assert!(win.app.carries_unsaved_mark(), "the model edit is unsaved");
+/// An open that takes an add's place and fails leaves the window on the Protocol being added to,
+/// so the add's sheet stays until the add lands there. Work the add was not told to drop is kept
+/// in Versions first.
+#[test]
+fn an_adds_sheet_stays_while_the_window_holds_its_protocol() {
+    let (mut win, place) = one_table("worker-add-replaced");
+    let dir = win.app.own_protocol().expect("one table").dir.clone();
+    let ctx = win.ctx.clone();
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, second);
+    let missing = place.join("missing").join("arcform.yaml");
+    win.app.open_protocol_path(&ctx, &missing.to_string_lossy());
+    win.settle();
+    assert!(win.app.opening_protocol().is_none(), "the add was replaced");
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&dir));
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("magnitude > 3".to_string()),
+            order: None,
+        });
+    assert!(win.app.carries_unsaved_mark(), "the filter is unsaved");
     let kept = unsaved_versions(&dir);
     win.app.hold_worker_opens(false);
-    win.run(Vec::new());
     win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
     assert!(
         unsaved_versions(&dir) > kept,
-        "the edit is kept before the add lands: {}",
+        "the filter is kept before the add lands: {}",
         win.said()
     );
-    let pane = win.app.model_pane().expect("two tables");
-    assert_eq!(pane.protocol.sources.tables.len(), 2);
 }
 
 /// An add to one Protocol does not hold off a Save in another.

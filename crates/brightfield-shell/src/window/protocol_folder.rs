@@ -142,10 +142,13 @@ impl MeridianApp {
     /// empty Protocol where the analyst removed one; [`Self::refuse_if_the_folder_is_gone`]
     /// refuses them first.
     ///
-    /// It waits while sources are being added: the first sources rename the folder on the add's
-    /// worker, and the window follows it once the add lands.
+    /// It waits while sources are being added to that Protocol: the first sources rename the folder
+    /// on the add's worker, and the window follows it once the add lands.
     pub(super) fn say_if_the_folder_is_gone(&mut self, ctx: &egui::Context) {
-        if self.adding_sources() {
+        if self
+            .held_protocol_dir()
+            .is_some_and(|dir| self.adding_to(&dir))
+        {
             return;
         }
         let banner = NotificationId::new(FOLDER_GONE_BANNER);

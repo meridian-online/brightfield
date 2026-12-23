@@ -1365,6 +1365,18 @@ impl MeridianApp {
         then: Option<AfterOpen>,
     ) -> bool {
         let named = std::path::Path::new(path);
+        // A Protocol sources are being added to is not opened again until they are in: its files
+        // are half written, and what the window did with them would be done under the add
+        // (`a_protocol_being_added_to_is_not_opened_again_until_the_add_ends`).
+        if self.being_added_to(named) {
+            self.say_protocol_open_failed(
+                ctx,
+                path,
+                "Sources are still being added to this Protocol. Open it again once they are in."
+                    .to_string(),
+            );
+            return false;
+        }
         // In the managed edition a Protocol whose folder, or a source folder it reads, is not
         // granted is asked for, from Recents or the door, and reported at a launch's restore: it
         // is never opened half-read (`recents_without_a_grant_ask_rather_than_open_half_read`).
@@ -1615,37 +1627,64 @@ impl MeridianApp {
         !self.adds_left.is_empty() || self.opening.as_ref().is_some_and(|o| o.adding.is_some())
     }
 
-    /// Whether sources are being added to the Protocol in `dir`, or may be: the first sources
-    /// rename the folder before the add lands, and its new name is not known here until then.
+    /// Whether sources are being added to the Protocol in `dir`, named as it was when they were
+    /// asked for: the name a window holding it still has once the first sources rename it.
     pub(super) fn adding_to(&self, dir: &std::path::Path) -> bool {
         self.adds_left
             .iter()
             .chain(&self.opening)
-            .filter_map(|o| o.adds_to.as_deref())
-            .any(|adds_to| adds_to == dir || !adds_to.is_dir())
+            .any(|o| o.adds_to.as_deref() == Some(dir))
     }
 
-    /// Keep `add` to be landed without its sheet ([`Self::land_adds_left`]).
+    /// Whether `named`, a Protocol's folder or a file in it, is in a folder sources are being
+    /// added to, however either path is spelt.
+    fn being_added_to(&self, named: &std::path::Path) -> bool {
+        let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        self.adds_left
+            .iter()
+            .chain(&self.opening)
+            .filter_map(|o| o.adds_to.as_deref())
+            .any(|adds_to| real(named).starts_with(real(adds_to)))
+    }
+
+    /// Keep `add`, which another open has taken the place of, to be landed by
+    /// [`Self::land_adds_left`].
     fn leave_add(&mut self, add: OpeningProtocol) {
-        if matches!(self.overlay, Some(Overlay::Adding(_))) {
-            self.overlay = None;
-        }
         self.adds_left.push(add);
+        self.stand_the_adding_sheet();
+    }
+
+    /// Keep the add's sheet over the window for as long as it holds the Protocol being added to,
+    /// whatever took the sheet's place meanwhile, and take it down once it does not. An open that
+    /// takes the add's place leaves the window on that Protocol until it lands, or for good when
+    /// it fails.
+    fn stand_the_adding_sheet(&mut self) {
+        let held = self.open_protocol_dir();
+        let adding = self
+            .opening
+            .iter()
+            .chain(&self.adds_left)
+            .filter(|o| o.adds_to.is_some() && o.adds_to == held)
+            .find_map(|o| o.adding.clone());
+        match (&self.overlay, adding) {
+            (None, Some(what)) => self.overlay = Some(Overlay::Adding(what)),
+            (Some(Overlay::Adding(_)), None) => self.overlay = None,
+            _ => {}
+        }
     }
 
     /// Take the adds that have finished since the window left their Protocol. What remembers the
     /// Protocol follows it and a failure is said; the window stays on what it holds
-    /// ([`Self::land_added`]). Over the same Protocol opened again they show their sources, once
-    /// a close question is answered; what the analyst agreed to drop as the add began does not
-    /// cover work made since. An add to a staged Protocol the analyst discarded is dropped, and
-    /// its folder removed.
+    /// ([`Self::land_added`]). When that is still their Protocol, they show their sources, once a
+    /// close question is answered. An add to a staged Protocol the analyst discarded is dropped,
+    /// and its folder removed.
     fn land_adds_left(&mut self, ctx: &egui::Context) {
         if self.holding_opens || matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
             return;
         }
         for mut left in std::mem::take(&mut self.adds_left) {
             left.take_answer();
-            let Some(mut read) = left.arrived.take() else {
+            let Some(read) = left.arrived.take() else {
                 self.adds_left.push(left);
                 continue;
             };
@@ -1653,8 +1692,7 @@ impl MeridianApp {
                 .adds_to
                 .as_ref()
                 .and_then(|dir| self.abandoned_staged_dirs.iter().position(|d| d == dir));
-            if let OpenRead::Added(added) = &mut read {
-                added.keep_work_made_since();
+            if let OpenRead::Added(added) = &read {
                 // The first sources renamed the folder that is to go.
                 if let (Some(at), Some(dir)) = (discarded, added.dir()) {
                     self.abandoned_staged_dirs[at] = dir.to_path_buf();
@@ -1669,6 +1707,9 @@ impl MeridianApp {
 
     /// Take what came of an add of `path`, or say that its worker ended without an answer.
     fn land_add(&mut self, ctx: &egui::Context, path: &str, read: OpenRead) {
+        if matches!(self.overlay, Some(Overlay::Adding(_))) {
+            self.overlay = None;
+        }
         // A node whose preview waited for the add is asked for again.
         self.unreached = None;
         if let OpenRead::Added(read) = read {
@@ -1691,6 +1732,7 @@ impl MeridianApp {
     /// refuses it.
     pub(super) fn poll_opening(&mut self, ctx: &egui::Context) {
         self.land_adds_left(ctx);
+        self.stand_the_adding_sheet();
         let Some(opening) = self.opening.as_mut() else {
             return;
         };
@@ -1701,10 +1743,6 @@ impl MeridianApp {
         let asked_first =
             opening.adding.is_some() && matches!(self.overlay, Some(Overlay::CloseQuestion(_)));
         if opening.arrived.is_none() || self.holding_opens || asked_first {
-            // The add's sheet stands until the add lands, whatever took its place meanwhile.
-            if let (Some(what), None) = (&opening.adding, &self.overlay) {
-                self.overlay = Some(Overlay::Adding(what.clone()));
-            }
             return;
         }
         let Some(OpeningProtocol {
@@ -1719,9 +1757,6 @@ impl MeridianApp {
             return;
         };
         if adding.is_some() {
-            if matches!(self.overlay, Some(Overlay::Adding(_))) {
-                self.overlay = None;
-            }
             self.land_add(ctx, &path, opened);
             return;
         }
