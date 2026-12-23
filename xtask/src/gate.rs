@@ -865,7 +865,6 @@ pub const BREW_INSTALL_BRANCH_PATHS: &[&str] = &[
 pub const SIGNING_REHEARSAL_PATHS: &[&str] = &[
     "scripts/release-signing.sh",
     "scripts/package.sh",
-    "scripts/hdiutil-limited.sh",
     "scripts/set-extension-rpath-id.sh",
     "scripts/split-extension.sh",
     "scripts/lib/extension-macho-end.sh",
@@ -1271,14 +1270,13 @@ mod tests {
         assert!(packaging_hints(&["crates/a/src/lib.rs"], "b").is_empty());
     }
 
+    /// The signing rehearsal stops at `notarytool submit`, before
+    /// `scripts/package.sh` makes the disk image, so it cannot check this script.
     #[test]
-    fn a_change_to_the_script_that_builds_the_disk_image_names_both_workflows() {
+    fn a_change_to_the_script_that_builds_the_disk_image_names_only_the_branch_install_workflow() {
         assert_eq!(
             packaging_hints(&["scripts/hdiutil-limited.sh"], "b"),
-            [
-                "this pull request touches scripts/hdiutil-limited.sh; run gh workflow run brew-install-branch.yml --ref b for its macOS check",
-                "this pull request touches scripts/hdiutil-limited.sh; run gh workflow run signing-rehearsal.yml --ref b for its macOS check",
-            ]
+            ["this pull request touches scripts/hdiutil-limited.sh; run gh workflow run brew-install-branch.yml --ref b for its macOS check"]
         );
     }
 
