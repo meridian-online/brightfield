@@ -691,6 +691,9 @@ impl MeridianApp {
                     let now = std::time::Instant::now();
                     if card.text() != before {
                         typed.edit(card.text(), now);
+                        // The grid drew before the edit, which may have
+                        // brought back the statement its rows are of.
+                        ctx.request_repaint();
                     }
                     // The grid previews the part of the statement the caret
                     // is in, when it is in one.
@@ -699,6 +702,10 @@ impl MeridianApp {
                     }
                     typed.tick(now);
                     if typed.poll() {
+                        ctx.request_repaint();
+                    }
+                    // The grid has drawn this frame, so it fades on the next.
+                    if typed.fade_once_said(now) {
                         ctx.request_repaint();
                     }
                     // Asked again each frame, because a frame drawn for any

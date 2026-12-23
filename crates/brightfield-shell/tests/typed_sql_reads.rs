@@ -217,6 +217,29 @@ fn a_refused_text_keeps_the_last_good_rows_and_says_why() {
     assert!(r.refusal().unwrap().contains("nowhere"));
 }
 
+/// The rows fade with the reason and not ahead of it: a refusal that has not
+/// been said fades nothing, a further edit leaves faded rows faded, and an
+/// answer draws its rows whole.
+#[test]
+fn the_rows_fade_when_the_refusal_is_said_and_not_before() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    answer(&mut r, FILTER);
+    let t0 = Instant::now();
+    r.edit("select * from nowhere", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert!(!r.fade_once_said(t0 + REFUSAL_PAUSE - Duration::from_millis(1)));
+    assert!(!r.faded(), "faded before the reason was said");
+    assert!(r.fade_once_said(t0 + REFUSAL_PAUSE));
+    assert!(r.faded());
+    r.edit("select * from nowhere at", Instant::now());
+    assert!(r.faded(), "an edit of refused text drew the rows whole");
+    answer(&mut r, "select 1 as one");
+    assert!(r.current().is_some(), "{:?}", r.refusal());
+    assert!(!r.faded(), "an answer's own rows are faded");
+}
+
 /// A refusal is not kept once other text has answered, so a refusal that
 /// may pass on a second try, such as the deadline, is read again when the
 /// text comes back to it.

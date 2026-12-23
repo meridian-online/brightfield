@@ -174,8 +174,22 @@ fn the_cte_at_the_cursor_is_previewed_and_named_and_the_whole_statement_after_it
         Some("Previewing old, the part of the statement at the cursor")
     );
     assert_eq!(win.page().0, ["house_age"]);
+    assert!(
+        win.app
+            .chart_doc()
+            .grid_preview()
+            .is_some_and(|p| p.is_faded()),
+        "the CTE's last rows are drawn faded"
+    );
     win.keys(egui::Key::Backspace, " and".len());
     win.read();
+    assert!(
+        win.app
+            .chart_doc()
+            .grid_preview()
+            .is_some_and(|p| !p.is_faded()),
+        "whole again once the CTE reads"
+    );
 
     // Forward again: the whole statement.
     win.keys(egui::Key::ArrowRight, back);

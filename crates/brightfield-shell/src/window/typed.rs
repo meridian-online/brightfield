@@ -321,6 +321,7 @@ impl MeridianApp {
             self.typed.as_ref().and_then(TypedReads::part_view),
             Some(PartView::Refused(..))
         );
+        let faded = self.typed.as_ref()?.faded();
         // A filter the `where` field can take is previewed on the loaded
         // table's own grid, with the page and count the read found.
         if let Some(condition) = self.typed_where(answer).filter(|_| !part_refused) {
@@ -360,6 +361,7 @@ impl MeridianApp {
                 self.charts.doc.set_typed_where_statistics(&profile);
                 self.typed_profile_in_grid = Some(profile);
             }
+            self.charts.doc.set_typed_faded(faded);
             return None;
         }
         self.typed_where_in_grid = None;
@@ -413,6 +415,7 @@ impl MeridianApp {
             self.charts.doc.set_typed_preview_statistics(&profile);
             self.typed_profile_in_grid = Some(profile);
         }
+        self.charts.doc.set_typed_faded(faded);
         Some(step)
     }
 
@@ -469,6 +472,8 @@ impl MeridianApp {
             self.charts.doc.set_typed_preview_statistics(&profile);
             self.typed_profile_in_grid = Some(profile);
         }
+        let faded = self.typed.as_ref().is_some_and(TypedReads::part_faded);
+        self.charts.doc.set_typed_faded(faded);
         Some(step)
     }
 

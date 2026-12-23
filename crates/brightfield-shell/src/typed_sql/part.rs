@@ -243,6 +243,20 @@ impl TypedReads {
         self.parts.shown.as_ref().map(PartView::Rows)
     }
 
+    /// Whether the part's rows the grid shows are an earlier edit's of the
+    /// part at the cursor, kept while that part as it stands is refused: the
+    /// grid draws them faded, as it does a refused statement's last rows.
+    #[must_use]
+    pub fn part_faded(&self) -> bool {
+        matches!(self.part_view(), Some(PartView::Rows(_)))
+            && self.part().is_some_and(|at| {
+                self.parts
+                    .refused
+                    .as_ref()
+                    .is_some_and(|(key, _)| key.0 == self.text && key.1 == at.sql)
+            })
+    }
+
     /// Whether a part's read is under way.
     #[must_use]
     pub const fn reading_part(&self) -> bool {

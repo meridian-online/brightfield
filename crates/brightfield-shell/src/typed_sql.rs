@@ -30,6 +30,16 @@
 //! reason once the text has rested for [`REFUSAL_PAUSE`], so the reasons for
 //! half-typed text do not come and go between keys. Cmd+Enter gives it at once.
 //!
+//! **A refused statement fades the last good rows** ([`TypedReads::faded`]).
+//! They stay in the grid, drawn at [`crate::data_grid::FADED_PREVIEW_OPACITY`],
+//! from the first refusal the form says until a text answers or the line returns to the
+//! statement they are of. The grid gives them up only when the form closes or
+//! its text stops being a statement and the palette is a search again. A
+//! statement that returns no rows is an answer, and the grid says so with
+//! [`crate::data_grid::TYPED_NO_ROWS`]
+//! (`a_statement_that_returns_no_rows_says_so` in
+//! `tests/typed_sql_palette.rs`).
+//!
 //! **The file is loaded once for the form.** The reader keeps one preview
 //! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
 //! when [`TypedReads::warm_up`] loads the data file, until it closes. It holds
@@ -908,6 +918,9 @@ pub struct TypedReads {
     /// Whether the text as it stands was read because the author asked
     /// ([`Self::ask`]), so its refusal is said without waiting.
     asked: bool,
+    /// Whether the shown rows are an earlier statement's, a refusal having been
+    /// said since they were read ([`Self::faded`]).
+    stale: bool,
     started: usize,
     superseded: usize,
     /// The connection the reads share, dropped with the reader.
@@ -946,6 +959,7 @@ impl TypedReads {
             shown: None,
             refused: None,
             asked: false,
+            stale: false,
             started: 0,
             superseded: 0,
             warm: WarmSlot::default(),
@@ -1017,6 +1031,8 @@ impl TypedReads {
             self.stop_profiling();
             self.stop_part_of_other_text();
             self.profile_again();
+            // Back at the statement the rows are of, they are its answer.
+            self.stale &= self.current().is_none();
             if self
                 .in_flight
                 .as_ref()
@@ -1153,6 +1169,7 @@ impl TypedReads {
                 // in `tests/typed_sql_reads.rs`).
                 debug_assert_eq!(answer.text, self.text);
                 self.refused = None;
+                self.stale = false;
                 self.shown = Some(answer);
                 // A profile quick enough to be sent already is taken now.
                 self.poll_profile();
@@ -1287,6 +1304,27 @@ impl TypedReads {
             .as_ref()
             .filter(|(text, _)| *text == self.text)
             .map(|(_, reason)| reason.as_str())
+    }
+
+    /// Whether the grid draws [`Self::shown`] faded: a refusal has been said
+    /// since those rows were read, so they are an earlier statement's. They
+    /// stay faded while an edit of refused text is being read, so the grid
+    /// does not flicker at each pause of a statement being written, and are
+    /// drawn whole again once a text answers or the line returns to theirs.
+    #[must_use]
+    pub const fn faded(&self) -> bool {
+        self.stale
+    }
+
+    /// Fade the shown rows once the text's refusal is said
+    /// ([`Self::refusal_left`]), so they fade with the reason and not ahead of
+    /// it. True when they were whole until now.
+    pub fn fade_once_said(&mut self, now: Instant) -> bool {
+        let fades = !self.stale
+            && self.shown.is_some()
+            && self.refusal_left(now).is_some_and(|left| left.is_zero());
+        self.stale |= fades;
+        fades
     }
 
     /// Read the text now because the author asked for it: started without
