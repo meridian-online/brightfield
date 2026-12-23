@@ -959,17 +959,15 @@ impl ProtocolModel {
             }
         }
 
-        let (quarantine_rows, warning_steps, one_item_warning_steps) = if self.filter_matches.active
-        {
+        let (quarantine_rows, warning_steps) = if self.filter_matches.active {
             self.filter_signal_maps()
         } else {
-            (BTreeMap::new(), BTreeSet::new(), BTreeSet::new())
+            (BTreeMap::new(), BTreeSet::new())
         };
         let filter_signals = FilterSignals {
             statuses: &self.statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
-            one_item_warning_steps: &one_item_warning_steps,
         };
 
         let mut ctx = SpineEmitCtx {
@@ -3029,63 +3027,6 @@ steps:
         // The statement arc did read made `orders`, which has no warning.
         assert_eq!((graph.get("orders"), spine.get("orders")), (None, None));
         assert_eq!(tile.as_deref(), Some("1 warn"));
-    }
-
-    #[test]
-    fn the_warnings_filter_keeps_the_table_a_warning_is_about_and_not_its_siblings() {
-        let kept = |model: &mut ProtocolModel| -> Vec<String> {
-            model.filter.warnings_only = true;
-            model.recompute_filter_matches();
-            let mut labels: Vec<String> = model
-                .filter_matches
-                .matched_full_nodes
-                .iter()
-                .map(|id| model.graph_full.nodes[id].label.clone())
-                .collect();
-            labels.sort();
-            labels
-        };
-        let two = "CREATE OR REPLACE TABLE customers AS SELECT 1 AS id;\n\
-                   CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;";
-
-        let mut unread = model_read_through_arc(&[("weird", two)], |r| {
-            let statement = &mut r.steps[0].statements[0];
-            statement.read_by = "nothing".to_string();
-            statement.unread = Some("arc could not read it".to_string());
-            statement.creates.clear();
-        });
-        assert_eq!(kept(&mut unread), ["statement 1"]);
-
-        let again = "CREATE OR REPLACE TABLE orders AS SELECT 2 AS id;";
-        let mut second = model_read_through_arc(&[("a", two), ("b", again)], |_| {});
-        assert_eq!(kept(&mut second), ["orders"]);
-
-        // The step that changes `orders` makes only `customers`.
-        let changes = "CREATE OR REPLACE TABLE customers AS SELECT 1 AS id;\n\
-                       INSERT INTO orders VALUES (1);";
-        let mut uncreated = model_read_through_arc(&[("a", changes)], |_| {});
-        assert_eq!(kept(&mut uncreated), ["orders"]);
-
-        // `b` is neither the first nor the last step to create `orders`.
-        let mut middle = model_read_through_arc(&[("a", again), ("b", two), ("c", again)], |_| {});
-        assert_eq!(kept(&mut middle), ["orders"]);
-
-        // The steps carry the warning, so their own rows stay lit.
-        for (model, step) in [(&uncreated, "a"), (&middle, "b")] {
-            let (quarantine_rows, warning_steps, one_item_warning_steps) =
-                model.filter_signal_maps();
-            let signals = brightfield_protocol::filter::FilterSignals {
-                statuses: &model.statuses,
-                quarantine_rows: &quarantine_rows,
-                warning_steps: &warning_steps,
-                one_item_warning_steps: &one_item_warning_steps,
-            };
-            assert!(model.step_matches_filter(step, &signals), "{step}");
-        }
-
-        // An unknown operator is about everything its step makes.
-        let mut whole = model_read_through_arc(&[("a", two)], |r| unknown_operator(r, "a"));
-        assert_eq!(kept(&mut whole), ["customers", "orders"]);
     }
 
     #[test]

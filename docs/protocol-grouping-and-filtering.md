@@ -66,7 +66,7 @@ Colour in Brightfield means only what kind of column something is: stages are to
 
 - **Graph filter header.** When the Workflow Graph holds the canvas (and neither the Steps sheet nor an empty-Protocol placeholder is showing), `crates/brightfield-shell/src/protocol/filter_bar.rs` renders a bounded filter header at the top of the Graph canvas:
   - **Substring search (`Find step or table...`)** matching node labels, step names, authored groups, tags, operator names, stage labels, and kind badge labels (case-insensitive).
-  - **Stage quick chips** (`All` plus each stage present in the Protocol's topological band order) and a **`Warnings`** toggle chip showing the distinct warning/quarantine count. A warning about one table, or a statement arc could not read, matches that table or statement and the step's own row, and not the step's other tables.
+  - **Stage quick chips** (`All` plus each stage present in the Protocol's topological band order) and a **`Warnings`** toggle chip showing the distinct warning/quarantine count.
   - **Contextual Kind chips** on a second row, automatically hidden on single-kind Protocols (`<= 1` distinct `KindBadge`) so simple SQL-only Protocols stay uncluttered.
   - **One-click lineage strip** shown whenever a node is selected or lineage-anchored: `Upstream`, `Downstream`, `Both`, `Show all`, and `Clear`.
 - **Non-destructive dimming and hidden-match pills.** Non-matching cards, edges, and Spine rows dim in place to `FILTER_DIM_ALPHA` (`0.22` opacity) instead of reflowing the layout. Collapsed tiles and drawer anchors that contain matching hidden nodes stay undimmed and display an `N matches` pill so the analyst knows where to drill in.
