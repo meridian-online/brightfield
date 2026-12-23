@@ -2316,9 +2316,9 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
 ///
 /// The column stands on the window's frame. The marks this file paints itself,
 /// a quarantine diamond and a pending cell, take the frame's hover fill. An
-/// ordinary mark is `step_mark`'s to paint, hover fill and all, and that fill
-/// is the one chosen for a row on a sheet: it is opaque, so a fill laid under
-/// it here would not show.
+/// ordinary mark is `step_mark`'s to paint, with the hover fill under it,
+/// and that fill is the one chosen for a row on a sheet: it is opaque, so a
+/// fill laid under it here would not show.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
