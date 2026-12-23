@@ -515,10 +515,21 @@ fn moved_sql_literals(sql: &str, dir: &Path, was: &Path) -> (String, usize) {
     })
 }
 
-/// Whether a literal straight after `before` is the first argument of one of DuckDB's file
-/// readers, `read_csv('` or `read_parquet(['`.
+/// Whether a literal straight after `before` is the path one of DuckDB's file readers is given, or
+/// one in the list it is given: `read_csv('`, `read_parquet(['` or `read_parquet(['a.parquet', '`.
 fn is_reader_argument(before: &str) -> bool {
-    let before = before.trim_end();
+    let mut before = before.trim_end();
+    if let Some(list) = before.strip_suffix(',') {
+        let mut items = list;
+        while let Some(rest) = without_last_literal(items) {
+            items = rest.strip_suffix(',').unwrap_or(rest);
+        }
+        // An option after the path, `read_csv('a.csv', '`, is no path.
+        if !items.trim_end().ends_with('[') {
+            return false;
+        }
+        before = items.trim_end();
+    }
     let before = before.strip_suffix('[').unwrap_or(before).trim_end();
     let Some(call) = before.strip_suffix('(') else {
         return false;
@@ -527,6 +538,19 @@ fn is_reader_argument(before: &str) -> bool {
         .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
         .next()
         .is_some_and(|name| name.to_ascii_lowercase().starts_with("read_"))
+}
+
+/// `sql` up to the single-quoted literal it ends with, or `None` when it does not end with one.
+fn without_last_literal(sql: &str) -> Option<&str> {
+    let mut rest = sql.trim_end().strip_suffix('\'')?;
+    loop {
+        rest = &rest[..rest.rfind('\'')?];
+        // A doubled quote is one inside the literal.
+        match rest.strip_suffix('\'') {
+            Some(inside) => rest = inside,
+            None => return Some(rest.trim_end()),
+        }
+    }
 }
 
 /// The data a saved chart reads, which Save writes as an absolute path to the grid copy inside the
@@ -1420,5 +1444,20 @@ mod tests {
         // A step saved before a reader's path was written as a pattern.
         let older = step("/p/sales [1]", "/p/sales [1]");
         assert_eq!(moved_sql_literals(&older, from, to), (plain, 4));
+    }
+
+    #[test]
+    fn each_path_in_a_readers_list_follows_a_folder_named_like_a_pattern() {
+        let step = |lineage: &str, read: &str| {
+            format!(
+                "SELECT * FROM read_parquet(['{read}/a.parquet', '{read}/it''s.parquet' , \
+                 '{read}/c.parquet']) WHERE f IN ('{lineage}/a.parquet', '{lineage}/b.parquet');"
+            )
+        };
+        let plain = step("/p/sales", "/p/sales");
+        let bracketed = step("/p/sales [1]", "/p/sales [[]1]");
+        let (to, from) = (Path::new("/p/sales [1]"), Path::new("/p/sales"));
+        assert_eq!(moved_sql_literals(&plain, to, from), (bracketed.clone(), 5));
+        assert_eq!(moved_sql_literals(&bracketed, from, to), (plain, 5));
     }
 }
