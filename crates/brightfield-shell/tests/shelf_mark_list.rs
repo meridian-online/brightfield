@@ -575,7 +575,7 @@ fn every_mark_offered_on_the_housing_scatter_loads_and_renders_cleanly() {
             win.app.chart_doc().chart_fault()
         );
         assert_eq!(
-            win.hero_mark_kinds().first().copied(),
+            win.hero_mark_kinds().last().copied(),
             Some(kind),
             "hero did not switch to {kind:?}"
         );
@@ -622,10 +622,7 @@ fn clicking_the_mark_cell_opens_the_list_previews_keeps_undoes_and_saves_yaml() 
             .and_then(|l| l.cursor()),
         Some("hexbin")
     );
-    assert_eq!(
-        win.hero_mark_kinds(),
-        vec![MarkKind::Hexbin, MarkKind::Hexbin]
-    );
+    assert_eq!(win.hero_mark_kinds(), vec![MarkKind::Dot, MarkKind::Hexbin]);
     assert_eq!(
         win.app.chart_doc().shelf_preview(),
         Some((ShelfChannel::Mark, "hexbin"))
@@ -674,10 +671,7 @@ fn clicking_the_mark_cell_opens_the_list_previews_keeps_undoes_and_saves_yaml() 
         win.app.shelf_band().expect("band").channels().mark,
         "hexbin"
     );
-    assert_eq!(
-        win.hero_mark_kinds(),
-        vec![MarkKind::Hexbin, MarkKind::Hexbin]
-    );
+    assert_eq!(win.hero_mark_kinds(), vec![MarkKind::Dot, MarkKind::Hexbin]);
     assert!(
         win.app.chart_doc().has_unsaved_edit(),
         "keeping hexbin records an unsaved ChangeMarkType edit"

@@ -847,7 +847,8 @@ impl MeridianApp {
                 self.open_model_pane(ctx, protocol, runner, true);
                 // A folder whose tables dovetail proposes joins between opens the browser on its
                 // canvas, by every way in, so its joins are accepted before the analyst works on
-                // the model; a workbook or database opens on the model.
+                // the model, unless the browser cannot show the folder; a workbook or database
+                // opens on the model.
                 if rest.is_empty() && first.is_dir() {
                     self.offer_folder_joins(ctx, first);
                 }

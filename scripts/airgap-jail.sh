@@ -47,7 +47,7 @@
 # `$HOME` and falls back from when it cannot. Nothing in it can change a label.
 #
 # Both layouts ran under this profile on macOS 26 and passed: the tarball's
-# binary and the disk image's Brightfield.app. The release's verify job runs on
+# binary and the disk image's Brightfield Studio.app. The release's verify job runs on
 # macos-15, where this profile has not yet run the binary; a path macOS 15
 # needs and 26 did not fails that job closed, at run 0.
 #
