@@ -327,16 +327,20 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
 }
 
 /// **A generated dashboard opens at the window its hero and the grid pane
-/// beside it need**, 1662 by 916 for the housing sample, and **the window does
+/// beside it need**, 1691 by 928 for the housing sample, and **the window does
 /// not grow with the tile count**: two tables whose tile counts differ open at
 /// one size, since no tile is drawn.
+///
+/// The size counts the frame's gaps with the panes: the gap the canvas and
+/// each rail leave round their sheets, across and down, and the gap between
+/// the canvas's two panes.
 #[test]
 fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
     hermetic_home();
     let housing_boot = Boot::data_file(&housing().to_string_lossy()).expect("housing opens");
     assert_eq!(
         housing_boot.window_size(),
-        (1662.0, 916.0),
+        (1691.0, 928.0),
         "the housing sample opens at the window its hero and grid pane need"
     );
 

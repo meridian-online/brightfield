@@ -2569,7 +2569,9 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
             painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
             painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
         } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            // The thin column stands on the window's frame, where a row's
+            // hover fill all but vanishes.
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
         }
         let warn_ink = chrome::colour(sem.marks.stale);
         let d = t.step_mark_diamond_reach;
@@ -2615,7 +2617,8 @@ fn draw_thin_pending_cell(
                 painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
                 painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
             } else if response.hovered() {
-                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+                // On the window's frame, as the mark beside it is.
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
             }
             let accent = chrome::colour(sem.borders.focus);
             let r = t.step_mark / 2.0;

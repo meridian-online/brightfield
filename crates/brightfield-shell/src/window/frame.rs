@@ -37,11 +37,11 @@ use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
     explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
-    preview_run, rail_collapse, rail_collapsed, rail_default, rail_min, region_panes,
-    request_paths, ribbon_overflow_menu_ui, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes,
-    GridContent, GridPaneFrame, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move,
-    Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar,
-    EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
+    preview_run, rail_collapse, rail_collapsed, rail_default, rail_frame_at, rail_min,
+    region_panes, request_paths, ribbon_overflow_menu_ui, ribbon_row_ui, AfterOpen, CanvasHolds,
+    CanvasPanes, GridContent, GridPaneFrame, InlineRestrictedResult, InspectorDocs, Leaving,
+    MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity,
+    TopBar, EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
     TOGGLE_CONSOLE,
 };
 
@@ -781,7 +781,8 @@ impl MeridianApp {
         let drawn = Panel::top(panel_id(title, "open"))
             .resizable(false)
             .exact_size(band_extent(title))
-            .frame(chrome::region_frame(title.frame, ui, mode))
+            .show_separator_line(false)
+            .frame(chrome::region_frame(title.frame, mode))
             .show(ui, |ui| bar = self.title_band(ui));
         // What the menus left of them is not the window's either.
         if menus_open {
@@ -876,7 +877,8 @@ impl MeridianApp {
             let drawn = Panel::top(panel_id(ribbon_band, "open"))
                 .resizable(false)
                 .exact_size(band_extent(ribbon_band))
-                .frame(chrome::region_frame(ribbon_band.frame, ui, mode))
+                .show_separator_line(false)
+                .frame(chrome::region_frame(ribbon_band.frame, mode))
                 .show(ui, |ui| row = ribbon_row_ui(ui, &views, self.key_tips));
             self.regions.push((ribbon_band.id, drawn.response.rect));
             for (longname, label, rect, live) in &row.commands {
@@ -1044,7 +1046,8 @@ impl MeridianApp {
             let drawn = Panel::bottom(panel_id(status, "open"))
                 .resizable(false)
                 .exact_size(band_extent(status))
-                .frame(chrome::region_frame(status.frame, ui, mode))
+                .show_separator_line(false)
+                .frame(chrome::region_frame(status.frame, mode))
                 .show(ui, |ui| ui.max_rect());
             self.regions.push((status.id, drawn.response.rect));
             Some((drawn.response.rect, drawn.inner))
@@ -1102,7 +1105,12 @@ impl MeridianApp {
             let navigator_widget = navigator_panel(navigator, spine_width);
             let mut door_strip = None;
             let drawn = navigator_widget
-                .frame(chrome::region_frame(navigator.frame, ui, mode))
+                .frame(rail_frame_at(
+                    navigator,
+                    navigator_collapsed,
+                    chrome::WindowSides::LEFT,
+                    mode,
+                ))
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
@@ -1122,6 +1130,7 @@ impl MeridianApp {
                         return;
                     }
                     ui.set_min_width(ui.available_width());
+                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
                     let (strip, body) = chrome::rail_split(ui.max_rect());
                     door_strip = Some(chrome::rail_selector(
                         ui,
@@ -1161,21 +1170,28 @@ impl MeridianApp {
             //
             // It is the *canvas* region, drawn and recorded as one. The door
             // stands exactly where the canvas would, takes the box the canvas
-            // declares, and adds the padding a region leaves around an
-            // occupant that brings none of its own — a pane brings
-            // `chrome::pane_content_inset`, the door's cards are drawn
-            // straight onto the region. Recording it is what puts this branch
+            // declares, stands on a sheet as any content does, and adds the
+            // padding a region leaves around an occupant that brings none of
+            // its own: a pane brings `chrome::pane_content_inset`, the
+            // door's cards are drawn straight onto the sheet. No rail stands
+            // at the door's right, so its sheet meets the window's edge
+            // there. Recording it is what puts this branch
             // inside the same cover every other window is held to: a band
             // added here takes its height out of the door exactly as it would
             // out of a chart, and
             // `the_declared_regions_account_for_the_whole_window` reads that
             // off this frame like any other.
-            let door_frame =
-                chrome::region_frame(canvas.frame, ui, mode).inner_margin(chrome::view_padding());
+            let door_frame = chrome::region_frame(canvas.frame, mode)
+                .inner_margin(chrome::sheet_margin(chrome::WindowSides::RIGHT));
             self.inspector_drawn.clear();
             self.charts.inspector_sections.begin();
             let drawn = CentralPanel::default().frame(door_frame).show(ui, |ui| {
-                self.front_door_ui(ui, &mut requests);
+                let sheet = ui.max_rect();
+                chrome::sheet(ui.painter(), sheet, mode);
+                let padded = sheet.shrink(chrome::view_padding());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(padded), |ui| {
+                    self.front_door_ui(ui, &mut requests);
+                });
             });
             self.regions.push((canvas.id, drawn.response.rect));
         } else if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
@@ -1239,7 +1255,10 @@ impl MeridianApp {
             let mut model_drop_choice = None;
             let join_wb = &mut self.join_workbench;
             let drawn = CentralPanel::default()
-                .frame(chrome::region_frame(canvas.frame, ui, mode))
+                .frame(
+                    chrome::region_frame(canvas.frame, mode)
+                        .inner_margin(chrome::sheet_margin(chrome::WindowSides::RIGHT)),
+                )
                 .show(ui, |ui| {
                     with_canvas_banner(
                         ui,
@@ -1248,6 +1267,9 @@ impl MeridianApp {
                         &mut restricted_result,
                         &mut missing_packs_action,
                         |ui| {
+                            // One sheet under the pane and the join workbench
+                            // that can stand below it.
+                            chrome::sheet(ui.painter(), ui.max_rect(), mode);
                             if show_model_join_wb {
                                 let full = ui.max_rect();
                                 let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
@@ -1352,8 +1374,12 @@ impl MeridianApp {
             let said = empty_canvas_words(&name);
             let mut add = false;
             let drawn = CentralPanel::default()
-                .frame(chrome::region_frame(canvas.frame, ui, mode))
+                .frame(
+                    chrome::region_frame(canvas.frame, mode)
+                        .inner_margin(chrome::sheet_margin(chrome::WindowSides::BOTH)),
+                )
                 .show(ui, |ui| {
+                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
                     add = draw_empty_canvas(ui, &said, mode);
                 });
             self.regions.push((canvas.id, drawn.response.rect));
@@ -1979,90 +2005,104 @@ impl MeridianApp {
                     .min_size(rail_min(ledger))
                     .resizable(true)
             };
+            let ledger_panel_widget = ledger_panel_widget.show_separator_line(false);
+            // Open, the rail leaves the gap round its sheet. Collapsed, it is
+            // its strip's height and no more, so the strip's sheet takes the
+            // whole of that height and stands the gap in from the window's
+            // sides alone.
+            let ledger_frame = if ledger_collapsed {
+                let side = chrome::sheet_margin(chrome::WindowSides::BOTH);
+                chrome::ground_frame(mode).inner_margin(egui::Margin {
+                    top: 0,
+                    bottom: 0,
+                    ..side
+                })
+            } else {
+                rail_frame_at(ledger, false, chrome::WindowSides::BOTH, mode)
+            };
             let mut ledger_strip = None;
-            let drawn = ledger_panel_widget
-                .frame(chrome::region_frame(ledger.frame, ui, mode))
-                .show(ui, |ui| {
-                    let collapse = rail_collapse(ledger, ledger_collapsed);
-                    if ledger_collapsed {
-                        // Collapsed, this rail is its own selector strip —
-                        // names live, and no body under it to put a pane in —
-                        // sitting above the fixed bottom status band.
-                        ledger_strip = Some(chrome::collapsed_rail(
-                            ui,
-                            ui.max_rect(),
-                            &pane_labels(&ledger_labels),
-                            ledger_panel,
-                            collapse,
-                            ledger_trailing,
-                            mode,
-                        ));
-                        return;
-                    }
-                    // `Panel::resizable`'s own doc: a resizable panel whose
-                    // content does not claim the available space shrinks to
-                    // content instead of holding its declared size, and egui
-                    // *persists* the narrower number for next frame. This is
-                    // the claim, on the axis this rail is resizable along.
-                    ui.set_min_height(ui.available_height());
-                    ui.set_min_width(ui.available_width());
-                    let (strip, body) = chrome::rail_split(ui.max_rect());
-                    ledger_strip = Some(chrome::rail_selector(
+            let drawn = ledger_panel_widget.frame(ledger_frame).show(ui, |ui| {
+                let collapse = rail_collapse(ledger, ledger_collapsed);
+                if ledger_collapsed {
+                    // Collapsed, this rail is its own selector strip,
+                    // names live, and no body under it to put a pane in,
+                    // sitting above the fixed bottom status band.
+                    ledger_strip = Some(chrome::collapsed_rail(
                         ui,
-                        strip,
+                        ui.max_rect(),
                         &pane_labels(&ledger_labels),
                         ledger_panel,
-                        Some(collapse),
+                        collapse,
                         ledger_trailing,
                         mode,
                     ));
-                    let item = ledger_panes[ledger_panel];
-                    // **Which document owns this pane**, asked of the registries
-                    // rather than of a list of ids written here. The rail draws
-                    // panes of both documents — Log and Quality are the
-                    // protocol's, the Editor and Versions the chart's — and a
-                    // literal `item == …` here is a second declaration of which
-                    // is which, one a new pane joins the arrangement without.
-                    // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
-                    // reddens when a pane reaches the wrong arm: the item is
-                    // not in that document's map, so nothing draws and the
-                    // empty state it reads is not there.
-                    if protocol.items.contains_key(&PaneKey::new(item)) {
-                        draw_protocol_pane(
-                            ui,
-                            body,
-                            protocol,
-                            PaneChromeContext {
-                                pane: PaneContext {
-                                    ws,
-                                    mode,
-                                    focused,
-                                    requests: &mut requests,
-                                    affordances,
-                                },
-                                headed: &headed,
+                    return;
+                }
+                // `Panel::resizable`'s own doc: a resizable panel whose
+                // content does not claim the available space shrinks to
+                // content instead of holding its declared size, and egui
+                // *persists* the narrower number for next frame. This is
+                // the claim, on the axis this rail is resizable along.
+                ui.set_min_height(ui.available_height());
+                ui.set_min_width(ui.available_width());
+                chrome::sheet(ui.painter(), ui.max_rect(), mode);
+                let (strip, body) = chrome::rail_split(ui.max_rect());
+                ledger_strip = Some(chrome::rail_selector(
+                    ui,
+                    strip,
+                    &pane_labels(&ledger_labels),
+                    ledger_panel,
+                    Some(collapse),
+                    ledger_trailing,
+                    mode,
+                ));
+                let item = ledger_panes[ledger_panel];
+                // **Which document owns this pane**, asked of the registries
+                // rather than of a list of ids written here. The rail draws
+                // panes of both documents (Log and Quality are the
+                // protocol's, the Editor and Versions the chart's), and a
+                // literal `item == …` here is a second declaration of which
+                // is which, one a new pane joins the arrangement without.
+                // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
+                // reddens when a pane reaches the wrong arm: the item is
+                // not in that document's map, so nothing draws and the
+                // empty state it reads is not there.
+                if protocol.items.contains_key(&PaneKey::new(item)) {
+                    draw_protocol_pane(
+                        ui,
+                        body,
+                        protocol,
+                        PaneChromeContext {
+                            pane: PaneContext {
+                                ws,
+                                mode,
+                                focused,
+                                requests: &mut requests,
+                                affordances,
                             },
-                            item,
-                        );
-                    } else {
-                        draw_chart_pane(
-                            ui,
-                            body,
-                            charts,
-                            PaneChromeContext {
-                                pane: PaneContext {
-                                    ws,
-                                    mode,
-                                    focused,
-                                    requests: &mut requests,
-                                    affordances,
-                                },
-                                headed: &headed,
+                            headed: &headed,
+                        },
+                        item,
+                    );
+                } else {
+                    draw_chart_pane(
+                        ui,
+                        body,
+                        charts,
+                        PaneChromeContext {
+                            pane: PaneContext {
+                                ws,
+                                mode,
+                                focused,
+                                requests: &mut requests,
+                                affordances,
                             },
-                            item,
-                        );
-                    }
-                });
+                            headed: &headed,
+                        },
+                        item,
+                    );
+                }
+            });
             if let Some(strip) = ledger_strip {
                 picks.ledger = strip.picked;
                 if strip.toggled {
@@ -2079,7 +2119,12 @@ impl MeridianApp {
             let navigator_panel_widget = navigator_panel(navigator, spine_width);
             let mut navigator_strip = None;
             let drawn = navigator_panel_widget
-                .frame(chrome::region_frame(navigator.frame, ui, mode))
+                .frame(rail_frame_at(
+                    navigator,
+                    navigator_collapsed,
+                    chrome::WindowSides::LEFT,
+                    mode,
+                ))
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
@@ -2114,6 +2159,7 @@ impl MeridianApp {
                         return;
                     }
                     ui.set_min_width(ui.available_width());
+                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
                     let (strip, body) = chrome::rail_split(ui.max_rect());
                     navigator_strip = Some(chrome::rail_selector(
                         ui,
@@ -2163,9 +2209,15 @@ impl MeridianApp {
                     .min_size(rail_min(inspector))
                     .resizable(true)
             };
+            let inspector_panel_widget = inspector_panel_widget.show_separator_line(false);
             let mut inspector_strip = None;
             let drawn = inspector_panel_widget
-                .frame(chrome::region_frame(inspector.frame, ui, mode))
+                .frame(rail_frame_at(
+                    inspector,
+                    inspector_collapsed,
+                    chrome::WindowSides::RIGHT,
+                    mode,
+                ))
                 .show(ui, |ui| {
                     let collapse = rail_collapse(inspector, inspector_collapsed);
                     if inspector_collapsed {
@@ -2186,6 +2238,7 @@ impl MeridianApp {
                     // reads the drawn rect back off the frame and finds the
                     // floor.
                     ui.set_min_width(ui.available_width());
+                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
                     let (strip, body) = chrome::rail_split(ui.max_rect());
                     // Two tabs: the table's columns, and the inspector's
                     // sections.
@@ -2269,7 +2322,7 @@ impl MeridianApp {
             // ---- the canvas: the remainder, and it comes last because a
             // `CentralPanel` takes what the panels before it left.
             let drawn = CentralPanel::default()
-                .frame(chrome::region_frame(canvas.frame, ui, mode))
+                .frame(chrome::region_frame(canvas.frame, mode))
                 .show(ui, |ui| {
                     with_canvas_banner(
                         ui,
@@ -2292,6 +2345,7 @@ impl MeridianApp {
                             // so the band is the only thing naming what is on it.
                             if matches!(canvas_holds, CanvasHolds::Report { .. }) {
                                 charts.doc.grid_density = None;
+                                chrome::sheet(ui.painter(), ui.max_rect(), mode);
                                 report_action = crate::report_view::draw_report_canvas(
                                     ui,
                                     crate::report_view::ReportCanvasContext {
@@ -2339,6 +2393,9 @@ impl MeridianApp {
                                 // standing from a previous frame is what a stale one
                                 // looks like.
                                 charts.doc.grid_density = None;
+                                // One sheet under the head band, the filter
+                                // header and the graph's pane.
+                                chrome::sheet(ui.painter(), ui.max_rect(), mode);
                                 let (head, body) = chrome::rail_split(ui.max_rect());
                                 canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                                 let body = if !protocol.doc.model.show_sheet() {

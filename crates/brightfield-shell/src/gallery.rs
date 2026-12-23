@@ -799,7 +799,7 @@ impl Component for StatusRailDemo {
                 hide: HideAffordance::WithRail,
             },
         ];
-        chrome::band_frame(ui).show(ui, |ui| {
+        chrome::band_frame(mode).show(ui, |ui| {
             let height = chrome::status_rail_height() - 2.0 * meridian_design::spacing::SPACE_1;
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), height),

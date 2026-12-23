@@ -47,9 +47,10 @@ const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
 /// The local time the clock is pinned to read: three minutes on, the same day.
 const NOW_READS: i64 = NEWEST_READS + 3 * 60;
 
-/// The ledger rail's height in these windows: the design frame's. At the
-/// rail's default 180 the second row sits under the status band.
-const RAIL_HEIGHT: f32 = 236.0;
+/// The ledger rail's height in these windows: the design frame's 236 for its
+/// sheet, and the gap above and below it. At the rail's default the second
+/// row sits under the status band.
+const RAIL_HEIGHT: f32 = 236.0 + brightfield_workbench::chrome::bottom_rail_gaps();
 
 /// The words the status band says while the version saved at 14:02 is drawn.
 const SHOWING: &str = "showing the version saved at 14:02 \u{b7} Enter steps back to it as an \

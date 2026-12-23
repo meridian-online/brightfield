@@ -553,8 +553,9 @@ fn record_texts() -> Texts {
 
 /// **AC1.** The strip names four panels, Run log, Problems, Versions and Editor, in
 /// that order, with no Rows among them, since the grid lives on the canvas; and
-/// a click on Versions opens the rail on it at the ledger's own extents, 180 by
-/// default and 120 at least.
+/// a click on Versions opens the rail on it at the ledger's own extents, 186 by
+/// default and 126 at least: 180 and 120 for its sheet, and the gap above and
+/// below it.
 #[test]
 fn the_ledger_strip_names_four_panels() {
     let mut s = Session::open("ac1");
@@ -580,8 +581,8 @@ fn the_ledger_strip_names_four_panels() {
 
     s.show_versions();
     assert!(
-        (s.rail().height() - 180.0).abs() < 1.0,
-        "the rail opened on Versions at {}pt, not the ledger's 180",
+        (s.rail().height() - 186.0).abs() < 1.0,
+        "the rail opened on Versions at {}pt, not the ledger's 186",
         s.rail().height()
     );
     let Extent::Rail { default, min } = arrangement::default_arrangement()
@@ -592,8 +593,8 @@ fn the_ledger_strip_names_four_panels() {
     };
     assert_eq!(
         (default, min),
-        (180.0, 120.0),
-        "the ledger's own extents are no longer 180 by default and 120 at least"
+        (186.0, 126.0),
+        "the ledger's own extents are no longer 186 by default and 126 at least"
     );
 }
 

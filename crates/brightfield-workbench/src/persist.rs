@@ -93,7 +93,7 @@ pub const LAYOUT_VERSION: u32 = 2;
 /// function this crate can see, and this crate cannot see the shell.
 /// `brightfield_shell::window::EVEN_CANVAS_SPLIT` is this constant under the
 /// name the canvas reads it by, the way `CANVAS_PANE_GAP` is
-/// [`crate::behavior::TILE_GAP`] — one number, two names, and the reasoning
+/// [`crate::chrome::region_gap`]: one number, two names, and the reasoning
 /// about why half is written where the canvas draws it.
 pub const EVEN_CANVAS_SPLIT: f32 = 0.5;
 

@@ -307,9 +307,11 @@ fn the_drawn_regions_match_the_declared_arrangement() {
 fn each_rail_draws_at_its_declared_extent() {
     let app = settled();
     for (id, want) in [
-        (arrangement::NAVIGATOR_RAIL, 248.0_f32),
-        (arrangement::INSPECTOR_RAIL, 348.0),
-        (arrangement::LEDGER_RAIL, 180.0),
+        // Each is its sheet (248, 348 and 180) and the gaps its frame
+        // leaves round that sheet: 9 across a side rail, 6 down the ledger.
+        (arrangement::NAVIGATOR_RAIL, 257.0_f32),
+        (arrangement::INSPECTOR_RAIL, 357.0),
+        (arrangement::LEDGER_RAIL, 186.0),
     ] {
         let rect = app
             .region_rect(id)
@@ -357,9 +359,9 @@ fn each_rail_refuses_to_narrow_past_its_declared_floor() {
     }
 
     for (id, floor) in [
-        (arrangement::NAVIGATOR_RAIL, 160.0_f32),
-        (arrangement::INSPECTOR_RAIL, 220.0),
-        (arrangement::LEDGER_RAIL, 120.0),
+        (arrangement::NAVIGATOR_RAIL, 169.0_f32),
+        (arrangement::INSPECTOR_RAIL, 229.0),
+        (arrangement::LEDGER_RAIL, 126.0),
     ] {
         let rect = app
             .region_rect(id)
@@ -808,10 +810,17 @@ fn top_fill_at(shapes: &[egui::epaint::ClippedShape], at: egui::Pos2) -> Option<
     found
 }
 
-/// The collapsed ledger rail is one fill from its top edge to its bottom one,
-/// and sits directly above the fixed bottom status band.
+/// The collapsed ledger rail is one sheet from its top edge to its bottom
+/// one, standing a gap in from the window's sides on the frame tone, and sits
+/// directly above the fixed bottom status band.
+///
+/// Two grids of samples. Inside the gap, each point's topmost fill is the
+/// sheet's raised tone, so the strip stands on no second fill. In the gap at
+/// each side, the topmost fill is the frame tone, so the sheet does not run
+/// to the window's edge. A strip filled edge to edge fails the second, and a
+/// strip left on the frame tone fails the first.
 #[test]
-fn the_collapsed_ledger_is_one_fill_from_its_strip_to_its_bottom_edge() {
+fn the_collapsed_ledger_is_one_sheet_from_its_strip_to_its_bottom_edge() {
     let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
     let collapsed = ledger
         .collapsed_extent()
@@ -849,17 +858,17 @@ fn the_collapsed_ledger_is_one_fill_from_its_strip_to_its_bottom_edge() {
     );
 
     let shapes = win.shapes();
-    let want = chrome::colour(
-        meridian_design::semantic(Mode::Light.is_dark())
-            .tabs
-            .bar_background,
-    );
-    // Inset past the 1pt edges and the strip's bottom 2pt active-tab bar and
-    // 1pt divider rule: the sample is about the fill behind the strip rather
-    // than the indicator strokes on its foot.
+    let sem = meridian_design::semantic(Mode::Light.is_dark());
+    let sheet = chrome::colour(sem.surfaces.raised);
+    let ground = chrome::colour(sem.surfaces.frame);
+    assert_ne!(sheet, ground, "the sheet and the frame are one tone");
+    let gap = chrome::region_gap();
+    // Inset past the sheet's corners and the strip's bottom 2pt active-tab
+    // bar and 1pt divider rule: the sample is about the fill behind the strip
+    // rather than the indicator strokes on its foot.
     let inset = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
-        egui::pos2(rect.right() - 1.0, rect.bottom() - 3.5),
+        egui::pos2(rect.left() + gap + 1.0, rect.top() + 1.0),
+        egui::pos2(rect.right() - gap - 1.0, rect.bottom() - 3.5),
     );
     let mut samples = 0_usize;
     for i in 0..=4 {
@@ -871,9 +880,9 @@ fn the_collapsed_ledger_is_one_fill_from_its_strip_to_its_bottom_edge() {
             let fill = top_fill_at(&shapes, at);
             assert_eq!(
                 fill,
-                Some(want),
+                Some(sheet),
                 "at {at:?}, {:.0}pt down the collapsed ledger's {:.0}pt, the \
-                 topmost fill is {fill:?} rather than the strip's own {want:?}",
+                 topmost fill is {fill:?} rather than the sheet's {sheet:?}",
                 at.y - rect.top(),
                 rect.height()
             );
@@ -884,6 +893,19 @@ fn the_collapsed_ledger_is_one_fill_from_its_strip_to_its_bottom_edge() {
         samples, 25,
         "a loop that sampled {samples} points is not the grid this asserts over"
     );
+    for x in [rect.left() + gap / 2.0, rect.right() - gap / 2.0] {
+        for j in 0..=4 {
+            let at = egui::pos2(x, rect.top() + 1.0 + (rect.height() - 2.0) * j as f32 / 4.0);
+            let fill = top_fill_at(&shapes, at);
+            assert_eq!(
+                fill,
+                Some(ground),
+                "at {at:?}, in the gap between the collapsed ledger's sheet \
+                 and the window's side, the topmost fill is {fill:?} rather \
+                 than the frame tone {ground:?}"
+            );
+        }
+    }
 }
 
 /// AC4. A rail dragged wider, collapsed and reopened comes back at the width

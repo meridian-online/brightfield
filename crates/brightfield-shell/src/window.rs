@@ -3853,8 +3853,8 @@ pub use protocol_folder::{
 };
 use rails::{
     console_tab_of, draw_inspector_sections, navigator_panel, pane_labels, rail_collapse,
-    rail_collapsed, rail_default, rail_min, region_panes, InspectorDocs, ManifestMark,
-    RailBeforeAsk,
+    rail_collapsed, rail_default, rail_frame_at, rail_min, region_panes, InspectorDocs,
+    ManifestMark, RailBeforeAsk,
 };
 use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_overflow_menu_ui, ribbon_row_ui, RibbonRowDrawn};

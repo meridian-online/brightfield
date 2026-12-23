@@ -252,12 +252,16 @@ fn every_pane_of_the_canvas_group_draws_its_own_header_band() {
     }
 }
 
-/// **The hero pane and the grid pane stand side by side, each at the canvas's
-/// full height, sharing it evenly on a fresh open.**
+/// **The hero pane and the grid pane stand side by side, each the height of
+/// the canvas inside its sheet inset, sharing it evenly on a fresh open.**
+///
+/// The canvas leaves `chrome::sheet_inset` of the window's frame on each of
+/// its sides, which is half the gap to the region beside it, and the two
+/// panes are the sheets that stand inside that.
 ///
 /// Four ways to fail it and each is its own assertion, so a failure says
-/// which: a pane is missing, one of them stops short of the canvas's height,
-/// the grid is not beside the hero, or the fresh-open split is not even.
+/// which: a pane is missing, one of them stops short of that height, the grid
+/// is not beside the hero, or the fresh-open split is not even.
 ///
 /// **The even split is read off the two drawn rects, not against
 /// [`EVEN_CANVAS_SPLIT`].** Comparing a rect the constant decided against the
@@ -278,18 +282,30 @@ fn the_hero_and_the_grid_split_the_canvas_evenly_side_by_side() {
         let group = app.canvas_panes();
         let hero = group.pane("map").expect("the hero pane drew");
         let grid = group.pane("grid").expect("the grid pane drew");
+        let inside = canvas.shrink(chrome::sheet_inset());
 
         for (name, pane) in [("hero", hero), ("grid", grid)] {
             assert!(
-                (pane.rect.top() - canvas.top()).abs() < 1.0
-                    && (pane.rect.bottom() - canvas.bottom()).abs() < 1.0,
-                "at {screen:?} the {name} pane drew {:?} where the canvas spans \
-                 {} to {} — both panes take the canvas's full height",
+                (pane.rect.top() - inside.top()).abs() < 0.5
+                    && (pane.rect.bottom() - inside.bottom()).abs() < 0.5,
+                "at {screen:?} the {name} pane drew {:?} where the canvas \
+                 inside its inset spans {} to {}: both panes take the whole \
+                 of that height",
                 pane.rect,
-                canvas.top(),
-                canvas.bottom()
+                inside.top(),
+                inside.bottom()
             );
         }
+        assert!(
+            (hero.rect.left() - inside.left()).abs() < 0.5
+                && (grid.rect.right() - inside.right()).abs() < 0.5,
+            "at {screen:?} the panes span {} to {} where the canvas inside \
+             its inset spans {} to {}",
+            hero.rect.left(),
+            grid.rect.right(),
+            inside.left(),
+            inside.right()
+        );
         assert!(
             (grid.rect.left() - hero.rect.right() - CANVAS_PANE_GAP).abs() < 0.5,
             "at {screen:?} the grid pane starts at {} where the hero ends at {} \
@@ -305,11 +321,12 @@ fn the_hero_and_the_grid_split_the_canvas_evenly_side_by_side() {
             grid.rect.width()
         );
         assert!(
-            (hero.rect.width() + grid.rect.width() + CANVAS_PANE_GAP - canvas.width()).abs() < 1.0,
+            (hero.rect.width() + grid.rect.width() + CANVAS_PANE_GAP - inside.width()).abs() < 1.0,
             "at {screen:?} the two panes and the gap between them span {} of \
-             the canvas's {} — the group leaves no canvas unclaimed",
+             the {} inside the canvas's inset: the group leaves none of it \
+             unclaimed",
             hero.rect.width() + grid.rect.width() + CANVAS_PANE_GAP,
-            canvas.width()
+            inside.width()
         );
     }
     assert!(

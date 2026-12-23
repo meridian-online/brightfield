@@ -94,6 +94,11 @@ pub(super) fn console_tab_of(verb: &str) -> Option<ItemId> {
 /// Build the left `Panel` for the navigator rail at `width`, with a distinct
 /// panel id per width so `List` and `Graph` each keep their dragged extent.
 pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    navigator_panel_sized(navigator, width).show_separator_line(false)
+}
+
+/// [`navigator_panel`]'s panel, by its id and size alone.
+fn navigator_panel_sized(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
     match width {
         crate::spine::SpineWidth::Thin => Panel::left(panel_id(navigator, width.panel_state()))
             .resizable(false)
@@ -106,6 +111,26 @@ pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidt
             .default_size(arrangement::NAVIGATOR_GRAPH_WIDTH)
             .min_size(rail_min(navigator))
             .resizable(true),
+    }
+}
+
+/// The frame a rail's panel is drawn in.
+///
+/// Open, it is the region's declared frame with the margin its sheet leaves:
+/// half the gap towards a neighbour, and the whole gap on a side `at` names as
+/// the window's own edge. Collapsed, a side rail is its stub or its thin
+/// column of step marks, drawn straight on the window's frame, so it takes the
+/// frame tone with no margin.
+pub(super) fn rail_frame_at(
+    region: &Region,
+    collapsed: bool,
+    at: chrome::WindowSides,
+    mode: crate::design::Mode,
+) -> egui::Frame {
+    if collapsed {
+        chrome::ground_frame(mode)
+    } else {
+        chrome::region_frame(region.frame, mode).inner_margin(chrome::sheet_margin(at))
     }
 }
 

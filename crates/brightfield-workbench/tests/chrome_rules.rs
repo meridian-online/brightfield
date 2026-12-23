@@ -82,6 +82,19 @@ fn painted(primitives: &[egui::ClippedPrimitive], ink: egui::Color32) -> Option<
     found
 }
 
+/// Every vertex of every mesh in the frame.
+fn vertices(
+    primitives: &[egui::ClippedPrimitive],
+) -> impl Iterator<Item = &egui::epaint::Vertex> + '_ {
+    primitives
+        .iter()
+        .filter_map(|p| match &p.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+            egui::epaint::Primitive::Callback(_) => None,
+        })
+        .flat_map(|mesh| mesh.vertices.iter())
+}
+
 // ---------------------------------------------------------------------------
 // A pane has no surface to draw a header on
 // ---------------------------------------------------------------------------
@@ -298,89 +311,205 @@ fn nothing_is_activated_without_a_click() {
 // The region frames
 // ---------------------------------------------------------------------------
 
-/// A band's box is the panel fill inset by the spacing ladder, and a rail's
-/// adds no inset at all.
+/// A band, a rail and the canvas each fill with the frame tone, in both
+/// modes. A band is inset on the spacing ladder, and a rail and the canvas
+/// leave half the gap round the sheet they hold, so two neighbours stand the
+/// whole gap apart.
 ///
-/// The margins are the whole assertion. A rail's content brings its own
-/// insets — the selector strip is measured off the rail's rect and the pane
-/// under it is framed by `pane_frame` — so a margin here would inset both a
-/// second time and every rect a layout test reads back would move.
+/// The fill is the frame tone and not the theme's panel fill, which stays the
+/// page tone: the guard below holds the two apart, so a frame that went back
+/// to the panel fill reddens here.
 #[test]
-fn a_band_is_inset_on_the_ladder_and_a_rail_is_not_inset_at_all() {
-    let (band, rail, canvas, fill) = frame(|ui| {
-        (
-            chrome::band_frame(ui),
-            chrome::rail_frame(ui),
-            chrome::canvas_frame(ui),
-            ui.visuals().panel_fill,
-        )
-    });
-
-    assert_eq!(
-        band.inner_margin,
-        egui::Margin::symmetric(spacing::SPACE_4 as i8, spacing::SPACE_1 as i8),
-        "a band's padding is a box-model measure and comes off the ladder"
-    );
-    assert_eq!(band.fill, fill, "a band sits on the panel fill");
-
-    for (name, frame) in [("rail", rail), ("canvas", canvas)] {
-        assert_eq!(
-            frame.inner_margin,
-            egui::Margin::ZERO,
-            "the {name} frame insets its content, which its occupant already does"
+fn a_band_a_rail_and_the_canvas_fill_with_the_frame_tone() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let sem = meridian_design::semantic(mode.is_dark());
+        let tone = chrome::colour(sem.surfaces.frame);
+        assert_ne!(
+            tone,
+            chrome::colour(sem.surfaces.raised),
+            "the frame and a sheet are one tone in {mode:?}, so nothing \
+             separates two regions"
         );
-        assert_eq!(frame.fill, fill, "the {name} sits on the panel fill");
+        let band = chrome::band_frame(mode);
+        assert_eq!(
+            band.inner_margin,
+            egui::Margin::symmetric(spacing::SPACE_4 as i8, spacing::SPACE_1 as i8),
+            "a band's padding is a box-model measure and comes off the ladder"
+        );
+        assert_eq!(band.fill, tone, "a band is the frame tone in {mode:?}");
+        assert_eq!(band.stroke.width, 0.0, "a band draws no outline");
+
+        let half = (chrome::region_gap() / 2.0) as i8;
+        for (name, frame) in [
+            ("rail", chrome::rail_frame(mode)),
+            ("canvas", chrome::canvas_frame(mode)),
+        ] {
+            assert_eq!(
+                frame.fill, tone,
+                "the {name}'s ground is the frame tone in {mode:?}"
+            );
+            assert_eq!(
+                frame.inner_margin,
+                egui::Margin::same(half),
+                "the {name} leaves half the gap round its sheet, so two \
+                 neighbours stand {} apart",
+                chrome::region_gap()
+            );
+            assert_eq!(frame.stroke.width, 0.0, "the {name} draws no outline");
+        }
+    }
+    let light = chrome::band_frame(Mode::Light).fill;
+    let panel_fill = frame(|ui| ui.visuals().panel_fill);
+    assert_ne!(
+        light, panel_fill,
+        "the frame tone and the theme's panel fill are one colour here, so the \
+         fills above could not tell the frame tone from egui's default"
+    );
+    assert_ne!(
+        light,
+        chrome::band_frame(Mode::Dark).fill,
+        "one fill for both modes: the frame is not reading the mode"
+    );
+}
+
+/// A sheet on the window's own edge stands the whole gap in from it, and half
+/// the gap from a neighbour, and every measure is derived from the one gap.
+#[test]
+fn a_sheet_stands_a_whole_gap_in_from_the_windows_edge() {
+    let gap = chrome::region_gap() as i8;
+    let half = chrome::sheet_inset() as i8;
+    assert_eq!(f32::from(half) * 2.0, chrome::region_gap());
+    let inner = chrome::sheet_margin(chrome::WindowSides::NONE);
+    assert_eq!(inner, egui::Margin::same(half));
+    let left = chrome::sheet_margin(chrome::WindowSides::LEFT);
+    assert_eq!((left.left, left.right), (gap, half));
+    let right = chrome::sheet_margin(chrome::WindowSides::RIGHT);
+    assert_eq!((right.left, right.right), (half, gap));
+    let both = chrome::sheet_margin(chrome::WindowSides::BOTH);
+    assert_eq!((both.left, both.right), (gap, gap));
+    for margin in [inner, left, right, both] {
+        assert_eq!(
+            (margin.top, margin.bottom),
+            (half, half),
+            "a band runs above and below, so no sheet meets the window there"
+        );
     }
 }
 
-/// A bottom rail collapsed to a rect taller than its own strip paints the
-/// whole of that rect in the strip's own fill.
+/// A pane's frame is a sheet: the raised tone over the whole of its
+/// rectangle, rounded at each corner, with no outline round it.
 ///
-/// The rect is taller by declaration: the ledger rail collapses to
-/// `rail_selector_height() + status_rail_height()`, and the second term is
-/// clearance so the strip is not inside the band the status rail floats in.
-/// The region's frame fills that whole rect in the panel fill first, so a
-/// strip that painted only its own head left the clearance showing a second,
-/// different fill — a strip sitting on a slab, which is what this refuses.
+/// Read on tessellated vertices. The raised tone's bound reaches each edge of
+/// the rectangle, so the fill is there. No vertex of it lies within a point of
+/// a geometric corner, which a square fill's does, so the corner is rounded
+/// and shows the frame through it. And no vertex anywhere carries
+/// `borders.subtle`, the ink the outline was drawn in.
+#[test]
+fn a_panes_frame_is_a_rounded_sheet_with_no_outline() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let sem = meridian_design::semantic(mode.is_dark());
+        let raised = chrome::colour(sem.surfaces.raised);
+        let outline = chrome::colour(sem.borders.subtle);
+        assert_ne!(raised, outline);
+        let (_, primitives) = frame_pixels(|ui| {
+            let _ = chrome::pane_frame(ui, &subject(), true, mode);
+        });
+        let filled = painted(&primitives, raised).expect("the pane painted no sheet");
+        assert!(
+            filled.contains_rect(PANE.shrink(1.0)),
+            "the sheet reached {filled:?} of the pane's {PANE:?}"
+        );
+        for corner in [
+            PANE.left_top(),
+            PANE.right_top(),
+            PANE.left_bottom(),
+            PANE.right_bottom(),
+        ] {
+            let nearest = vertices(&primitives)
+                .filter(|v| v.color == raised)
+                .map(|v| (v.pos - corner).length())
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                nearest > 1.0,
+                "a sheet vertex {nearest}pt from {corner:?} in {mode:?}: the \
+                 pane's corner is square"
+            );
+        }
+        assert_eq!(
+            painted(&primitives, outline),
+            None,
+            "the pane drew in the outline's ink in {mode:?}"
+        );
+    }
+}
+
+/// A pane under a strip carries on from it: its head is square, so no notch
+/// of the frame tone shows between the strip and the pane, and its foot is
+/// rounded as the sheet's is.
+#[test]
+fn a_pane_under_a_strip_is_square_at_its_head_and_rounded_at_its_foot() {
+    let sem = meridian_design::semantic(Mode::Light.is_dark());
+    let raised = chrome::colour(sem.surfaces.raised);
+    let (_, primitives) = frame_pixels(|ui| {
+        let _ = chrome::pane_frame(ui, &subject(), false, Mode::Light);
+    });
+    let nearest = |corner: egui::Pos2| {
+        vertices(&primitives)
+            .filter(|v| v.color == raised)
+            .map(|v| (v.pos - corner).length())
+            .fold(f32::INFINITY, f32::min)
+    };
+    for corner in [PANE.left_top(), PANE.right_top()] {
+        assert!(
+            nearest(corner) < 1.0,
+            "the pane's head is rounded at {corner:?}, which leaves a notch \
+             under the strip above it"
+        );
+    }
+    for corner in [PANE.left_bottom(), PANE.right_bottom()] {
+        assert!(
+            nearest(corner) > 1.0,
+            "the pane's foot is square at {corner:?}"
+        );
+    }
+}
+
+/// A collapsed bottom rail is one sheet over the whole of the rect it was
+/// given, in the strip's own tone.
+///
+/// A rect taller than the strip is the case that matters: the region's frame
+/// fills it with the frame tone first, so a strip that painted only its own
+/// head would leave the rest showing the frame, a strip sitting on a slab.
 ///
 /// Asserted on tessellated vertices rather than on the returned rect, because
-/// the claim is about what reached the mesh: a fill resolved and then clipped
-/// away leaves no vertex to find. The three guards around the fill are what
-/// stop it passing vacuously — the strip's fill has to differ from the panel
-/// fill, the rect has to be taller than the strip, and the strip has to have
-/// stopped short of the rect's bottom edge.
+/// the claim is about what reached the mesh. The guards are what stop it
+/// passing vacuously: the sheet's tone differs from the frame's, the rect is
+/// taller than the strip, and the strip stopped short of the rect's bottom
+/// edge.
 ///
-/// The strip keeps its rule collapsed, as it does open — it is the line-tab
-/// strip's own underline, not a division from a pane — and the rule stops at
-/// the strip's foot, so the clearance is one fill with no line across it.
-///
-/// Watched failing: delete the `rect_filled` in `chrome::collapsed_rail` —
-/// which is exactly what this drew before — and the painted bound stops at
-/// the strip's own bottom edge.
+/// The strip keeps its rule collapsed, as it does open. It is the line-tab
+/// strip's own underline, a rule inside the sheet, and it stops at the
+/// strip's foot.
 #[test]
-fn a_collapsed_bottom_rail_paints_the_whole_of_its_rect_in_the_strips_own_fill() {
+fn a_collapsed_bottom_rail_is_one_sheet_over_the_whole_of_its_rect() {
     let sem = meridian_design::semantic(Mode::Light.is_dark());
-    let bar = chrome::colour(sem.tabs.bar_background);
+    let sheet = chrome::colour(sem.surfaces.raised);
+    let ground = chrome::colour(sem.surfaces.frame);
     let rule = chrome::colour(sem.borders.divider);
     assert_ne!(
-        bar, rule,
-        "the rule and the fill are one ink, so nothing below could find the rule"
+        sheet, rule,
+        "the rule and the sheet are one ink, so nothing below could find the rule"
     );
-    // The ledger rail's declared collapsed measure, taken at the bottom of
-    // this frame the way the window takes it at the bottom of itself.
+    assert_ne!(
+        sheet, ground,
+        "the sheet and the frame are one tone, so nothing below could tell a \
+         covered rect from a bare one"
+    );
     let height = chrome::rail_selector_height() + chrome::status_rail_height();
     let rect = egui::Rect::from_min_max(egui::pos2(PANE.left(), PANE.bottom() - height), PANE.max);
     assert!(
         height > chrome::rail_selector_height(),
-        "a collapsed rect no taller than its strip has no clearance in it, and \
-         everything below would hold for a rail that reserved none"
-    );
-
-    let panel_fill = frame(|ui| ui.visuals().panel_fill);
-    assert_ne!(
-        bar, panel_fill,
-        "the strip's fill and the panel fill are the same colour here, so \
-         nothing below could tell a covered clearance from a bare one"
+        "a collapsed rect no taller than its strip has nothing under the strip"
     );
 
     let (drawn, primitives) = frame_pixels(|ui| {
@@ -398,34 +527,59 @@ fn a_collapsed_bottom_rail_paints_the_whole_of_its_rect_in_the_strips_own_fill()
         )
     });
 
-    let filled = painted(&primitives, bar)
-        .expect("nothing on the frame was painted in the strip's own fill");
+    let filled =
+        painted(&primitives, sheet).expect("nothing on the frame was painted in the sheet's tone");
     // The tessellator feathers an opaque fill: the ring of vertices carrying
-    // the colour lands half a point inside the rect it was asked for, and the
-    // outer ring is that colour at zero alpha, which `painted` does not match.
-    // Measured here — a fill of 0..400 by 244..300 paints its colour over
-    // 0.5..399.5 by 244.5..299.5 — so the comparison is "reaches every edge to
-    // within a point", which the 32pt shortfall this refuses is nowhere near.
+    // the colour lands half a point inside the rect it was asked for.
     const FEATHER: f32 = 1.0;
     assert!(
         filled.contains_rect(rect.shrink(FEATHER)),
-        "the strip's fill reached {filled:?} of the {rect:?} the collapsed rail \
-         was given — the clearance below the strip is left in whatever the \
-         region's frame painted, which is the strip-on-a-slab this refuses"
+        "the sheet reached {filled:?} of the {rect:?} the collapsed rail was \
+         given: the space below the strip is left in the frame tone"
     );
     assert!(
         drawn.rect.max.y < rect.max.y,
-        "the strip drew over the whole collapsed rect ({:?}), so there is no \
-         clearance below it and the fill above proves nothing",
+        "the strip drew over the whole collapsed rect ({:?}), so there is \
+         nothing below it and the fill above proves nothing",
         drawn.rect
     );
     let ruled = painted(&primitives, rule)
         .expect("the collapsed strip drew no rule, so it no longer reads as tabs");
     assert!(
         ruled.max.y <= drawn.rect.max.y + FEATHER,
-        "the strip's rule reached {ruled:?}, below the strip's own foot at {}: it is \
-         the tab strip's underline, and the clearance under it is left as one fill",
+        "the strip's rule reached {ruled:?}, below the strip's own foot at {}",
         drawn.rect.max.y
+    );
+}
+
+/// A collapsed side rail's stub stands on the frame: it paints the frame tone
+/// and nothing in a sheet's.
+#[test]
+fn a_collapsed_side_rails_stub_stands_on_the_frame() {
+    let sem = meridian_design::semantic(Mode::Light.is_dark());
+    let rect = egui::Rect::from_min_size(
+        PANE.min,
+        egui::vec2(chrome::rail_selector_height(), PANE.height()),
+    );
+    let (_, primitives) = frame_pixels(|ui| {
+        chrome::rail_stub(
+            ui,
+            rect,
+            chrome::Collapse {
+                caret: chrome::Caret::Left,
+                hint: "Show the inspector",
+            },
+            Mode::Light,
+            None,
+        )
+    });
+    let filled = painted(&primitives, chrome::colour(sem.surfaces.frame))
+        .expect("the stub painted nothing in the frame tone");
+    assert!(filled.contains_rect(rect.shrink(1.0)), "{filled:?}");
+    assert_eq!(
+        painted(&primitives, chrome::colour(sem.surfaces.raised)),
+        None,
+        "the stub painted a sheet"
     );
 }
 
@@ -493,7 +647,7 @@ fn the_status_rails_band_is_not_a_control_and_its_line_still_is() {
             let drawn = egui::Panel::bottom("status-band")
                 .resizable(false)
                 .exact_size(chrome::status_rail_height())
-                .frame(chrome::band_frame(ui))
+                .frame(chrome::band_frame(Mode::Light))
                 .show(ui, |ui| {
                     chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light)
                 });
@@ -572,12 +726,14 @@ fn the_status_rails_band_is_not_a_control_and_its_line_still_is() {
     );
 }
 
-/// The status band paints the frame its region declares, on a real
-/// tessellated frame rather than by agreeing with itself.
+/// The status band paints the frame its region declares, and that frame is
+/// the frame tone, on a real tessellated frame rather than by agreeing with
+/// itself.
 ///
 /// `painted` reads the vertices that reached the mesh, so a fill that is
-/// resolved and then goes unpainted — or is painted and then clipped — leaves
-/// this frame with no vertex to find, which is why absence is the assertion.
+/// resolved and then goes unpainted, or is painted and then clipped, leaves
+/// this frame with no vertex to find. The fill's bound is held to the band's
+/// own rectangle, so the tone reaches each of its edges.
 #[test]
 fn the_status_band_paints_the_frame_its_region_declares() {
     let entries = vec![StatusEntry {
@@ -590,23 +746,31 @@ fn the_status_band_paints_the_frame_its_region_declares() {
     let status = brightfield_workbench::arrangement::default_arrangement()
         .expect_region(brightfield_workbench::arrangement::STATUS_BAND);
     assert_eq!(status.frame, RegionFrame::Band);
-    let (declared, primitives) = frame_pixels(|ui| {
-        let frame = chrome::region_frame(status.frame, ui, Mode::Light);
-        let fill = frame.fill;
-        let _ = egui::Panel::bottom("status-band")
-            .resizable(false)
-            .exact_size(chrome::status_rail_height())
-            .frame(frame)
-            .show(ui, |ui| {
-                chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light)
-            });
-        fill
-    });
-    assert!(
-        painted(&primitives, declared).is_some(),
-        "nothing on the frame was painted in the fill the status region's own \
-         frame declares"
-    );
+    for mode in [Mode::Light, Mode::Dark] {
+        let tone = chrome::colour(meridian_design::semantic(mode.is_dark()).surfaces.frame);
+        let ((declared, band), primitives) = frame_pixels(|ui| {
+            let frame = chrome::region_frame(status.frame, mode);
+            let fill = frame.fill;
+            let drawn = egui::Panel::bottom("status-band")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(chrome::status_rail_height())
+                .frame(frame)
+                .show(ui, |ui| {
+                    chrome::status_band(ui, &entries, chrome::StatusCentre::None, mode)
+                });
+            (fill, drawn.response.rect)
+        });
+        assert_eq!(declared, tone, "the status band declares the frame tone");
+        let filled = painted(&primitives, declared).expect(
+            "nothing on the frame was painted in the fill the status region's \
+             own frame declares",
+        );
+        assert!(
+            filled.contains_rect(band.shrink(1.0)),
+            "the frame tone reached {filled:?} of the band's {band:?}"
+        );
+    }
 }
 
 /// A region with no frame paints nothing, which is what makes an unfinished
@@ -630,29 +794,33 @@ fn an_undeclared_frame_paints_nothing() {
 /// while the rest of the tree went on agreeing with itself.
 #[test]
 fn each_region_frame_resolves_to_the_function_it_names() {
-    frame(|ui| {
-        let mode = Mode::Light;
+    for mode in [Mode::Light, Mode::Dark] {
         assert_eq!(
-            chrome::region_frame(RegionFrame::Band, ui, mode),
-            chrome::band_frame(ui)
+            chrome::region_frame(RegionFrame::Band, mode),
+            chrome::band_frame(mode)
         );
         assert_eq!(
-            chrome::region_frame(RegionFrame::Rail, ui, mode),
-            chrome::rail_frame(ui)
+            chrome::region_frame(RegionFrame::Rail, mode),
+            chrome::rail_frame(mode)
         );
         assert_eq!(
-            chrome::region_frame(RegionFrame::Canvas, ui, mode),
-            chrome::canvas_frame(ui)
+            chrome::region_frame(RegionFrame::Canvas, mode),
+            chrome::canvas_frame(mode)
         );
         assert_eq!(
-            chrome::region_frame(RegionFrame::Overlay, ui, mode),
+            chrome::region_frame(RegionFrame::Overlay, mode),
             chrome::overlay_frame(mode)
         );
         assert_eq!(
-            chrome::region_frame(RegionFrame::Unstyled, ui, mode),
+            chrome::region_frame(RegionFrame::Unstyled, mode),
             chrome::unstyled_frame()
         );
-    });
+    }
+    assert_ne!(
+        chrome::region_frame(RegionFrame::Band, Mode::Light),
+        chrome::region_frame(RegionFrame::Rail, Mode::Light),
+        "a band and a rail resolve to one box, so crossed arms would not show"
+    );
 }
 
 #[test]
@@ -1201,20 +1369,44 @@ fn a_rails_names_are_line_tabs_the_open_one_over_a_bar_and_one_rule_under_the_st
         strip.right()
     );
 
-    let boxed: Vec<_> = shapes
+    // No name is boxed: no rect has an outline, and the one rect with a
+    // corner is the strip's own fill, the head of the sheet it stands on,
+    // rounded at its head and square at its foot.
+    let outlined: Vec<_> = shapes
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Rect(r)
-                if r.stroke.width > 0.0 || r.corner_radius != egui::CornerRadius::ZERO =>
-            {
-                Some(r.rect)
-            }
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.rect),
             _ => None,
         })
         .collect();
     assert!(
-        boxed.is_empty(),
-        "a rect with an outline or a corner was drawn: {boxed:?}"
+        outlined.is_empty(),
+        "a rect with an outline was drawn: {outlined:?}"
+    );
+    let cornered: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.corner_radius != egui::CornerRadius::ZERO => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cornered.len(),
+        1,
+        "a rect with a corner was drawn beside the strip's own fill"
+    );
+    let head = cornered[0];
+    assert_eq!(head.rect, strip, "the rounded rect is not the strip's fill");
+    assert_eq!(head.fill, chrome::colour(sem.surfaces.raised));
+    assert!(
+        head.corner_radius.nw > 0 && head.corner_radius.nw == head.corner_radius.ne,
+        "the strip's head is not rounded as a sheet's is: {:?}",
+        head.corner_radius
+    );
+    assert_eq!(
+        (head.corner_radius.sw, head.corner_radius.se),
+        (0, 0),
+        "the strip's foot is rounded, which leaves a notch over the pane under it"
     );
 
     for (i, name) in RAIL_NAMES.iter().enumerate() {

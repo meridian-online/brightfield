@@ -626,8 +626,14 @@ impl eframe::App for BrightfieldApp {
         self.frame(ui);
     }
 
+    /// The frame tone, which is what each band and the ground between
+    /// regions are filled with, so nothing of another tone shows where no
+    /// region paints.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.panel_fill.to_normalized_gamma_f32()
+        brightfield_workbench::chrome::colour(
+            meridian_design::semantic(visuals.dark_mode).surfaces.frame,
+        )
+        .to_normalized_gamma_f32()
     }
 
     /// Write the layout on the way out, debounce or not.

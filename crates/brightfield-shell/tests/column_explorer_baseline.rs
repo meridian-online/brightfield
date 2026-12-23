@@ -428,7 +428,6 @@ fn matching_pixels(image: &image::RgbaImage, rect: egui::Rect, target: [u8; 3]) 
 #[test]
 fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_title() {
     use brightfield_shell::column_explorer::{VisualKind, ROW_HEIGHT};
-    use meridian_design::chrome::INK_LIGHT;
     use meridian_design::semantic;
 
     let (dir, csv) = mixed_explorer_fixture("airports_explorer.csv");
@@ -439,11 +438,14 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
 
     let sem = semantic(false);
     let shade = sem.column_shading;
-    let ground_rgb = blend_over(INK_LIGHT.page, INK_LIGHT.page);
-    let header_rgb = blend_over(sem.surfaces.header, sem.surfaces.header);
-    let numeric_hist_rgb = blend_over(shade.numeric_bar_stroke, INK_LIGHT.page);
-    let numeric_fill_rgb = blend_over(shade.numeric_bar_fill, INK_LIGHT.page);
-    let categorical_fill_rgb = blend_over(shade.categorical_bar_fill, INK_LIGHT.page);
+    // The rail and the pane's header band both stand on a sheet, so the
+    // ground under each is the sheet's raised tone.
+    let sheet = sem.surfaces.raised;
+    let ground_rgb = blend_over(sheet, sheet);
+    let header_rgb = blend_over(sheet, sheet);
+    let numeric_hist_rgb = blend_over(shade.numeric_bar_stroke, sheet);
+    let numeric_fill_rgb = blend_over(shade.numeric_bar_fill, sheet);
+    let categorical_fill_rgb = blend_over(shade.categorical_bar_fill, sheet);
 
     let measure = |size: (f32, f32)| {
         let boot = Boot::data_file(&csv.to_string_lossy()).expect("open fixture");

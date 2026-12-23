@@ -14,7 +14,7 @@ use crate::protocol::{ProtocolDoc, ProtocolModel, SpineRole};
 
 use super::{
     agent_protocol_inputs, consume_token, declared_sentence, display_name, navigator_panel,
-    rail_collapse, remembered_id, Boot, MeridianApp, Overlay, ProtocolOpenTelemetry,
+    rail_collapse, rail_frame_at, remembered_id, Boot, MeridianApp, Overlay, ProtocolOpenTelemetry,
 };
 
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
@@ -532,7 +532,12 @@ pub(super) fn draw_model_navigator_rail(
     let mut compact_picked = false;
     let mut expand_all_picked = false;
     let drawn = navigator_widget
-        .frame(chrome::region_frame(navigator.frame, ui, mode))
+        .frame(rail_frame_at(
+            navigator,
+            navigator_collapsed,
+            chrome::WindowSides::LEFT,
+            mode,
+        ))
         .show(ui, |ui| {
             let collapse = rail_collapse(navigator, navigator_collapsed);
             if navigator_collapsed {
@@ -568,6 +573,7 @@ pub(super) fn draw_model_navigator_rail(
                 return;
             }
             ui.set_min_width(ui.available_width());
+            chrome::sheet(ui.painter(), ui.max_rect(), mode);
             let (strip, body) = chrome::rail_split(ui.max_rect());
             rail_strip = Some(chrome::rail_selector(
                 ui,

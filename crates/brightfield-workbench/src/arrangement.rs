@@ -144,30 +144,42 @@ pub const RIBBON_BAND_HEIGHT: f32 = TITLE_BAND_HEIGHT;
 /// either side.
 pub const NAVIGATOR_THIN_WIDTH: f32 =
     meridian_design::control::STEP_MARK_CELL + 2.0 * meridian_design::spacing::SPACE_2;
-/// The navigator rail's default width (list width), outer, in logical points.
-pub const NAVIGATOR_RAIL_WIDTH: f32 = 248.0;
-/// The navigator rail's graph width, outer, in logical points: ten rungs of
-/// [`SPACE_9`](meridian_design::spacing::SPACE_9) (480 points), so the asset
-/// DAG reads comfortably inside the rail.
-pub const NAVIGATOR_GRAPH_WIDTH: f32 = 10.0 * meridian_design::spacing::SPACE_9;
-/// The navigator rail's floor: the width past which `Panel::resizable` refuses
-/// to narrow it.
+/// The navigator rail's default width (list width), outer, in logical points:
+/// 248 for the sheet its rows are laid out on, and the gaps its frame leaves
+/// round that sheet.
 ///
-/// The spine draws a two-line operator row — a kicker over a name — beside a
+/// The gaps are added so the sheet keeps the width the rows were fitted to. A
+/// step row gives up its trailing words when its name's floor no longer fits
+/// beside them, and nine points under 248 a dirty measure step's row drops
+/// the word that says it is unsaved.
+pub const NAVIGATOR_RAIL_WIDTH: f32 = 248.0 + chrome::side_rail_gaps();
+/// The navigator rail's graph width, outer, in logical points: ten rungs of
+/// [`SPACE_9`](meridian_design::spacing::SPACE_9) (480 points) for the sheet,
+/// so the asset DAG reads comfortably inside the rail, and the gaps round it.
+pub const NAVIGATOR_GRAPH_WIDTH: f32 =
+    10.0 * meridian_design::spacing::SPACE_9 + chrome::side_rail_gaps();
+/// The navigator rail's floor: the width past which `Panel::resizable` refuses
+/// to narrow it. 160 for the sheet, and the gaps round it.
+///
+/// The spine draws a two-line operator row (a kicker over a name) beside a
 /// run-state dot and its word. Below this the name and the state word collide.
-pub const NAVIGATOR_RAIL_MIN_WIDTH: f32 = 160.0;
+pub const NAVIGATOR_RAIL_MIN_WIDTH: f32 = 160.0 + chrome::side_rail_gaps();
 
-/// The inspector rail's default width, outer, in logical points.
-pub const INSPECTOR_RAIL_WIDTH: f32 = 348.0;
-/// The inspector rail's floor, outer, in logical points.
-pub const INSPECTOR_RAIL_MIN_WIDTH: f32 = 220.0;
+/// The inspector rail's default width, outer, in logical points: 348 for its
+/// sheet, and the gaps round it.
+pub const INSPECTOR_RAIL_WIDTH: f32 = 348.0 + chrome::side_rail_gaps();
+/// The inspector rail's floor, outer, in logical points: 220 for its sheet,
+/// and the gaps round it.
+pub const INSPECTOR_RAIL_MIN_WIDTH: f32 = 220.0 + chrome::side_rail_gaps();
 
 /// The ledger rail's default height, outer, in logical points: what it opens
-/// at over each of its panes — *Log*, *Quality*, the *Editor* and *Versions* —
-/// and what the window's own size budgets for it.
-pub const LEDGER_RAIL_HEIGHT: f32 = 180.0;
-/// The ledger rail's floor, outer, in logical points.
-pub const LEDGER_RAIL_MIN_HEIGHT: f32 = 120.0;
+/// at over each of its panes (*Log*, *Quality*, the *Editor* and *Versions*)
+/// and what the window's own size budgets for it. 180 for its sheet, and the
+/// gap above and below it.
+pub const LEDGER_RAIL_HEIGHT: f32 = 180.0 + chrome::bottom_rail_gaps();
+/// The ledger rail's floor, outer, in logical points: 120 for its sheet, and
+/// the gap above and below it.
+pub const LEDGER_RAIL_MIN_HEIGHT: f32 = 120.0 + chrome::bottom_rail_gaps();
 
 // ---------------------------------------------------------------------------
 // The vocabulary
@@ -342,7 +354,7 @@ impl Collapse {
 ///
 /// Declared here as a *name* rather than as an `egui::Frame`, for the reason
 /// the other fields on [`Region`] are plain data: an arrangement is a
-/// `static`, and a frame's fill has to be resolved against a live `Ui`.
+/// `static`, and a frame's fill has to be resolved against the window's mode.
 /// [`crate::chrome::region_frame`] resolves one, and it matches on this enum
 /// exhaustively — so a variant added here without a function beside it is a
 /// compile error rather than a region that quietly draws in whatever egui
@@ -356,12 +368,11 @@ impl Collapse {
 /// actually has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionFrame {
-    /// [`crate::chrome::band_frame`] — a row of chrome on the panel fill,
+    /// [`crate::chrome::band_frame`]: a row of chrome on the frame tone,
     /// inset by the band margin.
     Band,
-    /// [`crate::chrome::rail_frame`] — the panel fill and no margin of its
-    /// own, because a rail's selector strip and the pane below it bring their
-    /// own insets.
+    /// [`crate::chrome::rail_frame`]: the frame tone, with the margin a
+    /// region leaves round the sheet its content stands on.
     Rail,
     /// [`crate::chrome::canvas_frame`] — as a rail's today, and named apart
     /// from it because the canvas is the one region whose extent is
@@ -369,7 +380,7 @@ pub enum RegionFrame {
     /// again here rather than following silently.
     Canvas,
     /// [`crate::chrome::overlay_frame`] — the floating layer's own fill,
-    /// which is deliberately not the panel fill: an overlay has to read as
+    /// which is deliberately not the frame tone: an overlay has to read as
     /// sitting *over* the window rather than as part of it.
     Overlay,
     /// **No frame declared yet.** The honesty device, and the same one the

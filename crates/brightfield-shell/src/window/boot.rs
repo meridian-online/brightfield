@@ -92,9 +92,13 @@ pub fn chart_window_size(composed: &Composed) -> (f32, f32) {
 pub fn generated_window_size(composed: &Composed) -> (f32, f32) {
     let beside = crate::dashboard::HERO_GUTTER + crate::dashboard::COLUMN_TILE_WIDTH;
     let hero = f32::from(u16::try_from(crate::dashboard::HERO_HEIGHT).unwrap_or(u16::MAX));
+    // The gutter was derived with a hairline between the two panes. The
+    // window stands them a whole gap apart, as two sheets, so what the gap
+    // takes beyond that hairline is added here and the hero keeps its width.
+    let split_gap = super::CANVAS_PANE_GAP - brightfield_workbench::behavior::TILE_GAP;
     window_around(
         composed,
-        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)),
+        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)) + split_gap,
         (composed.height as f32).min(hero),
     )
 }
@@ -131,6 +135,11 @@ fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
 /// of the chart. `the_window_it_asks_for_fits_the_raster_it_presents` lays a
 /// real frame out at this size and reads the box the canvas pane was handed.
 ///
+/// The canvas's own term is [`chrome::region_gap`] on each axis: the canvas
+/// insets its sheet by half the gap at each side inside its own rectangle, so
+/// that much of what the bands and rails leave is ground and not pane. A
+/// rail's gap is inside the extent it declares and adds nothing here.
+///
 /// `surface` is which occupant the window is being sized for, and it decides
 /// the **canvas head band**, at [`chrome::rail_selector_height`], because that
 /// is the split the graph canvas is drawn with — one measure, read from the
@@ -140,12 +149,14 @@ fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
 pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
-        + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
+        + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL))
+        + chrome::region_gap();
     // The ribbon starts collapsed by default, so it consumes no height in the
     // boot window's budget.
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
-        + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
+        + rail_default(plan.expect_region(arrangement::LEDGER_RAIL))
+        + chrome::region_gap();
     if surface == Surface::Graph {
         down += chrome::rail_selector_height();
     }
@@ -161,13 +172,16 @@ pub(super) fn boot_tile_body(count: usize) -> egui::Vec2 {
     // The rails are shut while the tiles hold the canvas
     // (`MeridianApp::apply_rail_defaults`), and the ribbon starts collapsed, so
     // each rail takes its collapsed extent and the collapsed ribbon is omitted
-    // from the height budget.
+    // from the height budget. The canvas leaves half the gap round its tiles
+    // at each side, which comes off both axes.
     let plan = arrangement::default_arrangement();
     let across = rail_collapsed(plan.expect_region(arrangement::NAVIGATOR_RAIL))
-        + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
+        + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL))
+        + chrome::region_gap();
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
-        + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
+        + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL))
+        + chrome::region_gap();
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
 }
 
