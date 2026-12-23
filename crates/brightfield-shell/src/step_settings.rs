@@ -31,7 +31,12 @@ pub const STEP_SETTINGS: &str = "Step settings";
 pub const SETTINGS_LABEL: &str = "Settings";
 
 /// Seconds arc waits before the second attempt when a retry names none.
-const DEFAULT_WAIT: f64 = 1.0;
+const DEFAULT_WAIT: f64 = 2.0;
+
+/// How many times `retry.backoff_sec` arc waits before the second attempt. It
+/// doubles the wait at each attempt and counts the first, which waits for
+/// nothing. The form asks for the wait itself and writes the half.
+const WAIT_PER_BACKOFF: f64 = 2.0;
 
 /// A step's settings as its manifest holds them.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +47,11 @@ pub struct StepSettings {
     raw: serde_yaml::Mapping,
     /// The attempts the Protocol's `defaults.retry` gives a step with no retry of its own.
     inherited: Option<u32>,
+    /// The longest arc waits between attempts, when the retry caps it.
+    longest_wait: Option<f64>,
+    /// Whether arc runs the step every time and refuses it conditions: a check
+    /// or a measure.
+    always_runs: bool,
     /// What the settings say, as the form starts from.
     pub(crate) says: Says,
 }
@@ -209,10 +219,12 @@ impl StepSettings {
                 .as_ref()
                 .and_then(|defaults| defaults.retry.as_ref())
                 .map(|retry| retry.max_attempts),
+            longest_wait: retry.and_then(|r| r.max_backoff_sec),
+            always_runs: held.check.is_some() || held.measure.is_some(),
             says: Says {
                 description: one_line(held.description.as_deref().unwrap_or_default()),
                 attempts: retry.map(|r| r.max_attempts),
-                wait: retry.map(|r| r.backoff_sec),
+                wait: retry.map(|r| r.backoff_sec * WAIT_PER_BACKOFF),
                 limit: held.timeout_sec,
                 skip: held.preconditions.iter().map(SkipWhen::read).collect(),
             },
@@ -227,7 +239,12 @@ impl StepSettings {
             (Some(1), _) => lines.push("Tried once".to_string()),
             (Some(most), _) => lines.push(format!(
                 "Tried up to {most} times, waiting {} s before the second",
-                seconds(self.says.wait.unwrap_or(DEFAULT_WAIT))
+                seconds(
+                    self.says
+                        .wait
+                        .unwrap_or(DEFAULT_WAIT)
+                        .min(self.longest_wait.unwrap_or(f64::INFINITY))
+                )
             )),
             (None, Some(most)) if most > 1 => lines.push(format!(
                 "Tried up to {most} times, as this Protocol's steps are"
@@ -301,6 +318,9 @@ pub fn last_run_lines(step: &StepView) -> Vec<String> {
     use brightfield_protocol::contract::{SkipReason, StepState};
     let mut lines = Vec::new();
     match step.state {
+        StepState::Failed if step.attempts == Some(0) => {
+            lines.push("Last run: failed before it was tried".to_string());
+        }
         StepState::Success | StepState::Failed => {
             let took = step.attempts.unwrap_or(1);
             let most = step.max_attempts.unwrap_or(1);
@@ -322,8 +342,11 @@ pub fn last_run_lines(step: &StepView) -> Vec<String> {
                 Some(SkipReason::PreconditionFresh | SkipReason::PreconditionModifiedAfter) => {
                     "its conditions for skipping held".to_string()
                 }
-                Some(SkipReason::Other) | None => match &step.skip_reason {
-                    Some(reason) => reason.replace('_', " "),
+                Some(SkipReason::Other) | None => match step.skip_reason.as_deref() {
+                    // Not a reason the contract reader takes as proof of fresh
+                    // data, but the step's own conditions all the same.
+                    Some("precondition_tool") => "its conditions for skipping held".to_string(),
+                    Some(reason) => format!("the run recorded {reason}"),
                     None => return lines,
                 },
             };
@@ -606,7 +629,8 @@ impl MakingSettings {
         }
         if wanted.wait != was.wait.or(Some(DEFAULT_WAIT)) {
             let held = self.opened.retry_holds("backoff_sec");
-            edits.extend(set(&retry, "backoff_sec", held, wanted.wait.map(seconds)));
+            let backoff = wanted.wait.map(|wait| seconds(wait / WAIT_PER_BACKOFF));
+            edits.extend(set(&retry, "backoff_sec", held, backoff));
         }
         edits
     }
@@ -683,54 +707,44 @@ pub fn field_id(what: &str) -> egui::Id {
     egui::Id::new(("step-settings", what))
 }
 
-/// Draw the settings form in the inspector's Operation section.
-pub fn draw_form(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> SettingsEvent {
+/// A line of the form's words in `ink`.
+fn words(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
+    ui.label(egui::RichText::new(text).font(ui_font()).color(ink));
+}
+
+/// A one-line field over `text`. Answers whether it was typed in.
+fn entry(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    ink: egui::Color32,
+) -> bool {
+    egui::TextEdit::singleline(text)
+        .id(id)
+        .font(ui_font())
+        .text_color(ink)
+        .hint_text(hint.to_owned())
+        .desired_width(f32::INFINITY)
+        .show(ui)
+        .response
+        .changed()
+}
+
+/// Draw the conditions the step is skipped under. Answers whether one changed.
+fn draw_skip(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> bool {
     let sem = semantic(mode.is_dark());
     let primary = chrome::colour(sem.text.primary);
-    let secondary = chrome::colour(sem.text.secondary);
     let muted = chrome::colour(sem.text.muted);
-    let words = |ui: &mut egui::Ui, text: &str, ink| {
-        ui.label(egui::RichText::new(text).font(ui_font()).color(ink));
-    };
     let entry = |ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str| {
-        egui::TextEdit::singleline(text)
-            .id(id)
-            .font(ui_font())
-            .text_color(primary)
-            .hint_text(hint.to_owned())
-            .desired_width(f32::INFINITY)
-            .show(ui)
-            .response
-            .changed()
+        entry(ui, id, text, hint, primary)
     };
     let mut changed = false;
-    let mut event = SettingsEvent::None;
-
-    words(ui, &format!("Settings of {}", making.opened.step), primary);
-
-    ui.add_space(spacing::SPACE_2);
-    words(ui, "Description", secondary);
-    let id = field_id("description");
-    changed |= entry(ui, id, &mut making.description, "What this step is for");
-
-    ui.add_space(spacing::SPACE_2);
-    words(ui, "Attempts", secondary);
-    let usual = making.opened.inherited.unwrap_or(1).to_string();
-    changed |= entry(ui, field_id("attempts"), &mut making.attempts, &usual);
-    words(ui, "How many times to try before the step fails.", muted);
-
-    ui.add_space(spacing::SPACE_2);
-    words(ui, "Wait before trying again, in seconds", secondary);
-    let usual = seconds(DEFAULT_WAIT);
-    changed |= entry(ui, field_id("wait"), &mut making.wait, &usual);
-    words(ui, "Doubles after each attempt that fails.", muted);
-
-    ui.add_space(spacing::SPACE_2);
-    words(ui, "Time limit, in seconds", secondary);
-    changed |= entry(ui, field_id("limit"), &mut making.limit, "No limit");
-
-    ui.add_space(spacing::SPACE_2);
-    words(ui, "Skip this step when", secondary);
+    words(
+        ui,
+        "Skip this step when",
+        chrome::colour(sem.text.secondary),
+    );
     let mut removed = None;
     for (at, row) in making.skip.iter_mut().enumerate() {
         let id = |part: &str| egui::Id::new(("step-settings-skip", row.id, part));
@@ -787,6 +801,50 @@ pub fn draw_form(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> 
     if let Some(when) = add {
         making.add_skip(when);
         changed = true;
+    }
+    changed
+}
+
+/// Draw the settings form in the inspector's Operation section.
+pub fn draw_form(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> SettingsEvent {
+    let sem = semantic(mode.is_dark());
+    let primary = chrome::colour(sem.text.primary);
+    let secondary = chrome::colour(sem.text.secondary);
+    let muted = chrome::colour(sem.text.muted);
+    let entry = |ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str| {
+        entry(ui, id, text, hint, primary)
+    };
+    let mut changed = false;
+    let mut event = SettingsEvent::None;
+
+    words(ui, &format!("Settings of {}", making.opened.step), primary);
+
+    ui.add_space(spacing::SPACE_2);
+    words(ui, "Description", secondary);
+    let id = field_id("description");
+    changed |= entry(ui, id, &mut making.description, "What this step is for");
+
+    ui.add_space(spacing::SPACE_2);
+    words(ui, "Attempts", secondary);
+    let usual = making.opened.inherited.unwrap_or(1).to_string();
+    changed |= entry(ui, field_id("attempts"), &mut making.attempts, &usual);
+    words(ui, "How many times to try before the step fails.", muted);
+
+    ui.add_space(spacing::SPACE_2);
+    words(ui, "Wait before trying again, in seconds", secondary);
+    let usual = seconds(DEFAULT_WAIT);
+    changed |= entry(ui, field_id("wait"), &mut making.wait, &usual);
+    words(ui, "Doubles after each attempt that fails.", muted);
+
+    ui.add_space(spacing::SPACE_2);
+    words(ui, "Time limit, in seconds", secondary);
+    changed |= entry(ui, field_id("limit"), &mut making.limit, "No limit");
+
+    ui.add_space(spacing::SPACE_2);
+    if making.opened.always_runs {
+        words(ui, "This step runs every time.", muted);
+    } else {
+        changed |= draw_skip(making, ui, mode);
     }
 
     ui.add_space(spacing::SPACE_3);
@@ -893,7 +951,7 @@ steps:
         let read = StepSettings::read(&after, "load").unwrap().unwrap();
         assert_eq!(read.says, making.says().unwrap(), "{after}");
         assert!(
-            after.contains("    retry:\n      max_attempts: 2\n      backoff_sec: 0.5\n"),
+            after.contains("    retry:\n      max_attempts: 2\n      backoff_sec: 0.25\n"),
             "{after}"
         );
         let tidy = |text: &str| text[text.find("  - name: tidy").unwrap()..].to_string();
@@ -940,6 +998,37 @@ steps:
         let after = saved(&making, text);
         let read = StepSettings::read(&after, "a").unwrap().unwrap();
         assert_eq!(read.says.skip.len(), 2, "{after}");
+    }
+
+    #[test]
+    fn the_wait_is_the_one_arc_makes_before_the_second_attempt() {
+        let text = MANIFEST.replace("      jitter: 0.2\n", "      backoff_sec: 2\n");
+        let making = form(&text, "tidy");
+        assert_eq!(making.wait, "4");
+        assert_eq!(
+            making.opened.lines()[0],
+            "Tried up to 3 times, waiting 4 s before the second"
+        );
+        let capped = text.replace(
+            "backoff_sec: 2\n",
+            "backoff_sec: 2\n      max_backoff_sec: 3\n",
+        );
+        assert!(form(&capped, "tidy").opened.lines()[0].contains("waiting 3 s"));
+    }
+
+    #[test]
+    fn a_check_has_no_conditions_and_its_other_settings_save() {
+        let text = format!(
+            "{MANIFEST}  - name: no_gaps\n    check: checks/no_gaps.sql\n    risk: Rows go missing\n"
+        );
+        let mut making = form(&text, "no_gaps");
+        assert!(making.opened.always_runs);
+        making.attempts = "2".to_string();
+        let read = StepSettings::read(&saved(&making, &text), "no_gaps")
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.says.attempts, Some(2));
+        assert!(!form(&text, "tidy").opened.always_runs);
     }
 
     #[test]

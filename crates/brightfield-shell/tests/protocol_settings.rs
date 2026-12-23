@@ -263,7 +263,7 @@ fn a_retry_set_on_a_step_shows_its_attempts_after_a_failed_run() {
     );
     let expected = MANIFEST.replace(
         "    sql: models/broken.sql\n",
-        "    sql: models/broken.sql\n    retry:\n      max_attempts: 3\n      backoff_sec: 0.01\n    timeout_sec: 60\n",
+        "    sql: models/broken.sql\n    retry:\n      max_attempts: 3\n      backoff_sec: 0.005\n    timeout_sec: 60\n",
     );
     assert_eq!(manifest_text(&dir), expected);
     assert!(win.drew("Tried up to 3 times"), "{:?}", win.all_text());

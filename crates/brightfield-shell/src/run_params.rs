@@ -91,7 +91,7 @@ impl Drop for Lent {
 pub struct ParamField {
     /// Its name in the manifest.
     pub name: String,
-    /// Its default, or `None` for one every run must be given.
+    /// Its default, or `None` when it declares no default.
     pub default: Option<String>,
     /// The value given for the next run, empty for none.
     pub value: String,
@@ -111,8 +111,8 @@ pub fn field_id(name: &str) -> egui::Id {
 /// What a parameter's field says beneath it.
 fn note(field: &ParamField) -> String {
     let unset = match &field.default {
-        Some(_) => "Leave empty to use the default.",
-        None => "This has no default, so a run needs a value.",
+        Some(_) => "Leave empty to use the Protocol's own value.",
+        None => "A run needs a value, here or in the Protocol's .env file.",
     };
     match &field.last {
         Some(last) => format!("{unset} The last run used {last}."),

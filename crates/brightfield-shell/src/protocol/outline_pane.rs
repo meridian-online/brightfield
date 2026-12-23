@@ -2312,7 +2312,7 @@ struct SpineRowClicks {
     step: bool,
     /// Its fold control.
     fold: bool,
-    /// **Edit step** on its menu.
+    /// What was chosen from its menu, if anything.
     menu: Option<StepAsk>,
 }
 

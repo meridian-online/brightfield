@@ -628,7 +628,7 @@ impl ProtocolModel {
     /// **The parameters the last run used**, each with its value and where the
     /// value came from, for the line under the Run log's heading. It is read
     /// from the run's record, so it is what arc ran with, and a value arc keeps
-    /// out of the record is not shown. `None` for a run that used none.
+    /// out of the record is not shown. `None` when the record names no parameter.
     #[must_use]
     pub fn run_params_line(&self) -> Option<String> {
         if self.last_run_unrecorded() {
