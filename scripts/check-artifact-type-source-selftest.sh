@@ -469,13 +469,10 @@ echo "== an hdiutil call that stalls is stopped, with everything under it"
 # SIGTERM did not end every helper under it. The stand-in below has the same
 # shape: hdiutil waits on a helper, the helper ends on SIGTERM, and the
 # helper's own child ignores it, so that child is an orphan by the time it has
-# to be killed. The outer run covers this; the inner one has nothing to add.
-if [ -n "${BRIGHTFIELD_ARTIFACT_SELFTEST_INNER:-}" ]; then
-	echo "  --   inner run: the outer run covers these cases"
-else
-	STALL="$TMP/stall"
-	mkdir -p "$STALL"
-	cat >"$STALL/hdiutil" <<SH
+# to be killed.
+STALL="$TMP/stall"
+mkdir -p "$STALL"
+cat >"$STALL/hdiutil" <<SH
 #!/usr/bin/env bash
 case "\$1" in
 info) echo "a line from hdiutil info"; exit 3 ;;
@@ -488,65 +485,64 @@ bash -c 'echo \$\$ >>"$STALL/pids"
 	wait' &
 wait
 SH
-	chmod +x "$STALL/hdiutil"
+chmod +x "$STALL/hdiutil"
 
-	said="$(PATH="$STALL:$PATH" "$HERE/hdiutil-limited.sh" info 2>&1)"
-	status=$?
-	if [ "$status" -eq 3 ] && [ "$said" = "a line from hdiutil info" ]; then
-		echo "  ok   a call that ends in time keeps its own output and exit status"
-	else
-		echo "  FAIL a call that ended in time came back as exit ${status}: ${said}"
-		failures=$((failures + 1))
+said="$(PATH="$STALL:$PATH" "$HERE/hdiutil-limited.sh" info 2>&1)"
+status=$?
+if [ "$status" -eq 3 ] && [ "$said" = "a line from hdiutil info" ]; then
+	echo "  ok   a call that ends in time keeps its own output and exit status"
+else
+	echo "  FAIL a call that ended in time came back as exit ${status}: ${said}"
+	failures=$((failures + 1))
+fi
+
+# all_stopped — the stand-in started its three processes and none is left.
+all_stopped() {
+	local pid left=0
+	if [ "$(wc -l <"$STALL/pids")" -ne 3 ]; then
+		echo "  FAIL the stand-in did not start its three processes, so nothing was tested"
+		return 1
 	fi
-
-	# all_stopped — the stand-in started its three processes and none is left.
-	all_stopped() {
-		local pid left=0
-		if [ "$(wc -l <"$STALL/pids")" -ne 3 ]; then
-			echo "  FAIL the stand-in did not start its three processes, so nothing was tested"
-			return 1
+	while read -r pid; do
+		if kill -0 "$pid" 2>/dev/null; then
+			echo "  FAIL process ${pid} outlived the stall"
+			kill -KILL "$pid" 2>/dev/null
+			left=1
 		fi
-		while read -r pid; do
-			if kill -0 "$pid" 2>/dev/null; then
-				echo "  FAIL process ${pid} outlived the stall"
-				kill -KILL "$pid" 2>/dev/null
-				left=1
-			fi
-		done <"$STALL/pids"
-		return "$left"
-	}
+	done <"$STALL/pids"
+	return "$left"
+}
 
-	PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
-		"$HERE/hdiutil-limited.sh" create "$TMP/stalled.dmg" >"$out" 2>&1
-	status=$?
-	if [ "$status" -ne 124 ] || ! grep -qF "STALLED: \`hdiutil create $TMP/stalled.dmg\`" "$out"; then
-		echo "  FAIL a stalled call exited ${status}, not 124 with a message naming it:"
+PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
+	"$HERE/hdiutil-limited.sh" create "$TMP/stalled.dmg" >"$out" 2>&1
+status=$?
+if [ "$status" -ne 124 ] || ! grep -qF "STALLED: \`hdiutil create $TMP/stalled.dmg\`" "$out"; then
+	echo "  FAIL a stalled call exited ${status}, not 124 with a message naming it:"
+	sed 's/^/       /' "$out"
+	failures=$((failures + 1))
+elif ! all_stopped; then
+	failures=$((failures + 1))
+else
+	echo "  ok   a stalled call exits 124, names itself and leaves no process behind"
+fi
+
+# The check itself, over an image whose attach stalls: refused after one
+# attempt, since the retry is for an attach that fails.
+if [ "$(uname -s)" = "Darwin" ]; then
+	rm -f "$STALL/pids" "$STALL/calls"
+	printf 'not read: the attach stalls first' >"$TMP/stalled.dmg"
+	if PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
+		"$CHECK" "$TMP/stalled.dmg" "$TARGET" >"$out" 2>&1; then
+		echo "  FAIL the check passed an image it could not attach"
+		failures=$((failures + 1))
+	elif ! grep -qF 'STALLED: `hdiutil attach' "$out" || [ "$(cat "$STALL/calls")" != "attach" ]; then
+		echo "  FAIL the check did not stop at one stalled attach and say so:"
 		sed 's/^/       /' "$out"
 		failures=$((failures + 1))
 	elif ! all_stopped; then
 		failures=$((failures + 1))
 	else
-		echo "  ok   a stalled call exits 124, names itself and leaves no process behind"
-	fi
-
-	# The check itself, over an image whose attach stalls: refused after one
-	# attempt, since the retry is for an attach that fails.
-	if [ "$(uname -s)" = "Darwin" ]; then
-		rm -f "$STALL/pids" "$STALL/calls"
-		printf 'not read: the attach stalls first' >"$TMP/stalled.dmg"
-		if PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
-			"$CHECK" "$TMP/stalled.dmg" "$TARGET" >"$out" 2>&1; then
-			echo "  FAIL the check passed an image it could not attach"
-			failures=$((failures + 1))
-		elif ! grep -qF 'STALLED: `hdiutil attach' "$out" || [ "$(cat "$STALL/calls")" != "attach" ]; then
-			echo "  FAIL the check did not stop at one stalled attach and say so:"
-			sed 's/^/       /' "$out"
-			failures=$((failures + 1))
-		elif ! all_stopped; then
-			failures=$((failures + 1))
-		else
-			echo "  ok   the check refuses an image whose attach stalls, after one attempt"
-		fi
+		echo "  ok   the check refuses an image whose attach stalls, after one attempt"
 	fi
 fi
 

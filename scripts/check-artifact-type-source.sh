@@ -169,10 +169,17 @@ COMPLETED=""
 cleanup() {
   local rc=$?
   if [ -n "$MOUNT" ]; then
-    local n=0
-    until "$HERE/hdiutil-limited.sh" detach "$MOUNT" -quiet >/dev/null 2>&1; do
+    local n=0 st
+    until "$HERE/hdiutil-limited.sh" detach "$MOUNT" -quiet >/dev/null 2>"$TMP/detach.err"; do
+      st=$?
       n=$((n + 1))
-      [ "$n" -lt 5 ] || { "$HERE/hdiutil-limited.sh" detach "$MOUNT" -force -quiet >/dev/null 2>&1 || true; break; }
+      # "Resource busy" is retried quietly. A stall (124) is shown and goes
+      # straight to force: trying again would wait the limit out again.
+      [ "$st" -ne 124 ] || cat "$TMP/detach.err" >&2
+      if [ "$st" -eq 124 ] || [ "$n" -ge 5 ]; then
+        "$HERE/hdiutil-limited.sh" detach "$MOUNT" -force -quiet >/dev/null || true
+        break
+      fi
       sleep 1
     done
   fi

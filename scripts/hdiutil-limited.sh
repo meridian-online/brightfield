@@ -70,8 +70,10 @@ stop_tree() {
 survivors=""
 hdiutil "$@" &
 child=$!
-# A background job of a script ignores Ctrl+C, so pass a stop on to it.
-trap 'stop_tree; exit 130' INT
+# A background job of a script ignores Ctrl+C, so pass a stop on to it. This
+# script then dies of the signal itself: a calling script carries on after a
+# child that only exits with 130.
+trap 'stop_tree; trap - INT; kill -INT $$' INT
 trap 'stop_tree; exit 143' TERM HUP
 
 SECONDS=0
