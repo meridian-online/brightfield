@@ -3,8 +3,8 @@
 //! own, and a mark that is not split asks the database what it always asked.
 
 use brightfield_spec::parse::{parse_spec, Format};
-use brightfield_sql::emit::emit_query;
-use brightfield_sql::ir::Predicate;
+use brightfield_sql::emit::{emit_query, emit_query_sampled};
+use brightfield_sql::ir::{Predicate, SampleRate};
 
 /// `mark` as the one layer of a plot, emitted on one line.
 fn sql(mark: &str, plot: &str) -> String {
@@ -104,6 +104,30 @@ fn a_limit_on_a_split_bar_keeps_bands_and_not_rows() {
     assert!(bar.contains("__bf_band_rank <= 2"), "{bar}");
 }
 
+/// A bar over plain rows ranks a band by its tallest stack, and a stack is the
+/// rows of one panel, kept in the order they came in.
+#[test]
+fn a_split_bar_over_plain_rows_ranks_its_bands_by_their_tallest_stack() {
+    let bar = sql(
+        "mark: barY, x: site, y: load, fx: year, sort: { x: -y, limit: 2 }",
+        "",
+    );
+    assert!(
+        bar.contains("OVER (PARTITION BY \"site\", \"year\") AS __bf_band_stack"),
+        "{bar}"
+    );
+    assert!(
+        bar.contains("max(__bf_band_stack) OVER (PARTITION BY \"site\")"),
+        "{bar}"
+    );
+    assert!(bar.contains("__bf_band_rank <= 2"), "{bar}");
+    assert!(bar.contains("__bf_band_row ASC"), "{bar}");
+    assert!(
+        bar.starts_with("SELECT * EXCLUDE (__bf_band_stack"),
+        "{bar}"
+    );
+}
+
 /// The two bands kept are the largest of the selected rows, whether the mark
 /// groups its rows or draws them as they come: the selection is applied to the
 /// table, beneath the ranking.
@@ -123,12 +147,20 @@ fn a_selection_narrows_the_rows_a_split_bars_bands_are_ranked_by() {
                 Predicate::Expr("picked = 1".to_string()),
             )],
         )];
-        let sql = emit_query(&spec, 0, None, Some(&selected))
-            .expect("emits")
-            .sql;
-        let at = |text: &str| sql.find(text).unwrap_or_else(|| panic!("{text}: {sql}"));
-        // An inner query is written after the columns of the one around it.
-        assert!(at("picked = 1") > at("__bf_band_top"), "{sql}");
-        assert!(at("picked = 1") < at("__bf_band_rank <= 2"), "{sql}");
+        // Sampled or not. A mark that groups its rows is never sampled.
+        for rate in [None, SampleRate::from_exponent(4)] {
+            let sql = emit_query_sampled(&spec, 0, None, Some(&selected), &[], rate)
+                .expect("emits")
+                .sql;
+            let at = |text: &str| sql.find(text).unwrap_or_else(|| panic!("{text}: {sql}"));
+            // An inner query is written after the columns of the one around it.
+            assert!(at("picked = 1") > at("__bf_band_top"), "{sql}");
+            assert!(at("picked = 1") < at("__bf_band_rank <= 2"), "{sql}");
+            assert_eq!(
+                sql.contains("hash(_s)"),
+                rate.is_some() && value == "load",
+                "{sql}"
+            );
+        }
     }
 }
