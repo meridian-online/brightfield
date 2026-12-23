@@ -864,5 +864,10 @@ fn a_sample_writes_no_file_outside_its_copy() {
     let db = arc::spec::protocol_db_path(&copy).unwrap();
     assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
     assert!(!outside.exists(), "the sample wrote outside its copy");
+    // The export into the folder is written in the copy, for the table that reads it.
+    assert_eq!(
+        query_strings(&db, "SELECT total::VARCHAR FROM back"),
+        ["20.0"]
+    );
     assert!(!p.dir.join("big.csv").exists());
 }

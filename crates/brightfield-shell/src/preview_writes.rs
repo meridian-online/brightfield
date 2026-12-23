@@ -54,7 +54,19 @@ const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 /// [`NOT_PREVIEWED`].
 #[must_use]
 pub fn run(dir: &Path, runner: &Runner) -> Finished {
-    let without = match Without::of(dir) {
+    run_in(dir, runner, false)
+}
+
+/// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
+/// copy is not the analyst's, so it is written, for a step that reads it. One
+/// that would land outside the copy is left out.
+#[must_use]
+pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
+    run_in(dir, runner, true)
+}
+
+fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+    let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
             let finished = Run::begin(runner, dir, || {}).wait();
@@ -174,7 +186,8 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 impl Without {
     /// The manifest of the Protocol in `dir` without its writing, or `None`
     /// when no step or hook writes a file, or when arc would refuse to load it.
-    fn of(dir: &Path) -> Result<Option<Self>, String> {
+    /// In `a_copy`, a write that stays inside the folder is not left out.
+    fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, String> {
         if arc::spec::Manifest::load(dir).is_err() {
             return Ok(None);
         }
@@ -197,18 +210,24 @@ impl Without {
                 return Ok(true);
             };
             let found = file_writes(&sql).ok_or_else(|| format!("{rel} could not be read"));
-            let found = match found {
+            let mut found = match found {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
                 Err(_) if !may_write(&sql) => return Ok(true),
                 Err(why) => return Err(why),
             };
+            let all = found.writes.len();
+            found.writes.retain(|write| {
+                let to = write.to.as_deref();
+                !(a_copy && to.is_some_and(crate::node_preview::writes_inside))
+            });
             if found.writes.is_empty() {
                 return Ok(true);
             }
+            let some_kept = found.writes.len() < all;
             writes_a_file = true;
             unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
-            if !found.makes_more {
+            if !found.makes_more && !some_kept {
                 return Ok(false);
             }
             let file = format!(".preview-{}.sql", files.len());
@@ -482,7 +501,7 @@ mod tests {
                 ("b.sql", "-- COPY a TO 'x.csv'\nCREATE TABLE b AS FROM a;"),
             ],
         );
-        assert!(Without::of(dir.path()).unwrap().is_none());
+        assert!(Without::of(dir.path(), false).unwrap().is_none());
     }
 
     #[test]
@@ -497,7 +516,9 @@ mod tests {
                 ("b.sql", "COPY a TO 'b.csv';"),
             ],
         );
-        let without = Without::of(dir.path()).unwrap().expect("it writes files");
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
         assert_eq!(without.left_out, BTreeSet::from(["b".to_string()]));
         assert_eq!(without.files.len(), 1);
         assert_eq!(
@@ -516,7 +537,9 @@ mod tests {
                 ("b.sql", "EXPORT DATABASE 'all';"),
             ],
         );
-        let without = Without::of(dir.path()).unwrap().expect("it writes files");
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
         assert!(
             !without.manifest.contains("on_success"),
             "{}",
@@ -534,7 +557,7 @@ mod tests {
                 ("b.sql", "COPY a TO 'b.csv';"),
             ],
         );
-        assert!(Without::of(dir.path()).is_err());
+        assert!(Without::of(dir.path(), false).is_err());
     }
 
     #[test]
@@ -545,14 +568,14 @@ mod tests {
         ];
         let step = "steps:\n  - name: b\n    sql: models/b.sql\n";
         let alone = protocol(step, &models);
-        assert!(Without::of(alone.path()).unwrap().is_some());
+        assert!(Without::of(alone.path(), false).unwrap().is_some());
         for more in [
             "hooks:\n  on_init:\n    name: first\n    sql: models/a.sql\n",
             "inputs:\n  given:\n    path: given.csv\n",
         ] {
             let dir = protocol(&format!("{more}{step}"), &models);
             arc::spec::Manifest::load(dir.path()).expect("arc loads it");
-            assert!(Without::of(dir.path()).is_err(), "{more}");
+            assert!(Without::of(dir.path(), false).is_err(), "{more}");
         }
     }
 
@@ -573,7 +596,9 @@ mod tests {
                     ("back.sql", "CREATE TABLE back AS FROM read_csv('b.csv');"),
                 ],
             );
-            let without = Without::of(dir.path()).unwrap().expect("it writes files");
+            let without = Without::of(dir.path(), false)
+                .unwrap()
+                .expect("it writes files");
             assert!(!without.manifest.contains("on_success"), "{hook}");
             assert!(without.manifest.contains("on_init"), "{hook}");
             assert_eq!(
@@ -596,11 +621,38 @@ mod tests {
                 ("more.sql", "INSERT INTO back VALUES (2);"),
             ],
         );
-        let without = Without::of(dir.path()).unwrap().expect("it writes files");
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
         assert_eq!(
             without.left_out,
             BTreeSet::from(["b", "back", "count", "more"].map(String::from))
         );
+    }
+
+    #[test]
+    fn a_copy_writes_what_stays_inside_it() {
+        let dir = protocol(
+            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: back\n    \
+             sql: models/back.sql\n",
+            &[
+                (
+                    "b.sql",
+                    "COPY (SELECT 1 AS n) TO 'b.csv';\nCOPY (SELECT 1 AS n) TO '/nowhere/b.csv';",
+                ),
+                ("back.sql", "CREATE TABLE back AS FROM read_csv('b.csv');"),
+            ],
+        );
+        let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        assert_eq!(
+            own.left_out,
+            BTreeSet::from(["b".to_string(), "back".to_string()])
+        );
+        let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
+        assert!(copy.left_out.is_empty(), "{:?}", copy.left_out);
+        assert_eq!(copy.files.len(), 1);
+        assert!(copy.files[0].1.contains("TO 'b.csv'"));
+        assert!(!copy.files[0].1.contains("/nowhere"));
     }
 
     #[test]
@@ -614,7 +666,9 @@ mod tests {
         );
         let theirs = dir.path().join(".preview-0.sql");
         std::fs::write(&theirs, "theirs").unwrap();
-        let without = Without::of(dir.path()).unwrap().expect("it writes files");
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
         StandIn::make(dir.path(), &without).unwrap();
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
     }
