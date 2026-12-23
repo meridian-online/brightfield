@@ -51,7 +51,7 @@ Each task ends with `cargo xtask ci --step fmt`, `--step clippy`, the tests it n
 
 The tasks are built in their numbered order, one at a time. 6 needs 3 and 5, 8 tests the bands that 3, 5, 6 and 7 settle, and 9 replaces the spinner in the readout that 6 moves.
 
-The shell's end-to-end tests are three suites. A filter names tests in the suite that declares their file: `region_gate`, `versions_panel` and `versions_step_back` are in `gpu`, which runs on one thread, and the rest named here are in `shell`. A filter that matches nothing passes without running anything, so each command's output is read for tests from every module it names.
+The shell's end-to-end tests are three suites. A filter names tests in the suite that declares their file: `region_gate`, `versions_panel` and `versions_step_back` are in `gpu`, which runs on one thread, and the rest named here are in `shell`. In a command with several filters, one that matches nothing is not reported while another matches, so each command's output is read for tests from every module it names.
 
 ### 1. Move the design pin
 
