@@ -31,16 +31,6 @@ pub(super) struct BarSumCounts {
     marks: u64,
 }
 
-/// What counting a stacked bar's rows came to.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum BarSumAnswer {
-    Counted(BarSumCounts),
-    /// DuckDB refused the statement, as it does a value that is not a number.
-    Refused,
-    /// The count was cancelled or lost its connection.
-    Unanswered,
-}
-
 /// Whether `cause` says the statement was cancelled, as a newer interaction
 /// does to the query in flight.
 fn error_is_interrupt(cause: &duckdb::Error) -> bool {
@@ -55,7 +45,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Propagates query-emission failures as [`EngineError::EmitFailed`].
+    /// Propagates query-emission failures as [`EngineError::EmitFailed`], and
+    /// a count that was cancelled or lost its connection.
     pub fn emitted_sql_for_mark(&self, index: usize) -> Result<String, EngineError> {
         let params = if self.param_state.is_empty() {
             None
@@ -70,7 +61,6 @@ impl Session {
         };
         self.emit_for_mark(index, params, selections_ref)
             .map(|eq| eq.sql)
-            .map_err(|e| EngineError::EmitFailed { cause: e })
     }
 
     /// Execute a single mark's query by its depth-first index.
@@ -90,9 +80,7 @@ impl Session {
         } else {
             Some(selections.as_slice())
         };
-        let emitted = self
-            .emit_for_mark(index, params, selections_ref)
-            .map_err(|e| EngineError::EmitFailed { cause: e })?;
+        let emitted = self.emit_for_mark(index, params, selections_ref)?;
 
         let mark_kind = self.mark_kind_at(index);
         self.execute_emitted(index, &mark_kind, &emitted)
@@ -134,9 +122,7 @@ impl Session {
         } else {
             Some(selections.as_slice())
         };
-        let emitted = self
-            .emit_for_mark(index, params, selections_ref)
-            .map_err(|e| EngineError::EmitFailed { cause: e })?;
+        let emitted = self.emit_for_mark(index, params, selections_ref)?;
         let mark_kind = self.mark_kind_at(index);
         let mut stmt = self
             .conn
@@ -151,15 +137,20 @@ impl Session {
     /// The one emit site every chart execution path goes through, so a re-query
     /// cannot silently drop the sample the first paint applied — nor the extent
     /// the last navigation gesture settled on.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::EmitFailed`], or the failure of the count that decides
+    /// whether a stacked bar is added up ([`Self::bar_sum_marks`]).
     pub(super) fn emit_for_mark(
         &self,
         index: usize,
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
-    ) -> Result<EmittedQuery, brightfield_sql::error::EmitError> {
+    ) -> Result<EmittedQuery, EngineError> {
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
-        if self.sums_bar_rows(index, params, true) {
+        if self.sums_bar_rows(index, params)? {
             if let Some(pass) = self.bar_sum_pass(index, params) {
                 passes.push(Box::new(pass));
                 sample = None;
@@ -174,6 +165,7 @@ impl Session {
             sample,
             &self.geometry_keys,
         )
+        .map_err(|cause| EngineError::EmitFailed { cause })
     }
 
     /// The pass that adds up the rows of the bar at `index`, or `None` when
@@ -197,10 +189,17 @@ impl Session {
     /// [`SUMMED_BAR_ROWS`] rows even without one, so that a large bar takes no
     /// part in choosing the rate for the marks beside it.
     ///
-    /// `ask_again` is as [`Self::bar_sum_marks`] has it.
-    fn sums_bar_rows(&self, index: usize, params: Option<&ParamValues>, ask_again: bool) -> bool {
-        self.bar_sum_marks(index, params, ask_again)
-            .is_some_and(|counts| self.sample.is_some() || counts.rows > SUMMED_BAR_ROWS)
+    /// # Errors
+    ///
+    /// As [`Self::bar_sum_marks`].
+    fn sums_bar_rows(
+        &self,
+        index: usize,
+        params: Option<&ParamValues>,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .bar_sum_marks(index, params)?
+            .is_some_and(|counts| self.sample.is_some() || counts.rows > SUMMED_BAR_ROWS))
     }
 
     /// The rows of the bar at `index` and the marks it draws once they are
@@ -213,17 +212,21 @@ impl Session {
     /// zoom, so a gesture asks nothing. Kept by mark, so that dragging a
     /// parameter the statement names replaces the answer.
     ///
-    /// A count that was cancelled or lost its connection answers `None` too,
-    /// which leaves the bar sampled when the session has a rate. `ask_again`
-    /// counts such a bar once more. A draw passes `true`, and the sample
-    /// notice passes `false` so that it describes the bar as it was drawn.
+    /// # Errors
+    ///
+    /// A count that was cancelled or lost its connection. The bar's size is
+    /// then unknown: drawn row by row it could be more marks than the renderer
+    /// takes, and sampled or summed it could disagree with the plot's notice.
+    /// So the mark's query has failed, as it would have had the bar's own rows
+    /// not been read. The error is not kept, and the next draw counts again.
     fn bar_sum_marks(
         &self,
         index: usize,
         params: Option<&ParamValues>,
-        ask_again: bool,
-    ) -> Option<BarSumCounts> {
-        let pass = self.bar_sum_pass(index, params)?;
+    ) -> Result<Option<BarSumCounts>, EngineError> {
+        let Some(pass) = self.bar_sum_pass(index, params) else {
+            return Ok(None);
+        };
         let emit = |passes: &[Box<dyn Pass>]| {
             emit_query_keyed(
                 &self.spec,
@@ -235,13 +238,17 @@ impl Session {
                 &self.geometry_keys,
             )
         };
-        let (rows, sums) = (emit(&[]).ok()?.sql, emit(&[Box::new(pass)]).ok()?.sql);
+        let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
+            return Ok(None);
+        };
+        let (rows, sums) = (rows.sql, sums.sql);
         let known = match self.bar_sums.borrow().get(&index) {
-            Some((_, BarSumAnswer::Unanswered)) if ask_again => None,
-            Some((statement, answer)) if *statement == sums => Some(*answer),
+            Some((statement, counts)) if *statement == sums => Some(*counts),
             _ => None,
         };
-        let answer = known.unwrap_or_else(|| {
+        let counts = if let Some(counts) = known {
+            counts
+        } else {
             let sql = format!(
                 "SELECT (SELECT count(*) FROM ({rows}) AS __bf_bar_rows), \
                  (SELECT count(*) FROM ({sums}) AS __bf_sums)"
@@ -253,27 +260,21 @@ impl Session {
                     marks: row.get(1)?,
                 })
             });
-            let answer = match counts {
-                Ok(counts) => BarSumAnswer::Counted(counts),
+            let counts = match counts {
+                Ok(counts) => Some(counts),
                 Err(e) if error_is_interrupt(&e) || error_is_network_shaped(&e) => {
-                    BarSumAnswer::Unanswered
+                    let mark_kind = self.mark_kind_at(index);
+                    return Err(self.classify_query_failure(index, &mark_kind, sql, e));
                 }
                 Err(e) => {
                     eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
-                    BarSumAnswer::Refused
+                    None
                 }
             };
-            self.bar_sums.borrow_mut().insert(index, (sums, answer));
-            answer
-        });
-        match answer {
-            BarSumAnswer::Counted(c)
-                if c.marks <= SUMMED_BAR_ROWS && c.marks.saturating_mul(2) <= c.rows =>
-            {
-                Some(c)
-            }
-            _ => None,
-        }
+            self.bar_sums.borrow_mut().insert(index, (sums, counts));
+            counts
+        };
+        Ok(counts.filter(|c| c.marks <= SUMMED_BAR_ROWS && c.marks.saturating_mul(2) <= c.rows))
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -330,10 +331,12 @@ impl Session {
         } else {
             Some(&self.param_state)
         };
-        // A bar whose rows are added up is drawn from all of them. The answer
-        // is the one the draw had, so the two cannot disagree.
-        if self.sums_bar_rows(index, params, false) {
-            return None;
+        // A bar whose rows are added up is drawn from all of them. A bar that
+        // was drawn has its count kept, so this is the answer the draw had.
+        match self.sums_bar_rows(index, params) {
+            Ok(true) => return None,
+            Ok(false) => {}
+            Err(e) => return Some(Err(e)),
         }
         let selections = self.selection_predicates_for_emit();
         let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
@@ -360,20 +363,11 @@ impl Session {
             Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
         };
         // Did the rate reach this mark at all? Same emitter, same passes, one
-        // with the rate and one without. Not `emit_for_mark`, which would count
-        // an unanswered bar again after it was drawn.
-        match emit_query_keyed(
-            &self.spec,
-            index,
-            params,
-            selections_ref,
-            &nav,
-            self.sample,
-            &self.geometry_keys,
-        ) {
+        // with the rate and one without.
+        match self.emit_for_mark(index, params, selections_ref) {
             Ok(sampled) if sampled.sql == unsampled.sql => return None,
             Ok(_) => {}
-            Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
+            Err(e) => return Some(Err(e)),
         }
         // Already measured over this exact statement. The lookup sits AFTER the
         // rate comparison above rather than before it, so a mark the rate stops
@@ -565,7 +559,7 @@ impl Session {
         let mut total = 0_u64;
         for index in 0..self.mark_index_map.len() {
             // A bar added up whatever the rate draws its sums, not its rows.
-            if let Some(counts) = self.bar_sum_marks(index, params, true) {
+            if let Ok(Some(counts)) = self.bar_sum_marks(index, params) {
                 if counts.rows > SUMMED_BAR_ROWS {
                     total = total.saturating_add(counts.marks);
                     continue;
@@ -1599,13 +1593,11 @@ plot:
         assert_eq!(bar_rows(&mut session), expected);
     }
 
-    /// A bar whose count is cancelled is drawn from a sample and keeps its
-    /// sample notice, even once a count would answer. The next draw counts
-    /// again and sums it.
+    /// A bar whose count is cancelled is not drawn, whether or not the session
+    /// has a rate: its size is unknown. The next draw counts again and sums it.
     #[test]
-    fn a_cancelled_count_does_not_stop_a_bar_being_summed() {
+    fn a_bar_whose_count_is_cancelled_fails_that_draw_and_is_summed_on_the_next() {
         let mut session = bar_session(BARS);
-        session.set_sample(SampleRate::from_exponent(4));
         // Ten billion pairs, which no count gets through before it is cancelled.
         session
             .conn
@@ -1624,17 +1616,17 @@ plot:
                 handle.interrupt();
             }
         });
-        let drawn = session.emitted_sql_for_mark(0).expect("the bar's query");
+        let whole = session.execute_mark(0);
+        session.set_sample(SampleRate::from_exponent(4));
+        let sampled = session.execute_mark(0);
         drop(done);
         cancel.join().expect("the cancelling thread");
-        assert!(
-            matches!(
-                session.bar_sums.borrow().get(&0),
-                Some((_, BarSumAnswer::Unanswered))
-            ),
-            "the count was not cancelled"
-        );
-        assert!(!drawn.contains("SUM("), "{drawn}");
+        for drawn in [whole, sampled] {
+            assert!(
+                matches!(&drawn, Err(EngineError::QueryFailed { sql, .. }) if sql.contains("__bf_bar_rows")),
+                "{drawn:?}"
+            );
+        }
         session
             .conn
             .execute_batch(
@@ -1643,10 +1635,6 @@ plot:
                  FROM range(4096) AS t(i)",
             )
             .expect("a quick table");
-        for _ in 0..2 {
-            let facts = session.unsampled_mark_facts(0).expect("a sample notice");
-            assert_eq!(facts.expect("the facts").rows, 4_096);
-        }
         assert_eq!(bar_rows(&mut session).len(), 4, "a sum for each category");
         assert!(session.unsampled_mark_facts(0).is_none());
     }

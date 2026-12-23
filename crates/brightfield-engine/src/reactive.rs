@@ -120,7 +120,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, params_ref, selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -181,7 +181,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, params_ref, selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -277,7 +277,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, Some(&param_values), selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -385,7 +385,7 @@ impl Session {
                 {
                     Ok(eq) => eq,
                     Err(e) => {
-                        results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                        results.push((idx, Err(e)));
                         continue;
                     }
                 };

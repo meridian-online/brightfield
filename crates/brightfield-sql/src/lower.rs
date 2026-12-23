@@ -1805,7 +1805,8 @@ fn apply_split_sort(
 
 /// [`apply_split_sort`] for a bar that stacks its rows: a band's value in a
 /// panel is the total of its rows there. The rows of a stack keep the order
-/// `plan` returns them in.
+/// `plan` returns them in, and come back without the columns that rank them, so
+/// that a sample picks rows by what they hold and not by where they rank.
 fn rank_split_stacks(
     plan: QueryPlan,
     band: &str,
@@ -1826,13 +1827,19 @@ fn rank_split_stacks(
             format!("row_number() OVER () AS {BAND_ROW_COL}"),
         ],
     };
-    match apply_split_sort(totalled, BAND_STACK_COL, Some(band), sort, facets) {
-        QueryPlan::Order { input, mut keys } => {
-            keys.push((BAND_ROW_COL.to_string(), SortDir::Asc));
-            QueryPlan::Order { input, keys }
-        }
-        other => other,
+    let mut ranked = apply_split_sort(totalled, BAND_STACK_COL, Some(band), sort, facets);
+    if let QueryPlan::Order { keys, .. } = &mut ranked {
+        keys.push((BAND_ROW_COL.to_string(), SortDir::Asc));
     }
+    QueryPlan::Projection {
+        input: Box::new(ranked),
+        columns: vec![without_ranking_columns()],
+    }
+}
+
+/// Every column but the ones [`rank_split_stacks`] adds.
+fn without_ranking_columns() -> String {
+    format!("* EXCLUDE ({BAND_STACK_COL}, {BAND_ROW_COL}, {BAND_TOP_COL}, {BAND_RANK_COL})")
 }
 
 /// The total of a band's rows in one panel, and a row's place in the order the
@@ -1851,9 +1858,10 @@ const BAND_RANK_COL: &str = "__bf_band_rank";
 /// and [`rank_split_stacks`] rank a split bar's bands with.
 pub(crate) fn ranks_bands(columns: &[String]) -> bool {
     columns.iter().any(|column| {
-        [BAND_STACK_COL, BAND_TOP_COL, BAND_RANK_COL]
-            .iter()
-            .any(|name| column.ends_with(&format!(" AS {name}")))
+        *column == without_ranking_columns()
+            || [BAND_STACK_COL, BAND_TOP_COL, BAND_RANK_COL]
+                .iter()
+                .any(|name| column.ends_with(&format!(" AS {name}")))
     })
 }
 

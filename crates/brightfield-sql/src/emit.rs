@@ -858,6 +858,19 @@ pub fn lower_mark_plan_keyed(
     Ok((plan, (*mark_path).to_string()))
 }
 
+/// Whether `plan` ranks a bar's bands, whole or panel by panel. A selection
+/// narrows the rows such a ranking is of, so it belongs beneath it.
+fn plan_ranks_bands(plan: &QueryPlan) -> bool {
+    match plan {
+        QueryPlan::RankBands { .. } => true,
+        QueryPlan::Projection { input, columns } => ranks_bands(columns) || plan_ranks_bands(input),
+        QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::Filter { input, .. } => plan_ranks_bands(input),
+        _ => false,
+    }
+}
+
 /// Thread a compiled selection predicate into a lowered plan at the
 /// semantically correct level.
 ///
@@ -908,12 +921,10 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             dir,
             limit,
         },
-        QueryPlan::Sample { input, modulus } if matches!(*input, QueryPlan::RankBands { .. }) => {
-            QueryPlan::Sample {
-                input: Box::new(apply_selection_filter(*input, predicate)),
-                modulus,
-            }
-        }
+        QueryPlan::Sample { input, modulus } if plan_ranks_bands(&input) => QueryPlan::Sample {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            modulus,
+        },
         QueryPlan::Aggregation {
             input,
             group_by,
