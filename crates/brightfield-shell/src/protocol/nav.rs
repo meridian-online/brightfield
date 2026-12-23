@@ -1428,7 +1428,7 @@ mod tests {
             .expect("family tile");
         m.select_id(family.clone());
         let start = family;
-        let (sx, sy) = centre(&m, &start);
+        let sy = centre(&m, &start).1;
 
         // j = down: the new selection sits strictly BELOW the start (a consumer).
         assert!(
@@ -1458,27 +1458,50 @@ mod tests {
             );
         }
 
+        // `h` and `l` start from a node with a sibling on each side of its row,
+        // so each key has somewhere to go and must move.
+        let m = model_stages_open(Flow::Vertical);
+        let same_row = |a: &AssetId, b: &AssetId| (centre(&m, a).1 - centre(&m, b).1).abs() < 0.5;
+        let ids: Vec<AssetId> = m.displayed_graph().nodes.keys().cloned().collect();
+        let middle = ids
+            .iter()
+            .find(|id| {
+                let x = centre(&m, id).0;
+                let beside = |right: bool| {
+                    ids.iter().any(|other| {
+                        same_row(id, other)
+                            && if right {
+                                centre(&m, other).0 > x + 0.5
+                            } else {
+                                centre(&m, other).0 < x - 0.5
+                            }
+                    })
+                };
+                beside(false) && beside(true)
+            })
+            .cloned()
+            .expect("a node with a sibling on each side");
+        let mx = centre(&m, &middle).0;
+
         // l = right: a same-row sibling strictly to the RIGHT.
         let mut m = model_stages_open(Flow::Vertical);
-        m.select_id(start.clone());
-        if m.feed_events(&[key(egui::Key::L)], None) {
-            let right = m.selected().cloned().unwrap();
-            assert!(
-                centre(&m, &right).0 > sx + 0.5,
-                "l landed strictly right: {right}"
-            );
-        }
+        m.select_id(middle.clone());
+        assert!(m.feed_events(&[key(egui::Key::L)], None), "l moved");
+        let right = m.selected().cloned().unwrap();
+        assert!(
+            centre(&m, &right).0 > mx + 0.5,
+            "l landed strictly right: {right}"
+        );
 
         // h = left: a same-row sibling strictly to the LEFT.
         let mut m = model_stages_open(Flow::Vertical);
-        m.select_id(start);
-        if m.feed_events(&[key(egui::Key::H)], None) {
-            let left = m.selected().cloned().unwrap();
-            assert!(
-                centre(&m, &left).0 < sx - 0.5,
-                "h landed strictly left: {left}"
-            );
-        }
+        m.select_id(middle);
+        assert!(m.feed_events(&[key(egui::Key::H)], None), "h moved");
+        let left = m.selected().cloned().unwrap();
+        assert!(
+            centre(&m, &left).0 < mx - 0.5,
+            "h landed strictly left: {left}"
+        );
     }
 
     /// Horizontal flow rotates the axes: `l`/`h` become producer/consumer and
