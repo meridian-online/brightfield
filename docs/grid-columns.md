@@ -108,7 +108,7 @@ The read is kept off the frame because it grows with depth: windows are taken un
 Which order that is depends on where the rows came from, when no `order by` is typed:
 
 - **A table a run made is shown in the order the run stored it**, so the grid of a sort step reads from the sort's first row down, as its CSV and Excel exports do. The table holds no record of what the order was, and sorting its rows again by their columns would hide it. Each row is numbered by its place in the table before any `where` or selection narrows it, and the windows are taken in that number (`Session::set_stored_row_order`).
-- **A data file, and a chart that reads a query of its own**, are sorted by every column from left to right. A query can hand its rows back in a different order on each read, so its rows have no stored order to keep.
+- **A data file, and a chart that reads a query of its own**, are sorted by every column from left to right. A query can hand its rows back in a different order on each read, so its rows have no stored order to keep. The one query that counts as the table itself is the one Brightfield writes to add a chart's derived columns, `<table>_derived`, which leaves the rows in place.
 
 A `where` that holds a star, such as `COLUMNS(*) > 0` or a subquery's `SELECT *`, is also sorted by every column, because the star would take the row numbers for a column of the table (`condition_has_star`).
 

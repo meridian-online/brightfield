@@ -544,17 +544,39 @@ impl LiveDashboard {
     /// and does not depend on how a run's table was opened. A copy
     /// opened with columns cast or derived is read under
     /// [`crate::data_file::ROWS`], with [`crate::data_file::SOURCE`] a
-    /// projection of it that keeps its rows in place. A source that is any
+    /// projection of it that keeps its rows in place, and a chart with derived
+    /// columns reads the same projection over the table under the name
+    /// [`crate::chart_kinds::rebind_source`] gives it. A source that is any
     /// other query answers `false`, because it may not.
     fn rows_from_run(&self) -> bool {
         use crate::data_file::{ROWS, SOURCE};
+        use brightfield_spec::ast::DataSourceKind::{File, Query, Shorthand};
         let file = |name: &str| match &self.spec.data.get(name)?.kind {
-            brightfield_spec::ast::DataSourceKind::File(path) => Some(path.as_str()),
+            File(path) => Some(path.as_str()),
             _ => None,
+        };
+        // The name alone could be a query someone wrote, so its text is held
+        // to the shape Brightfield writes too.
+        let derived_over = |source: &str| {
+            let (Shorthand(sql) | Query(sql)) = &self.spec.data.get(source)?.kind else {
+                return None;
+            };
+            self.spec.data.keys().find_map(|table| {
+                let from = format!(" FROM \"{}\"", table.replace('"', "\"\""));
+                let projects = sql
+                    .trim()
+                    .strip_prefix("SELECT *, ")
+                    .is_some_and(|rest| rest.ends_with(&from));
+                (projects && crate::chart_kinds::is_derived_source_of(source, table))
+                    .then(|| file(table))
+                    .flatten()
+            })
         };
         self.rows_source()
             .and_then(|source| {
-                file(source).or_else(|| (source == SOURCE).then(|| file(ROWS)).flatten())
+                file(source)
+                    .or_else(|| (source == SOURCE).then(|| file(ROWS)).flatten())
+                    .or_else(|| derived_over(source))
             })
             .is_some_and(|path| crate::node_rows::is_run_copy(std::path::Path::new(path)))
     }
@@ -2024,6 +2046,31 @@ mod tests {
         );
         let mut dash = LiveDashboard::load_str(&grouped, None).expect("the spec loads");
         assert!(!stored(&dash), "a query that groups the copy's rows");
+
+        // A chart that derives a column over the copy, as Brightfield writes
+        // one, and queries that only borrow its name.
+        let named = |folder: &str, sql: &str| {
+            let file = root.path().join(folder).join("t.csv");
+            let spec = format!(
+                "data:\n  t: {{ file: \"{}\" }}\n  t_derived: '{sql}'\n\
+                 plot:\n  - {{ mark: dot, data: {{ from: t_derived }}, x: a, y: a }}\n",
+                file.display()
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        let derived = crate::data_file::source_spec_deriving(&copy, &["a + 1 AS more".to_string()]);
+        let rebound = crate::chart_kinds::rebind_source(&derived, "t").expect("the rewrite");
+        let rebound: serde_yaml::Value = serde_yaml::from_str(&rebound).expect("YAML");
+        let sql = rebound["data"]["t_derived"].as_str().expect("a query");
+        assert!(named(".grid", sql), "derived over a copy: {sql}");
+        assert!(!named("data", sql), "derived over a data file");
+        for sql in [
+            r#"SELECT b, count(*) AS a FROM "t" GROUP BY b"#,
+            r#"SELECT DISTINCT a, b FROM "t""#,
+            r#"SELECT *, a + 1 AS more FROM "t" ORDER BY a"#,
+        ] {
+            assert!(!named(".grid", sql), "{sql}");
+        }
 
         // A reload in place says it again for the new spec.
         let whole = format!(

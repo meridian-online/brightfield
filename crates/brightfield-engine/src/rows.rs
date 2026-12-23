@@ -723,7 +723,7 @@ impl Session {
         let Some(order) = &view.order else {
             // The stored order numbers the rows beneath the condition, where a
             // star would read the number as one more column.
-            if view.condition.as_deref().is_some_and(condition_has_star) {
+            if self.stored_row_order && view.condition.as_deref().is_some_and(condition_has_star) {
                 return Ok(unordered_window_sql(&rows_sql, offset, limit));
             }
             return Ok(self.own_order_window_sql(index, &rows_sql, offset, limit));

@@ -504,7 +504,10 @@ fn name_column_of(node: &serde_json::Value) -> Option<String> {
 /// Whether `condition` holds a star that expands to the columns of a table: a
 /// `COLUMNS(*)`, or a subquery's `SELECT *` or bare `FROM t`. A read that adds
 /// a column of its own beneath the condition would change what one means. A
-/// product and `count(*)` hold none. Text DuckDB cannot parse answers `true`.
+/// product and `count(*)` hold none.
+///
+/// Text with no `*`, `columns`, `from` or `table` in it answers `false`
+/// unparsed; any other text DuckDB cannot parse answers `true`.
 #[must_use]
 pub fn condition_has_star(condition: &str) -> bool {
     fn star(node: &serde_json::Value) -> bool {
