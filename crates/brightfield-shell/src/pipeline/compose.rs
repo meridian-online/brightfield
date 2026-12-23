@@ -66,7 +66,7 @@ use super::{
 use crate::design::Mode;
 
 /// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
-/// written for a table none of whose columns can be charted
+/// written for a table with no column to chart
 /// ([`crate::dashboard::Dashboard::to_spec`]). It composes as a blank page. A
 /// page that does lay out a plot and draws none of its marks is a failure, and
 /// says so.

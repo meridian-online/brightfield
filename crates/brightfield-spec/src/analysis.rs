@@ -2600,7 +2600,7 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
     produced
 }
 
-/// The rows a page with nothing laid out on it stands for: see [`rows_page`].
+/// The rows an empty page stands for: see [`rows_page`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowsPage<'a> {
     /// The page's one data source.
@@ -2612,9 +2612,9 @@ pub struct RowsPage<'a> {
 /// **The rows of a page with nothing laid out on it**: an empty `vconcat` or
 /// `hconcat` over exactly one data source, which is how a table none of whose
 /// columns can be charted is written. Its rows are that source's, filtered by
-/// the first selection the page declares. `None` for a page that lays anything
-/// out, and for an empty one over no source or several, which does not say
-/// whose rows it is.
+/// the first selection the page declares. `None` for a page with a component on
+/// it, and for an empty one over no source or several, which does not say whose
+/// rows it is.
 #[must_use]
 pub fn rows_page(spec: &Spec) -> Option<RowsPage<'_>> {
     match spec.root.as_ref()? {

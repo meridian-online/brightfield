@@ -251,7 +251,7 @@ pub struct Composed {
     pub title: Option<String>,
     /// The placed plots, with the scales and gesture bindings each was
     /// composed against. Empty for [`Composed::empty`], for a page with no
-    /// charts, and where every plot was skipped.
+    /// charts, and where the placements skip the page's plots.
     pub plots: Vec<PlotHandle>,
     /// The spec's slider-backed scalar params, for the controls rail.
     pub params: Vec<ParamControl>,
