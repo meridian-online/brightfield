@@ -20,6 +20,9 @@ use super::{
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
 const GRID_BEFORE_RUN: &str = "model-grid-before-run";
 
+/// The most characters of a folder's name the toast that it opened shows.
+const OPENED_NAME_CHARS: usize = 40;
+
 /// The model pane's document and its live item, while the window holds an own-files Protocol.
 ///
 /// It is kept, as the panel tiles are, while the inspector's Open in grid puts rows on the
@@ -1059,13 +1062,15 @@ impl MeridianApp {
             }
             self.note_first_file_opened();
         }
+        // The folder's name and not its path: a toast is as wide as its text and takes the clicks
+        // that land on it, so a long path covered the workbench's Quick Normalise buttons.
         self.toasts.push(Toast::new(
             Severity::Success,
             format!(
                 "Opened {} table{} as a Protocol in {}",
                 tables,
                 if tables == 1 { "" } else { "s" },
-                dir.display()
+                crate::data_grid::truncate(&display_name(&dir), OPENED_NAME_CHARS)
             ),
         ));
         ctx.request_repaint();
