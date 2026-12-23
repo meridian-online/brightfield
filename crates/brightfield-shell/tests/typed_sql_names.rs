@@ -339,3 +339,42 @@ fn a_cte_hides_the_table_of_its_name_from_the_statement_after_it() {
         ["recent"]
     );
 }
+
+/// A statement is typed from left to right, so the bracket around the caret is
+/// usually still open.
+#[test]
+fn a_bracket_still_open_offers_the_columns_read_inside_it() {
+    let boats = "select house_age as houseboat, 1 as skipper from california_housing";
+    let mut r = TypedReads::new(
+        source(&[("boats", boats, "california_housing")]),
+        TYPED_PAUSE,
+        || {},
+    );
+    let housing = ["house_age", "median_house_value"];
+    for typed in [
+        "with a as (select house_age from california_housing where hou|",
+        "with a as (select * from california_housing h where h.hou|",
+        "with a as (select 1 from boats where skipper > (select 1 from california_housing where hou|",
+        "select * from boats where skipper > (select max(house_age) from california_housing where hou|",
+        "select * from california_housing where abs(hou|",
+        "select * from boats where skipper > (select 1 from california_housing where hou|) limit 1",
+    ] {
+        assert_eq!(offered(&mut r, typed), housing, "{typed}");
+    }
+    // The CTEs of the queries around a subquery are in its reach.
+    assert_eq!(
+        offered(
+            &mut r,
+            "with recent as (select 1) select * from boats where skipper in (select 1 from rec|"
+        ),
+        ["recent"]
+    );
+    // Once the bracket is closed, the table outside it is read again.
+    assert_eq!(
+        offered(
+            &mut r,
+            "select * from boats where skipper > (select 1 from california_housing) and hou|"
+        ),
+        ["houseboat"]
+    );
+}

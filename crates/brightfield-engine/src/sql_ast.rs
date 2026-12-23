@@ -74,6 +74,50 @@ const CORE_COMPLETION_KEYWORDS: &[&str] = &[
     "WITH",
 ];
 
+/// Words DuckDB does not take bare as the name of a table or column, less those
+/// [`is_sql_keyword`] holds: the `reserved` and `type_function` words of
+/// `duckdb_keywords()`. Kept apart from that list, which says what is inked as
+/// a keyword (`an_accepted_name_parses_whatever_duckdb_reserves`).
+const RESERVED_NAMES: &[&str] = &[
+    "ANALYSE",
+    "ANY",
+    "ARRAY",
+    "ASYMMETRIC",
+    "AT",
+    "AUTHORIZATION",
+    "BINARY",
+    "BOTH",
+    "COLLATE",
+    "COLLATION",
+    "COLUMN",
+    "CONCURRENTLY",
+    "DEFERRABLE",
+    "DO",
+    "FETCH",
+    "FOR",
+    "FREEZE",
+    "GENERATED",
+    "GLOB",
+    "INITIALLY",
+    "ISNULL",
+    "LAMBDA",
+    "LEADING",
+    "NOTNULL",
+    "ONLY",
+    "OVERLAPS",
+    "PIVOT_LONGER",
+    "PIVOT_WIDER",
+    "PLACING",
+    "SOME",
+    "SYMMETRIC",
+    "TO",
+    "TRAILING",
+    "TUPLE",
+    "UNPACK",
+    "VARIADIC",
+    "VERBOSE",
+];
+
 /// Kind of token produced by [`lex_sql`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlTokenKind {
@@ -998,7 +1042,8 @@ fn quote_ident_if_needed(name: &str) -> String {
     let mut chars = name.chars();
     let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-        && !is_sql_keyword(name);
+        && !is_sql_keyword(name)
+        && !RESERVED_NAMES.iter().any(|w| w.eq_ignore_ascii_case(name));
     if plain {
         name.to_owned()
     } else {
@@ -1842,7 +1887,8 @@ mod tests {
 
     use super::{
         analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,
-        split_statements, CompletionKind, CompletionScope, CteSpan, SqlTokenKind,
+        split_statements, CompletionKind, CompletionScope, CteSpan, SqlCompletionItem,
+        SqlTokenKind,
     };
     use crate::sql_gate::probe_statement_count;
     use crate::step_preview::WarmSchema;
@@ -1856,6 +1902,39 @@ mod tests {
             .into_iter()
             .map(|t| (t.kind, &sql[t.span]))
             .collect()
+    }
+
+    /// Taking a name leaves a statement DuckDB parses, though the name is a
+    /// word it reserves, and an ordinary name stays bare.
+    #[test]
+    fn an_accepted_name_parses_whatever_duckdb_reserves() {
+        let conn = test_conn();
+        let mut words = conn
+            .prepare(
+                "SELECT DISTINCT keyword_name FROM duckdb_keywords() \
+                 WHERE keyword_category IN ('reserved', 'type_function')",
+            )
+            .expect("duckdb_keywords");
+        let words: Vec<String> = words
+            .query_map([], |r| r.get(0))
+            .expect("the words")
+            .collect::<Result<_, _>>()
+            .expect("each a word");
+        assert!(words.iter().any(|w| w.eq_ignore_ascii_case("to")));
+        let name = |label: &str| {
+            SqlCompletionItem {
+                label: label.to_owned(),
+                kind: CompletionKind::Column,
+                detail: None,
+            }
+            .insert_text()
+        };
+        for word in words {
+            let name = name(&word);
+            let sql = format!("WITH {name} AS (SELECT 1 AS {name}) SELECT {name} FROM {name}");
+            assert!(conn.prepare(&sql).is_ok(), "{sql}");
+        }
+        assert_eq!(name("house_age"), "house_age");
     }
 
     #[test]

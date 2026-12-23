@@ -20,7 +20,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use brightfield_engine::{
-    analyse_cursor, complete_sql_in_context, lex_sql, CompletionKind, CompletionScope,
+    analyse_cursor, complete_sql_in_context, lex_sql, CompletionKind, CompletionScope, CteSpan,
     CursorAnalysis, PreviewRefusal, PreviewStop, SqlCompletionItem, SqlToken, SqlTokenKind,
     WarmSchema, PREVIEW_FILE_LIMIT_BYTES,
 };
@@ -98,8 +98,8 @@ impl TypedReads {
         let Parser::Open(parser) = &self.names.parser else {
             return None;
         };
-        let analysis = analyse_cursor(parser, text, caret);
-        let offered = self.offered_from(text, &analysis, asked);
+        let at = InnermostQuery::around(parser, &as_if_finished(text, caret), caret);
+        let offered = self.offered_from(text, &at, asked);
         self.names.last = Some(((text.to_owned(), caret, asked), offered.clone()));
         offered
     }
@@ -114,19 +114,11 @@ impl TypedReads {
     fn offered_from(
         &mut self,
         text: &str,
-        analysis: &CursorAnalysis,
+        at: &InnermostQuery,
         asked: bool,
     ) -> Option<NamesOffered> {
         let tables = readable_tables(&self.source);
-        // A CTE sees those written before it, and the statement's body sees
-        // them all; each hides a table of its name.
-        let seen = match &analysis.active_cte {
-            Some(active) => {
-                let at = analysis.ctes.iter().position(|c| c.name == *active);
-                &analysis.ctes[..at.unwrap_or(0)]
-            }
-            None => &analysis.ctes[..],
-        };
+        let (analysis, seen) = (&at.analysis, &at.ctes);
         let named = |name: &str| {
             let hidden = seen.iter().any(|cte| cte.name.eq_ignore_ascii_case(name));
             (!hidden && tables.iter().any(|t| t.eq_ignore_ascii_case(name)))
@@ -149,8 +141,8 @@ impl TypedReads {
         if wanted.iter().any(|t| !self.names.columns.contains_key(t)) {
             // Read with every table the statement reads, so its own read finds
             // the connection open over the same steps.
-            let mut of: BTreeSet<String> = analysis
-                .query_read_tables
+            let mut of: BTreeSet<String> = at
+                .statement_reads
                 .iter()
                 .map(|t| t.to_lowercase())
                 .filter(|t| tables.iter().any(|known| known.eq_ignore_ascii_case(t)))
@@ -170,7 +162,7 @@ impl TypedReads {
                 .collect(),
             functions: Vec::new(),
         };
-        let span = analysis.prefix_span.clone();
+        let span = at.start + analysis.prefix_span.start..at.start + analysis.prefix_span.end;
         let prefix = text.get(span.clone())?;
         let mut items = complete_sql_in_context(
             &analysis.completion_scope,
@@ -344,6 +336,118 @@ fn readable_tables(source: &TypedSource) -> Vec<String> {
     tables
 }
 
+/// The query the caret is in: the statement, or the subquery or CTE innermost
+/// around the caret. DuckDB's parse tree does not say where a subquery's
+/// `SELECT` stands, so the queries are told apart by their brackets and each is
+/// analysed as a statement of its own.
+struct InnermostQuery {
+    /// Where the query starts in the statement: what the spans of
+    /// [`Self::analysis`] are counted from.
+    start: usize,
+    analysis: CursorAnalysis,
+    /// The CTEs in reach at the caret, those of the queries around this one
+    /// among them. A CTE sees those written before it.
+    ctes: Vec<CteSpan>,
+    /// The tables the whole statement reads.
+    statement_reads: BTreeSet<String>,
+}
+
+impl InnermostQuery {
+    fn around(parser: &duckdb::Connection, text: &str, caret: usize) -> Self {
+        let mut analysis = analyse_cursor(parser, text, caret);
+        let statement_reads = analysis.query_read_tables.clone();
+        let mut ctes = ctes_before_caret(&analysis);
+        let mut start = 0;
+        for query in bracketed_queries_around(text, caret) {
+            start = query.start;
+            analysis = analyse_cursor(parser, &text[query], caret - start);
+            ctes.extend(ctes_before_caret(&analysis));
+        }
+        if let CompletionScope::Expression { ctes_in_scope, .. } = &mut analysis.completion_scope {
+            *ctes_in_scope = ctes.iter().map(|cte| cte.name.clone()).collect();
+        }
+        Self {
+            start,
+            analysis,
+            ctes,
+            statement_reads,
+        }
+    }
+}
+
+/// The CTEs of one query that are in reach at its caret.
+fn ctes_before_caret(analysis: &CursorAnalysis) -> Vec<CteSpan> {
+    let within = analysis
+        .active_cte
+        .as_ref()
+        .and_then(|active| analysis.ctes.iter().position(|c| c.name == *active));
+    analysis.ctes[..within.unwrap_or(analysis.ctes.len())].to_vec()
+}
+
+/// The text inside each pair of brackets that holds a query and byte `caret`,
+/// outermost first.
+fn bracketed_queries_around(text: &str, caret: usize) -> Vec<Range<usize>> {
+    let tokens = lex_sql(text);
+    let is = |t: &SqlToken, word: &str| text[t.span.clone()].eq_ignore_ascii_case(word);
+    let mut open: Vec<usize> = Vec::new();
+    let mut around = Vec::new();
+    for (n, token) in tokens.iter().enumerate() {
+        if is(token, "(") {
+            open.push(n);
+        } else if is(token, ")") {
+            let Some(from) = open.pop() else {
+                continue;
+            };
+            let inside = tokens[from].span.end..token.span.start;
+            let holds_a_query = ["select", "from", "with"]
+                .iter()
+                .any(|word| is(&tokens[from + 1], word));
+            if holds_a_query && inside.start <= caret && caret <= inside.end {
+                around.push(inside);
+            }
+        }
+    }
+    around.reverse();
+    around
+}
+
+/// `text` as it would be once the part being typed is finished, so it parses
+/// and the names in reach at the caret can be told: a word stands at the caret
+/// where none is typed, each bracket left open is closed at the end, and a
+/// `with` that has no statement after its CTEs yet is given one. The text up to
+/// byte `caret` is unchanged.
+fn as_if_finished(text: &str, caret: usize) -> String {
+    let word = |t: &SqlToken| matches!(t.kind, SqlTokenKind::Identifier | SqlTokenKind::Keyword);
+    let tokens = lex_sql(text);
+    let mut finished = text.to_owned();
+    if !tokens
+        .iter()
+        .any(|t| word(t) && t.span.start < caret && caret <= t.span.end)
+    {
+        finished.insert_str(caret, "x ");
+    }
+    let (mut open, mut has_body) = (0_usize, false);
+    for token in &tokens {
+        match &text[token.span.clone()] {
+            "(" => open += 1,
+            ")" => open = open.saturating_sub(1),
+            w if open == 0 && word(token) => {
+                has_body |= w.eq_ignore_ascii_case("select") || w.eq_ignore_ascii_case("from");
+            }
+            _ => {}
+        }
+    }
+    if open > 0 {
+        // On a line of its own, past a comment the text may end in.
+        finished.push('\n');
+        finished.push_str(&")".repeat(open));
+        if !has_body {
+            finished.push_str(" select 1");
+        }
+    }
+    finished
+}
+
 /// Whether a table's or column's name can go at byte `caret` of `text`, read
 /// from its tokens alone.
 fn takes_a_name(text: &str, caret: usize, asked: bool) -> bool {
@@ -405,7 +509,7 @@ fn takes_a_name(text: &str, caret: usize, asked: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::takes_a_name;
+    use super::{as_if_finished, takes_a_name};
 
     /// Whether a name goes at the `|` of `marked`.
     fn at(marked: &str, asked: bool) -> bool {
@@ -447,5 +551,23 @@ mod tests {
         }
         assert!(!at("select * from t order by a desc|", false));
         assert!(!at("select | from t", false));
+    }
+
+    #[test]
+    fn a_statement_being_typed_is_finished_around_the_caret() {
+        for (typed, finished) in [
+            ("select a from t where b", "select a from t where b"),
+            ("select a from t where ", "select a from t where x "),
+            (
+                "select a from t where b > (select max(c",
+                "select a from t where b > (select max(c\n))",
+            ),
+            (
+                "with u as (select a from t where b",
+                "with u as (select a from t where b\n) select 1",
+            ),
+        ] {
+            assert_eq!(as_if_finished(typed, typed.len()), finished);
+        }
     }
 }
