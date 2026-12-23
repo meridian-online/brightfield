@@ -1551,6 +1551,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "c = colour, printed on the cell; the Shelf context keeps it apart from the Workspace's cycle-colour-scheme" }),
         },
         VerbEntry {
+            longname: "add-shelf-layer",
+            label: "Add layer",
+            needs: &[],
+            tier: CommandTier::Data,
+            binding_specs: vec![shelf("a")],
+            scope_applicability: vec![View],
+            drives: D::SpecEdit,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Draw another mark over the chart, from its own table or another",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "a = add, as the button's own word; the Shelf context keeps it apart from the other contexts' a" }),
+        },
+        VerbEntry {
             longname: "move-shelf-next-row",
             label: "Next shelf row",
             needs: &[],
@@ -3111,6 +3124,7 @@ mod tests {
             "go-to-x-cell",
             "go-to-y-cell",
             "go-to-colour-cell",
+            "add-shelf-layer",
             "move-shelf-next-row",
             "move-shelf-prev-row",
             "move-shelf-left",
@@ -3207,7 +3221,7 @@ mod tests {
             .map(|v| v.longname)
             .collect();
         // The Data-tier set is exactly the addressed spec-edit verbs plus undo,
-        // the put-a-column-on-a-channel verbs, the shelf's keep, the
+        // the put-a-column-on-a-channel verbs, the shelf's keep and added layer, the
         // Versions panel's step back and the spine's step removal, which Save
         // writes, the model pane's reshape verbs, which write the Ossie file,
         // and the sources browser's two adds, which write the source into the
@@ -3228,6 +3242,7 @@ mod tests {
             "put-column-on-x",
             "put-column-on-y",
             "put-column-on-colour",
+            "add-shelf-layer",
             "keep-shelf-choice",
             "set-shelf-setting-to-auto",
             "step-back-to-version",
@@ -3383,6 +3398,8 @@ mod tests {
             ("x", "go-to-x-cell"),
             ("y", "go-to-y-cell"),
             ("c", "go-to-colour-cell"),
+            // Another mark over the chart.
+            ("a", "add-shelf-layer"),
             // The next and previous row.
             ("j", "move-shelf-next-row"),
             ("down", "move-shelf-next-row"),

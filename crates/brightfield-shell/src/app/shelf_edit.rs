@@ -1476,10 +1476,13 @@ impl ChartDoc {
         self.keep_standing_preview(plot, layer, ShelfChannel::Mark, wire)
     }
 
-    /// **Append a mark layer reading `table_name` (backed by `data_path`) onto
-    /// `plot`**, rebuild the live session with `table_name` loaded, record the
-    /// edit for Save and `u` undo, and return the new layer's index in
-    /// [`crate::shelf_edit::shelf_layers`].
+    /// **Append a mark layer reading `table_name` onto `plot`**, rebuild the live
+    /// session, record the edit for Save and `u` undo under `label`, and return
+    /// the new layer's index in [`crate::shelf_edit::shelf_layers`].
+    ///
+    /// `data_path` is the file `table_name`'s rows are loaded from, and `None`
+    /// for a table the plot reads already, whose rows the session holds under
+    /// `table_name`.
     ///
     /// # Errors
     ///
@@ -1489,7 +1492,8 @@ impl ChartDoc {
         &mut self,
         plot: usize,
         table_name: &str,
-        data_path: &std::path::Path,
+        label: &str,
+        data_path: Option<&std::path::Path>,
         table_profiles: &[ColumnProfile],
     ) -> Result<usize, String> {
         self.settle_shelf_keep();
@@ -1509,7 +1513,7 @@ impl ChartDoc {
         let before_named_chart_paths = live.named_chart_paths().to_vec();
         let mut spec = before.clone();
         let already_in_data = spec.data.keys().any(|k| k.eq_ignore_ascii_case(table_name));
-        if !already_in_data {
+        if let Some(data_path) = data_path.filter(|_| !already_in_data) {
             spec.data.insert(
                 table_name.to_string(),
                 brightfield_spec::ast::DataSource {
@@ -1530,27 +1534,10 @@ impl ChartDoc {
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
-                self.layer_profiles
-                    .insert(table_name.to_lowercase(), table_profiles.to_vec());
-                if !self
-                    .protocol_tables
-                    .iter()
-                    .any(|t| t.eq_ignore_ascii_case(table_name))
-                {
-                    self.protocol_tables.push(table_name.to_string());
+                if let Some(data_path) = data_path {
+                    self.hold_layer_table(table_name, data_path, table_profiles);
                 }
-                if let Some(drawn) = self.drawn_over.as_mut() {
-                    if !drawn
-                        .rows
-                        .iter()
-                        .any(|(t, _)| t.eq_ignore_ascii_case(table_name))
-                    {
-                        drawn
-                            .rows
-                            .push((table_name.to_string(), data_path.to_path_buf()));
-                    }
-                }
-                let words = format!("add layer: {table_name}");
+                let words = format!("add layer: {label}");
                 self.shelf_undo.push(
                     before,
                     KeptShelfEdit {
@@ -1573,9 +1560,41 @@ impl ChartDoc {
         }
     }
 
+    /// Keep what a layer over a table new to the page brought with it: its
+    /// columns, its name for Save to write in place of its file, and its rows'
+    /// file.
+    fn hold_layer_table(
+        &mut self,
+        table_name: &str,
+        data_path: &std::path::Path,
+        table_profiles: &[ColumnProfile],
+    ) {
+        self.layer_profiles
+            .insert(table_name.to_lowercase(), table_profiles.to_vec());
+        if !self
+            .protocol_tables
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(table_name))
+        {
+            self.protocol_tables.push(table_name.to_string());
+        }
+        if let Some(drawn) = self.drawn_over.as_mut() {
+            if !drawn
+                .rows
+                .iter()
+                .any(|(t, _)| t.eq_ignore_ascii_case(table_name))
+            {
+                drawn
+                    .rows
+                    .push((table_name.to_string(), data_path.to_path_buf()));
+            }
+        }
+    }
+
     /// **Remove `layer` from `plot`**, rebuild the live session, and record
-    /// the edit for Save and `u` undo. Returns whether a layer was removed.
-    pub fn remove_shelf_layer(&mut self, plot: usize, layer: usize) -> bool {
+    /// the edit for Save and `u` undo under `label`. Returns whether a layer was
+    /// removed.
+    pub fn remove_shelf_layer(&mut self, plot: usize, layer: usize, label: &str) -> bool {
         self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
@@ -1591,10 +1610,6 @@ impl ChartDoc {
         };
         let before = live.spec().clone();
         let before_named_chart_paths = live.named_chart_paths().to_vec();
-        let label = edit::plot_at_path(&before, &path.0)
-            .and_then(|p| crate::shelf_edit::shelf_layers(p).into_iter().nth(layer))
-            .and_then(|l| l.table)
-            .unwrap_or_else(|| format!("layer {}", layer + 1));
         let mut spec = before.clone();
         let edits = match crate::shelf_edit::remove_layer(&mut spec, &path, layer) {
             Ok(edits) => edits,

@@ -1214,7 +1214,9 @@ impl MeridianApp {
             self.answer_which_chart(ctx, answer);
         }
         if let Some(table) = add_layer_table {
-            self.add_layer_from_table(ctx, &table);
+            if self.add_layer_from_table(ctx, &table) {
+                self.shelf_take_keys();
+            }
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {

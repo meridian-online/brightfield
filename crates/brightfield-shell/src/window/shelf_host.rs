@@ -89,6 +89,10 @@ pub(super) struct ShelfHold {
     /// Whether `+ Add layer` is available on the shelf this frame, derived from
     /// [`MeridianApp::can_add_layer`] at the head of each frame.
     pub(super) can_add_layer: bool,
+    /// The held table's name, which the layer strip shows for a layer whose mark
+    /// reads that table under a name of the page's own ([`names_held_table`]).
+    /// Set at the head of each frame.
+    pub(super) held_label: Option<String>,
     /// What the shelf's layer strip drew on the last frame, when drawn.
     pub(super) layer_strip: Option<LayerStripDrawn>,
     /// Whether the window draws the band at all. A capture clears it: the band
@@ -163,9 +167,21 @@ pub(super) fn carve_shelf_band(
                 .max_rect(strip_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        let named: Vec<ShelfLayer> = layers
+            .iter()
+            .cloned()
+            .map(|mut layer| {
+                if let (Some(table), Some(held)) = (&layer.table, &charts.shelf.held_label) {
+                    if names_held_table(table, held) {
+                        layer.table = Some(held.clone());
+                    }
+                }
+                layer
+            })
+            .collect();
         let strip = draw_layer_strip(
             &mut strip_ui,
-            &layers,
+            &named,
             active_layer,
             charts.shelf.can_add_layer,
             mode,
@@ -240,6 +256,13 @@ pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
 
 pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Option<ShelfChannels> {
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
+}
+
+/// Whether `table`, as a mark's `from:` holds it, is a name the page made for
+/// the held table `held`: the one a data file is opened under, or the view that
+/// derives columns beside the table's own.
+fn names_held_table(table: &str, held: &str) -> bool {
+    table == crate::data_file::SOURCE || crate::chart_kinds::is_derived_source_of(table, held)
 }
 
 /// The editable layers of the hero plot, or empty when the hero has no
@@ -463,7 +486,7 @@ impl MeridianApp {
 
     /// Whether the shelf can offer `+ Add layer`: an editable live hero plot is
     /// on the canvas (not the unpicked four-square) and the open Protocol holds
-    /// at least one tabular node not already layered on the plot.
+    /// at least one table, the chart's own included.
     pub(super) fn can_add_layer(&self) -> bool {
         if self.front_door_is_live()
             || self.model.is_some()
@@ -480,40 +503,26 @@ impl MeridianApp {
         if !has_dir {
             return false;
         }
-        let existing = self.layered_table_names();
-        self.protocol
-            .doc
-            .model
-            .tables()
-            .iter()
-            .any(|(_, label, _)| !existing.iter().any(|t| t.eq_ignore_ascii_case(label)))
+        !self.protocol.doc.model.tables().is_empty()
     }
 
-    /// The table names already layered on the hero plot, mapping the internal
-    /// `opened` / `<table_label>_derived` alias onto the held table's name so
-    /// the held table is recognised as already present.
-    fn layered_table_names(&self) -> Vec<String> {
-        let held_label = self
-            .protocol
-            .doc
-            .model
-            .table()
-            .and_then(|id| self.protocol.doc.model.label_of(id));
-        let mut names = Vec::new();
-        for layer in hero_shelf_layers(&self.charts.doc) {
-            if let Some(table) = layer.table {
-                if let Some(held) = held_label {
-                    if table == crate::data_file::SOURCE
-                        || crate::chart_kinds::is_derived_source_of(&table, held)
-                    {
-                        names.push(held.to_string());
-                        continue;
-                    }
-                }
-                names.push(table);
-            }
-        }
-        names
+    /// The held table's name.
+    pub(super) fn held_label(&self) -> Option<&str> {
+        let model = &self.protocol.doc.model;
+        model.table().and_then(|id| model.label_of(id))
+    }
+
+    /// The name the hero plot's marks read the table `label` by, or `None` where
+    /// no layer reads it. It is `label` itself, or for the held table the name
+    /// the page gives it ([`names_held_table`]).
+    fn name_on_chart(&self, label: &str) -> Option<String> {
+        let held = self
+            .held_label()
+            .is_some_and(|h| h.eq_ignore_ascii_case(label));
+        hero_shelf_layers(&self.charts.doc)
+            .into_iter()
+            .filter_map(|layer| layer.table)
+            .find(|t| t.eq_ignore_ascii_case(label) || (held && names_held_table(t, label)))
     }
 
     /// The column profiles for the shelf's currently active layer: the held
@@ -528,19 +537,9 @@ impl MeridianApp {
             .active_layer
             .min(layers.len().saturating_sub(1));
         let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
-        let held_label = self
-            .protocol
-            .doc
-            .model
-            .table()
-            .and_then(|id| self.protocol.doc.model.label_of(id));
         let is_held = layer_table.is_none()
-            || held_label.is_some_and(|h| {
-                layer_table.is_some_and(|t| {
-                    t.eq_ignore_ascii_case(h)
-                        || t == crate::data_file::SOURCE
-                        || crate::chart_kinds::is_derived_source_of(t, h)
-                })
+            || self.held_label().is_some_and(|h| {
+                layer_table.is_some_and(|t| t.eq_ignore_ascii_case(h) || names_held_table(t, h))
             });
         if is_held {
             let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
@@ -727,6 +726,18 @@ impl MeridianApp {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
+        // The list and the band both leave this key to the window, whose sheet
+        // it opens. The list's query and a typed row's field take it as text.
+        if self.charts.shelf.holds
+            && !self.shelf_takes_typing()
+            && events.iter().any(crate::shelf::adds_a_layer)
+        {
+            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, false)));
+            if self.open_add_layer_sheet(ctx) {
+                self.answered(crate::shelf::ADD_LAYER);
+            }
+            return;
+        }
         let mut owned = self.charts.shelf.holds;
         let mut at = 0;
         let mut fed = false;
@@ -1297,28 +1308,40 @@ impl MeridianApp {
         }
     }
 
+    /// Give the shelf band the keys, as a click on one of its cells does.
+    pub(super) fn shelf_take_keys(&mut self) {
+        self.ws_mut().set_focus(PaneKey::new(CHART));
+        self.charts.shelf.holds = true;
+    }
+
     /// Open the shelf's Add layer table picker modal when `+ Add layer` is
-    /// available.
+    /// available. The tables the chart reads are listed first, so the sheet
+    /// opens with its cursor on one, and a line over the chart's own bars is one
+    /// key away.
     pub fn open_add_layer_sheet(&mut self, ctx: &egui::Context) -> bool {
         if !self.can_add_layer() {
             return false;
         }
-        let existing_tables = self.layered_table_names();
         let model = &self.protocol.doc.model;
         let held_table = model.table();
         let mut choices = Vec::new();
-        for (id, label, _) in model.tables() {
-            if existing_tables
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(&label))
-            {
-                continue;
-            }
+        let (on_chart, others): (Vec<_>, Vec<_>) = model
+            .tables()
+            .into_iter()
+            .map(|(id, label, _)| {
+                let on_chart = self.name_on_chart(&label).is_some();
+                (id, label, on_chart)
+            })
+            .partition(|(_, _, on_chart)| *on_chart);
+        for (id, label, on_chart) in on_chart.into_iter().chain(others) {
             let is_held = held_table == Some(&id);
             let mut parts = Vec::new();
+            if on_chart {
+                parts.push("on this chart".to_string());
+            }
             if let Some(rows) = model.node_row_count(&id) {
                 parts.push(format!("{rows} rows"));
-            } else if !is_held && !model.node_has_run(&id) {
+            } else if !is_held && !on_chart && !model.node_has_run(&id) {
                 parts.push("not run yet".to_string());
             }
             choices.push(AddLayerChoice {
@@ -1400,10 +1423,11 @@ impl MeridianApp {
 
     /// **Add a mark layer reading `table` to the hero plot on the canvas.**
     ///
-    /// Resolves `table`'s rows from the held table, the Protocol's opening
-    /// source, or the Protocol's last run (`rows_of_other_tables`), profiles
-    /// its columns, appends the mark layer, selects it on the shelf, and
-    /// returns whether the layer was added.
+    /// A table the chart reads already is read again under the same name, with
+    /// nothing loaded. Another table's rows come from the held table, the
+    /// Protocol's opening source, or the Protocol's last run
+    /// (`rows_of_other_tables`), and its columns are profiled. Appends the mark
+    /// layer, selects it on the shelf, and returns whether the layer was added.
     pub fn add_layer_from_table(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
         if !self.can_add_layer() {
             return false;
@@ -1416,12 +1440,17 @@ impl MeridianApp {
         else {
             return false;
         };
-        if self
-            .layered_table_names()
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(&label))
-        {
-            return false;
+        if let Some(name) = self.name_on_chart(&label) {
+            let profiles = if model.table() == Some(table) {
+                node_move::held_profiles(self.moved.as_ref(), model).to_vec()
+            } else {
+                self.charts
+                    .doc
+                    .layer_table_profiles(&name)
+                    .map(<[_]>::to_vec)
+                    .unwrap_or_default()
+            };
+            return self.put_layer(ctx, &name, &label, None, &profiles);
         }
         let resolved: Result<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>), String> =
             if model.table() == Some(table) {
@@ -1476,10 +1505,23 @@ impl MeridianApp {
                 return false;
             }
         };
+        self.put_layer(ctx, &label, &label, Some(&data_path), &profiles)
+    }
+
+    /// Append a layer over the table the page names `name` and the window
+    /// `label` ([`ChartDoc::add_shelf_layer`]), and select it on the shelf.
+    fn put_layer(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        label: &str,
+        data_path: Option<&std::path::Path>,
+        profiles: &[brightfield_engine::ColumnProfile],
+    ) -> bool {
         match self
             .charts
             .doc
-            .add_shelf_layer(HERO_PLOT, &label, &data_path, &profiles)
+            .add_shelf_layer(HERO_PLOT, name, label, data_path, profiles)
         {
             Ok(new_layer) => {
                 self.charts.shelf.active_layer = new_layer;
@@ -1505,7 +1547,16 @@ impl MeridianApp {
     /// **Remove `layer` from the hero plot on the canvas** when more than one
     /// editable layer exists. Returns whether the layer was removed.
     pub fn remove_shelf_layer(&mut self, ctx: &egui::Context, layer: usize) -> bool {
-        if !self.charts.doc.remove_shelf_layer(HERO_PLOT, layer) {
+        let label = hero_shelf_layers(&self.charts.doc)
+            .into_iter()
+            .nth(layer)
+            .and_then(|l| l.table)
+            .map(|table| match self.held_label() {
+                Some(held) if names_held_table(&table, held) => held.to_string(),
+                _ => table,
+            })
+            .unwrap_or_else(|| format!("layer {}", layer + 1));
+        if !self.charts.doc.remove_shelf_layer(HERO_PLOT, layer, &label) {
             return false;
         }
         let remaining = hero_shelf_layers(&self.charts.doc).len();
