@@ -89,7 +89,8 @@ pub(crate) use filter_bar::{
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
-    ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
+    condition_field_id, ConditionEdit, FilterCondition, ASKING_STEP_VALUES, CHECKS_LABEL,
+    CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVERT_CONDITION,
 };
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
@@ -102,7 +103,7 @@ pub use nav::{
     REMOVE_STEP,
 };
 pub(crate) use outline_pane::{
-    apply_fold_to_state, caption_font, spine_list_ui, step_target_table,
+    apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
 };
 pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
@@ -802,6 +803,11 @@ pub struct ProtocolDoc {
     /// The saved operator step a reader asked to edit this frame, from the
     /// Step section's **Edit step** or a step row's menu. Taken by the window.
     edit_step_ask: Option<String>,
+    /// The condition of the saved filter the Step section describes, or `None`
+    /// where it describes no such step. Set by the window each frame.
+    pub filter_condition: Option<FilterCondition>,
+    /// What the condition field asked for this frame. Taken by the window.
+    condition_edit: Option<ConditionEdit>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
@@ -1286,8 +1292,11 @@ pub struct SpineOverride {
     pub spine: Spine,
     pub caption: String,
     /// The table whose rows the canvas holds: its row is the selected one and carries the
-    /// on-canvas bar.
-    pub selected_table: String,
+    /// on-canvas bar. `None` while the canvas holds a step.
+    pub selected_table: Option<String>,
+    /// The step the canvas holds: its rows are the selected ones. `None` while the canvas holds
+    /// a table's rows.
+    pub selected_step: Option<StepId>,
     /// Which row stands for each of the model's tables: the rows that answer a click.
     pub tables: SpineTables,
     /// The overridden Protocol's graph, used when the navigator rail is in
@@ -1349,10 +1358,7 @@ impl SpineTables {
         if row.role != SpineRole::Asset {
             return None;
         }
-        row.id
-            .as_ref()
-            .and_then(|id| self.0.get(id))
-            .map(String::as_str)
+        row.id.as_ref().and_then(|id| self.table_for_id(id))
     }
 
     /// The table recorded for asset id `id`, when present.
@@ -1447,6 +1453,8 @@ pub enum SpineAsk {
     Model,
     /// The rows of this table.
     Table(String),
+    /// This step's SQL beside its output.
+    Step(StepId),
 }
 
 impl ProtocolDoc {
@@ -1470,6 +1478,11 @@ impl ProtocolDoc {
     /// Take the saved operator step a reader asked to edit this frame, if any.
     pub fn take_edit_step_ask(&mut self) -> Option<String> {
         self.edit_step_ask.take()
+    }
+
+    /// Take what the condition field asked for this frame, if anything.
+    pub fn take_condition_edit(&mut self) -> Option<ConditionEdit> {
+        self.condition_edit.take()
     }
 
     /// A document over `model`, rastering through `host`.
@@ -1499,6 +1512,8 @@ impl ProtocolDoc {
             spine_ask: None,
             edit_step_refusal: None,
             edit_step_ask: None,
+            filter_condition: None,
+            condition_edit: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1549,6 +1564,8 @@ impl ProtocolDoc {
             spine_ask: None,
             edit_step_refusal: None,
             edit_step_ask: None,
+            filter_condition: None,
+            condition_edit: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1639,14 +1656,7 @@ impl ProtocolDoc {
     /// Protocol.
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
-        self.canvas.invalidate();
-        self.invalidate_rail_graph();
-        self.filter_bar_drawn = None;
-        self.spine_filter_drawn = None;
-        self.fold_toggle_consumed_click = false;
-        self.canvas_drawers.clear();
-        self.rail_graph_drawers.clear();
-        self.step_values = None;
+        self.forget_what_was_drawn();
     }
 
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
@@ -1712,6 +1722,13 @@ impl ProtocolDoc {
         if auto_expand_failures {
             self.model.apply_run_failure_auto_expand();
         }
+        self.forget_what_was_drawn();
+    }
+
+    /// Drop what was drawn of, or asked about, the graph just replaced
+    /// (`a_closed_protocols_condition_is_not_kept` in
+    /// `tests/filter_condition_edit.rs`).
+    fn forget_what_was_drawn(&mut self) {
         self.canvas.invalidate();
         self.invalidate_rail_graph();
         self.filter_bar_drawn = None;
@@ -1720,6 +1737,8 @@ impl ProtocolDoc {
         self.canvas_drawers.clear();
         self.rail_graph_drawers.clear();
         self.step_values = None;
+        self.filter_condition = None;
+        self.condition_edit = None;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
@@ -2045,8 +2064,17 @@ impl ProtocolDoc {
         let overridden = self.spine_override.clone();
         let (spine, focused_step) = match &overridden {
             Some(o) => {
-                let focused =
-                    preceding_step_for_table(&o.thin_spine, &o.thin_tables, &o.selected_table);
+                let focused = match (&o.selected_step, &o.selected_table) {
+                    (Some(step), _) => o
+                        .thin_spine
+                        .rows
+                        .iter()
+                        .position(|r| r.is_thin_step() && r.step_id() == Some(step.as_str())),
+                    (None, Some(table)) => {
+                        preceding_step_for_table(&o.thin_spine, &o.thin_tables, table)
+                    }
+                    (None, None) => None,
+                };
                 (o.thin_spine.clone(), focused)
             }
             None => {
@@ -2079,13 +2107,22 @@ impl ProtocolDoc {
                 self.spine_ask = Some(SpineAsk::Model);
                 return true;
             }
-            if let Some(table) = step_target_table(&spine, idx, &o.thin_tables) {
-                if table != o.selected_table {
-                    self.spine_ask = Some(SpineAsk::Table(table));
-                    return true;
+            // A mark opens its step's table, and a step that makes none opens
+            // itself, as on a Protocol's own spine.
+            let ask = match step_target_table(&spine, idx, &o.thin_tables) {
+                Some(table) => {
+                    (Some(&table) != o.selected_table.as_ref()).then_some(SpineAsk::Table(table))
                 }
+                None => row
+                    .step_id()
+                    .filter(|step| Some(*step) != o.selected_step.as_deref())
+                    .map(|step| SpineAsk::Step(step.to_string())),
+            };
+            if ask.is_none() {
+                return false;
             }
-            return false;
+            self.spine_ask = ask;
+            return true;
         }
         if let Some((_, q_asset, ..)) = &row.quarantine_step {
             let asset_id = q_asset.clone();

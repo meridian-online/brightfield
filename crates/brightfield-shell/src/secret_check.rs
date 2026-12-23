@@ -196,7 +196,12 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
     let needed: BTreeSet<&str> = manifest
         .steps
         .iter()
-        .filter(|step| needs.needs(&step.name, crate::node_preview::written_by(step).as_deref()))
+        .filter(|step| {
+            needs.needs(
+                &step.name,
+                crate::node_preview::file_written(dir, step).as_deref(),
+            )
+        })
         .map(|step| step.name.as_str())
         .collect();
     declared
@@ -358,6 +363,24 @@ mod tests {
             "name: files\nengine: duckdb\nsteps:\n  - name: fetch\n    op: http_fetch@1\n    with:\n      url: http://127.0.0.1:9/data.csv\n      out: raw/data.csv\n      headers_env:\n        X-Api-Key: BF_CHECK_FILE_KEY\n  - name: clean\n    command: echo ok\n",
         );
         let by_file = Upstream::new(["clean".to_string()], ["./raw/data.csv".to_string()]);
+        let clean_only = Upstream::new(["clean".to_string()], Vec::<String>::new());
+        assert!(sample_needs_secrets(dir.path(), &by_file));
+        assert!(!sample_needs_secrets(dir.path(), &clean_only));
+    }
+
+    #[test]
+    fn an_export_a_sample_runs_for_its_file_is_checked_for_secrets() {
+        use crate::node_preview::Upstream;
+        let dir = protocol(
+            "name: files\nengine: duckdb\nsecrets:\n  store:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_CHECK_EXPORT_KEY\nsteps:\n  - name: export\n    sql: models/export.sql\n    secrets: [store]\n  - name: clean\n    command: echo ok\n",
+        );
+        std::fs::create_dir_all(dir.path().join("models")).unwrap();
+        std::fs::write(
+            dir.path().join("models/export.sql"),
+            "-- generated: write-delimited on t\nCOPY t TO 'exports/t.csv' (HEADER);\n",
+        )
+        .unwrap();
+        let by_file = Upstream::new(["clean".to_string()], ["./exports/t.csv".to_string()]);
         let clean_only = Upstream::new(["clean".to_string()], Vec::<String>::new());
         assert!(sample_needs_secrets(dir.path(), &by_file));
         assert!(!sample_needs_secrets(dir.path(), &clean_only));

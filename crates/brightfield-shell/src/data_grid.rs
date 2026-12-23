@@ -2593,6 +2593,8 @@ pub struct PreviewRequest {
     /// Whether a file records the step: false for a statement kept from the
     /// palette and not yet saved.
     pub recorded: bool,
+    /// Whether the step writes a file and makes no table.
+    pub writes_file: bool,
     /// The key that runs the Protocol, when one is bound.
     pub run_key: Option<String>,
     /// How the applied grid shows each column, so the preview's cells and header agree with it.
@@ -3305,6 +3307,7 @@ impl GridPreview {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: false,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: Vec::new(),
@@ -3476,7 +3479,12 @@ impl GridPreview {
     /// records offers Save, since Run runs what the folder records.
     #[must_use]
     pub fn offer(&self) -> String {
-        if !self.request.recorded {
+        if self.request.writes_file {
+            format!(
+                "{} writes a file and makes no table to filter or sort",
+                self.request.step
+            )
+        } else if !self.request.recorded {
             "this step is not recorded yet; Save records it".to_string()
         } else if self.request.ran {
             format!(
@@ -3500,6 +3508,8 @@ impl GridPreview {
         let run = self.request.run_named();
         let way_on = if !self.request.recorded {
             "It is not recorded yet; Save records it.".to_string()
+        } else if self.request.writes_file {
+            format!("{run} writes its output.")
         } else if self.request.ran {
             format!("Its table is missing from the last run's database; {run} the Protocol to make it again.")
         } else {
@@ -3522,6 +3532,13 @@ impl GridPreview {
                     deadline.as_secs()
                 ),
             ),
+            // These say what Run does themselves.
+            brightfield_engine::PreviewRefusal::Engine(msg)
+                if [crate::generated::SINK_EDITED, crate::generated::SINK_UNREAD]
+                    .contains(&msg.as_str()) =>
+            {
+                EmptyState::new(ICON_DATA, "This step cannot be previewed", msg.clone())
+            }
             brightfield_engine::PreviewRefusal::Engine(msg) => EmptyState::new(
                 ICON_DATA,
                 "This step cannot be previewed",
@@ -5039,6 +5056,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: false,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: Vec::new(),
@@ -5456,6 +5474,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: true,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: Vec::new(),
@@ -5554,6 +5573,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: true,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: vec![brightfield_engine::PreviewExtensionRequest {
@@ -5737,6 +5757,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: true,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: vec![brightfield_engine::PreviewExtensionRequest {
@@ -5760,6 +5781,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: true,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: Vec::new(),
@@ -5905,6 +5927,7 @@ mod tests {
             fields: [String::new(), String::new()],
             ran: false,
             recorded: true,
+            writes_file: false,
             run_key: None,
             shown: Shown::new(),
             extensions: exts

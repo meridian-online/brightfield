@@ -393,6 +393,7 @@ impl MeridianApp {
         // window to it, before the latch is reconciled against the documents.
         // A draft is left, or kept, before the canvas moves anywhere.
         self.follow_the_draft(&ctx);
+        self.settle_canvas_behind_step(&ctx);
         self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.settle_pending_foot_ask(&ctx);
@@ -688,8 +689,19 @@ impl MeridianApp {
         //
         // Nor while the front door is drawn: the grammar drives the DAG, and
         // the door is standing where the DAG would be.
+        //
+        // Nor while a field beside the graph holds the keyboard, or held it as
+        // the frame began: egui lets go of a field on Esc before this runs,
+        // and that Esc is the field's
+        // (`a_key_typed_in_the_condition_field_is_not_the_graphs` in
+        // `tests/filter_condition_edit.rs`). The graph's own search field is
+        // the exception: the grammar takes the Esc that leaves it
+        // (`slash_focuses_protocol_filter_search_and_escape_blurs` in
+        // `tests/overlay_wiring.rs`).
         if graph_on_canvas && !door {
-            if self.overlay.is_none() {
+            let typing = (self.keyboard_held || ctx.egui_wants_keyboard_input())
+                && !self.protocol.doc.model.filter_search_focused;
+            if self.overlay.is_none() && !typing {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                 self.protocol
@@ -958,19 +970,23 @@ impl MeridianApp {
         let mut run_in_full = false;
         // What the model inspector's buttons chose, dispatched once the canvas has drawn.
         let mut model_actions = Vec::new();
-        // The table whose row on the navigator rail was clicked beside the model pane.
-        let mut model_table_clicked: Option<String> = None;
+        // The table or step whose row on the navigator rail was clicked beside the model pane.
+        let mut model_row_clicked: Option<crate::protocol::SpineAsk> = None;
         self.empty_canvas_said = None;
         self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
-        // still lists the Protocol's spine, held by the model pane, with the table currently shown
-        // on the canvas marked (including a derived step table moved to after Run).
+        // still lists the Protocol's spine, held by the model pane, with the table or step currently
+        // shown on the canvas marked (including a derived step table moved to after Run).
         self.protocol.doc.spine_override = if self.model_behind_grid() {
             let canvas_table = match self.canvas_holds() {
                 CanvasHolds::View {
                     node,
                     view: NodeView::Grid,
                 } => self.protocol.doc.model.label_of(node).map(str::to_string),
+                _ => None,
+            };
+            let selected_step = match self.canvas_holds() {
+                CanvasHolds::Step { step } => Some(step.clone()),
                 _ => None,
             };
             let reveal_tables: Vec<String> = self
@@ -1000,7 +1016,8 @@ impl MeridianApp {
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),
-                    selected_table,
+                    selected_table: selected_step.is_none().then_some(selected_table),
+                    selected_step,
                     tables: held.tables.clone(),
                     graph: held.graph.clone(),
                     statuses: held.statuses.clone(),
@@ -1313,7 +1330,7 @@ impl MeridianApp {
                 });
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
-            model_table_clicked = rail_clicked;
+            model_row_clicked = rail_clicked;
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
             }
@@ -1505,6 +1522,10 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            // Read once this frame's keys have moved the selection, and before
+            // the grid asks for the preview that follows the condition.
+            self.sync_filter_condition();
+            self.protocol.doc.filter_condition = self.filter_condition();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -1561,7 +1582,9 @@ impl MeridianApp {
             let has_preview = preview.is_some();
             let preview_step = preview.as_ref().map(|request| request.step.clone());
             let preview_source = preview.as_ref().and_then(|req| {
-                let source = self.typed_source(None)?;
+                let mut source = self.typed_source(None)?;
+                // The columns described are those of the rows the grid shows.
+                self.put_edited_condition(&req.step, &mut source.steps);
                 let model = &self.protocol.doc.model;
                 let node = match self.canvas_holds() {
                     CanvasHolds::View { node, .. } => Some(node),
@@ -2293,7 +2316,7 @@ impl MeridianApp {
                                             mode,
                                             &mut requests,
                                         );
-                                    self.pane_header = Some(drawn);
+                                    head.drawn = Some(drawn);
                                     step_pane_render = Some((step.clone(), step_body));
                                 }
                             } else if let Some(tiles) = tiles.as_mut().filter(|t| {
@@ -2889,25 +2912,41 @@ impl MeridianApp {
         for action in model_actions {
             self.perform_model_action(&ctx, action);
         }
-        if let Some(table) = model_table_clicked {
-            self.select_source(&ctx, &table);
+        match model_row_clicked {
+            Some(crate::protocol::SpineAsk::Table(table)) => {
+                self.select_source(&ctx, &table);
+            }
+            Some(crate::protocol::SpineAsk::Step(step)) => {
+                self.open_model_step(&ctx, &step);
+            }
+            Some(crate::protocol::SpineAsk::Model) | None => {}
         }
         // A click on the Protocol's spine while a table is in the grid: back to the model, and on
         // to another table's rows when that is what was clicked. Unsaved edits in the grid hold
-        // the way back, and then the click does nothing else.
+        // the way back, and then the click does nothing else. A step opens over the grid there,
+        // and a click on the row of the table behind it goes back to its rows as they were left.
         match self.protocol.doc.take_spine_ask() {
             Some(crate::protocol::SpineAsk::Model) => {
                 self.back_to_model();
             }
-            Some(crate::protocol::SpineAsk::Table(table)) if self.back_to_model() => {
-                self.select_source(&ctx, &table);
+            Some(crate::protocol::SpineAsk::Table(table)) => {
+                let rows = crate::spine::ModelPlace::Table(table.clone());
+                if !self.back_to_rows_behind_step(&ctx, &rows) && self.back_to_model() {
+                    self.select_source(&ctx, &table);
+                }
             }
-            Some(crate::protocol::SpineAsk::Table(_)) => {}
+            Some(crate::protocol::SpineAsk::Step(step)) => {
+                self.open_model_step(&ctx, &step);
+            }
             None => {}
         }
         // **Edit step** from the Step section or a step row's menu.
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {
             self.start_edit_operator_step(&step, &ctx);
+        }
+        // An edit of the condition field in the Step section.
+        if let Some(edit) = self.protocol.doc.take_condition_edit() {
+            self.apply_condition_edit(&ctx, &edit);
         }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
