@@ -1,0 +1,321 @@
+//! A step that writes a file: read back from the model arc generates, kept out
+//! of the tables other steps read, and previewed by the rows it would write.
+//!
+//! The arc this build links holds no operation that writes a file yet, so what
+//! arc answers for one is written out here ([`answered`]), and a record naming
+//! one stands for a Protocol made by an arc that does.
+
+use std::path::Path;
+
+use arc::spec::{DeclaredOutput, OperationModel, OutputKind};
+use brightfield_engine::{
+    FileReader, PreviewOp, PreviewStop, SinkOutputKind, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
+};
+use brightfield_shell::extensions_ensure::{collect_preview_extensions, ExtensionPins};
+use brightfield_shell::generated::{
+    declared_extensions_for_chain, is_sink_model, parse_any_generated, parse_generated,
+    preview_chain, preview_chain_reading, recorded_operation, sink_op_of, step_display_table,
+    step_produced_table, writes_file, GeneratedProtocol, GeneratedStep, SINK_EDITED, SINK_UNREAD,
+};
+use brightfield_shell::operation_ui::draft::DraftModel;
+use brightfield_shell::secrets::GroupTemplate;
+
+use crate::support::operations::OpWindow;
+
+/// The model of a step that writes `orders`, with `sql` under the two lines
+/// arc opens a generated model with.
+fn model(sql: &str) -> String {
+    format!(
+        "-- generated: write-delimited on orders\n-- operation: {{\"arguments\":{{\"path\":\
+         \"exports/orders.csv\"}},\"on\":\"orders\",\"operation\":\"write-delimited\"}}\n{sql}"
+    )
+}
+
+fn export(sql: &str) -> GeneratedStep {
+    parse_generated("export", &model(sql)).expect("the export reads")
+}
+
+fn filter(name: &str, on: &str) -> GeneratedStep {
+    let text = format!(
+        "-- generated: filter-rows on {on}\nCREATE OR REPLACE TABLE \"{name}\" AS\nSELECT *\n\
+         FROM {on}\nWHERE n > 1;\n"
+    );
+    parse_generated(name, &text).expect("the filter reads")
+}
+
+fn protocol(steps: Vec<GeneratedStep>) -> GeneratedProtocol {
+    GeneratedProtocol {
+        data: "orders.csv".into(),
+        dir: "/nowhere".into(),
+        root_table: "orders".to_string(),
+        steps,
+        load_extensions: Vec::new(),
+        extension_pins: ExtensionPins::new(),
+    }
+}
+
+/// What arc answers for a step that writes `path`.
+fn answered(path: &str, kind: OutputKind) -> OperationModel {
+    OperationModel {
+        model: String::new(),
+        notes: Vec::new(),
+        extensions: Vec::new(),
+        preview_sql: Some("SELECT n FROM orders ORDER BY n DESC".to_string()),
+        outputs: vec![DeclaredOutput {
+            path: path.to_string(),
+            kind,
+        }],
+    }
+}
+
+#[test]
+fn parse_any_generated_accepts_copy_to_and_load_prefixed_sink_models() {
+    for sql in [
+        "COPY orders TO 'exports/orders.csv' (HEADER);\n",
+        "COPY orders TO 'exports/by_kind' (FORMAT parquet, PARTITION_BY (kind));\n",
+        "LOAD httpfs;\nCOPY orders TO 's3://bucket/orders.parquet' (FORMAT parquet);\n",
+        "SET VARIABLE stem = 'a';\nCOPY (\n  SELECT *\n  FROM orders\n) TO 'a.csv';\n",
+    ] {
+        let step = parse_any_generated(
+            "export",
+            "write-delimited",
+            &["orders".to_string()],
+            &model(sql),
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!((step.on.as_str(), step.reads.len()), ("orders", 1), "{sql}");
+        assert!(writes_file(&step), "{sql}");
+        assert_eq!(step_display_table(&step), None, "{sql}");
+        assert_eq!(step_produced_table(&step), None, "{sql}");
+    }
+    // A model that does something else besides is not a step that writes a file.
+    for sql in [
+        "COPY orders FROM 'in.csv';\n",
+        "DROP TABLE orders;\nCOPY orders TO 'out.csv';\n",
+        "COPY orders TO 'out.csv';\nCREATE TABLE extra AS SELECT 1;\n",
+    ] {
+        assert!(!is_sink_model(&model(sql)), "{sql}");
+        parse_generated("export", &model(sql)).expect_err(sql);
+    }
+}
+
+#[test]
+fn a_step_after_an_export_reads_the_table_and_not_the_export() {
+    let copy = "COPY orders TO 'exports/orders.csv' (HEADER);\n";
+    let steps = vec![export(copy), filter("kept", "orders")];
+    let names = |chain: Vec<(String, PreviewOp)>| -> Vec<String> {
+        chain.into_iter().map(|(name, _)| name).collect()
+    };
+    let made = protocol(steps.clone());
+    assert_eq!(names(preview_chain(&made, "kept").unwrap()), ["kept"]);
+    assert_eq!(names(preview_chain(&made, "export").unwrap()), ["export"]);
+    // An export named as the loaded table is does not stand in for it.
+    let mut named = steps[0].clone();
+    named.name = "orders".to_string();
+    let read = preview_chain_reading("orders", &[named], &["orders".to_string()]);
+    assert_eq!(names(read), [""; 0]);
+}
+
+#[test]
+fn hand_edited_sink_model_returns_not_previewed() {
+    let edited = PreviewOp::NotPreviewed(SINK_EDITED.to_string());
+    assert_eq!(sink_op_of(Ok(None)), edited);
+    // A model arc holds the operation of, and one with no record, are both told
+    // from what arc writes.
+    let limit = "-- generated: limit-rows on orders\n-- operation: {\"arguments\":{\"count\":5},\
+                 \"on\":\"orders\",\"operation\":\"limit-rows\"}\nCOPY orders TO 'out.csv';\n";
+    assert_eq!(recorded_operation("export", limit), Ok(None));
+    let bare = "-- generated: write-delimited on orders\nCOPY orders TO 'out.csv';\n";
+    assert_eq!(recorded_operation("export", bare), Ok(None));
+    let made = protocol(vec![parse_generated("export", bare).expect("it reads")]);
+    let chain = preview_chain(&made, "export").expect("the export is a step");
+    assert_eq!(chain, [("export".to_string(), edited)]);
+
+    // An operation this arc does not hold is not called an edit.
+    let made = protocol(vec![export("COPY orders TO 'exports/orders.csv';\n")]);
+    let chain = preview_chain(&made, "export").expect("the export is a step");
+    let unread = PreviewOp::NotPreviewed(SINK_UNREAD.to_string());
+    assert_eq!(chain, [("export".to_string(), unread)]);
+}
+
+#[test]
+fn an_export_previews_the_rows_arc_says_it_writes() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let data = dir.path().join("orders.csv");
+    std::fs::write(&data, "n\n1\n2\n3\n").expect("the data writes");
+    let mut warm = WarmPreview::open(
+        &data,
+        FileReader::Csv,
+        "orders",
+        &[],
+        PREVIEW_FILE_LIMIT_BYTES,
+    )
+    .expect("the preview opens");
+    for (path, kind, wrote) in [
+        ("exports/a.csv", OutputKind::File, SinkOutputKind::File),
+        (
+            "exports/a",
+            OutputKind::Directory,
+            SinkOutputKind::Directory,
+        ),
+        ("s3://b/a.csv", OutputKind::Url, SinkOutputKind::Url),
+    ] {
+        let op = sink_op_of(Ok(Some(answered(path, kind))));
+        let PreviewOp::Sink {
+            destination,
+            output_kind,
+            summary,
+            ..
+        } = &op
+        else {
+            panic!("{path} previews as {op:?}");
+        };
+        assert_eq!((destination.as_str(), *output_kind), (path, wrote));
+        assert!(summary.contains(path), "{summary}");
+        // A draft previews as the step it is saved as does.
+        let built = answered(path, kind);
+        let draft = DraftModel {
+            model: model(&format!("COPY orders TO '{path}';\n")),
+            notes: Vec::new(),
+            extensions: Vec::new(),
+            preview_sql: built.preview_sql,
+            outputs: built.outputs,
+        };
+        assert_eq!(draft.sink_op().as_ref(), Some(&op));
+        let page = warm
+            .read("export", Some("orders"), &op, 2, &PreviewStop::default())
+            .expect("the rows read");
+        assert_eq!(page.rows, 3);
+    }
+    assert!(!Path::new(&dir.path().join("exports")).exists());
+}
+
+#[test]
+fn a_draft_with_no_answer_from_arc_never_runs_its_copy() {
+    let mut draft = DraftModel {
+        model: model("COPY orders TO 'out.csv';\n"),
+        notes: Vec::new(),
+        extensions: Vec::new(),
+        preview_sql: None,
+        outputs: Vec::new(),
+    };
+    let unread = PreviewOp::NotPreviewed(SINK_UNREAD.to_string());
+    assert_eq!(draft.sink_op(), Some(unread));
+    draft.model = "CREATE OR REPLACE TABLE \"t\" AS\nSELECT 1;\n".to_string();
+    assert_eq!(draft.sink_op(), None);
+}
+
+#[test]
+fn an_exports_preview_asks_for_the_extensions_its_model_loads() {
+    let step = export("LOAD spatial;\nCOPY orders TO 'out.csv';\n");
+    let sink = |sql: &str| PreviewOp::Sink {
+        preview_sql: sql.to_string(),
+        destination: "out.csv".to_string(),
+        output_kind: SinkOutputKind::File,
+        summary: String::new(),
+    };
+    let chain = [("export".to_string(), sink("SELECT 1"))];
+    assert_eq!(
+        declared_extensions_for_chain(&[], &[step], &chain),
+        ["spatial"]
+    );
+    let chain = [("export".to_string(), sink("LOAD webbed; SELECT 1"))];
+    let asked = collect_preview_extensions([], &chain, None, None, &ExtensionPins::new());
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].name, "webbed");
+}
+
+#[test]
+fn group_templates_gcs_and_azure_match_duckdb_slots() {
+    assert_eq!(GroupTemplate::Gcs.default_slots(), ["key_id", "secret"]);
+    assert_eq!(
+        GroupTemplate::AzureBlob.default_slots(),
+        [
+            "account_name",
+            "account_key",
+            "connection_string",
+            "endpoint"
+        ]
+    );
+    for (template, hint) in [
+        (GroupTemplate::Gcs, "gcs"),
+        (GroupTemplate::AzureBlob, "azure"),
+    ] {
+        assert!(GroupTemplate::ALL.contains(&template));
+        assert!(template.matches_group_hint(hint));
+        assert!(!template.matches_group_hint("s3_r2"));
+    }
+    // A set saved for Google Cloud Storage under the S3 template still binds.
+    assert!(GroupTemplate::S3R2.matches_group_hint("gcs"));
+}
+
+#[test]
+fn a_chart_over_an_export_is_refused_and_writes_nothing() {
+    use brightfield_keys::activity::{NEW_CHART, SHOW_CHART};
+    use brightfield_keys::Availability;
+
+    const SAMPLE: &str = "california_housing_sample.csv";
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let data = dir.join(SAMPLE);
+        let opened =
+            brightfield_shell::data_file::open(&data.to_string_lossy()).expect("the sample opens");
+        opened.protocol.save_to(dir).expect("the Protocol saves");
+        let manifest = dir.join("arcform.yaml");
+        let mut text = std::fs::read_to_string(&manifest).expect("the manifest reads");
+        text.push_str("  - name: export\n    sql: models/export.sql\n");
+        std::fs::write(&manifest, text).expect("the manifest writes");
+        std::fs::write(
+            dir.join("models/export.sql"),
+            "-- generated: write-delimited on california_housing_sample\n\
+             COPY california_housing_sample TO 'out.csv' (HEADER);\n",
+        )
+        .expect("the model writes");
+    });
+    let before = win.snapshot();
+    win.show_grid_of("export");
+    let node = win
+        .app
+        .node_in_focus()
+        .and_then(|focus| focus.table().cloned())
+        .expect("the export's grid is in front");
+    assert_eq!(
+        win.app.protocol_model().exporting_step(&node),
+        Some("export")
+    );
+
+    let missing = |why: &str| Some(Availability::Missing(why.to_string()));
+    for (verb, why) in [
+        (
+            NEW_CHART,
+            "export writes a file and makes no table to chart.",
+        ),
+        (
+            SHOW_CHART,
+            "export writes a file and makes no table to chart.",
+        ),
+        (
+            "save-rows-csv",
+            "export writes a file and makes no table to save.",
+        ),
+        (
+            "filter-rows-at-cursor",
+            "export writes a file and makes no table to work on.",
+        ),
+    ] {
+        assert_eq!(win.app.availability_of(verb), missing(why), "{verb}");
+    }
+
+    // Nor does asking past the greyed command start a run.
+    let ctx = win.ctx.clone();
+    assert!(!win.app.open_draft(&ctx, &node));
+    win.settle();
+    assert!(!win.app.node_preview_running());
+    assert_eq!(win.snapshot(), before);
+
+    // The table beside it is charted as before.
+    win.show_grid_of("california_housing_sample");
+    assert_eq!(
+        win.app.availability_of(NEW_CHART),
+        Some(Availability::Available)
+    );
+}

@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{PlotAxis, PlotScales, ScaleType, StackOffset};
+use brightfield_spec::layout::{MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 
 use crate::error::EmitError;
@@ -49,6 +49,12 @@ pub struct LowerCtx<'a> {
     /// tops off the raster. [`StackOffset::None`] for a plot that named no
     /// offset, which is the reading a spec written before this key had.
     pub stack_offset: StackOffset,
+    /// The columns the mark is split into small multiples by (`fx` / `fy`),
+    /// resolved against its enclosing plot at emit time. A lowerer that groups
+    /// adds them to its keys, so each panel has its own groups; one that
+    /// passes rows through already returns the columns. Empty for a mark that
+    /// is not split.
+    pub facets: MarkFacets,
     /// The tables whose geometry comes from another table through a key,
     /// keyed by the table a mark reads. A `geo` layer over one of these that
     /// aggregates groups its rows by the key and then attaches each shape,
@@ -69,6 +75,19 @@ pub struct GeometryKey {
     pub shapes: String,
     /// The column of `shapes` that `key` matches.
     pub shapes_key: String,
+}
+
+impl LowerCtx<'_> {
+    /// The split's columns as quoted names, without the ones `held` already
+    /// has: a bar split by its own category is grouped by it once.
+    fn facet_keys(&self, held: &[&str]) -> Vec<String> {
+        self.facets
+            .columns()
+            .into_iter()
+            .map(quoted_name)
+            .filter(|key| !held.contains(&key.as_str()))
+            .collect()
+    }
 }
 
 /// Trait for per-mark AST → IR lowering.
@@ -1246,8 +1265,18 @@ impl MarkLower for RectLowerer {
         // GROUP BY output order is unspecified in DuckDB and the renderer draws
         // in row order.
         let mut keys = vec![(binned_value.clone(), SortDir::Asc)];
-        if let Some(fill) = group {
-            let fill_q = quoted_name(fill);
+        // Each panel of a split plot has its own bars, so its columns are group
+        // keys too, and a stack starts again in each panel.
+        let fill_q = group.map(quoted_name);
+        let held: Vec<&str> = [Some(binned_value.as_str()), fill_q.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        for facet in ctx.facet_keys(&held) {
+            group_by.push(facet.clone());
+            keys.push((facet, SortDir::Asc));
+        }
+        if let (Some(fill), Some(fill_q)) = (group, fill_q) {
             group_by.push(fill_q.clone());
             aggregates.extend(stack_exprs(
                 &binned_value,
@@ -1255,6 +1284,7 @@ impl MarkLower for RectLowerer {
                 kind,
                 axis,
                 ctx.stack_offset,
+                &ctx.facet_keys(&[&binned_value]),
             ));
             keys.push((fill_q, SortDir::Asc));
         } else if ctx.stack_offset == StackOffset::Normalize {
@@ -1372,6 +1402,9 @@ fn grouping_fill(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Opti
 /// `an_occupied_bin_reaches_the_full_height_under_normalise` reads the stack
 /// tops off the raster rather than the ratio off a helper.
 ///
+/// `facets` are the split's columns on a plot of small multiples. They join
+/// the partition, so a stack is over one panel's rows and not the plot's.
+///
 /// A bin with no rows produces no row here, so the divisor is positive wherever
 /// it is evaluated and there is no zero to guard.
 fn stack_exprs(
@@ -1380,8 +1413,13 @@ fn stack_exprs(
     kind: ScaleType,
     axis: BinAxis,
     offset: StackOffset,
+    facets: &[String],
 ) -> Vec<AggregateExpr> {
-    let partition = bin_edge(bin_value, BinEdge::Low, kind);
+    let mut partition = bin_edge(bin_value, BinEdge::Low, kind);
+    for facet in facets {
+        partition.push_str(", ");
+        partition.push_str(facet);
+    }
     let count = "CAST(COUNT(*) AS DOUBLE)";
     let running = format!(
         "SUM({count}) OVER (PARTITION BY {partition} ORDER BY {})",
@@ -1618,14 +1656,15 @@ impl MarkLower for BarLowerer {
                 return Ok(plan);
             };
             let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
-            return Ok(apply_mark_sort(
+            return Ok(apply_split_sort(
                 plan,
                 &quoted_name(value_col),
                 tiebreak.as_deref(),
                 sort,
+                &ctx.facet_keys(&[]),
             ));
         };
-        match grouped_plan(mark, &agg, band_key, sort)? {
+        match grouped_plan(mark, ctx, &agg, band_key, sort)? {
             Some(plan) => Ok(plan),
             None => SimpleLowerer.lower(mark, ctx),
         }
@@ -1646,7 +1685,7 @@ impl MarkLower for SummaryLowerer {
             let Some(agg) = opt_aggregate(&mark.options, value_key) else {
                 continue;
             };
-            if let Some(plan) = grouped_plan(mark, &agg, group_key, None)? {
+            if let Some(plan) = grouped_plan(mark, ctx, &agg, group_key, None)? {
                 return Ok(plan);
             }
         }
@@ -1656,9 +1695,11 @@ impl MarkLower for SummaryLowerer {
 
 /// The rows of `mark` grouped by the column on `group_key` with `agg` worked
 /// out for each group, in the order `sort` asks for or else the group's own.
-/// `None` where `group_key` holds no plain column to group by.
+/// `None` where `group_key` holds no plain column to group by. Each panel of a
+/// split plot has its own groups, so the split's columns are group keys too.
 fn grouped_plan(
     mark: &Mark,
+    ctx: &LowerCtx<'_>,
     agg: &(AggregateFunc, Option<String>),
     group_key: &str,
     sort: Option<(bool, Option<u64>)>,
@@ -1690,18 +1731,97 @@ fn grouped_plan(
     };
     let aggregate = hex_aggregate_expr(agg);
     let value_alias = aggregate_output_column(&aggregate);
+    let facets = ctx.facet_keys(&[&band_key]);
     let aggregated = QueryPlan::Aggregation {
         input: Box::new(filtered),
-        group_by: vec![band_key.clone()],
+        group_by: [vec![band_key.clone()], facets.clone()].concat(),
         aggregates: vec![aggregate],
     };
     Ok(Some(match sort {
-        Some(sort) => apply_mark_sort(aggregated, &value_alias, Some(&band_key), sort),
+        Some(sort) => apply_split_sort(
+            aggregated,
+            &value_alias,
+            Some(&band_key),
+            sort,
+            &ctx.facet_keys(&[]),
+        ),
         None => QueryPlan::Order {
             input: Box::new(aggregated),
-            keys: vec![(band_key, SortDir::Asc)],
+            keys: std::iter::once(band_key)
+                .chain(facets)
+                .map(|key| (key, SortDir::Asc))
+                .collect(),
         },
     }))
+}
+
+/// [`apply_mark_sort`] for a bar that may be split into small multiples by
+/// `facets`. An unsplit bar is [`apply_mark_sort`]'s own plan.
+///
+/// The panels share one band axis, so the order and the `limit:` are of the
+/// bands and not of the rows, of which a band has one per panel. A band ranks
+/// by its largest value in any panel (its smallest, ascending), which is how
+/// Observable Plot reduces a band with several bars, and `limit: 10` keeps ten
+/// bands with every panel's bar for each.
+fn apply_split_sort(
+    plan: QueryPlan,
+    by: &str,
+    band: Option<&str>,
+    (descending, limit): (bool, Option<u64>),
+    facets: &[String],
+) -> QueryPlan {
+    let Some(band) = band.filter(|_| !facets.is_empty()) else {
+        return apply_mark_sort(plan, by, band, (descending, limit));
+    };
+    let (reduce, dir) = if descending {
+        ("max", "DESC")
+    } else {
+        ("min", "ASC")
+    };
+    let topped = QueryPlan::Projection {
+        input: Box::new(plan),
+        columns: vec![
+            "*".to_string(),
+            format!("{reduce}({by}) OVER (PARTITION BY {band}) AS {BAND_TOP_COL}"),
+        ],
+    };
+    let ranked = QueryPlan::Projection {
+        input: Box::new(topped),
+        columns: vec![
+            "*".to_string(),
+            format!("dense_rank() OVER (ORDER BY {BAND_TOP_COL} {dir}, {band}) AS {BAND_RANK_COL}"),
+        ],
+    };
+    let kept = match limit {
+        Some(n) => QueryPlan::Filter {
+            input: Box::new(ranked),
+            predicate: Predicate::Expr(format!("{BAND_RANK_COL} <= {n}")),
+        },
+        None => ranked,
+    };
+    QueryPlan::Order {
+        input: Box::new(kept),
+        keys: std::iter::once(BAND_RANK_COL.to_string())
+            .chain(facets.iter().cloned())
+            .map(|key| (key, SortDir::Asc))
+            .collect(),
+    }
+}
+
+/// A band's largest or smallest value over a split plot's panels, and its
+/// place in the order that gives ([`apply_split_sort`]).
+const BAND_TOP_COL: &str = "__bf_band_top";
+/// See [`BAND_TOP_COL`].
+const BAND_RANK_COL: &str = "__bf_band_rank";
+
+/// Whether `columns` are those of one of the two projections
+/// [`apply_split_sort`] ranks a split bar's bands with.
+pub(crate) fn ranks_bands(columns: &[String]) -> bool {
+    columns.iter().any(|column| {
+        [BAND_TOP_COL, BAND_RANK_COL]
+            .iter()
+            .any(|name| column.ends_with(&format!(" AS {name}")))
+    })
 }
 
 /// The `(descending, limit)` a parser-lifted [`SpecValue::Sort`] carries, or
@@ -1819,13 +1939,15 @@ impl MarkLower for CellLowerer {
         // GROUP BY the two category columns; aggregate aliased (count →
         // __bf_count, column aggregate → its source column) — the same
         // convention as hexbin, so the renderer's numeric-fill path reads it.
+        let mut group_by = vec![x_q.clone(), y_q.clone()];
+        group_by.extend(ctx.facet_keys(&[&x_q, &y_q]));
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
                 input: Box::new(filtered),
-                group_by: vec![x_q.clone(), y_q.clone()],
+                group_by: group_by.clone(),
                 aggregates: vec![hex_aggregate_expr(&agg)],
             }),
-            keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
+            keys: group_by.into_iter().map(|k| (k, SortDir::Asc)).collect(),
         })
     }
 }
@@ -2073,6 +2195,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }
@@ -2119,6 +2242,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }

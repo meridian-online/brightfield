@@ -1260,10 +1260,14 @@ pub(super) fn with_canvas_banner(
 }
 
 impl MeridianApp {
-    /// What the grid opened over the model pane is showing: the moved-to derived step table when
-    /// viewing a ran step over a model table, otherwise the model's `in_grid` label.
+    /// What the canvas over the waiting model pane is showing: a step by its name, the moved-to
+    /// derived step table when viewing a ran step over a model table, otherwise the model's
+    /// `in_grid` label.
     fn model_grid_showing_label(&self) -> Option<String> {
         let showing = self.model.as_ref().and_then(|m| m.in_grid.clone())?;
+        if let CanvasHolds::Step { step } = &self.canvas_holds {
+            return Some(step.clone());
+        }
         if self.holds_a_moved_node() {
             if let Some(node) = self.protocol.doc.model.table() {
                 let label = self.protocol.doc.model.label_of(node).unwrap_or(node);
@@ -2102,12 +2106,17 @@ impl MeridianApp {
     /// Build the pane header for `StepPane`: `<step>` or `<step> › <active_output>`,
     /// segmented switcher (`Step`, plus `Grid ⌥⌘G` / `Chart ⌥⌘C` when
     /// `step_active_output` is `Some`), and right-aligned `<model path or op@version> · <state/duration>`.
+    /// Over a waiting model pane the crumbs lead with `Model`, the link back to it.
     pub(super) fn step_pane_header(&self, step: &str) -> NodeHeader {
         use brightfield_keys::activity::{SHOW_CHART, SHOW_GRID};
         use brightfield_protocol::graph::SeamKind;
         let model = &self.protocol.doc.model;
         let active_out = self.step_active_output(step);
-        let mut breadcrumb = vec![Crumb::new(step.to_owned())];
+        let mut breadcrumb = Vec::new();
+        if self.model_behind_grid() {
+            breadcrumb.push(Crumb::new("Model").linked("Back to the model"));
+        }
+        breadcrumb.push(Crumb::new(step.to_owned()));
         if let Some(out_id) = &active_out {
             let label = model.label_of(out_id).unwrap_or(out_id.as_str());
             breadcrumb.push(Crumb::new(label.to_owned()));

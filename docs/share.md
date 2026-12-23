@@ -136,6 +136,13 @@ Before the archive is moved to the chosen path, Share checks it with the opener'
 
 Nothing new is needed. The archive opens restricted, as every archive does: it shows its spine, steps, SQL, charts, and bound report preview (reading `.results/*.parquet` and `.results/run-summary.json` with zero SQL execution), and runs nothing until the receiver presses Trust. Run then reproduces the sender's results.
 
+The canvas draws one tile per file in `dashboards/`, then `charts/`, then `panels/` (`protocol_panels::load_shipped`), each from the shipped results with DuckDB confined to them.
+
+- **A file in `panels/` that is an exact copy of a chart or dashboard is drawn once.** Archives made for a Brightfield that drew only `panels/` before trust carry their charts in both folders.
+- **A chart file, or a chart a dashboard names, that is a link leading outside the Protocol's folder is refused** in its own tile, and the others draw.
+- **A Protocol that carries no results and has nothing in `panels/` opens on its graph.** One with `panels/` says it has not run yet.
+- **A chart or dashboard added or edited while the Protocol is open restricted is drawn again**, as a panel is.
+
 `early-access-collaborate` ("Hosted protocols") is always in the Protocol section and opens the early-access page with `want=collaborate`. It is the better way for two people to keep working on one Protocol, since a hand-over has no merge.
 
 ## The early-access links

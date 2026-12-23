@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::support::harness::{press, runner};
 use brightfield_engine::RowsView;
-use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
+use brightfield_shell::data_grid::{use_own_preview_gate_on_this_thread, PREVIEW_ROWS};
 use brightfield_shell::design::Mode;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
@@ -492,5 +492,50 @@ fn a_typed_statement_feeds_the_column_explorer_its_own_rows() {
     assert_eq!(
         win.app.right_rail_labels().first().map(String::as_str),
         Some("Columns (2)")
+    );
+}
+
+/// The preview holds the filter's first page, so the table ends at that
+/// page's last row however far it is scrolled, and the band at the foot says
+/// which rows those are.
+#[test]
+fn a_typed_filters_preview_ends_at_the_last_row_it_read() {
+    let (mut win, _f) = Window::housing(&TempDir::new("scroll"));
+    win.key(egui::Key::Space);
+    win.type_text(FILTER);
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    let at = {
+        let table = win.app.chart_doc().grid_drawn().expect("a drawn table");
+        let (_, cell, clip) = table.row_cells.last().expect("a drawn row");
+        cell.intersect(*clip).left_center() + egui::vec2(4.0, 0.0)
+    };
+    win.run(vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -1_000_000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..10 {
+        win.settle();
+    }
+    let doc = win.app.chart_doc();
+    let table = doc.grid_drawn().expect("a drawn table");
+    assert_eq!(
+        table.row_cells.last().map(|(row, _, _)| row + 1),
+        Some(PREVIEW_ROWS),
+        "the scroll ends at the last row read"
+    );
+    assert!(
+        table.row_cells[0].0 > 0,
+        "the wheel scrolled the grid: {:?}",
+        table.row_cells
+    );
+    assert_eq!(
+        doc.foot_drawn().expect("the foot band").count,
+        "first 128 of 8,831 rows \u{b7} 9 columns"
     );
 }

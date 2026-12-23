@@ -34,6 +34,9 @@ pub struct OperationContext {
     pub takes_sources: bool,
     /// The table whose grid is in front, when one is.
     pub in_front: Option<InFront>,
+    /// Why the grid in front is of no table, when a step that writes a file
+    /// is there.
+    pub no_table: Option<String>,
     /// Each table of the Protocol, recorded or kept, with its columns once
     /// they are known.
     pub tables: Vec<(String, Option<Vec<String>>)>,
@@ -149,6 +152,15 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         situation
             .instead
             .push((Need::Condition(Condition::LoadedTable), offer.to_string()));
+    }
+    if let Some(why) = &cx.no_table {
+        for need in [
+            Need::Selected(Selected::GridRows),
+            Need::Selected(Selected::GridColumn),
+            Need::Condition(Condition::LoadedTable),
+        ] {
+            situation.instead.push((need, why.clone()));
+        }
     }
     if let Some(step) = where_held {
         situation.instead.push((

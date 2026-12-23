@@ -570,6 +570,20 @@ pub(super) fn consumed_option_shape_is_readable(
                     })
         );
     }
+    // A split is by a column named in the file. `facet` is read where it says
+    // whether the mark is split, and not where it says how (`exclude`, `super`).
+    match key {
+        "fx" | "fy" => {
+            return maybe_lift(val).is_none() && val.as_str().is_some_and(|s| !s.is_empty())
+        }
+        "facet" => {
+            return matches!(
+                val,
+                serde_yaml::Value::Null | serde_yaml::Value::Bool(false)
+            ) || matches!(val.as_str(), Some("auto" | "include"))
+        }
+        _ => {}
+    }
     if maybe_lift(val).is_some() {
         return true;
     }

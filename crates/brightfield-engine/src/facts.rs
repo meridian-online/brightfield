@@ -46,6 +46,11 @@ pub struct MarkFacts {
     /// the same way by the caller: no entry means the channel goes on being
     /// refused.
     pub band_categories: Vec<(String, Vec<String>)>,
+    /// Every value of each column the mark is split into small multiples by,
+    /// keyed `fx` or `fy` and in the column's own type, so they are named as the
+    /// rows' values are: a sample that leaves out all of one value's rows would
+    /// otherwise leave out its panel.
+    pub facet_values: Vec<(String, duckdb::arrow::record_batch::RecordBatch)>,
 }
 
 /// The x and y channel column expressions of the mark at `index`, quoted for
@@ -126,6 +131,18 @@ pub(crate) fn band_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The columns the mark at `index` is split by, as `(wire name, quoted SQL
+/// identifier)`; none for a mark or a plot that is drawn whole.
+pub(crate) fn facet_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
+    let facets = brightfield_sql::emit::enclosing_plot_facets(spec, index);
+    [("fx", facets.fx), ("fy", facets.fy)]
+        .into_iter()
+        .filter_map(|(side, column)| {
+            column.map(|c| (side.to_string(), format!("\"{}\"", c.replace('"', "\"\""))))
+        })
+        .collect()
+}
+
 /// Run one channel's category query and read its column, row by row.
 ///
 /// The values arrive in the order the statement produced them, and what that
@@ -160,6 +177,23 @@ pub(crate) fn read_categories(
         }
     }
     Ok(out)
+}
+
+/// Run one split column's distinct-values query, keeping the column's type.
+pub(crate) fn read_facet_values(
+    conn: &Connection,
+    sql: &str,
+    mark_index: usize,
+) -> Result<Vec<duckdb::arrow::record_batch::RecordBatch>, EngineError> {
+    let fail = |cause: duckdb::Error| EngineError::QueryFailed {
+        mark_index,
+        mark_kind: "unsampled-split".to_string(),
+        sql: sql.to_string(),
+        cause,
+    };
+    let mut stmt = conn.prepare(sql).map_err(fail)?;
+    let batches = stmt.query_arrow(duckdb::params![]).map_err(fail)?;
+    Ok(batches.filter(|batch| batch.num_rows() > 0).collect())
 }
 
 /// Run the facts query and read its one row.
@@ -206,5 +240,6 @@ pub(crate) fn read_mark_facts(
         y_domain: if has_y { pair(1) } else { None },
         categories: Vec::new(),
         band_categories: Vec::new(),
+        facet_values: Vec::new(),
     })
 }

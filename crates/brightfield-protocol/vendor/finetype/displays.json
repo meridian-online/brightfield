@@ -154,7 +154,13 @@
    "time": "%d/%b/%Y:%H:%M:%S %Z"
   },
   "datetime.timestamp.ctime": {
-   "time": "%a %b %-d %H:%M:%S %Y"
+   "time": "%a %b %e %H:%M:%S %Y"
+  },
+  "datetime.timestamp.ctime_offset": {
+   "time": "%a %b %-d %H:%M:%S %Z %Y"
+  },
+  "datetime.timestamp.dmy_dash_24h": {
+   "time": "%d-%m-%Y %H:%M"
   },
   "datetime.timestamp.dmy_hm": {
    "time": "%d/%m/%Y %H:%M"
@@ -207,6 +213,9 @@
   "datetime.timestamp.mdy_12h": {
    "time": "%m/%d/%Y %I:%M %p"
   },
+  "datetime.timestamp.mdy_12h_seconds": {
+   "time": "%m/%d/%Y %I:%M:%S %p"
+  },
   "datetime.timestamp.mdy_24h": {
    "time": "%m/%d/%Y %H:%M:%S"
   },
@@ -239,6 +248,12 @@
   },
   "datetime.timestamp.sql_standard": {
    "time": "%Y-%m-%d %H:%M:%S"
+  },
+  "datetime.timestamp.sql_utc": {
+   "time": "%Y-%m-%d %H:%M:%S %Z"
+  },
+  "datetime.timestamp.ymd_12h": {
+   "time": "%Y-%m-%d %I:%M %p"
   },
   "finance.currency.amount": {
    "money": true,
@@ -341,5 +356,5 @@
   }
  },
  "source": "https://github.com/meridian-online/finetype/blob/<tag>/labels/definitions_*.yaml",
- "tag": "v0.6.69"
+ "tag": "v0.6.71"
 }

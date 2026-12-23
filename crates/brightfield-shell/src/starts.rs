@@ -644,7 +644,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: NYC_YELLOW_TAXI,
-            revision: 5,
+            revision: 6,
             files: NYC_YELLOW_TAXI_FILES,
         }),
     },

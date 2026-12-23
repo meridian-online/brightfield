@@ -25,6 +25,8 @@
 //! `open-analytics` checkout too.
 
 mod duckdb_stamp;
+#[cfg(test)]
+mod duckdb_store;
 mod duckdb_times;
 mod flags;
 mod gate;

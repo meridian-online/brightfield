@@ -93,9 +93,10 @@ impl Live {
     /// The extension directory is [`cold_cache`] rather than DuckDB's default
     /// `~/.duckdb`, and that is the whole reason this branch reached CI red.
     /// Bringing a native type source up runs the extension's own registration,
-    /// which mentions `json`; DuckDB answers by autoloading it. A developer's
-    /// `~/.duckdb` has `json` in it from some unrelated afternoon, so the
-    /// autoload succeeded and the tests passed; a fresh runner has nothing, so
+    /// which mentions `json`; the engine did not link `json` then, so DuckDB
+    /// answered by autoloading it. A developer's
+    /// `~/.duckdb` had `json` in it from some unrelated afternoon, so the
+    /// autoload succeeded and the tests passed; a fresh runner had nothing, so
     /// it failed inside a `#[no_mangle]` frame and took the process down with
     /// `SIGABRT`. Warm machine green, cold machine dead, and the difference
     /// was a directory outside the repository. Pointing this somewhere empty
