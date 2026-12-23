@@ -739,6 +739,14 @@ fn a_start_does_not_open_a_database_no_finished_run_made() {
     let running = win.app.run_in_progress();
     allow(0o755);
 
+    // The run ends, however it ends, while this test still holds the config folder's variable.
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(50));
+        win.frame();
+    }
+
     assert!(
         kept,
         "the database was removed, so this test proves nothing"

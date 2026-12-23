@@ -754,12 +754,11 @@ impl Run {
         std::thread::spawn(move || {
             // One run of a folder at a time, whichever Brightfield process asks.
             let lock = crate::run_lock::wait(&worker_dir);
-            // Read under the lock, so the stream of a run this one waited for is an earlier one.
-            earlier.set(streams_in(&worker_dir)).ok();
             if first && !crate::starts::clear_unless_ran(&worker_dir) {
+                let record = record_paths_newest_first(&worker_dir).into_iter().next();
                 drop(lock);
                 tx.send(Finished {
-                    record: record_paths_newest_first(&worker_dir).into_iter().next(),
+                    record,
                     log: "Another Brightfield window ran this Protocol, so it was not run again."
                         .to_string(),
                     succeeded: true,
@@ -768,6 +767,8 @@ impl Run {
                 wake();
                 return;
             }
+            // Read under the lock, so the stream of a run this one waited for is an earlier one.
+            earlier.set(streams_in(&worker_dir)).ok();
             // Wait off the UI thread for any cancelled panel-reload worker to
             // finish releasing this Protocol's database before `arc run` opens
             // it for writing.
