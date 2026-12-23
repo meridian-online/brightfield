@@ -70,8 +70,8 @@
 //! constant. The navigator collapses to [`NAVIGATOR_THIN_WIDTH`] — room for
 //! its thin column of step marks — while the inspector collapses to
 //! [`chrome::rail_selector_height`] as a side stub. The bottom ledger rail
-//! leaves nothing: it goes away whole and names the control that brings it
-//! back, the status band's run status ([`Collapse::AwayReopenedBy`]).
+//! goes away whole and names the control that brings it back, the status
+//! band's run status ([`Collapse::AwayReopenedBy`]).
 //! `the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot` and
 //! `the_navigator_rail_collapses_from_its_strip_and_reopens` are the two ends
 //! of that, drawn.

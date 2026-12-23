@@ -1518,7 +1518,7 @@ impl ProtocolModel {
     }
 
     /// How long the recorded run's steps took together, in milliseconds: the sum of the
-    /// durations its record holds. `None` when the record holds none, or there is no record.
+    /// durations its record holds. `None` without a recorded duration, or without a record.
     #[must_use]
     pub fn run_duration_ms(&self) -> Option<u64> {
         self.steps

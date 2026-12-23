@@ -831,7 +831,7 @@ impl MeridianApp {
             entries.push(run);
         }
         // `?` opens the sheet where no overlay is open and no field has the keyboard
-        // (`overlay_open_keys`), and the band names the key only where it acts.
+        // (`overlay_open_keys`), and the band names the key where it acts.
         if self.overlay_keys.help.is_some()
             && self.overlay.is_none()
             && !ui.ctx().egui_wants_keyboard_input()

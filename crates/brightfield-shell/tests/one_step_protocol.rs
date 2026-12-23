@@ -2339,9 +2339,8 @@ fn adopting_a_document_re_derives_the_ledger_default() {
 /// the side rails reach the status band.**
 ///
 /// Read off a frame the window drew rather than off the state the window
-/// holds. A console put away draws nothing, so `MeridianApp::region_rect` has
-/// no rect for it, and a rail that was recorded collapsed and drawn all the
-/// same fails here. The room it gave up is read off the canvas's and the
+/// holds. `MeridianApp::region_rect` has no rect for a console put away, and
+/// a rail that was recorded collapsed and drawn all the same fails here. The room it gave up is read off the canvas's and the
 /// navigator's own rects, which end where the status band begins.
 ///
 /// Driven through `Boot::data_file` and a real frame, the way the shell opens
