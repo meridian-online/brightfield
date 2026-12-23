@@ -89,7 +89,8 @@ pub(crate) use filter_bar::{
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
-    ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
+    condition_field_id, ConditionEdit, FilterCondition, ASKING_STEP_VALUES, CHECKS_LABEL,
+    CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVERT_CONDITION,
 };
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
@@ -819,6 +820,11 @@ pub struct ProtocolDoc {
     /// The saved operator step a reader asked to edit this frame, from the
     /// Step section's **Edit step** or a step row's menu. Taken by the window.
     edit_step_ask: Option<String>,
+    /// The condition of the saved filter the Step section describes, or `None`
+    /// where it describes no such step. Set by the window each frame.
+    pub filter_condition: Option<FilterCondition>,
+    /// What the condition field asked for this frame. Taken by the window.
+    condition_edit: Option<ConditionEdit>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
@@ -1491,6 +1497,11 @@ impl ProtocolDoc {
         self.edit_step_ask.take()
     }
 
+    /// Take what the condition field asked for this frame, if anything.
+    pub fn take_condition_edit(&mut self) -> Option<ConditionEdit> {
+        self.condition_edit.take()
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1518,6 +1529,8 @@ impl ProtocolDoc {
             spine_ask: None,
             edit_step_refusal: None,
             edit_step_ask: None,
+            filter_condition: None,
+            condition_edit: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1568,6 +1581,8 @@ impl ProtocolDoc {
             spine_ask: None,
             edit_step_refusal: None,
             edit_step_ask: None,
+            filter_condition: None,
+            condition_edit: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1658,14 +1673,7 @@ impl ProtocolDoc {
     /// Protocol.
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
-        self.canvas.invalidate();
-        self.invalidate_rail_graph();
-        self.filter_bar_drawn = None;
-        self.spine_filter_drawn = None;
-        self.fold_toggle_consumed_click = false;
-        self.canvas_drawers.clear();
-        self.rail_graph_drawers.clear();
-        self.step_values = None;
+        self.forget_what_was_drawn();
     }
 
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
@@ -1731,6 +1739,13 @@ impl ProtocolDoc {
         if auto_expand_failures {
             self.model.apply_run_failure_auto_expand();
         }
+        self.forget_what_was_drawn();
+    }
+
+    /// Drop what was drawn of, or asked about, the graph just replaced
+    /// (`a_closed_protocols_condition_is_not_kept` in
+    /// `tests/filter_condition_edit.rs`).
+    fn forget_what_was_drawn(&mut self) {
         self.canvas.invalidate();
         self.invalidate_rail_graph();
         self.filter_bar_drawn = None;
@@ -1739,6 +1754,8 @@ impl ProtocolDoc {
         self.canvas_drawers.clear();
         self.rail_graph_drawers.clear();
         self.step_values = None;
+        self.filter_condition = None;
+        self.condition_edit = None;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called

@@ -1075,6 +1075,10 @@ pub(super) struct StepPaneState {
     worker: StepPreviewWorker,
     recognise_worker: RecogniseWorker,
     pub(super) snap_revision: u64,
+    /// The condition of the saved filter the Step section describes.
+    pub(super) condition: Option<super::filter_condition::ConditionRead>,
+    /// By step, the last text of its condition that read as one.
+    pub(super) edited_conditions: BTreeMap<String, String>,
     pub(super) drawn_cte_chips: Vec<(String, egui::Rect)>,
     pub(super) drawn_final_chip: Option<egui::Rect>,
     pub(super) drawn_output_tabs: Vec<(AssetId, egui::Rect)>,
@@ -1104,6 +1108,8 @@ impl Default for StepPaneState {
             worker: StepPreviewWorker::default(),
             recognise_worker: RecogniseWorker::default(),
             snap_revision: 1,
+            condition: None,
+            edited_conditions: BTreeMap::new(),
             drawn_cte_chips: Vec::new(),
             drawn_final_chip: None,
             drawn_output_tabs: Vec::new(),
@@ -1117,6 +1123,13 @@ impl StepPaneState {
     /// Signal the background DuckDB preview worker to stop without waiting yet.
     pub(super) fn stop_preview_worker(&mut self) {
         self.worker.stop();
+    }
+
+    /// Drop the preview an edit asked for, and have the pane ask again when it
+    /// is next drawn.
+    pub(super) fn hold_preview_until_drawn(&mut self) {
+        self.debounce = None;
+        self.last_step_drawn = None;
     }
 
     pub(super) fn is_step_dirty(&self, step: &str) -> bool {
@@ -1408,6 +1421,8 @@ impl MeridianApp {
         self.step_pane.conflict_notice = None;
         self.step_pane.save_error = None;
         self.step_pane.recognised_badge = None;
+        self.step_pane.condition = None;
+        self.step_pane.edited_conditions.clear();
         self.step_pane.debounce = None;
         self.step_pane.drawn_cte_chips.clear();
         self.step_pane.drawn_final_chip = None;
@@ -1530,7 +1545,7 @@ impl MeridianApp {
     }
 
     /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
-    fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
+    pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
             let writable = self.step_writable(step);
             let loaded = if let Some(typed) = self
@@ -2018,7 +2033,25 @@ impl MeridianApp {
             ),
         };
         if let Ok(inputs) = reloaded {
+            // Laying the Protocol out again selects its first source, so what
+            // was selected is put back, and a filter saved from the grid keeps
+            // its Step section
+            // (`an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place`
+            // in `tests/filter_condition_edit.rs`).
+            let held = self.protocol.doc.model.selected().cloned();
+            let held_step = self.protocol.doc.model.selected_step().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
+            // The Editor reads the rewritten file again beside a grid the save
+            // left in front (the same test).
+            self.step_sql_read = None;
+            // A node inside a closed fold is still selected.
+            if let Some(id) = held.filter(|id| self.protocol.doc.model.label_of(id).is_some()) {
+                self.protocol.doc.model.select_id(id);
+            } else if let Some(step) =
+                held_step.filter(|step| self.protocol.doc.model.knows_step(step))
+            {
+                self.protocol.doc.model.select_step(step);
+            }
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
             self.refresh_clean_step_buffers();
