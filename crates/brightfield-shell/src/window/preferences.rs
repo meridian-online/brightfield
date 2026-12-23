@@ -617,14 +617,16 @@ impl MeridianApp {
         let holds_one_there = self
             .held_protocol_dir()
             .is_some_and(|dir| is_within(&dir, &offer.from));
-        let to = Leaving::MoveAll {
-            from: offer.from,
-            to: offer.to,
-        };
         if holds_one_there {
+            let to = Leaving::MoveAll {
+                from: offer.from,
+                to: offer.to,
+            };
             self.leave(ctx, to);
         } else {
-            self.go(ctx, to);
+            // Not a way out of the open Protocol, which keeps its work: `go` would drop a map not
+            // saved and take back the steps it added.
+            self.move_all_protocols(ctx, &offer.from, &offer.to, false);
         }
     }
 

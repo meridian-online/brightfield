@@ -533,6 +533,59 @@ fn the_old_folder_open_as_a_protocol_keeps_its_draft_through_the_move() {
     assert!(win.app.title().contains(UNSAVED_MARK), "with its draft");
 }
 
+/// A map not saved, with the countries it added to the open Protocol, is kept through a move that
+/// does not take that Protocol.
+#[test]
+fn the_old_folder_open_as_a_protocol_keeps_its_unsaved_map_through_the_move() {
+    let _serial = serial();
+    let (parent, elsewhere) = roots("map_in_the_old_folder");
+    let csv = scratch().join("input").join("outer_orders.csv");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/orders_by_country.csv"),
+        &csv,
+    )
+    .expect("the orders copy");
+    let mut win = Window::new();
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let outer = win.dir().expect("a Protocol");
+    let copy = elsewhere.join("copy");
+    copy_dir(&outer, &copy);
+    std::fs::rename(&copy, outer.join("inner")).expect("a Protocol inside the open one");
+    protocols_dir::set_root(&elsewhere).unwrap();
+    protocols_dir::set_root(&outer).unwrap();
+
+    win.run(vec![press(
+        egui::Key::N,
+        egui::Modifiers {
+            alt: true,
+            ..command()
+        },
+    )]);
+    win.settle();
+    let cells = win.app.four_square_cells().expect("the four-square shows");
+    let map = cells
+        .iter()
+        .position(|says| says.starts_with("Fills each country by its rows"))
+        .unwrap_or_else(|| panic!("no cell offers the map: {cells:?}"));
+    assert!(win.app.pick_suggestion(&win.ctx.clone(), map));
+    win.settle();
+    let mapped = |win: &Window| win.app.draft().is_some_and(|d| d.wrote.is_some());
+    let manifest = || std::fs::read_to_string(outer.join("arcform.yaml")).expect("a manifest");
+    assert!(mapped(&win), "the map added its countries: {}", win.said());
+    let with_countries = manifest();
+
+    win.choose(&parent);
+    win.answer_offer(true);
+    assert!(win.app.close_question().is_none(), "nothing is asked");
+    assert_eq!(
+        win.report().moved,
+        vec![(outer.join("inner"), parent.join("inner"))]
+    );
+    assert!(mapped(&win), "the map stays: {}", win.said());
+    assert_eq!(manifest(), with_countries, "and the steps it added");
+}
+
 /// Copy the folder `from` to `to`.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a folder");
