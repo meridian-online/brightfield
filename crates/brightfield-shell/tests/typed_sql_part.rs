@@ -347,3 +347,33 @@ fn two_subqueries_with_the_same_query_are_each_named_by_their_own_alias() {
         Some("Previewing a, the part of the statement at the cursor")
     );
 }
+
+#[test]
+fn another_parts_rows_are_not_brought_back_under_the_part_at_the_cursor() {
+    let mut win = Window::open();
+    let last = "select * from old o where population = \
+                (select max(population) from california_housing where house_age = o.house_age)";
+    win.state(&[
+        "with old as (select * from california_housing where house_age >= 52)",
+        last,
+    ]);
+    win.keys(egui::Key::ArrowLeft, last.len() + 2);
+    win.read();
+    assert_eq!(
+        win.app.typed_part_line().as_deref(),
+        Some("Previewing old, the part of the statement at the cursor")
+    );
+    // Into the correlated subquery, just before its closing bracket.
+    win.keys(egui::Key::ArrowRight, last.len() + 1);
+    win.read();
+    let line = win.app.typed_part_line().expect("a line above the grid");
+    assert!(line.starts_with("Cannot preview the subquery"), "{line}");
+    // Half typed there, nothing reads; the CTE's rows do not come back.
+    win.type_text(" and");
+    win.read();
+    let line = win.app.typed_part_line();
+    assert!(
+        !line.as_deref().is_some_and(|l| l.contains("old")),
+        "{line:?}"
+    );
+}

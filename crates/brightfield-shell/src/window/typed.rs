@@ -298,7 +298,10 @@ impl MeridianApp {
     /// the form is shut or before a read of it has found rows, when the grid
     /// shows what it would anyway, and when the rows are a filter the `where`
     /// field can take, which the loaded table's grid previews instead
-    /// ([`crate::app::ChartDoc::preview_typed_where`]).
+    /// ([`crate::app::ChartDoc::preview_typed_where`]), unless the part at the
+    /// caret cannot be read on its own: the whole statement's rows are then
+    /// shown here, under the line saying why. The rows of the part at the
+    /// caret are shown in place of any of these ([`Self::typed_part_in_grid`]).
     pub(super) fn typed_grid_step(&mut self) -> Option<String> {
         // An operation being made shows its rows the same way, and no statement form stands
         // while one is made.
@@ -417,8 +420,9 @@ impl MeridianApp {
     /// in**, under the line naming that part, and name the step the statement
     /// would be kept as, or the part when the statement has not been read.
     /// `None` while the caret is in no part, before a part's rows are read,
-    /// and when the part at the caret cannot be read on its own: the grid
-    /// then shows the whole statement. While the caret is in a part of a
+    /// and when the part at the caret cannot be read on its own, when the
+    /// grid shows the whole statement; but while the whole statement does not
+    /// read either, that part's own last rows stay. While the caret is in a part of a
     /// filter the `where` field can take, the part's rows are shown in place
     /// of the filter's.
     fn typed_part_in_grid(&mut self) -> Option<String> {

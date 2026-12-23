@@ -11,11 +11,11 @@
 //! `WITH` is read as [`brightfield_engine::analyse_cursor`] previews it for
 //! the step editor: the CTEs up to and including it, then `SELECT *` from it,
 //! so a recursive CTE reads as the statement would make it. A CTE of a
-//! subquery's `WITH` is read the same way, after the CTEs in reach before it.
-//! Any other part is read as its own text after the CTEs in reach at the
-//! cursor, those of every query around it, so a subquery that names a CTE
-//! reads it; inside brackets when it opens with a `WITH` of its own, and
-//! under `WITH RECURSIVE` when a `WITH` it borrows from is recursive. A
+//! subquery's `WITH` is read the same way within its own query. Any other
+//! part is read as its own text. Either is wrapped in the CTEs in reach at
+//! the cursor, one `WITH` for each query around it, so a subquery that names
+//! a CTE reads it, a name an inner CTE shadows resolves as in the statement,
+//! and only a `WITH` written `RECURSIVE` is. A
 //! subquery that
 //! reads a column of the query around it cannot be read on its own; DuckDB's
 //! reason is then said above the grid, and the grid shows the whole statement.
@@ -215,7 +215,10 @@ impl TypedReads {
     /// cursor is in no part, or before any part has read, when the grid shows
     /// the whole statement. A part's rows stay shown, under that part's name,
     /// until the rows of the part the cursor is now in land, and while the
-    /// part at the cursor and the whole statement are both refused.
+    /// part at the cursor and the whole statement are both refused, when they
+    /// are that part's own. Two parts with the same query share their rows,
+    /// which take the name of the one the cursor is in at once
+    /// ([`Self::caret_at`]).
     #[must_use]
     pub fn part_view(&self) -> Option<PartView<'_>> {
         let at = self.part()?;
@@ -223,8 +226,19 @@ impl TypedReads {
         // stands: while the statement does not read either, as when it is
         // half typed, the last part's rows stay.
         if let Some((key, why)) = &self.parts.refused {
-            if key.0 == self.text && key.1 == at.sql && self.current().is_some() {
-                return Some(PartView::Refused(at, why));
+            if key.0 == self.text && key.1 == at.sql {
+                if self.current().is_some() {
+                    return Some(PartView::Refused(at, why));
+                }
+                // Another part's rows are not brought back under the name
+                // of the part at the cursor: the whole statement's last rows
+                // stay instead.
+                return self
+                    .parts
+                    .shown
+                    .as_ref()
+                    .filter(|shown| same_part(&shown.part, at))
+                    .map(PartView::Rows);
             }
         }
         self.parts.shown.as_ref().map(PartView::Rows)
@@ -398,6 +412,12 @@ impl TypedReads {
     }
 }
 
+/// Whether `a` and `b` are the same part across an edit: the same CTE or
+/// alias, or, for a subquery with no alias, one opening at the same byte.
+fn same_part(a: &StatementPart, b: &StatementPart) -> bool {
+    a.cte == b.cte && a.name == b.name && (a.name.is_some() || a.span.start == b.span.start)
+}
+
 /// The read that makes `part`'s rows, a part of the statement `text`, as a
 /// table of `source`: the steps the whole statement reads and theirs, so the
 /// shared connection stays open over them as the cursor moves, then the part
@@ -506,21 +526,28 @@ fn part_at(
             });
         }
     }
-    // The CTEs in reach at the cursor, from the statement's query outwards
-    // in, each from the text of its own query, and whether any of those
-    // `WITH`s is recursive; and the CTE whose body the innermost query is,
-    // when it is one.
-    let mut in_reach: Vec<Range<usize>> = ctes_before_caret(analysis)
-        .into_iter()
-        .map(|cte| cte.span)
-        .collect();
-    let mut recursive = opens_with_recursive(text);
+    // The CTEs in reach at the cursor at each query from the statement's
+    // outwards in, each from the text of its own query, with whether that
+    // query's `WITH` is recursive; and the CTE whose body the innermost query
+    // is, when it is one.
+    let mut levels: Vec<(Vec<Range<usize>>, bool)> = vec![(
+        ctes_before_caret(analysis)
+            .into_iter()
+            .map(|cte| cte.span)
+            .collect(),
+        opens_with_recursive(text),
+    )];
     let mut named_cte: Option<(String, Range<usize>)> = None;
     for query in &brackets[..brackets.len() - 1] {
         let level = analyse_cursor(parser, &text[query.clone()], caret - query.start);
         let at = |span: &Range<usize>| query.start + span.start..query.start + span.end;
-        in_reach.extend(ctes_before_caret(&level).iter().map(|cte| at(&cte.span)));
-        recursive |= opens_with_recursive(&text[query.clone()]);
+        levels.push((
+            ctes_before_caret(&level)
+                .iter()
+                .map(|cte| at(&cte.span))
+                .collect(),
+            opens_with_recursive(&text[query.clone()]),
+        ));
         if let Some(cte) = level
             .ctes
             .iter()
@@ -529,29 +556,36 @@ fn part_at(
             named_cte = Some((cte.name.clone(), at(&cte.span)));
         }
     }
-    let body = &text[innermost.clone()];
     // A CTE of a subquery's `WITH` is read as the statement's own are: with
-    // itself among the CTEs, then `SELECT *` from it, so a recursive one
-    // names itself. A query of its own `WITH` is read from inside brackets,
-    // since one `WITH` cannot follow another; on a line of its own, past a
-    // comment the body may end in.
-    let tail = match &named_cte {
+    // itself among its query's CTEs, then `SELECT *` from it, so a recursive
+    // one names itself.
+    let mut sql = match &named_cte {
         Some((name, span)) => {
-            in_reach.push(span.clone());
+            if let Some((ctes, _)) = levels.last_mut() {
+                ctes.push(span.clone());
+            }
             format!("SELECT * FROM {}", quoted(name))
         }
-        None if !in_reach.is_empty() && opens_with_with(body) => {
-            format!("SELECT * FROM (\n{body}\n)")
+        None => text[innermost.clone()].to_string(),
+    };
+    // Each query's CTEs make a `WITH` of their own around what is inside
+    // it, so a name one shadows resolves as it does in the statement and
+    // only a `WITH` written recursive is. One `WITH` cannot follow another,
+    // so an inner one is read from inside brackets, on a line of its own,
+    // past a comment it may end in.
+    for (ctes, recursive) in levels.iter().rev() {
+        if ctes.is_empty() {
+            continue;
         }
-        None => body.to_string(),
-    };
-    let sql = if in_reach.is_empty() {
-        tail
-    } else {
-        let ctes: Vec<&str> = in_reach.iter().map(|span| &text[span.clone()]).collect();
-        let with = if recursive { "WITH RECURSIVE" } else { "WITH" };
-        format!("{with} {}\n{tail}", ctes.join(",\n"))
-    };
+        let inner = if opens_with_with(&sql) {
+            format!("SELECT * FROM (\n{sql}\n)")
+        } else {
+            sql
+        };
+        let listed: Vec<&str> = ctes.iter().map(|span| &text[span.clone()]).collect();
+        let with = if *recursive { "WITH RECURSIVE" } else { "WITH" };
+        sql = format!("{with} {}\n{inner}", listed.join(",\n"));
+    }
     let cte = named_cte.is_some();
     let name = match named_cte {
         Some((name, _)) => Some(name),
@@ -725,7 +759,8 @@ mod tests {
         assert!(part.cte);
         assert_eq!(
             part.sql,
-            "WITH a as (select 1 as x),\ninner_q as (select x from a)\nSELECT * FROM \"inner_q\""
+            "WITH a as (select 1 as x)\nSELECT * FROM (\nWITH inner_q as (select x from a)\n\
+             SELECT * FROM \"inner_q\"\n)"
         );
     }
 
@@ -743,6 +778,10 @@ mod tests {
              select * from (select x from r|) s",
             "select * from (with recursive q as \
              (select 1 as x union all select x + 1 from q where x < 3|) select * from q) s",
+            "with a as (select x from t) \
+             select * from (with a as (select x + 1 as x from a|) select * from a) s",
+            "with a as (select x from t limit 3) select * from (with recursive q as \
+             (select x from a union all select x + 1 from q where x < 3|) select * from q) s",
         ] {
             let part = at(marked).part.expect("a part");
             let rows: i64 = conn
