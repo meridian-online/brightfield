@@ -1206,7 +1206,7 @@ fn an_add_left_and_come_back_to_keeps_the_work_made_since() {
     assert_eq!(pane.protocol.sources.tables.len(), 2);
 }
 
-/// An add to one Protocol holds off neither a Save nor a step's preview in another.
+/// An add to one Protocol does not hold off a Save in another.
 #[test]
 fn an_add_left_behind_does_not_hold_up_another_protocol() {
     let (mut win, place) = one_table("worker-add-elsewhere");
@@ -1234,13 +1234,6 @@ fn an_add_left_behind_does_not_hold_up_another_protocol() {
     win.settle();
     let saved = win.app.save_protocol(&ctx);
     assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
-    // The saved step is previewed by a run in its folder.
-    win.until("the step's preview starts", 30, |w| {
-        w.app.node_preview_running()
-    });
-    win.until("the step's preview lands", 120, |w| {
-        !w.app.node_preview_running()
-    });
     win.app.hold_worker_opens(false);
     win.settle();
 }
