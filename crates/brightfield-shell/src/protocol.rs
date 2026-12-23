@@ -1667,7 +1667,7 @@ impl ProtocolDoc {
     /// be the graph's keys
     /// (`a_run_that_lands_leaves_the_keyboard_in_the_graphs_search` in
     /// `tests/remove_step.rs`). When `inputs` belongs to a different folder
-    /// (or has no folder), reset all of these to defaults as [`Self::open`]
+    /// (or has no folder), reset these to defaults as [`Self::open`]
     /// does.
     pub fn open_for_reload(&mut self, inputs: ProtocolInputs, auto_expand_failures: bool) {
         let old_dir = self.model.protocol_dir().map(std::path::Path::to_path_buf);
