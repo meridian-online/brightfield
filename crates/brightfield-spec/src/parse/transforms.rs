@@ -84,14 +84,19 @@ pub(super) struct MarkSort {
     pub(super) limit: Option<u64>,
 }
 
-/// One mark's lifted positional aggregate over a band channel — the ranked
-/// category bar: `x: {sum: gold}` with `y: nationality` on a `barX`.
+/// The options that, bound to a column, give each mark a value of its own that
+/// a grouped row does not carry. A `dot` or a `line` that writes one is not
+/// summarised, since the grouped query holds the group and its summary alone.
+pub(crate) const PER_ROW_FIELDS: &[&str] = &["r", "size", "opacity", "text", "channels"];
+
+/// One mark's lifted positional aggregate over the column on its other axis:
+/// `x: {sum: gold}` with `y: nationality` on a `barX`.
 pub(super) struct BandedAggregate {
     /// The positional channel carrying the aggregate (`"x"` on a `barX`).
     pub(super) value_channel: &'static str,
     /// The aggregate written there.
     pub(super) func: AggregateFunc,
-    /// The column the aggregate consumes; `None` for `{count:}`.
+    /// The column the aggregate reads; `None` for `{count:}`.
     pub(super) column: Option<String>,
 }
 
@@ -136,21 +141,21 @@ pub(super) fn binned_histogram(
         })
 }
 
-/// Resolve a mark's positional aggregate over a band channel, or `None` when
-/// the mark is not the ranked-category-bar idiom brightfield computes.
+/// Resolve a mark's positional aggregate over the column on its other axis, or
+/// `None` when the mark is not a summary brightfield computes.
 ///
 /// The shape is one aggregate on the mark's VALUE axis and a plain column on
-/// its BAND axis — `x: {sum: gold}` with `y: nationality` on a `barX` — which
-/// lowers to one `GROUP BY` on the band column and one aggregate call.
+/// the other — `x: {sum: gold}` with `y: nationality` on a `barX`, or
+/// `y: {avg: wind}` with `x: month` on a `lineY` — which lowers to one
+/// `GROUP BY` on the plain column and one aggregate call.
 ///
 /// Like [`binned_histogram`], every condition below is a refusal that keeps a
 /// spec's uncomputed-transform diagnostic rather than drawing something wrong:
 ///
-/// - **The mark kind** must have a band axis
-///   ([`MarkKind::band_aggregate_axes`]), and the aggregate must sit on the
-///   VALUE half of that pair. An aggregate on the band axis is a different
-///   chart from the one the kind names.
-/// - **The band channel** must name a plain column. A `$param`, a map or a
+/// - **The mark kind** must draw a summary on that axis
+///   ([`MarkKind::summary_axes`]). An aggregate on a bar's band axis is a
+///   different chart from the one the kind names.
+/// - **The other channel** must name a plain column. A `$param`, a map or a
 ///   number is not a category to group by, and inventing one would group by an
 ///   expression the author never wrote.
 /// - **No interval channel** ([`INTERVAL_CHANNEL_FIELDS`]). A bar carrying
@@ -164,31 +169,49 @@ pub(super) fn binned_histogram(
 /// - **A column-taking aggregate must name its column.** A bare `{sum:}` has
 ///   nothing to sum; degrading it to a count would answer a question nobody
 ///   asked.
-/// - **`count` must take no column.** `{count: col}` is `COUNT(col)` in
-///   Mosaic and `COUNT(*)` is what this path emits — a different number
-///   wherever `col` is nullable, so the pair is refused rather than
-///   approximated.
+/// - **No column of its own on a mark that is not a bar**
+///   ([`PER_ROW_FIELDS`]): a dot sized by a column has a size a row, which a
+///   grouped row does not hold.
+///
+/// `{count: col}` is `COUNT(col)`, which leaves out the rows with no value in
+/// `col`, and `{count:}` is `COUNT(*)`, as in Mosaic.
 pub(super) fn banded_aggregate(
     kind: MarkKind,
     parent: &serde_yaml::Mapping,
 ) -> Option<BandedAggregate> {
-    let (value_channel, band_channel) = kind.band_aggregate_axes()?;
     if INTERVAL_CHANNEL_FIELDS
         .iter()
         .any(|f| parent.contains_key(serde_yaml::Value::String((*f).to_string())))
     {
         return None;
     }
-    let band_column = plain_column_at(parent, band_channel)?;
-    if mark_is_grouped_beyond(parent, &band_column) {
+    if kind.band_aggregate_axes().is_none() && PER_ROW_FIELDS.iter().any(|f| per_row(parent, f)) {
         return None;
     }
-    let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
-    Some(BandedAggregate {
-        value_channel,
-        func,
-        column,
-    })
+    kind.summary_axes()
+        .iter()
+        .find_map(|&(value_channel, group_channel)| {
+            let group_column = plain_column_at(parent, group_channel)?;
+            if mark_is_grouped_beyond(parent, &group_column) {
+                return None;
+            }
+            let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
+            Some(BandedAggregate {
+                value_channel,
+                func,
+                column,
+            })
+        })
+}
+
+/// Whether `field` holds something other than one constant for the whole mark:
+/// a column, a map or a `$param`. A number written as text is a constant.
+fn per_row(parent: &serde_yaml::Mapping, field: &str) -> bool {
+    match parent.get(serde_yaml::Value::String(field.to_string())) {
+        Some(serde_yaml::Value::String(s)) => s.trim().parse::<f64>().is_err(),
+        Some(serde_yaml::Value::Mapping(_)) => true,
+        _ => false,
+    }
 }
 
 /// Resolve a mark's `sort:` into the order a lowerer can emit, or `None` when
@@ -261,7 +284,7 @@ fn plain_column_at(parent: &serde_yaml::Mapping, channel: &str) -> Option<String
 }
 
 /// The `(func, column)` of a single-key aggregate map — `{count:}`,
-/// `{sum: col}`, `{avg: col}`. `None` for any other shape, including a
+/// `{count: col}`, `{sum: col}`, `{avg: col}`. `None` for any other shape, including a
 /// recognised aggregate name carrying the wrong argument (see
 /// [`banded_aggregate`] for why each of those is a refusal rather than a
 /// best effort).
@@ -274,7 +297,6 @@ fn aggregate_transform(m: &serde_yaml::Mapping) -> Option<(AggregateFunc, Option
     let func = AggregateFunc::from_wire(k.as_str()?)?;
     match (func, v) {
         (AggregateFunc::Count, serde_yaml::Value::Null) => Some((func, None)),
-        (AggregateFunc::Count, _) => None,
         (_, serde_yaml::Value::String(col)) if dollar_ident(col).is_none() => {
             Some((func, Some(col.clone())))
         }
@@ -1130,6 +1152,76 @@ mod tests {
             assert!(
                 unknown.is_empty(),
                 "corpus {name}: sql channel transform must not warn, got {unknown:?}"
+            );
+        }
+    }
+
+    /// What `y` of a one-mark plot reads as.
+    fn y_of(mark: &str) -> Option<ValueOrParamRef<SpecValue>> {
+        let src = format!("plot:\n  - {mark}\n");
+        let spec = parse_spec(&src, Format::Yaml).expect("parses").spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("expected a plot")
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("expected a mark")
+        };
+        // The shelf asks `mark_could_summarise` before it writes a summary, so
+        // the two must agree on the shapes here.
+        assert_eq!(
+            crate::analysis::mark_could_summarise(mark, "y"),
+            matches!(
+                mark.options.get("y"),
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            ),
+            "{mark:?}"
+        );
+        mark.options.get("y").cloned()
+    }
+
+    fn summary(func: AggregateFunc, column: Option<&str>) -> Option<ValueOrParamRef<SpecValue>> {
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate {
+            func,
+            column: column.map(str::to_string),
+        }))
+    }
+
+    /// A summary on `y` is lifted for each mark that draws one, `count` with a
+    /// column or without.
+    #[test]
+    fn a_mark_that_could_summarise_is_one_the_parser_lifts() {
+        for kind in ["barY", "dot", "line", "lineY", "areaY"] {
+            for (written, func, column) in [
+                ("avg: wind", AggregateFunc::Avg, Some("wind")),
+                ("count: wind", AggregateFunc::Count, Some("wind")),
+                ("count: ", AggregateFunc::Count, None),
+            ] {
+                let mark = format!("{{ mark: {kind}, x: weather, y: {{ {written} }} }}");
+                assert_eq!(y_of(&mark), summary(func, column), "{mark}");
+            }
+        }
+        for constant in ["r: 4", "fill: steelblue", "opacity: 0.5", "fill: weather"] {
+            let mark = format!("{{ mark: dot, x: weather, y: {{ avg: wind }}, {constant} }}");
+            assert_eq!(y_of(&mark), summary(AggregateFunc::Avg, Some("wind")));
+        }
+    }
+
+    /// A mark with a value of its own a row, or a column that would split each
+    /// group, is not summarised, and nor is a kind that draws no summary.
+    #[test]
+    fn a_mark_split_beyond_its_groups_is_not_summarised() {
+        for mark in [
+            "{ mark: dot, x: weather, y: { avg: wind }, fill: year }",
+            "{ mark: line, x: weather, y: { avg: wind }, z: year }",
+            "{ mark: dot, x: weather, y: { avg: wind }, r: rain }",
+            "{ mark: barY, y: { avg: wind } }",
+            "{ mark: barX, x: weather, y: { avg: wind } }",
+            "{ mark: text, x: weather, y: { avg: wind } }",
+        ] {
+            let y = y_of(mark);
+            assert!(
+                !matches!(y, Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))),
+                "{mark}: {y:?}"
             );
         }
     }

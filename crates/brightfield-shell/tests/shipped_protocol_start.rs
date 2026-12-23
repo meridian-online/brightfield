@@ -1496,15 +1496,15 @@ fn the_earthquake_maps_shelf_names_its_hexbin_and_switches_it_to_points() {
     );
 
     let doc = win.app.chart_doc_mut();
-    assert!(doc.preview_shelf_mark(0, MarkKind::Dot));
+    assert!(doc.preview_shelf_mark(0, MarkKind::Dot, &[]));
     assert!(doc.chart_fault().is_none(), "{:?}", doc.chart_fault());
     assert_eq!(
         doc.composed.plots[0].marks,
         [MarkKind::Geo, MarkKind::Dot, MarkKind::Dot]
     );
     assert!(doc.composed.mark_faults.is_empty());
-    assert!(doc.keep_shelf_mark(0, MarkKind::Dot));
-    assert!(doc.keep_shelf_mark(0, MarkKind::Hexbin));
+    assert!(doc.keep_shelf_mark(0, MarkKind::Dot, &[]));
+    assert!(doc.keep_shelf_mark(0, MarkKind::Hexbin, &[]));
     assert_eq!(
         doc.composed.plots[0].marks,
         [MarkKind::Geo, MarkKind::Dot, MarkKind::Hexbin],

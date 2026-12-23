@@ -61,7 +61,7 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/open-places.md` says what a place above the spine is, when one is added or closed, and its keys; read it before changing the navigator's place list.
 
-`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, what the mark's size and opacity rows write, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
+`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, what the mark's size and opacity rows write, how a number on x or y is drawn as a summary and what a bar starts on, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
 
 `docs/small-multiples.md` says how a chart is split into a grid of small charts by `fx` and `fy`, which marks and plots split, how the split is queried and drawn in the first panel's coordinates, and what is off on a split plot and why; read it before changing `layout/facet.rs`, `facet.rs`, `scene/facet.rs`, or anything that turns a pointer into data through a plot's scales.
 
