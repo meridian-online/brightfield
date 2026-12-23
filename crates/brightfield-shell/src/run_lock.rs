@@ -5,7 +5,7 @@
 //! they say nothing to another Brightfield process over the same folder, which is how two
 //! processes opening one never-run shipped start came to run it at once.
 //!
-//! So a run holds an OS lock on [`LOCK_FILE`] in the Protocol's folder for as long as it lasts.
+//! So a run holds an OS lock on `LOCK_FILE` in the Protocol's folder for as long as it lasts.
 //! The lock and not the file is what says a run is under way: the file stays after the run, and
 //! the system lets the lock go when its process ends, however it ends, so no crash leaves a
 //! folder that cannot run. A sync service that copies the file copies no lock.
