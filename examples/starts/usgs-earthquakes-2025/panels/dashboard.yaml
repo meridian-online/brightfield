@@ -63,8 +63,7 @@ hconcat:
       title: Depth, of the quakes selected
       xDomain: Fixed
       xLabel: depth (km)
-      yLabel: earthquakes (log scale)
-      yScale: log
+      yLabel: earthquakes
       width: 360
       height: 260
     - plot:
