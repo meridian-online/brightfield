@@ -680,6 +680,44 @@ fn analyst_keeps(win: &Window, left: (&str, &str), right: (&str, &str)) -> bool 
     })
 }
 
+/// The App Sandbox grants a dropped folder and not the one it sits in, so the browser, which lists
+/// a folder in its parent, has nothing to show the joins on. A parent that can be passed through
+/// and not listed refuses the same read.
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_parent_cannot_be_listed_lands_on_the_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = input("unlisted-parent");
+    let folder = retail(&place);
+    let allow = |mode| {
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode))
+            .expect("the parent's permissions change");
+    };
+    allow(0o311);
+    let unlisted = std::fs::read_dir(&place).is_err();
+    let mut win = Window::new();
+    win.app.open_queue().push(OpenRequest::Path(folder));
+    win.settle();
+    allow(0o755);
+
+    assert!(
+        unlisted,
+        "the parent refuses a listing, as the sandbox does"
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "no sheet covers the diagram: {}",
+        win.said()
+    );
+    let pane = win.app.model_pane().expect("the model is drawn");
+    assert_eq!(pane.protocol.sources.tables.len(), 3);
+    assert!(
+        !pane.model.relationships.is_empty(),
+        "with dovetail's joins on it"
+    );
+}
+
 #[test]
 fn a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding() {
     // From the picker: the request the door's Open, Cmd+O and Finder push.
