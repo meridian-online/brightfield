@@ -17,6 +17,8 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 - A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
+- Step settings, in the Inspector's Step section and a step's menu in the spine, sets how often a step is tried, its time limit, when it is skipped and its description. The Step section shows which attempt the last run ended on and why a step was skipped.
+- A Protocol that declares parameters has a Run parameters section in the Inspector. A value typed there is used by its next runs and never written to the Protocol file, and the Run log names the value each run used.
 
 ### Changed
 

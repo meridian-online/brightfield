@@ -1365,6 +1365,9 @@ pub enum Section {
     Reads,
     /// A chart's live controls: its sliders.
     Parameters,
+    /// The parameters the Protocol declares, with a field for the value its
+    /// next run is given ([`crate::run_params`]).
+    RunParameters,
     /// The focused node's facts. Always last.
     Step,
 }
@@ -1379,6 +1382,7 @@ impl Section {
             Self::Column => "Column",
             Self::Reads => "Reads",
             Self::Parameters => "Parameters",
+            Self::RunParameters => "Run parameters",
             Self::Step => "Step",
         }
     }
@@ -1393,11 +1397,13 @@ pub struct InspectorSelection {
     pub column: bool,
     /// A chart document is open.
     pub chart: bool,
+    /// The Protocol declares parameters, and this window may run it.
+    pub run_parameters: bool,
 }
 
 /// The sections the inspector draws for `selection`, in the order they stack:
 /// Operation, then the column's, then the chart's Reads and Parameters, then
-/// Step, which is always there and always last.
+/// the Protocol's Run parameters, then Step, which is always there and always last.
 #[must_use]
 pub fn sections_for(selection: &InspectorSelection) -> Vec<Section> {
     let mut sections = Vec::new();
@@ -1410,22 +1416,31 @@ pub fn sections_for(selection: &InspectorSelection) -> Vec<Section> {
         }
         sections.extend([Section::Reads, Section::Parameters]);
     }
+    if selection.run_parameters {
+        sections.push(Section::RunParameters);
+    }
     sections.push(Section::Step);
     sections
+}
+
+/// Whether Step closes while `section` is open.
+fn gives_way_to(section: Section) -> bool {
+    !matches!(section, Section::RunParameters | Section::Step)
 }
 
 /// Whether each of `sections` is open, from what the reader set in `open`.
 ///
 /// Every section is open until the reader closes it, except Step: it is open
 /// only while no section above it is, so the focused node's facts give way to
-/// whatever is more specific about the selection.
+/// whatever is more specific about the selection. Run parameters is about the
+/// Protocol and not the selection, so it closes nothing.
 #[must_use]
 pub fn sections_open(
     sections: &[Section],
     open: &std::collections::BTreeMap<Section, bool>,
 ) -> Vec<(Section, bool)> {
     let set = |s: Section| open.get(&s).copied().unwrap_or(true);
-    let above_open = sections.iter().any(|s| *s != Section::Step && set(*s));
+    let above_open = sections.iter().any(|s| gives_way_to(*s) && set(*s));
     sections
         .iter()
         .map(|s| {
@@ -1456,7 +1471,7 @@ pub fn toggle_section(
     open.insert(section, !was_open);
     if section == Section::Step && !was_open {
         for (s, _) in drawn {
-            if *s != Section::Step {
+            if gives_way_to(*s) {
                 open.insert(*s, false);
             }
         }
@@ -1533,6 +1548,7 @@ mod tests {
             operation: true,
             column: true,
             chart: true,
+            run_parameters: true,
         };
         assert_eq!(
             sections_for(&all),
@@ -1541,6 +1557,7 @@ mod tests {
                 Section::Column,
                 Section::Reads,
                 Section::Parameters,
+                Section::RunParameters,
                 Section::Step
             ]
         );
@@ -1579,6 +1596,27 @@ mod tests {
             sections_open(&sections, &open),
             [(Section::Parameters, true), (Section::Step, false)]
         );
+    }
+
+    #[test]
+    fn run_parameters_stay_open_beside_step() {
+        let mut open = std::collections::BTreeMap::new();
+        let sections = [Section::RunParameters, Section::Step];
+        let drawn = sections_open(&sections, &open);
+        assert_eq!(
+            drawn,
+            [(Section::RunParameters, true), (Section::Step, true)]
+        );
+
+        // Closing Step and opening it again leaves them open.
+        toggle_section(Section::Step, &drawn, &mut open);
+        let closed = sections_open(&sections, &open);
+        assert_eq!(
+            closed,
+            [(Section::RunParameters, true), (Section::Step, false)]
+        );
+        toggle_section(Section::Step, &closed, &mut open);
+        assert_eq!(sections_open(&sections, &open), drawn);
     }
 
     /// `dispatchable`'s promise is membership in `CHART_PALETTE_VERBS`, not

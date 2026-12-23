@@ -662,8 +662,7 @@ pub(super) fn draw_model_navigator_rail(
                             },
                             muted: &|_| false,
                             folds: true,
-                            edits_step: &|_| false,
-                            edit_refusal: None,
+                            step_menu: &|_| None,
                         };
                         let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
                         protocol_doc.spine_drawn = listed.rows;

@@ -204,10 +204,10 @@ impl MeridianApp {
         {
             self.keep_operator_draft(ctx);
         }
-        // A saved operator step open for editing is written in place by arc,
+        // A saved step open for editing, or its settings, is written in place by arc,
         // apart from the work recorded below. One that cannot be saved stays
         // open, saying why, and nothing else is written by this press.
-        if !self.save_operator_edit(ctx) {
+        if !self.save_operator_edit(ctx) || !self.save_step_settings(ctx) {
             return;
         }
         if !self.save_dirty_step_sql_buffers(ctx) {

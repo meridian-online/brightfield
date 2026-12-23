@@ -1116,7 +1116,7 @@ pub fn update_operator_with_history(
 /// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
 /// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
 /// deserialising as numbers.
-fn yaml_scalar(text: &str) -> String {
+pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
         lower.as_str(),
@@ -1140,7 +1140,7 @@ fn yaml_scalar(text: &str) -> String {
 
 /// Detect the leading spaces before `- ` on the first block-sequence item under
 /// top-level `steps:` in `manifest_text`, defaulting to two spaces.
-fn steps_sequence_indent(manifest_text: &str) -> String {
+pub(crate) fn steps_sequence_indent(manifest_text: &str) -> String {
     let mut in_steps = false;
     for line in manifest_text.lines() {
         let trimmed = line.trim();

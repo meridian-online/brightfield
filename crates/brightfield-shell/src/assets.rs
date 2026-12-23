@@ -452,11 +452,10 @@ impl PreflightJob {
         let worker_dir = dir.to_path_buf();
         std::thread::spawn(move || {
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
-            let out = arc_with_args(
-                &runner,
-                &worker_dir,
-                &["run", "--preflight-assets", "--json"],
-            );
+            let params = crate::run_params::args(&worker_dir);
+            let mut args = vec!["run", "--preflight-assets", "--json"];
+            args.extend(params.iter().map(String::as_str));
+            let out = arc_with_args(&runner, &worker_dir, &args);
             let result = if out.succeeded {
                 serde_json::from_str::<PreflightReport>(&out.stdout)
                     .map_err(|e| format!("arc preflight output did not read as JSON: {e}"))

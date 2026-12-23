@@ -1470,6 +1470,7 @@ impl MeridianApp {
             let figures_drawn =
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
+            self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
@@ -1480,7 +1481,8 @@ impl MeridianApp {
                     })
                     || doc.making_check().is_some()
                     || doc.making_by_example().is_some()
-                    || doc.making_operator().is_some();
+                    || doc.making_operator().is_some()
+                    || doc.making_settings().is_some();
                 let picked_step = self.protocol.doc.model.picked_step().cloned();
                 if picked_step != self.last_picked_step {
                     if picked_step.is_some() && !operation {
@@ -1506,6 +1508,7 @@ impl MeridianApp {
                         || self.charts.inspector_inspected.get().is_some())
                         && !on_graph_or_step,
                     chart: !doc.is_empty() && !on_graph_or_step,
+                    run_parameters: !self.protocol.doc.run_params.is_empty(),
                 };
                 crate::inspector::sections_open(
                     &crate::inspector::sections_for(&selection),
@@ -1526,7 +1529,7 @@ impl MeridianApp {
             // the grid asks for the preview that follows the condition.
             self.sync_filter_condition();
             self.protocol.doc.filter_condition = self.filter_condition();
-            let mut inspector_toggled = None;
+            let mut inspector_answer = super::rails::SectionsAnswer::default();
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
             // that follow take the documents apart. The word is
@@ -2225,7 +2228,7 @@ impl MeridianApp {
                             ));
                         }
                         RightRailTab::Inspector => {
-                            inspector_toggled = draw_inspector_sections(
+                            inspector_answer = draw_inspector_sections(
                                 ui,
                                 body,
                                 &inspector_sections,
@@ -2856,7 +2859,10 @@ impl MeridianApp {
             } else {
                 self.inspector_drawn = inspector_sections;
             }
-            if let Some(section) = inspector_toggled {
+            if let Some(edit) = &inspector_answer.param_edit {
+                self.apply_param_edit(edit);
+            }
+            if let Some(section) = inspector_answer.toggled {
                 self.toggle_inspector_section(section);
             }
             if let Some((step, step_body)) = step_pane_render {
@@ -2943,6 +2949,10 @@ impl MeridianApp {
         // **Edit step** from the Step section or a step row's menu.
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {
             self.start_edit_operator_step(&step, &ctx);
+        }
+        // **Step settings** from the same two places.
+        if let Some(step) = self.protocol.doc.take_step_settings_ask() {
+            self.start_step_settings(&step, &ctx);
         }
         // An edit of the condition field in the Step section.
         if let Some(edit) = self.protocol.doc.take_condition_edit() {

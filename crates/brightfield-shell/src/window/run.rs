@@ -661,7 +661,7 @@ impl MeridianApp {
     }
 
     /// Before a run the reader asked for, with an edit of a saved operator
-    /// step open: save it, so the run runs what the form shows. `None` lets
+    /// step or a step's settings open: save it, so the run runs what the form shows. `None` lets
     /// the run go on (saved, or no edit open). `Some(false)` holds it, the
     /// edit's first fault or arc's refusal on the status band and the form
     /// open. `Some(true)` is a press while a run of this Protocol is under
@@ -669,12 +669,11 @@ impl MeridianApp {
     /// than rewriting the manifest under that run, and the status band says so
     /// (`run_saves_a_valid_edit_first_and_refuses_an_invalid_one`).
     fn save_edit_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
-        if self
-            .charts
-            .doc
+        let doc = &self.charts.doc;
+        let editing = doc
             .making_operator()
-            .is_none_or(|m| m.mode != crate::operator_form::OperatorFormMode::Edit)
-        {
+            .is_some_and(|m| m.mode == crate::operator_form::OperatorFormMode::Edit);
+        if !editing && doc.making_settings().is_none() {
             return None;
         }
         let busy = self.run_in_progress()
@@ -685,7 +684,7 @@ impl MeridianApp {
             self.say_operation(ctx, edit_waits_for_run());
             return Some(true);
         }
-        if self.save_operator_edit(ctx) {
+        if self.save_operator_edit(ctx) && self.save_step_settings(ctx) {
             None
         } else {
             self.note_run_not_started();
