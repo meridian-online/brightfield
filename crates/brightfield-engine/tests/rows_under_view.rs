@@ -480,7 +480,7 @@ fn an_order_naming_a_missing_column_is_refused_by_the_count() {
     );
 }
 
-/// The `id` column of every page of `view`, read `limit` rows at a time.
+/// The `id` column of the pages of `view`, read `limit` rows at a time.
 fn ids(session: &Session, view: &RowsView, limit: u64) -> Vec<f64> {
     doubles(&pages(session, view, limit), "id")
 }

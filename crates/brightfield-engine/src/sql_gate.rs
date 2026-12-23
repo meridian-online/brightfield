@@ -131,7 +131,7 @@ pub(super) fn unordered_window_sql(rows_sql: &str, offset: u64, limit: u64) -> S
 }
 
 /// The window SQL over `rows_sql` in the order `source` holds its rows, for a
-/// `source` that hands them back in one order on every read (a file, or the
+/// `source` whose rows come back in the same order when read again (a file, or the
 /// session's copy of one).
 ///
 /// The row number is taken inside a CTE that takes `source`'s name, so it is
