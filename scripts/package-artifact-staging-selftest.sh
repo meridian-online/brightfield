@@ -361,7 +361,7 @@ extension_named_in() {
 		;;
 	dmg)
 		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
-		dir="$LOOK/Brightfield.app/Contents/Resources/finetype"
+		dir="$LOOK/Brightfield Studio.app/Contents/Resources/finetype"
 		lib=finetype.dylib
 		;;
 	esac
@@ -426,7 +426,7 @@ notices_in() {
 		;;
 	dmg)
 		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
-		dir="$LOOK/Brightfield.app/Contents/Resources/licenses"
+		dir="$LOOK/Brightfield Studio.app/Contents/Resources/licenses"
 		own_lic="under the licence in Contents/Resources/LICENSE."
 		duckdb_path="Contents/Helpers/duckdb"
 		finetype_ext="Contents/Resources/finetype/finetype.dylib"
@@ -596,7 +596,7 @@ echo "== packaging with the type source dropped from one artifact"
 broken_case "the app bundle's staging call is deleted" \
 	'    stage_finetype "$APP/Contents/Resources/finetype" split' \
 	'    :' \
-	dmg "carries no type source at Brightfield.app/Contents/Resources/finetype" tar.gz
+	dmg "carries no type source at Brightfield Studio.app/Contents/Resources/finetype" tar.gz
 
 broken_case "the app bundle's staging call is reduced to a mkdir" \
 	'    stage_finetype "$APP/Contents/Resources/finetype" split' \
@@ -671,7 +671,7 @@ echo "== packaging with the engine dropped from one artifact"
 
 broken_engine_case "the app bundle's engine staging call is deleted" \
 	'    stage_engine "$APP/Contents/Helpers/duckdb"' \
-	dmg "carries no engine at Brightfield.app/Contents/Helpers/duckdb" tar.gz
+	dmg "carries no engine at Brightfield Studio.app/Contents/Helpers/duckdb" tar.gz
 
 broken_engine_case "the tarball's engine staging call is deleted" \
 	'stage_engine "$STAGE/engine/duckdb"' \
@@ -712,7 +712,7 @@ echo "== packaging with the licence notices dropped from one artifact"
 
 broken_notices_case "the app bundle's notices staging call is deleted" \
 	'    stage_notices "$APP/Contents/Resources/licenses" full-app' \
-	dmg "carries no notices index at Brightfield.app/Contents/Resources/licenses/README.txt" tar.gz
+	dmg "carries no notices index at Brightfield Studio.app/Contents/Resources/licenses/README.txt" tar.gz
 
 broken_notices_case "the tarball's notices staging call is deleted" \
 	'stage_notices "$STAGE/licenses" full-tarball' \
@@ -737,7 +737,7 @@ else
 		# Per kind, by its own path: $out carries the other kind's refusal too.
 		case "$kind" in
 		tar.gz) needle="carries no engine at engine/duckdb" ;;
-		dmg) needle="carries no engine at Brightfield.app/Contents/Helpers/duckdb" ;;
+		dmg) needle="carries no engine at Brightfield Studio.app/Contents/Helpers/duckdb" ;;
 		esac
 		if engine_in "$kind"; then
 			echo "  FAIL the ${kind} packaged with no engine passed the release's read-back"

@@ -11,6 +11,8 @@ use std::path::Path;
 
 use duckdb::{AccessMode, Config, Connection};
 
+use crate::preview::JoinStorageFamily;
+
 /// Default maximum entries returned per key list in [`JoinProfile`].
 pub const DEFAULT_TOP_KEY_LIMIT: usize = 50;
 
@@ -870,18 +872,235 @@ pub fn compute_join_profile_on_conn_stoppable(
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
-    if req.kind == JoinKind::Cross {
-        return compute_cross_profile(conn, req, scope);
+    let result = if req.kind == JoinKind::Cross {
+        compute_cross_profile(conn, req, scope)
+    } else if let Some(cond) = req.active_custom_condition() {
+        compute_custom_condition_profile(conn, req, cond, scope)
+    } else if req.clauses.is_empty() {
+        Err("join profile requires at least one equality clause or a custom condition".to_owned())
+    } else {
+        compute_equality_profile(conn, req, scope, stop)
+    };
+    result.map_err(|raw| {
+        if stop.is_stopped() {
+            raw
+        } else {
+            explain_join_error(conn, req, &raw)
+        }
+    })
+}
+
+/// Reword a DuckDB error from a join profile or diagnostic sub-grid query for
+/// the person who drew the join.
+///
+/// When the two sides of an equality clause hold values that cannot be
+/// compared, the message names both columns, what each contains and one value
+/// that does not fit
+/// (`incompatible_join_keys_are_explained_without_internal_names`). Any other
+/// error keeps DuckDB's own reason, with the `__bf_*` names this module makes
+/// up replaced by the tables and columns they stand for.
+#[must_use]
+pub fn explain_join_error(conn: &Connection, req: &JoinProfileRequest, raw: &str) -> String {
+    let may_be_types = raw.contains("Conversion Error") || raw.contains("Binder Error");
+    if may_be_types && req.kind != JoinKind::Cross && req.active_custom_condition().is_none() {
+        if let Some(message) = explain_key_type_mismatch(conn, req) {
+            return message;
+        }
     }
-    if let Some(cond) = req.active_custom_condition() {
-        return compute_custom_condition_profile(conn, req, cond, scope);
+    replace_internal_names(req, raw)
+}
+
+/// The message for the first equality clause whose two sides cannot be
+/// compared, or `None` when it finds no such clause.
+fn explain_key_type_mismatch(conn: &Connection, req: &JoinProfileRequest) -> Option<String> {
+    let left_cols: Vec<String> = req.clauses.iter().map(|c| c.left_column.clone()).collect();
+    let right_cols: Vec<String> = req.clauses.iter().map(|c| c.right_column.clone()).collect();
+    let cleaning = &req.cleaning;
+    let left_cte = build_key_side_cte(
+        &req.left_table,
+        &left_cols,
+        &cleaning.left_mappings,
+        &cleaning.left_exclude_values,
+        cleaning.left_exclude_nulls,
+        cleaning.normalise,
+    );
+    let right_cte = build_key_side_cte(
+        &req.right_table,
+        &right_cols,
+        &cleaning.right_mappings,
+        &cleaning.right_exclude_values,
+        cleaning.right_exclude_nulls,
+        cleaning.normalise,
+    );
+    let left_types = describe_query_columns(conn, &left_cte).ok()?;
+    let right_types = describe_query_columns(conn, &right_cte).ok()?;
+
+    for (idx, clause) in req.clauses.iter().enumerate() {
+        // Each key is projected beside its display value, so clause `idx`'s
+        // key is column `2 * idx`.
+        let left_ty = left_types.get(idx * 2)?.1.as_str();
+        let right_ty = right_types.get(idx * 2)?.1.as_str();
+        let left_text = JoinStorageFamily::from_duckdb_type(left_ty) == JoinStorageFamily::Text;
+        let right_text = JoinStorageFamily::from_duckdb_type(right_ty) == JoinStorageFamily::Text;
+
+        let mut left_holds = key_contents(left_ty);
+        let mut right_holds = key_contents(right_ty);
+        let remedy = match (left_text, right_text) {
+            (true, true) => continue,
+            (true, false) | (false, true) => {
+                // DuckDB casts the text side to the other side's type.
+                let (text_cte, other_ty, holds) = if left_text {
+                    (&left_cte, right_ty, &mut left_holds)
+                } else {
+                    (&right_cte, left_ty, &mut right_holds)
+                };
+                let Some(sample) = value_that_does_not_cast(conn, text_cte, idx, other_ty) else {
+                    continue;
+                };
+                holds.push_str(&format!(" such as '{}'", short_sample(&sample)));
+                "Choose two columns that hold the same kind of value, or turn on Trim spaces to \
+                 compare them as text."
+            }
+            (false, false) => {
+                if keys_compare(conn, &left_cte, &right_cte, idx) {
+                    continue;
+                }
+                "Choose two columns that hold the same kind of value."
+            }
+        };
+        return Some(format!(
+            "Cannot join these columns: `{}.{}` contains {left_holds}, but `{}.{}` contains \
+             {right_holds}. {remedy}",
+            req.left_table, clause.left_column, req.right_table, clause.right_column,
+        ));
     }
-    if req.clauses.is_empty() {
-        return Err(
-            "join profile requires at least one equality clause or a custom condition".to_owned(),
+    None
+}
+
+/// Whether DuckDB can compare one value of clause `idx`'s key from each side.
+/// It accepts some pairs of types when it plans the query and refuses them
+/// only once it has a value to convert, so this reads one from each side.
+fn keys_compare(conn: &Connection, left_cte: &str, right_cte: &str, idx: usize) -> bool {
+    let one = |cte: &str| {
+        format!(
+            "(SELECT \"__bf_jk_{idx}\" FROM ({cte}) WHERE \"__bf_jk_{idx}\" IS NOT NULL LIMIT 1)"
+        )
+    };
+    let (left, right) = (one(left_cte), one(right_cte));
+    // A side that fails alone, such as on a value mapping its column cannot
+    // hold, has another fault than the pair of types.
+    let readable = |side: &str| {
+        conn.query_row(&format!("SELECT {side} IS NULL"), [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .is_ok()
+    };
+    if !readable(&left) || !readable(&right) {
+        return true;
+    }
+    let sql = format!("SELECT {left} = {right}");
+    match conn.query_row(&sql, [], |r| r.get::<_, Option<bool>>(0)) {
+        Ok(_) => true,
+        Err(e) => {
+            let e = e.to_string();
+            !(e.contains("Conversion Error") || e.contains("Binder Error"))
+        }
+    }
+}
+
+/// The first value, in text order, of clause `idx`'s key in `side_cte` that
+/// does not convert to `target_ty`.
+fn value_that_does_not_cast(
+    conn: &Connection,
+    side_cte: &str,
+    idx: usize,
+    target_ty: &str,
+) -> Option<String> {
+    let sql = format!(
+        "SELECT MIN(\"__bf_disp_{idx}\") FROM ({side_cte}) \
+         WHERE \"__bf_jk_{idx}\" IS NOT NULL \
+           AND TRY_CAST(\"__bf_jk_{idx}\" AS {target_ty}) IS NULL"
+    );
+    conn.query_row(&sql, [], |r| r.get::<_, Option<String>>(0))
+        .ok()
+        .flatten()
+}
+
+/// What a column of DuckDB type `ty` contains, in plain words.
+fn key_contents(ty: &str) -> String {
+    match JoinStorageFamily::from_duckdb_type(ty) {
+        JoinStorageFamily::Text => "text".to_owned(),
+        JoinStorageFamily::Integer => "whole numbers".to_owned(),
+        JoinStorageFamily::Numeric => "numbers".to_owned(),
+        JoinStorageFamily::Date => "dates".to_owned(),
+        JoinStorageFamily::Timestamp | JoinStorageFamily::TimestampTz => {
+            "dates with times".to_owned()
+        }
+        JoinStorageFamily::Time | JoinStorageFamily::TimeTz => "times of day".to_owned(),
+        JoinStorageFamily::Uuid => "unique identifiers (UUID)".to_owned(),
+        JoinStorageFamily::Unsupported if ty.eq_ignore_ascii_case("BOOLEAN") => {
+            "true or false values".to_owned()
+        }
+        JoinStorageFamily::Unsupported => format!("{ty} values"),
+    }
+}
+
+/// `value` on one line and cut to a length a notice can hold.
+fn short_sample(value: &str) -> String {
+    const MAX_CHARS: usize = 40;
+    let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX_CHARS {
+        return one_line;
+    }
+    let mut cut: String = one_line.chars().take(MAX_CHARS).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// Replace every `__bf_*` name in `raw` with the table or column it stands
+/// for, and drop DuckDB's excerpt of the generated SQL. An error naming none
+/// of them is returned as it is.
+fn replace_internal_names(req: &JoinProfileRequest, raw: &str) -> String {
+    const MARK: &str = "__bf_";
+    if !raw.contains(MARK) {
+        return raw.to_owned();
+    }
+    let reason = raw.split("\nLINE ").next().unwrap_or(raw).trim_end();
+    // The read-only attachment's name qualifies a table and says nothing more.
+    let reason = reason.replace("__bf_ro.", "");
+    let mut out = String::with_capacity(reason.len());
+    let mut rest = reason.as_str();
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + MARK.len()..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(tail.len());
+        out.push_str(&visible_name(req, &tail[..end]));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the generated name `__bf_<suffix>` stands for on screen.
+fn visible_name(req: &JoinProfileRequest, suffix: &str) -> String {
+    let clause = ["jk_", "disp_", "d_", "n_"]
+        .iter()
+        .find_map(|prefix| suffix.strip_prefix(prefix))
+        .and_then(|idx| idx.parse::<usize>().ok())
+        .and_then(|idx| req.clauses.get(idx));
+    if let Some(c) = clause {
+        return format!(
+            "{}.{} = {}.{}",
+            req.left_table, c.left_column, req.right_table, c.right_column
         );
     }
-    compute_equality_profile(conn, req, scope, stop)
+    match suffix {
+        "l" | "l_nn" | "lg" => req.left_table.clone(),
+        "r" | "r_nn" | "rg" | "rn" => req.right_table.clone(),
+        _ => "this join".to_owned(),
+    }
 }
 
 fn compute_cross_profile(
@@ -2163,6 +2382,141 @@ mod tests {
 
     fn mem_conn() -> Connection {
         Connection::open_in_memory().expect("in-memory duckdb")
+    }
+
+    /// Airports keyed by number beside runways keyed by text, drawn as a join
+    /// on `airports.id = runways.airport_ident`.
+    fn airports_and_runways(conn: &Connection) -> JoinProfileRequest {
+        conn.execute_batch(
+            "CREATE TABLE airports (id BIGINT, opened DATE, open BOOLEAN);
+             INSERT INTO airports VALUES (1, DATE '2020-01-01', true), (2, NULL, false);
+             CREATE TABLE runways (airport_ident VARCHAR, length INTEGER);
+             INSERT INTO runways VALUES ('1', 900), ('1NJ9', 800), ('KJFK', 700), (NULL, 600);",
+        )
+        .expect("seed tables");
+        JoinProfileRequest::new(
+            "airports",
+            "runways",
+            JoinKind::Left,
+            vec![JoinClause::new("id", "airport_ident")],
+        )
+    }
+
+    fn profile_error(conn: &Connection, req: &JoinProfileRequest) -> String {
+        compute_join_profile_on_conn(conn, req, ProfileScope::VerifiedFullData)
+            .expect_err("the keys cannot be compared")
+    }
+
+    #[test]
+    fn incompatible_join_keys_are_explained_without_internal_names() {
+        let conn = mem_conn();
+        let req = airports_and_runways(&conn);
+        assert_eq!(
+            profile_error(&conn, &req),
+            "Cannot join these columns: `airports.id` contains whole numbers, but \
+             `runways.airport_ident` contains text such as '1NJ9'. Choose two columns that hold \
+             the same kind of value, or turn on Trim spaces to compare them as text."
+        );
+
+        // The text key on the left reads the other way round.
+        let flipped = JoinProfileRequest::new(
+            "runways",
+            "airports",
+            JoinKind::Inner,
+            vec![JoinClause::new("airport_ident", "id")],
+        );
+        assert!(profile_error(&conn, &flipped).starts_with(
+            "Cannot join these columns: `runways.airport_ident` contains text such as '1NJ9', \
+             but `airports.id` contains whole numbers."
+        ));
+
+        // The remedy the message gives works.
+        let mut as_text = req;
+        as_text.cleaning.normalise.trim_spaces = true;
+        let profile = compute_join_profile_on_conn(&conn, &as_text, ProfileScope::VerifiedFullData)
+            .expect("text comparison");
+        assert_eq!(profile.left_matched_rows, 1);
+    }
+
+    #[test]
+    fn mismatched_key_message_names_the_clause_at_fault() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        // A runway whose length matches an id, so DuckDB reaches the second key.
+        conn.execute_batch("INSERT INTO runways VALUES ('ZZZZ', 1)")
+            .expect("add runway");
+        req.clauses = vec![
+            JoinClause::new("id", "length"),
+            JoinClause::new("id", "airport_ident"),
+        ];
+        let err = profile_error(&conn, &req);
+        assert!(
+            err.contains("`runways.airport_ident` contains text"),
+            "{err}"
+        );
+        assert!(!err.contains("length"), "{err}");
+    }
+
+    #[test]
+    fn keys_duckdb_refuses_to_compare_are_explained() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        req.clauses = vec![JoinClause::new("opened", "length")];
+        assert_eq!(
+            profile_error(&conn, &req),
+            "Cannot join these columns: `airports.opened` contains dates, but `runways.length` \
+             contains whole numbers. Choose two columns that hold the same kind of value."
+        );
+    }
+
+    #[test]
+    fn numeric_text_keys_still_join_a_number_column() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        conn.execute_batch("DELETE FROM runways WHERE airport_ident IN ('1NJ9', 'KJFK')")
+            .expect("keep numeric text");
+        req.kind = JoinKind::Inner;
+        let profile = compute_join_profile_on_conn(&conn, &req, ProfileScope::VerifiedFullData)
+            .expect("numeric text casts");
+        assert_eq!(profile.output_rows, 1);
+    }
+
+    #[test]
+    fn other_join_errors_keep_their_reason_without_internal_names() {
+        let conn = mem_conn();
+        let req = airports_and_runways(&conn);
+        let shown = explain_join_error(
+            &conn,
+            &JoinProfileRequest {
+                clauses: vec![JoinClause::new("id", "length")],
+                ..req.clone()
+            },
+            "Conversion Error: bad value in source column \"__bf_jk_0\" of __bf_r_nn\n\
+             LINE 1: ... FROM __bf_r_nn r",
+        );
+        assert_eq!(
+            shown,
+            "Conversion Error: bad value in source column \"airports.id = runways.length\" of \
+             runways"
+        );
+
+        // A mapping target that is no number fails before any key is compared.
+        let mut mapped = req;
+        mapped.clauses = vec![JoinClause::new("id", "length")];
+        mapped.cleaning.left_mappings = vec![JoinKeyMapping {
+            column: "id".to_owned(),
+            from: "one".to_owned(),
+            to: "1".to_owned(),
+        }];
+        let err = profile_error(&conn, &mapped);
+        assert!(err.contains("one"), "{err}");
+        assert!(!err.contains("__bf_"), "{err}");
+    }
+
+    #[test]
+    fn long_or_multi_line_samples_are_shortened() {
+        assert_eq!(short_sample("a\n b"), "a b");
+        assert_eq!(short_sample(&"x".repeat(50)).chars().count(), 41);
     }
 
     #[test]

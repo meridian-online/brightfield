@@ -306,6 +306,44 @@ fn selecting_model_edge_docks_workbench_below_canvas_and_hides_right_model_inspe
 }
 
 #[test]
+fn model_edge_over_a_number_and_a_text_key_says_why_in_plain_words() {
+    let dir = fresh_dir("model-edge-mismatch");
+    write_orders_countries_folder(&dir, false);
+    let mut win = TestWin::open_model_folder(&dir);
+    {
+        let pane = win.app.model_pane_mut().unwrap();
+        let rel = pane
+            .model
+            .relationships
+            .iter_mut()
+            .find(|r| r.name == "orders_countries")
+            .expect("relationship present");
+        rel.from_columns = vec!["order_id".into()];
+        pane.focus.selected = Some(Selection::Relationship("orders_countries".into()));
+    }
+    let shown = win.wait_until(Duration::from_secs(60), |app| {
+        app.join_workbench_drawn()
+            .is_some_and(|d| d.profile_error.is_some())
+    });
+    assert!(
+        shown,
+        "the workbench never said why the join has no profile"
+    );
+    let error = win
+        .app
+        .join_workbench_drawn()
+        .and_then(|d| d.profile_error.clone())
+        .expect("drawn error");
+    assert!(
+        error.starts_with(
+            "Cannot join these columns: `orders.order_id` contains whole numbers, but \
+             `countries.code` contains text such as 'AU'."
+        ),
+        "{error}"
+    );
+}
+
+#[test]
 fn grid_join_setup_uses_top_docked_workbench_and_leaves_right_rail_on_columns() {
     let orders_csv = concat!(
         "order_id,country_code,amount\n",

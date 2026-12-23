@@ -12,9 +12,10 @@ use brightfield_render::axis::{
     AxisKind, PlotAxes,
 };
 use brightfield_render::channel::{Channel, ChannelMap};
+use brightfield_render::facet::{missing_split_column, FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
-use brightfield_render::layout::{ChartLayout, Margins};
+use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
     default_renderers_scaled, find_renderer, zero_baseline_channel_for, MarkRenderer,
 };
@@ -205,6 +206,7 @@ fn skipped_plot_handle(
         sample: None,
         rows_past: PastEnds::default(),
         hover: None,
+        undrawn_splits: Vec::new(),
         navigated_empty: false,
         fill_column: None,
         legend_declared: false,
@@ -419,6 +421,10 @@ pub(super) fn compose_from_results(
     };
     let mut passes = 0;
     let (placements, plots, per_tile) = loop {
+        // How many small charts fit depends on the width this pass gives a plot,
+        // so what an earlier pass found is not said.
+        composed_warnings.clear();
+        composed_checks.clear();
         passes += 1;
         // Own each plot's scene; place them below.
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();
@@ -520,6 +526,7 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
+            let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
             let mut plot_group_column: Option<String> = None;
@@ -589,6 +596,13 @@ pub(super) fn compose_from_results(
                             continue;
                         };
                         plot_domains.merge_categories(channel, cats);
+                    }
+                    for (side, values) in &f.facet_values {
+                        let held = match side.as_str() {
+                            "fx" => &mut measured_facets.fx,
+                            _ => &mut measured_facets.fy,
+                        };
+                        held.push(values.clone());
                     }
                     // The band channels' unsampled ORDER, keyed and unioned the
                     // same way, and kept apart from the sets above because it is a
@@ -727,7 +741,7 @@ pub(super) fn compose_from_results(
             // Mini-map previews strip titles, axes, and notice bands in favour
             // of a compact 4 pt inset around the data area.
             let title_maps: Vec<&ChannelMap> = chart_data.iter().map(|d| d.channel_map).collect();
-            let titles = if is_mini {
+            let mut titles = if is_mini {
                 brightfield_render::title::ResolvedTitles::default()
             } else {
                 plot_nodes
@@ -800,19 +814,54 @@ pub(super) fn compose_from_results(
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
-            let title_top_floor = titles.plot.as_deref().map_or(0.0, |title| {
-                brightfield_render::axis::heading_text_height(title, rect.width)
-            });
-            let band_y_count = band_y_category_count(&chart_data);
+            // The values a plot whose marks name `fx` or `fy` is split by, read
+            // before the margins are settled because their names take some.
+            let split = FacetValues::of(
+                chart_data.iter().map(|d| (d.batch, d.channel_map.facets())),
+                &measured_facets,
+            );
+            // What the top margin may not be squeezed below: the heading, and
+            // under it the row of `fx` names.
+            let names_height = split.as_ref().map_or(0.0, FacetValues::names_height);
+            let title_top_floor = names_height
+                + titles.plot.as_deref().map_or(0.0, |title| {
+                    brightfield_render::axis::heading_text_height(title, rect.width)
+                });
+            let band_y_count = band_y_category_count(&chart_data)
+                * split.as_ref().map_or(1, |values| values.counts().1);
             let band_top_floor = if titles.plot.is_some() {
                 title_top_floor + 2.0
             } else {
-                6.0
+                names_height.max(6.0)
             };
-            let base_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
-                titles.x.is_some(),
-                plot_sample.is_some(),
-            );
+            // A category axis sets a name level with its top row, so its labels
+            // need clearance above the frame that a number axis's do not.
+            let fit_top_floor = if band_y_count > 0 {
+                band_top_floor
+            } else {
+                title_top_floor
+            };
+            // An x title is drawn whole or not at all. The margins' spare goes
+            // first; a tile still too short for the title beside its heading,
+            // tick labels and data area draws without it, since the title
+            // stands at a fixed distance below the frame and would be cut. It
+            // goes too where a category axis can name every row only without it.
+            let bottom_floor_with = |x_title: bool| {
+                brightfield_render::axis::x_axis_bottom_floor(x_title, plot_sample.is_some())
+            };
+            let every_row_named_with = |x_title: bool| {
+                rect.height - fit_top_floor - bottom_floor_with(x_title)
+                    >= band_y_count as f64 * brightfield_render::axis::MIN_Y_LABEL_PITCH
+            };
+            let costs_a_row_its_name =
+                band_y_count > 0 && !every_row_named_with(true) && every_row_named_with(false);
+            if titles.x.is_some()
+                && (costs_a_row_its_name
+                    || !margin_floors_fit(rect.height, fit_top_floor, bottom_floor_with(true)))
+            {
+                titles.x = None;
+            }
+            let base_bottom_floor = bottom_floor_with(titles.x.is_some());
             let base_margins = if is_mini {
                 Margins {
                     top: 4.0,
@@ -822,14 +871,16 @@ pub(super) fn compose_from_results(
                 }
             } else {
                 sample_band_margins(
-                    grow_margins_at(
-                        Margins::default().with_declared(declared_margins),
-                        &titles,
-                        rect.width,
-                    ),
+                    {
+                        let declared = Margins::default().with_declared(declared_margins);
+                        let named = split
+                            .as_ref()
+                            .map_or(declared, |values| values.grow_margins(declared, rect.width));
+                        grow_margins_at(named, &titles, rect.width)
+                    },
                     plot_sample.is_some(),
                 )
-                .fit_in(rect.width, rect.height, title_top_floor)
+                .fit_in(rect.width, rect.height, fit_top_floor, base_bottom_floor)
                 .fit_band_y(
                     rect.height,
                     band_y_count,
@@ -867,7 +918,7 @@ pub(super) fn compose_from_results(
                     plot_sample.is_some(),
                 );
                 let grown = rows_past_band_margins(base_margins, &titles, past)
-                    .fit_in(rect.width, rect.height, title_top_floor)
+                    .fit_in(rect.width, rect.height, fit_top_floor, grown_bottom_floor)
                     .fit_band_y(
                         rect.height,
                         band_y_count,
@@ -890,6 +941,16 @@ pub(super) fn compose_from_results(
                 }
                 grown_layout
             };
+            // A split plot infers its scales over its first panel, so every
+            // layer carries that panel's layout and the grid the whole plot's.
+            // Scales the pre-pass inferred over the whole plot are not reused.
+            let panels = split.map(|values| FacetGrid::new(values, layout));
+            let pre_pinned = pre_pinned.filter(|_| panels.is_none());
+            if let Some(grid) = &panels {
+                for d in &mut chart_data {
+                    d.layout = grid.panel_layout(0, 0);
+                }
+            }
             // A title is the plot's heading, set across the plot's whole width,
             // the band at its right included, and wrapped onto a second line
             // when it is wider than that; so the band at a titled plot's right
@@ -997,6 +1058,7 @@ pub(super) fn compose_from_results(
                 scales,
                 blank,
                 rows_past,
+                split_axes,
             } = draw_plot_with_counting(
                 &refs,
                 &counts_rows,
@@ -1014,6 +1076,7 @@ pub(super) fn compose_from_results(
                     colour_reverse,
                     ink,
                     strip_chrome: is_mini,
+                    facets: panels.as_ref(),
                 },
                 pre_pinned,
             );
@@ -1032,6 +1095,8 @@ pub(super) fn compose_from_results(
             // from the routine that drew them and kept on the plot's handle.
             let axes = if is_mini {
                 brightfield_render::axis::PlotAxes::default()
+            } else if let Some(axes) = split_axes {
+                axes
             } else {
                 plot_axis_targets_with_rows_past(
                     &refs,
@@ -1045,10 +1110,14 @@ pub(super) fn compose_from_results(
             if !is_mini {
                 render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
             }
+            // The boxes are planned from the plot's scales, which place one panel
+            // of a split plot, so a split plot reports none.
             let bar_label_boxes: Vec<(String, kurbo::Rect)> = chart_data
                 .iter()
                 .zip(&plot_marks)
-                .filter(|(d, &kind)| kind == MarkKind::BarX && d.channel_map.label().is_some())
+                .filter(|(d, &kind)| {
+                    panels.is_none() && kind == MarkKind::BarX && d.channel_map.label().is_some()
+                })
                 .flat_map(|(d, _)| {
                     brightfield_render::mark::plan_bar_x_labels(
                         d.batch,
@@ -1075,6 +1144,13 @@ pub(super) fn compose_from_results(
                 found.extend(param_held_colour_warnings(node, &spec.params));
                 found.extend(repeated_colours(&scales, &colour_override));
                 found.extend(blank_layers.iter().cloned());
+                found.extend(
+                    panels
+                        .as_ref()
+                        .filter(|_| !is_mini)
+                        .and_then(FacetGrid::left_out)
+                        .map(|(drawn, total)| ParseWarning::SmallChartsLeftOut { drawn, total }),
+                );
                 found.extend(crossed_tick_formats(node, spec, &tick_formats, &scales));
                 found.extend(inert_axis_instructions(
                     chart.as_deref(),
@@ -1174,15 +1250,27 @@ pub(super) fn compose_from_results(
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
                 });
-            let hover = hover_layer(
-                &group.mark_indices,
-                &drawn,
-                &marks,
-                &channel_maps,
-                &scales,
-                tick_counts,
-                &tick_formats,
-            );
+            let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
+                drawn.iter().partition(|&&mi| {
+                    batches[mi].as_ref().is_some_and(|batch| {
+                        missing_split_column(batch, channel_maps[mi].facets()).is_some()
+                    })
+                });
+            // A readout inverts the pointer through the plot's scales, which on a
+            // split plot place its first panel only.
+            let hover = (!scales.is_split())
+                .then(|| {
+                    hover_layer(
+                        &group.mark_indices,
+                        &on_screen,
+                        &marks,
+                        &channel_maps,
+                        &scales,
+                        tick_counts,
+                        &tick_formats,
+                    )
+                })
+                .flatten();
             let shapes = shape_layer(
                 &drawn,
                 &marks,
@@ -1203,7 +1291,7 @@ pub(super) fn compose_from_results(
             };
             let y_tick_label_boxes: Vec<(String, kurbo::Rect)> = scales
                 .get(Channel::Y)
-                .filter(|_| axes.y.is_some())
+                .filter(|_| axes.y.is_some() && !scales.is_split())
                 .map(|y_scale| {
                     let y_ticks = brightfield_render::axis::compute_ticks_formatted(
                         y_scale,
@@ -1243,6 +1331,7 @@ pub(super) fn compose_from_results(
                 sample: plot_sample,
                 rows_past,
                 hover,
+                undrawn_splits,
                 shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot

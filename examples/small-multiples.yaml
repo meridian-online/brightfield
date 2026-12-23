@@ -1,0 +1,21 @@
+meta:
+  title: Small multiples — Brightfield example
+  description: |
+    One scatter split into a grid by a column of names (fx). Every small chart
+    shares the same axes, and the grey layer, which names no split, draws all
+    the rows behind each one.
+
+      cargo run -p brightfield-shell -- examples/small-multiples.yaml
+data:
+  trips:
+    query: >
+      SELECT
+        (['Ferry', 'Rail', 'Tram'])[1 + i % 3] AS mode,
+        2.0 + (i * 37 % 100) / 5.0 AS km,
+        4.0 + (i * 37 % 100) / 5.0 * (1 + i % 3) + (i * 53 % 17) / 2.0 AS minutes
+      FROM range(180) AS t(i)
+plot:
+  - { mark: dot, data: { from: trips }, x: km, y: minutes, fill: "#d0d0d0", r: 2 }
+  - { mark: dot, data: { from: trips }, x: km, y: minutes, fx: mode, r: 3 }
+width: 760
+height: 300
