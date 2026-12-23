@@ -286,14 +286,17 @@ read_back() { # read_back ARTIFACT -> exit status, log appended to $out
 # failed attempt detaches whatever device the image left behind before the
 # next one, and four failures in a row are a failure.
 attach_image() {
-	local n=0 dev img
+	local n=0 rc dev img
 	img="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
-	until hdiutil attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
-		for dev in $(hdiutil info | awk -v p="$img" '
+	until "$HERE/hdiutil-limited.sh" attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
+		rc=$?
+		for dev in $("$HERE/hdiutil-limited.sh" info | awk -v p="$img" '
 			$1 == "image-path" { hit = (index($0, p) > 0); next }
 			hit && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; hit = 0 }'); do
-			hdiutil detach "$dev" -force -quiet >/dev/null 2>&1 || true
+			"$HERE/hdiutil-limited.sh" detach "$dev" -force -quiet >/dev/null 2>&1 || true
 		done
+		# 124 is a stall that ran out its time limit: trying again would wait it out again.
+		[ "$rc" -ne 124 ] || return 1
 		n=$((n + 1))
 		[ "$n" -lt 4 ] || return 1
 		sleep 2
@@ -361,7 +364,7 @@ extension_named_in() {
 		;;
 	dmg)
 		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
-		dir="$LOOK/Brightfield.app/Contents/Resources/finetype"
+		dir="$LOOK/Brightfield Studio.app/Contents/Resources/finetype"
 		lib=finetype.dylib
 		;;
 	esac
@@ -381,7 +384,7 @@ extension_named_in() {
 		status=1
 	fi
 	if [ "$kind" = dmg ]; then
-		hdiutil detach "$LOOK" -quiet >/dev/null 2>&1 || hdiutil detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
+		"$HERE/hdiutil-limited.sh" detach "$LOOK" -quiet >/dev/null 2>&1 || "$HERE/hdiutil-limited.sh" detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
 	fi
 	return "$status"
 }
@@ -426,7 +429,7 @@ notices_in() {
 		;;
 	dmg)
 		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
-		dir="$LOOK/Brightfield.app/Contents/Resources/licenses"
+		dir="$LOOK/Brightfield Studio.app/Contents/Resources/licenses"
 		own_lic="under the licence in Contents/Resources/LICENSE."
 		duckdb_path="Contents/Helpers/duckdb"
 		finetype_ext="Contents/Resources/finetype/finetype.dylib"
@@ -524,7 +527,7 @@ notices_in() {
 		status=1
 	fi
 	if [ "$kind" = dmg ]; then
-		hdiutil detach "$LOOK" -quiet >/dev/null 2>&1 || hdiutil detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
+		"$HERE/hdiutil-limited.sh" detach "$LOOK" -quiet >/dev/null 2>&1 || "$HERE/hdiutil-limited.sh" detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
 	fi
 	return "$status"
 }
@@ -596,7 +599,7 @@ echo "== packaging with the type source dropped from one artifact"
 broken_case "the app bundle's staging call is deleted" \
 	'    stage_finetype "$APP/Contents/Resources/finetype" split' \
 	'    :' \
-	dmg "carries no type source at Brightfield.app/Contents/Resources/finetype" tar.gz
+	dmg "carries no type source at Brightfield Studio.app/Contents/Resources/finetype" tar.gz
 
 broken_case "the app bundle's staging call is reduced to a mkdir" \
 	'    stage_finetype "$APP/Contents/Resources/finetype" split' \
@@ -671,7 +674,7 @@ echo "== packaging with the engine dropped from one artifact"
 
 broken_engine_case "the app bundle's engine staging call is deleted" \
 	'    stage_engine "$APP/Contents/Helpers/duckdb"' \
-	dmg "carries no engine at Brightfield.app/Contents/Helpers/duckdb" tar.gz
+	dmg "carries no engine at Brightfield Studio.app/Contents/Helpers/duckdb" tar.gz
 
 broken_engine_case "the tarball's engine staging call is deleted" \
 	'stage_engine "$STAGE/engine/duckdb"' \
@@ -712,7 +715,7 @@ echo "== packaging with the licence notices dropped from one artifact"
 
 broken_notices_case "the app bundle's notices staging call is deleted" \
 	'    stage_notices "$APP/Contents/Resources/licenses" full-app' \
-	dmg "carries no notices index at Brightfield.app/Contents/Resources/licenses/README.txt" tar.gz
+	dmg "carries no notices index at Brightfield Studio.app/Contents/Resources/licenses/README.txt" tar.gz
 
 broken_notices_case "the tarball's notices staging call is deleted" \
 	'stage_notices "$STAGE/licenses" full-tarball' \
@@ -737,7 +740,7 @@ else
 		# Per kind, by its own path: $out carries the other kind's refusal too.
 		case "$kind" in
 		tar.gz) needle="carries no engine at engine/duckdb" ;;
-		dmg) needle="carries no engine at Brightfield.app/Contents/Helpers/duckdb" ;;
+		dmg) needle="carries no engine at Brightfield Studio.app/Contents/Helpers/duckdb" ;;
 		esac
 		if engine_in "$kind"; then
 			echo "  FAIL the ${kind} packaged with no engine passed the release's read-back"

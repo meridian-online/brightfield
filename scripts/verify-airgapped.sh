@@ -235,11 +235,11 @@ case "$ARTIFACT" in
     hdiutil attach -nobrowse -noverify -readonly -mountpoint "$TMP/volume" "$ARTIFACT"
     MOUNT="$TMP/volume"
     PKG="$MOUNT"
-    EXE="./Brightfield.app/Contents/MacOS/brightfield"
-    REMOTE_SPEC="Brightfield.app/Contents/Resources/examples/remote/edgar-gleif-crosswalk.yaml"
-    FTBUNDLE="Brightfield.app/Contents/Resources/finetype"
-    APP="Brightfield.app"
-    [ -x "$PKG/$EXE" ] || { echo "no executable inside Brightfield.app on the image"; exit 1; }
+    EXE="./Brightfield Studio.app/Contents/MacOS/brightfield"
+    REMOTE_SPEC="Brightfield Studio.app/Contents/Resources/examples/remote/edgar-gleif-crosswalk.yaml"
+    FTBUNDLE="Brightfield Studio.app/Contents/Resources/finetype"
+    APP="Brightfield Studio.app"
+    [ -x "$PKG/$EXE" ] || { echo "no executable inside Brightfield Studio.app on the image"; exit 1; }
     ;;
   *)
     echo "not an artifact this script knows: $ARTIFACT (expected .tar.gz or .dmg)"
@@ -382,7 +382,7 @@ c = json.load(open(p)); c["value_embed_model"] = enc
 json.dump(c, open(p, "w"), indent=2)' "$ESC_MODEL/config.json" "$OUTSIDE/$ENCODER"
   rm -f "$TMP/escape/${FTBUNDLE}/bundle-manifest.sha256"
   # THE COPY IS SIGNED AGAIN, ad-hoc, when an application bundle seals the
-  # model. Brightfield.app's signature covers every file under Resources, so the
+  # model. Brightfield Studio.app's signature covers every file under Resources, so the
   # rewritten config and the missing encoder break its seal, and macOS kills a
   # signed app whose seal no longer matches its contents: on a Developer ID
   # build the control below died of SIGKILL (exit 137) and Gatekeeper called
