@@ -128,6 +128,12 @@ fn destination_modal_defaults_to_portable_relative_path_and_normalises_local_pic
     assert_eq!(at("~/a-protocol-of-this-test/out/a.csv"), "out/a.csv");
     assert_eq!(at("~/a.csv"), home.join("a.csv").to_string_lossy());
     assert_eq!(at("file://exports/a.csv"), "exports/a.csv");
+    let folder = |typed: &str| {
+        let held = modal(EVERYWHERE, true).holding(typed, None, StorageLayer::Local);
+        held.destination(Some(&under_home)).map(|taken| taken.path)
+    };
+    assert_eq!(folder("file://parts"), Ok("parts/".to_string()));
+    assert_eq!(folder("file://"), Err("Name the folder to write."));
 
     // With no folder yet, the panel opens on Downloads; then the Protocol, then exports.
     assert!(picker::browse_from(None).ends_with("Downloads"));
@@ -504,6 +510,35 @@ fn a_store_that_needs_credentials_says_so_when_none_are_picked() {
 }
 
 #[test]
+fn an_address_with_no_bucket_is_not_listed() {
+    let refuses = Arc::new(Refuses(AtomicUsize::new(0)));
+    let mut modal = DestinationModal::new(EVERYWHERE, "orders", false, refuses.clone());
+    modal.show_layer(StorageLayer::Remote);
+    let (vault, ctx) = (empty_vault(), egui::Context::default());
+
+    // As the layer opens, then as typed.
+    for address in [
+        None,
+        Some(""),
+        Some("s3:///"),
+        Some("s3:///a.csv"),
+        Some("r2://"),
+    ] {
+        if let Some(address) = address {
+            modal.set_remote(address, "orders.csv");
+        }
+        modal.browse_remote(&vault, &ctx);
+        assert!(!modal.is_listing(), "{address:?}");
+        assert_eq!(
+            modal.failure(),
+            Some(("Enter a bucket to browse.", "")),
+            "{address:?}"
+        );
+    }
+    assert_eq!(refuses.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_set_that_does_not_fit_the_store_is_let_go() {
     let mut vault = empty_vault();
     let slots = BTreeMap::from(["key_id", "secret"].map(|s| (s.to_string(), "value".to_string())));
@@ -576,6 +611,13 @@ fn a_step_that_writes_a_file_asks_where_before_its_form_opens() {
         "{:?}",
         win.texts
     );
+
+    // A remote address is not called a place inside the folder.
+    win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
+    win.type_text("s3://bucket/a.csv");
+    win.settle();
+    assert!(win.texts.iter().any(|t| t.contains("remote address")));
+    assert!(!win.texts.iter().any(|t| t == picker::INSIDE));
 
     // Esc leaves nothing behind.
     win.key(egui::Key::Escape);

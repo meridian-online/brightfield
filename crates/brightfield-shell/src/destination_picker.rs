@@ -322,9 +322,13 @@ fn names_a_file(address: &str) -> bool {
         .is_some_and(|(_, last)| last.contains('.'))
 }
 
-/// `text` ending in one `/`.
+/// `text` ending in one `/`. An address with nothing after its scheme stays as it is,
+/// so it still reads as one with no bucket.
 fn as_folder(text: &str) -> String {
-    format!("{}/", text.trim_end_matches('/'))
+    match text.split_once("://") {
+        Some((scheme, rest)) if rest.trim_end_matches('/').is_empty() => format!("{scheme}://"),
+        _ => format!("{}/", text.trim_end_matches('/')),
+    }
 }
 
 /// **The address a remote step writes to**: `address` alone when it names a file,
@@ -470,6 +474,11 @@ fn local_target(text: &str) -> PathBuf {
         Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
         None => PathBuf::from(text),
     }
+}
+
+/// Whether `text` is an address elsewhere and not a path on this computer.
+fn is_elsewhere(text: &str) -> bool {
+    text.contains("://") && !text.trim().starts_with("file://")
 }
 
 /// The path on this computer `text` names, when it is outside the Protocol's
@@ -865,14 +874,15 @@ impl DestinationModal {
         match self.layer {
             StorageLayer::Local => {
                 let text = self.local.trim();
-                if text.is_empty() || (!self.directory && text.ends_with('/')) {
+                let target = local_target(text);
+                if target.as_os_str().is_empty() || (!self.directory && text.ends_with('/')) {
                     return Err(if self.directory {
                         "Name the folder to write."
                     } else {
                         "Name the file to write."
                     });
                 }
-                if text.contains("://") && !text.starts_with("file://") {
+                if is_elsewhere(text) {
                     return Err(if self.options.allow_remote {
                         "This is a remote address. Enter it under Remote."
                     } else {
@@ -882,7 +892,6 @@ impl DestinationModal {
                 if self.options.inside_only && outside_protocol(text, protocol_dir).is_some() {
                     return Err(INSIDE_ONLY);
                 }
-                let target = local_target(text);
                 let path = if target.is_absolute() {
                     normalise_local(&target, protocol_dir, self.directory)
                 } else if self.directory {
@@ -974,8 +983,9 @@ impl DestinationModal {
         let typed = text_field(ui, local_path_id(), &mut self.local);
         self.focus_once(&typed);
         let place = place_note(&self.local, protocol_dir);
-        // A step that may not write outside says so beside Continue.
-        if !(self.options.inside_only && place == OUTSIDE) {
+        // Continue says why an address, or a path outside for a step that may not write
+        // there, is refused.
+        if !is_elsewhere(&self.local) && !(self.options.inside_only && place == OUTSIDE) {
             note(ui, place);
         }
         ui.add_space(spacing::SPACE_2);
