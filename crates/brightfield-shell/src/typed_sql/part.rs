@@ -56,7 +56,7 @@ use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementPart {
     /// The CTE's name, or the alias written after a subquery; `None` for a
-    /// subquery written with none.
+    /// subquery without an alias.
     pub name: Option<String>,
     /// Whether the part is a CTE rather than a subquery.
     pub cte: bool,
