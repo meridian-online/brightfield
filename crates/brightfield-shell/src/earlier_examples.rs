@@ -372,7 +372,7 @@ fn size_of(files: &[Held]) -> u64 {
     files.iter().map(|f| f.bytes).sum()
 }
 
-/// Every file under `dir`, or `None` when one cannot be read or is not a
+/// The files under `dir`, or `None` when one cannot be read or is not a
 /// plain file, such as a link the analyst made.
 fn files_under(dir: &Path) -> Option<Vec<Held>> {
     let mut out = Vec::new();

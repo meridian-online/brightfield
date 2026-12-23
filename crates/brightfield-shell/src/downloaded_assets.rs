@@ -20,9 +20,9 @@
 //!   extensions in [`Edition::Managed`]) and Clear where safe.
 //!
 //! Downloaded assets is a pure machine-store manager: its actions drive `arc
-//! assets`, or clear the unchanged earlier versions of Brightfield's own
-//! examples ([`crate::earlier_examples`]), and never edit an open Protocol's
-//! `arcform.yaml`.
+//! assets` only and never edit an open Protocol's `arcform.yaml`. The one
+//! exception is Clear on the earlier versions of Brightfield's own examples,
+//! which [`crate::earlier_examples`] does without arc.
 
 use std::path::PathBuf;
 
