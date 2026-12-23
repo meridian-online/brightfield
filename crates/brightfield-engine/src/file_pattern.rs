@@ -16,8 +16,8 @@ use std::path::{Component, Path};
 const WILDCARDS: [char; 3] = ['*', '?', '['];
 
 /// `path` written so that a file reader reads the file it names, or `None` when it cannot be: a
-/// `\` in a name (which only Windows keeps out of names) is a separator to the reader, so
-/// no pattern matches a path holding both it and a wildcard. A path with no wildcard is answered
+/// `\` in a name, which macOS and Linux allow, is a separator to the reader, so a path holding both
+/// it and a wildcard has no such spelling. A path with no wildcard is answered
 /// as it is.
 #[must_use]
 pub fn reader_path(path: &str) -> Option<String> {

@@ -293,8 +293,8 @@ fn literal(s: &str) -> String {
 }
 
 /// The argument that has a file reader read `file` alone. Discovery leaves out a file no pattern
-/// can name ([`check_readable_as_pattern`]), so the plain path stands in only for a table that
-/// discovery did not find.
+/// can name ([`check_readable_as_pattern`]), so the plain path stands in for a table built
+/// another way.
 fn reader_literal(file: &Path) -> String {
     let plain = file.to_string_lossy();
     literal(&reader_path(&plain).unwrap_or_else(|| plain.into_owned()))
