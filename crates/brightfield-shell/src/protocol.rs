@@ -1662,9 +1662,13 @@ impl ProtocolDoc {
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
     /// Protocol folder on disk as the currently open model, preserve the user's
     /// [`FoldState`] and [`FilterState`] (and when `auto_expand_failures` is
-    /// true, auto-expand any collapsed folds enclosing failed steps). When
-    /// `inputs` belongs to a different folder (or has no folder), reset folds
-    /// and filters to defaults as [`Self::open`] does.
+    /// true, auto-expand any collapsed folds enclosing failed steps). The
+    /// filter search keeps the keyboard too, or the letters typed next would
+    /// be the graph's keys
+    /// (`a_run_that_lands_leaves_the_keyboard_in_the_graphs_search` in
+    /// `tests/remove_step.rs`). When `inputs` belongs to a different folder
+    /// (or has no folder), reset all of these to defaults as [`Self::open`]
+    /// does.
     pub fn open_for_reload(&mut self, inputs: ProtocolInputs, auto_expand_failures: bool) {
         let old_dir = self.model.protocol_dir().map(std::path::Path::to_path_buf);
         let new_dir = inputs
@@ -1696,6 +1700,7 @@ impl ProtocolDoc {
         let saved_fold = same_dir.then(|| self.model.fold_state.clone());
         let saved_filter = same_dir.then(|| self.model.filter.clone());
         let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
+        let saved_search_focused = same_dir && self.model.filter_search_focused;
         self.model = ProtocolModel::new(inputs, self.model.flow());
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
@@ -1717,6 +1722,7 @@ impl ProtocolDoc {
                 self.model.filter = filter;
             }
             self.model.spine_filter_open = saved_spine_filter_open;
+            self.model.filter_search_focused = saved_search_focused;
             self.model.rebuild_folded();
         }
         if auto_expand_failures {
