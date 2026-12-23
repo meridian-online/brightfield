@@ -21,7 +21,7 @@ Titles, sentences and search words come from arc's catalogue, so "libpostal", "W
 ### The arc pin
 
 - The workspace's `arc` rev moves to the commit that added the five (`e4c83a72`), with `Cargo.lock`.
-- `brightfield-shell` turns on arc's `libpostal` feature beside `cli` and `opendal`. Without it arc refuses a `parse_international_address` step before any step of the run starts, so a form for it would record a step this app could never run. The feature compiles libpostal's C source with `make` and a C compiler, and links it statically (MIT).
+- `brightfield-shell` turns on arc's `libpostal` feature beside `cli` and `opendal`. Without it arc refuses a `parse_international_address` step before any step of the run starts, so a form for it would record a step this app could never run. The feature compiles libpostal's C source with `make` and a C compiler, and links it statically (MIT). GCC 14 and later also need `CFLAGS=-Wno-incompatible-pointer-types`, which arc sets in its own `.cargo/config.toml`; Cargo does not apply that file to a dependency, so the README and `CONTRIBUTING.md` say it. It is not set in Brightfield's `.cargo/config.toml`, where it would reach every C build in the workspace, DuckDB's included.
 - arc's DuckDB and sqlparser versions did not move, so no other pin moves.
 
 ### `parse-address`: an operation form
@@ -39,10 +39,10 @@ A 63rd slot in `OPERATIONS`, after `tokenise-text` and before the four file-writ
 
 Each is a `static OperatorUi` under `operator_ui/`, listed in `OPERATORS`, with its `OP_*_BUILT` flag on in the key registry. The shared schema form draws every field. No slot takes a key.
 
-- **`standardise_contact`** starts over a table (`input`). Defaults: `output` is `<table>_contacts`; `name_column` and `phone_column` are proposed from the cursor's column and the table's column names (a name holding `phone`, `mobile`, `tel` or `fax` is a phone column; one holding `name` is a name column; the cursor's column wins for whichever it reads as). `phone_region` is left unset, and the form's drop-down offers arc's 245 regions. Step name `<table>_contacts`.
+- **`standardise_contact`** starts over a table (`input`). Defaults: `output` is `<table>_contacts`; `name_column` and `phone_column` are proposed from the cursor's column and the table's column names, read as whole words split on `_`, spaces and a change of case: a name with the word `phone`, `mobile`, `tel`, `telephone` or `fax` is a phone column, and one with the word `name` is a name column, so `home_tel` is a phone column and `hotel` is not. A name with both words (`phone_name`) is a name column. The cursor's column wins for whichever it reads as, and one column is never proposed for both. `phone_region` is left unset, and the form's drop-down offers arc's 245 regions. Step name `<table>_contacts`.
 - **`parse_international_address`** starts over a table (`input`). Defaults: `output` is `<table>_addressed`, `column` is the cursor's column, or the first whose name holds `address`, or the first. Step name `<table>_addressed_<column>`.
 - **`reconcile`** starts over a table (`input`). Defaults: `output` is `<table>_matched`, `column` is the cursor's or first column. `service` and `threshold` start empty: the service receives the column's values, and each service scores on its own scale, so neither has a safe default. Step name `<table>_matched_<column>`.
-- **`splink`** starts on any editable Protocol (`OperatorStart::Protocol`), since it reads Parquet files and not tables. Defaults: one empty `inputs` card, and `out` as `build/matches.parquet`. The form draws the inputs as cards (role and path), the model file, and both thresholds; arc's check refuses both thresholds set at once and says so under the field. Step name `score_pairs`.
+- **`splink`** starts on any editable Protocol (`OperatorStart::Protocol`), since it reads Parquet files and not tables. Defaults: one empty `inputs` card, and `out` as `build/matches.parquet`. The form draws the inputs as cards (role and path), the model file, and both thresholds; arc refuses both thresholds set at once. That fault names no field, so the form draws it once below the fields, as it draws every fault without a path, and does not keep. Step name `score_pairs`.
 
 ### A slot's notes
 
@@ -55,7 +55,7 @@ Each is a `static OperatorUi` under `operator_ui/`, listed in `OPERATORS`, with 
 
 Nothing new is built here: the pack gate in `docs/downloaded-assets.md` already covers it, and libpostal is the first real pack to pass through it.
 
-- After Save, the open check runs its preflight and the canvas band reads `Needs libpostal (<size>)`.
+- After Save, the open check runs its preflight and the canvas band reads `Needs International addresses (libpostal) (<size>)`: the band and the sheet print the pack's name as arc's catalogue gives it.
 - Run raises the Download confirmation sheet with the pack's download and on-disk sizes, the step that reads it, and Download & run or Cancel.
 
 A test holds both against arc's built-in catalogue, with an empty assets folder and no download.
@@ -73,7 +73,7 @@ A test holds both against arc's built-in catalogue, with an empty assets folder 
 | `parse-address` | key, header menu and palette; live preview with the address parts; Save; reopen | The saved Protocol runs through arc and the table holds `address_city` |
 | `standardise_contact` | palette by "E.164"; defaults pass arc's check | Real run; names and phone numbers hold arc's known answers |
 | `reconcile` | palette by "Wikidata"; the note names the column and host | Real run against a reconciliation service the test serves on `127.0.0.1` |
-| `parse_international_address` | palette by "libpostal"; the note | Save shows the band with libpostal's size; Run raises the sheet with both sizes; Cancel leaves it unrun. Running with the real model is a test marked `#[ignore]`, run by hand on a machine that holds the pack |
+| `parse_international_address` | palette by "libpostal"; the note | Save shows the band with the pack's name and size; Run raises the sheet with both sizes; Cancel leaves it unrun. Running with the real model is a test marked `#[ignore]` that the nightly's network script runs against the machine's own store, fetching the pack the first time |
 | `splink` | palette by "record linkage" or its title; inputs, model and threshold filled; both thresholds refused | Real run through `uv`, which fetches Splink from the network: a network test the nightly's network script lists |
 
 Unit tests hold each slot's defaults to `check_operator_with`, and `operation_registry.rs` and `operation_availability.rs` cover the new operation as they do the others.
@@ -95,4 +95,4 @@ Each is reversible.
 3. **`reconcile` has no default service or threshold.** A default service would send a column's values to a third party on one Enter.
 4. **`splink` starts from the Protocol, not from a table.** Its inputs are Parquet files; a start that guessed `build/<table>.parquet` would name files that do not exist.
 5. **The download's size is said by the band after Save and the sheet at Run**, not by a figure in the form, so one place states it and it cannot drift from arc's catalogue.
-6. **Running libpostal with its real model is a by-hand test.** The gate downloads nothing, and the model is a 763 MB download.
+6. **Running libpostal with its real model belongs to the nightly's network script, not the gate.** The gate downloads nothing. The script fetches the 763 MB pack into the machine's store the first time and reuses it after, and its status is an alarm that does not make `main` red.
