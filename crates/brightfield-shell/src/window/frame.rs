@@ -808,16 +808,6 @@ impl MeridianApp {
             self.open_place_field(super::PlaceField::Name);
             ctx.request_repaint();
         }
-        if let Some((said, width)) = bar.activity_said.take() {
-            if bar.activity_rect.is_none() {
-                // Measured unseen: run the pass again with the width known, so the frame shown
-                // is the one that places it. egui refuses a discard once its passes are spent,
-                // and the repaint then places it on the next frame.
-                ctx.request_discard("the activity area was measured");
-                ctx.request_repaint();
-            }
-            self.activity_measured = Some((said, width));
-        }
         self.activity_rect = bar.activity_rect;
         self.ribbon_tab_rects = std::mem::take(&mut bar.tab_rects);
         if let Some((said, width)) = bar.tabs_measured.take() {
@@ -3231,7 +3221,7 @@ impl MeridianApp {
             self.protocol.doc.model.toggle_flow();
             self.protocol.doc.canvas.invalidate();
         }
-        // Run and the activity area are answered here, after the regions have drawn, for the
+        // Run and the progress readout are answered here, after the regions have drawn, for the
         // reason the band returns what was asked of it rather than doing it.
         if bar.run {
             let dispatch = self.dispatch_context();

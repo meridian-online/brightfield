@@ -1,10 +1,10 @@
 //! The title band: the mark that goes home and opens the menus, the document's
-//! name, which opens the Name and Location fields, the ribbon's tabs, the
-//! activity area while a run or a download is under way, Share and Run, and
-//! where the last frame drew each.
+//! name, which opens the Name and Location fields, the ribbon's tabs, Share
+//! and Run, the progress readout that stands in Run's place while a run or a
+//! download is under way, and where the last frame drew each.
 
 use brightfield_protocol::layout::Flow;
-use brightfield_workbench::{chrome, RunState};
+use brightfield_workbench::chrome;
 use meridian_design::{semantic, spacing};
 
 use crate::design::Mode;
@@ -75,15 +75,12 @@ pub(super) struct TopBar {
     pub(super) share_rect: Option<egui::Rect>,
     /// Whether the Share button was taken.
     pub(super) share: bool,
-    /// The activity area's rect, on a frame that drew it.
+    /// The progress readout's rect, on a frame that drew it in Run's place.
     pub(super) activity_rect: Option<egui::Rect>,
-    /// Whether the activity area was clicked.
+    /// Whether the progress readout was clicked.
     pub(super) activity: bool,
-    /// Whether the activity area's Cancel was pressed while packs download.
+    /// Whether the readout's Cancel was pressed while packs download.
     pub(super) download_cancel: bool,
-    /// What the activity area said and how wide it drew, on a frame that drew it, seen or only
-    /// measured.
-    pub(super) activity_said: Option<(TitleActivity, f32)>,
     /// The ribbon tab clicked this frame.
     pub(super) tab_clicked: Option<crate::ribbon::RibbonPick>,
     /// The ribbon tab double-clicked this frame.
@@ -431,8 +428,8 @@ fn title_tabs_ui(
     }
 }
 
-/// What the Protocol's runs have done: the run or the download under way, which the title band's
-/// activity area draws, and the last run or none, which it leaves to the rest of the window.
+/// What is under way for the Protocol, which the title band draws where Run stands: a run, or
+/// a download. How the last run went is the status band's to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TitleActivity {
     /// A run is under way.
@@ -441,140 +438,146 @@ pub(super) enum TitleActivity {
         done: usize,
         total: usize,
     },
-    /// The Protocol last ran: when, how long ago, and how that left it.
-    Ran {
-        when: String,
-        age: String,
-        mark: meridian_egui::run_status::StepMark,
-    },
-    /// The Protocol has not run.
-    NotRun,
     /// Downloaded packs its run reads are downloading: what is under way, and how much of it
     /// has arrived.
     Downloading { label: String, percent: Option<u8> },
 }
 
-impl TitleActivity {
-    /// What the activity area's measured width is kept against: itself, but for a download's
-    /// percentage, which changes every few frames and leaves the width all but the same.
-    fn measured_as(&self) -> Self {
-        match self {
-            Self::Downloading { label, .. } => Self::Downloading {
-                label: label.clone(),
-                percent: None,
-            },
-            other => other.clone(),
-        }
-    }
-}
-
-/// The Cancel the activity area offers while packs download.
+/// The Cancel the progress readout offers while packs download.
 pub const CANCEL_DOWNLOAD_LABEL: &str = "Cancel";
 
-/// What the activity area drew: its response, and whether its Cancel was pressed.
-struct ActivityDrawn {
-    response: egui::Response,
+/// What the title band's progress readout drew: where, and what the pointer did to it.
+struct ProgressDrawn {
+    /// The whole readout, its Cancel included.
+    rect: egui::Rect,
+    /// The readout but for its Cancel: what a click opens the run log or the downloads from.
+    words: egui::Rect,
+    /// Whether that part was clicked.
+    clicked: bool,
+    /// Whether Cancel was pressed.
     cancel: bool,
 }
 
-/// What the activity area offers on hover, and its name among the band's controls: what a click
-/// on it does.
+/// What the progress readout offers on hover during a run, and its name among the band's
+/// controls: what a click on it does. The status band's run status says the same of its own
+/// click.
 pub const ACTIVITY_CONTROL_NAME: &str = "Open the run log";
 
-/// What the title band's activity area says under the pointer while a pack download is under way.
+/// What the title band's progress readout says under the pointer while a pack download is under
+/// way.
 pub const DOWNLOAD_ACTIVITY_CONTROL_NAME: &str = "Open Downloaded assets";
 
 /// The status band's run status's words before any run.
 pub const NOT_RUN_YET: &str = "Not run yet";
 
-/// The mark the activity area gives a run that left the Protocol in `state`, or `None` for
-/// `RunState::NeverRun`.
-fn run_mark(state: RunState) -> Option<meridian_egui::run_status::StepMark> {
-    use meridian_egui::run_status::StepMark;
-    match state {
-        RunState::Fresh | RunState::Previewed => Some(StepMark::Ok),
-        RunState::StaleOwnEdit | RunState::StaleUpstream => Some(StepMark::Stale),
-        RunState::Failed => Some(StepMark::Failed),
-        RunState::NeverRun => None,
-    }
+/// What the loading cue beside a run's count is named for a screen reader.
+const RUNNING_CUE_LABEL: &str = "Running";
+
+/// How many steps of a run are done, as the readout writes it: "3 of 7".
+fn run_count_words(done: usize, total: usize) -> String {
+    format!("{done} of {total}")
 }
 
-/// Draw the activity area with its left edge at `left`, centred on `band`'s height; when not
-/// `seen`, unpainted and not interactive, to measure it.
-fn title_activity_ui(
+/// Draw the progress readout at the right end of `at`, where Run stands at rest: the loading
+/// cue, then for a run the step's name, when the stream gives one, and how many steps are done
+/// of how many; for a download its label, how much has arrived, and Cancel. `hover` is what a
+/// click on it does.
+///
+/// It is laid out from `at`'s right edge, so its right end is where Run's is and its left edge
+/// moves as its words change. A download's words are given the width they take at 100%, so the
+/// readout does not move as the download goes on.
+fn title_progress_ui(
     ui: &mut egui::Ui,
-    band: egui::Rect,
-    left: f32,
+    at: egui::Rect,
     activity: &TitleActivity,
-    seen: bool,
-) -> ActivityDrawn {
-    let mut builder = egui::UiBuilder::new()
-        .max_rect(egui::Rect::from_min_max(
-            egui::pos2(left, band.top()),
-            band.right_bottom(),
-        ))
-        .layout(egui::Layout::left_to_right(egui::Align::Center));
-    if !seen {
-        builder = builder.invisible();
-    }
-    let mut child = ui.new_child(builder);
-    if let TitleActivity::Downloading { label, percent } = activity {
-        let words = match percent {
-            Some(pct) => format!("{label} · {pct}%"),
-            None => label.clone(),
-        };
-        let start = child.cursor().left();
-        child.add(egui::Spinner::new().size(12.0));
-        // The words are laid out at the width they take at 100%, so the width the band measured
-        // once holds them however far the download has got.
-        let widest = text_width(
-            &child,
-            &format!("{label} · 100%"),
-            egui::TextStyle::Body.resolve(child.style()),
-        );
-        let said = child
-            .allocate_ui_with_layout(
-                egui::vec2(widest, band.height()),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_min_width(widest);
-                    ui.add(egui::Label::new(words).sense(egui::Sense::click()))
-                },
-            )
-            .inner;
-        let cancel = meridian_egui::button(
-            &mut child,
-            meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
-                .weight(meridian_egui::Weight::Quiet)
-                .dense(),
-        );
-        let mut response = said;
-        response.rect = egui::Rect::from_min_max(
-            egui::pos2(start, band.top()),
-            egui::pos2(cancel.response.rect.right(), band.bottom()),
-        );
-        return ActivityDrawn {
-            response,
-            cancel: cancel.clicked,
-        };
-    }
-    let status = match activity {
-        TitleActivity::Running { step, done, total } => meridian_egui::RunStatus::Running {
-            step: step.as_deref(),
-            done: *done,
-            total: *total,
-        },
-        TitleActivity::Ran { when, age, mark } => meridian_egui::RunStatus::Ran {
-            when,
-            age,
-            mark: *mark,
-        },
-        TitleActivity::NotRun => meridian_egui::RunStatus::NotRun { label: NOT_RUN_YET },
-        TitleActivity::Downloading { .. } => unreachable!("drawn above"),
+    hover: &'static str,
+    sem: &meridian_design::semantic::Semantic,
+) -> ProgressDrawn {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("title-progress")
+            .max_rect(at)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = spacing::SPACE_3;
+    let words = |text: String, ink: meridian_design::Rgba| {
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(ui_font())
+                .color(chrome::colour(ink)),
+        )
+        .extend()
+        .selectable(false)
     };
-    ActivityDrawn {
-        response: meridian_egui::run_status(&mut child, status),
-        cancel: false,
+    // Laid out from the right, so what stands last is added first.
+    let mut cancel = None;
+    let (cue_label, first) = match activity {
+        TitleActivity::Downloading { label, percent } => {
+            let button = meridian_egui::button(
+                &mut child,
+                meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
+                    .weight(meridian_egui::Weight::Quiet)
+                    .on_frame()
+                    .dense(),
+            );
+            cancel = Some((button.response.rect, button.clicked));
+            let said = match percent {
+                Some(pct) => format!("{label} \u{b7} {pct}%"),
+                None => label.clone(),
+            };
+            let widest = text_width(&child, &format!("{label} \u{b7} 100%"), ui_font());
+            let drawn = child
+                .allocate_ui_with_layout(
+                    egui::vec2(widest, at.height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(widest);
+                        ui.add(words(said, sem.text.secondary))
+                    },
+                )
+                .response
+                .rect;
+            (label.as_str(), drawn)
+        }
+        TitleActivity::Running { step, done, total } => {
+            let count = child
+                .add(words(run_count_words(*done, *total), sem.text.secondary))
+                .rect;
+            let drawn = match step {
+                Some(step) => count.union(child.add(words(step.clone(), sem.text.primary)).rect),
+                None => count,
+            };
+            (RUNNING_CUE_LABEL, drawn)
+        }
+    };
+    let cue = meridian_egui::loading(
+        &mut child,
+        meridian_egui::Loading::new(cue_label)
+            .mark_only()
+            .still(crate::appearance::reduce_motion()),
+    )
+    .rect;
+    let said = egui::Rect::from_min_max(
+        egui::pos2(cue.left(), at.top()),
+        egui::pos2(first.right(), at.bottom()),
+    );
+    // Sensed over the cue and the words together, once both are drawn.
+    let response = ui
+        .interact(
+            said,
+            ui.id().with("title-progress-words"),
+            egui::Sense::click(),
+        )
+        .on_hover_text(hover);
+    let (rect, cancelled) = match cancel {
+        Some((button, clicked)) => (said.union(button), clicked),
+        None => (said, false),
+    };
+    ProgressDrawn {
+        rect,
+        words: said,
+        clicked: response.clicked(),
+        cancel: cancelled,
     }
 }
 
@@ -696,14 +699,9 @@ impl MeridianApp {
             },
             filled: false,
         });
-        // The band tells of a run or a download while one is under way. At rest it says nothing
-        // of the last run, which is not the band's to tell.
-        let activity = if door { None } else { self.activity() }.filter(|activity| {
-            matches!(
-                activity,
-                TitleActivity::Running { .. } | TitleActivity::Downloading { .. }
-            )
-        });
+        // The band tells of a run or a download while one is under way, where Run stands. At
+        // rest it says nothing of the last run, which is the status band's to tell.
+        let activity = if door { None } else { self.activity() };
         // The name opens the fields wherever F2 would: over a Protocol with a folder to rename,
         // while the command can act.
         let renames = (place.is_some()
@@ -714,13 +712,6 @@ impl MeridianApp {
         .then(|| self.keycap_of(RENAME_PROTOCOL));
         // The fields are drawn only while one of them is open.
         let place = place.filter(|_| edit.is_some());
-        // The width the area drew at while it said what it says now; nothing for words it has
-        // not drawn, which are drawn to be measured.
-        let activity_width = self
-            .activity_measured
-            .as_ref()
-            .filter(|(said, _)| activity.as_ref().is_some_and(|a| a.measured_as() == *said))
-            .map(|(_, width)| *width);
         // The ribbon's tabs, after the name, on every Protocol: the front door draws no ribbon.
         let tabs = (!door).then(|| TitleTabs {
             selected: self.ribbon.selected,
@@ -854,9 +845,33 @@ impl MeridianApp {
                 Flow::Horizontal => ("flow: horizontal ⇄".to_string(), "vertical"),
             });
             // Run stands at the band's right end, drawn first so everything else is laid out
-            // against its left edge and none of it covers it.
+            // against its left edge and none of it covers it. While a run or a download is
+            // under way the progress readout stands there in its place, and Run is not drawn
+            // until the run ends.
             let mut right = ui.max_rect().right();
-            if let Some(run) = &run {
+            if let Some(activity) = &activity {
+                let control_name = if matches!(activity, TitleActivity::Downloading { .. }) {
+                    DOWNLOAD_ACTIVITY_CONTROL_NAME
+                } else {
+                    ACTIVITY_CONTROL_NAME
+                };
+                let drawn = title_progress_ui(ui, band, activity, control_name, sem);
+                bar.activity_rect = Some(drawn.rect);
+                bar.download_cancel = drawn.cancel;
+                bar.activity = drawn.clicked && !drawn.cancel;
+                bar.controls
+                    .push(chrome::NamedControl::hovered(drawn.words, control_name));
+                if drawn.rect != drawn.words {
+                    bar.controls.push(chrome::NamedControl::labelled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(drawn.words.right(), drawn.rect.top()),
+                            drawn.rect.max,
+                        ),
+                        CANCEL_DOWNLOAD_LABEL,
+                    ));
+                }
+                right = drawn.rect.left() - spacing::SPACE_4;
+            } else if let Some(run) = &run {
                 let command = TitleCommand {
                     label: RUN_LABEL,
                     icon: &meridian_egui::icons::PLAYER_PLAY,
@@ -889,7 +904,7 @@ impl MeridianApp {
             }
             // While the fields are open the Protocol's name field keeps its room: on a narrow
             // window the right-hand group gives way before it and the tabs are cut before it
-            // goes. The Location field and the activity area give way first.
+            // goes. The Location field gives way first.
             let name_width = place.as_deref().map_or(0.0, |dir| {
                 let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
                 name_field_width(ui, dir, editing) + 2.0 * PLACE_GROUND_PAD
@@ -967,58 +982,14 @@ impl MeridianApp {
                     egui::pos2(lead, band.bottom()),
                 ),
             );
-            // The activity area, centred in what the name and the place leave, at the width it
-            // drew last frame. It is the first thing to go when the band is narrow.
-            let gap_left = lead_end + spacing::SPACE_6;
-            let gap_right = stretch_end - spacing::SPACE_4;
-            let mut stretch_ends = vec![(lead_end + spacing::SPACE_2, stretch_end)];
-            if let Some(activity) = &activity {
-                match activity_width {
-                    // Words the band has not measured are drawn unseen and untouchable, for
-                    // their width alone, and placed when the pass runs again.
-                    None => {
-                        let drawn = title_activity_ui(ui, band, gap_left, activity, false);
-                        bar.activity_said =
-                            Some((activity.measured_as(), drawn.response.rect.width()));
-                    }
-                    Some(width) if gap_right - gap_left >= width => {
-                        let left = (gap_left + gap_right - width) / 2.0;
-                        let drawn = title_activity_ui(ui, band, left, activity, true);
-                        bar.download_cancel = drawn.cancel;
-                        let control_name = if matches!(activity, TitleActivity::Downloading { .. })
-                        {
-                            DOWNLOAD_ACTIVITY_CONTROL_NAME
-                        } else {
-                            ACTIVITY_CONTROL_NAME
-                        };
-                        let drawn = drawn.response.on_hover_text(control_name);
-                        bar.activity_rect = Some(drawn.rect);
-                        bar.activity = drawn.clicked() && !bar.download_cancel;
-                        bar.activity_said = Some((activity.measured_as(), drawn.rect.width()));
-                        bar.controls
-                            .push(chrome::NamedControl::hovered(drawn.rect, control_name));
-                        stretch_ends = vec![
-                            (lead_end + spacing::SPACE_2, drawn.rect.left()),
-                            (drawn.rect.right(), stretch_end),
-                        ];
-                    }
-                    Some(_) => {}
-                }
-            }
-            for (index, (from, to)) in stretch_ends.into_iter().enumerate() {
-                crate::title_band::drag_and_zoom(
-                    ui,
-                    if index == 0 {
-                        "stretch"
-                    } else {
-                        "stretch-after-activity"
-                    },
-                    egui::Rect::from_min_max(
-                        egui::pos2(from, band.top()),
-                        egui::pos2(to, band.bottom()),
-                    ),
-                );
-            }
+            crate::title_band::drag_and_zoom(
+                ui,
+                "stretch",
+                egui::Rect::from_min_max(
+                    egui::pos2(lead_end + spacing::SPACE_2, band.top()),
+                    egui::pos2(stretch_end, band.bottom()),
+                ),
+            );
             if group {
                 let at = egui::Rect::from_min_max(
                     egui::pos2(right - wanted, band.top()),
@@ -1054,7 +1025,8 @@ impl MeridianApp {
     }
 
     /// Where the title band drew Run on the last frame: `None` on the front door, which has no
-    /// Protocol to run.
+    /// Protocol to run, and while a run or a download is under way, when the progress readout
+    /// stands in Run's place ([`Self::activity_area_rect`]).
     #[must_use]
     pub fn run_control_rect(&self) -> Option<egui::Rect> {
         self.run_rect
@@ -1073,16 +1045,15 @@ impl MeridianApp {
         self.share_rect
     }
 
-    /// Where the title band drew the activity area on the last frame: `None` while no run and no
-    /// download is under way, on the front door, and on a band too narrow to hold it.
+    /// Where the title band drew the progress readout on the last frame, in Run's place: `None`
+    /// while no run and no download is under way, and on the front door.
     #[must_use]
     pub fn activity_area_rect(&self) -> Option<egui::Rect> {
         self.activity_rect
     }
 
-    /// What the Protocol's runs have done: the run or the download under way, else the last run,
-    /// else that the Protocol has not run; `None` over a document Run cannot act on that has no
-    /// run to tell of, as a chart spec is. The title band draws the first two only.
+    /// What is under way for the Protocol: its run, or a download of the packs a run reads;
+    /// `None` at rest. The title band draws it where Run stands.
     pub(super) fn activity(&self) -> Option<TitleActivity> {
         if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {
@@ -1097,24 +1068,11 @@ impl MeridianApp {
                 total: progress.total,
             });
         }
-        if let Some(download) = self.sheet_transfer_progress() {
-            return Some(TitleActivity::Downloading {
+        self.sheet_transfer_progress()
+            .map(|download| TitleActivity::Downloading {
                 label: download.label(),
                 percent: download.percent(),
-            });
-        }
-        if let Some(last) = self.last_run() {
-            if let Some(mark) = run_mark(last.state) {
-                return Some(TitleActivity::Ran {
-                    when: last.when,
-                    age: last.age,
-                    mark,
-                });
-            }
-            return Some(TitleActivity::NotRun);
-        }
-        self.holds_protocol_to_run()
-            .then_some(TitleActivity::NotRun)
+            })
     }
 
     /// What the title band's name offers on hover: where the document came

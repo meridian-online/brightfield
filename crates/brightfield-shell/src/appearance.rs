@@ -221,6 +221,14 @@ pub fn save(appearance: Appearance) -> Result<(), String> {
     save_to(&path, appearance)
 }
 
+/// Whether the person has asked the system for less motion, which stills the loading cue.
+///
+/// No platform's setting is read yet, so this answers `false` everywhere.
+#[must_use]
+pub const fn reduce_motion() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

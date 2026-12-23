@@ -1615,7 +1615,7 @@ const RAN_WHEN: &str = "Today 09:14";
 const RAN_AGE: &str = "2 hours ago";
 const RAN_PROBE: &str = "Today 09:14, 2 hours ago, ok";
 
-/// `run_status`: the title band's activity area, in its three cases.
+/// `run_status`: how a run stands, in its three cases.
 #[derive(Default)]
 struct RunStatusDemo {
     opened: bool,

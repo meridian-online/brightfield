@@ -701,8 +701,10 @@ impl MeridianApp {
     /// Where a refused command's sentence is anchored, read off what the last
     /// frame drew: the command itself, or its stage's tab.
     fn reason_anchor(&self, longname: &str) -> Option<egui::Rect> {
+        // During a run the progress readout stands where Run does, and a refused Run key's
+        // sentence is shown under it.
         if longname == RUN_PROTOCOL {
-            if let Some(run) = self.run_rect {
+            if let Some(run) = self.run_rect.or(self.activity_rect) {
                 return Some(run);
             }
         }

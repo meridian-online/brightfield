@@ -1021,14 +1021,8 @@ pub struct MeridianApp {
     /// The Share menu's rows as it drew them on the last frame it was open,
     /// each verb with its rect: a test hook, cleared when the menu closes.
     share_menu_drawn: Vec<(&'static str, egui::Rect)>,
-    /// Where the title band drew the activity area on the last frame.
+    /// Where the title band drew the progress readout on the last frame, in Run's place.
     activity_rect: Option<egui::Rect>,
-    /// What the activity area said the last time it was drawn, and how wide that drew. The band
-    /// leaves that width for it while it says the same thing: the area lays its words out as it
-    /// draws, so its width is known only after. Anything else it has to say is first drawn unseen
-    /// to be measured, so an area hidden for words too wide comes back when shorter ones fit, and
-    /// words too wide are never painted over the band's other controls.
-    activity_measured: Option<(TitleActivity, f32)>,
     /// Choose… was clicked: the folder picker is raised after the frame, outside every borrow,
     /// as the open picker is, and only where dialogs are allowed.
     location_pick_requested: bool,
@@ -1883,7 +1877,6 @@ impl MeridianApp {
             share_rect: None,
             share_menu_drawn: Vec::new(),
             activity_rect: None,
-            activity_measured: None,
             location_pick_requested: false,
             dialogs_allowed: false,
             overlay: None,

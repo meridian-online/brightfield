@@ -857,8 +857,26 @@ fn all_entry_points_open_downloaded_assets_sheet() {
     win.until("active download in title band", |app| {
         app.asset_download().is_some() && app.activity_area_rect().is_some()
     });
-    // Click on the left/label portion of the title-band activity rect (clear of Cancel).
+    // The readout stands where Run does at rest, with its Cancel at its right end, and Run is
+    // not drawn while the download is under way.
     let rect = win.app.activity_area_rect().expect("activity rect");
+    assert_eq!(
+        win.app.run_control_rect(),
+        None,
+        "Run is drawn beside the download readout that stands in its place"
+    );
+    let cancel = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == brightfield_shell::window::CANCEL_DOWNLOAD_LABEL)
+        .map(|c| c.rect)
+        .expect("the download readout keeps its Cancel");
+    assert!(
+        rect.contains_rect(cancel) && (rect.right() - cancel.right()).abs() < 0.5,
+        "Cancel at {cancel:?} is not the right end of the readout at {rect:?}"
+    );
+    // Click on the left/label portion of the title-band activity rect (clear of Cancel).
     win.click(egui::pos2(rect.left() + 40.0, rect.center().y));
     assert_eq!(
         win.app.open_overlay(),

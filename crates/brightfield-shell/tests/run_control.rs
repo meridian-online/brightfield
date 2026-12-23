@@ -959,6 +959,10 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
 
     let mut win = Window::over_file(&path, Some(Runner::at(&script)));
     assert_eq!(win.app.run_progress(), None, "no run, so no progress");
+    let run_at_rest = win
+        .app
+        .run_control_rect()
+        .expect("the title band drew Run at rest");
     win.take_run_control();
     for _ in 0..5 {
         win.frame(Vec::new());
@@ -978,22 +982,37 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         app.run_progress().is_some_and(|p| p.done == 1)
     });
     assert_eq!(win.app.run_progress().map(|p| p.total), Some(1));
-    // The activity area counts it, and Run, pointed at, says why it cannot be taken again.
+    // The readout counts it, and stands where Run stood: Run is not drawn during the run.
     assert!(
         win.activity_words().iter().any(|w| w == "1 of 1"),
-        "the activity area does not count the step done"
+        "the readout does not count the step done"
     );
-    // A click on the area opens the ledger on its Log, where the run is written out.
     let area = win
         .app
         .activity_area_rect()
-        .expect("the band draws the activity area during a run");
+        .expect("the band draws the readout during a run");
+    assert_eq!(
+        win.app.run_control_rect(),
+        None,
+        "Run is drawn beside the readout that stands in its place"
+    );
+    assert!(
+        (area.right() - run_at_rest.right()).abs() < 0.5
+            && (area.center().y - run_at_rest.center().y).abs() < 0.5,
+        "the readout at {area:?} does not end where Run stood, at {run_at_rest:?}"
+    );
+    assert_eq!(
+        win.run_status(),
+        [RUN_STATUS_RUNNING],
+        "the status band does not say the run is under way"
+    );
+    // A click on the readout opens the ledger on its Log, where the run is written out.
     assert!(
         win.app
             .named_controls()
             .iter()
             .any(|c| c.name == ACTIVITY_CONTROL_NAME && c.rect == area),
-        "the activity area is not among the band's named controls"
+        "the readout is not among the band's named controls"
     );
     assert!(
         win.app.rail_is_collapsed(LEDGER_RAIL),
@@ -1002,7 +1021,7 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
     win.click(area.center());
     assert!(
         !win.app.rail_is_collapsed(LEDGER_RAIL),
-        "a click on the activity area left the ledger closed"
+        "a click on the readout left the ledger closed"
     );
     let title = win.app.rail_pane_title(LEDGER_RAIL);
     assert!(
@@ -1011,13 +1030,37 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
             .is_some_and(|t| t.to_lowercase().contains("log")),
         "the ledger opened on {title:?}"
     );
-    let run_at = win.app.run_control_rect().expect("Run").center();
-    win.frame(vec![egui::Event::PointerMoved(run_at)]);
-    let said = win.frame(vec![egui::Event::PointerMoved(run_at)]);
+    // Run's key, pressed during the run, is refused, and the sentence that says why is drawn
+    // under the readout, where Run stands at rest.
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            command: true,
+            ..Default::default()
+        },
+    }]);
+    let said = win.frame(Vec::new());
     assert!(
         said.iter()
             .any(|(_, t)| t.contains("The Protocol is running. Wait for the run to finish.")),
-        "pointing at Run during the run did not say why it is greyed"
+        "Run's key during the run did not say why it is refused"
+    );
+    let area = win
+        .app
+        .activity_area_rect()
+        .expect("the band draws the readout during a run");
+    let reason = win
+        .app
+        .ribbon_reason_rect()
+        .expect("the refused key's sentence was drawn");
+    assert!(
+        reason.top() >= area.bottom() - 0.5
+            && reason.left() < area.right()
+            && area.left() < reason.right(),
+        "the sentence at {reason:?} is not under the readout at {area:?}"
     );
 
     std::fs::write(&second, b"").expect("the second mark");
@@ -1026,6 +1069,59 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         win.app.run_progress(),
         None,
         "a landed run leaves no progress"
+    );
+    // Run returns where it stood, and the readout is gone.
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the readout after the run ended"
+    );
+    assert_eq!(
+        win.app.run_control_rect().map(|r| r.right()),
+        Some(run_at_rest.right()),
+        "Run did not return to the band's right end after the run"
+    );
+}
+
+/// **A click on the status band's run status opens the console on the run log.**
+///
+/// The housing file opens with its console put away, which draws nothing, so the run status is
+/// the pointer's way to it. The click is aimed at the rect the band recorded for it.
+#[test]
+fn a_click_on_the_run_status_opens_the_console_on_the_run_log() {
+    let dir = TempDir::new("foot-opens-log");
+    let path = dir.housing();
+    let mut win = Window::over_file(&path, None);
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the console is open already, so the click below would show nothing"
+    );
+    assert_eq!(win.app.region_rect(LEDGER_RAIL), None);
+    assert_eq!(win.run_status(), [NOT_RUN_YET]);
+    let at = win.run_status_rect();
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == ACTIVITY_CONTROL_NAME && c.rect == at),
+        "the run status is not among the window's named controls"
+    );
+    win.frame(vec![egui::Event::PointerMoved(at.center())]);
+    win.click(at.center());
+    win.settle();
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the run status left the console put away"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Run log"),
+        "the run status did not open the console on the run log"
+    );
+    assert!(
+        win.app.region_rect(LEDGER_RAIL).is_some(),
+        "the console is open and drew no rect"
     );
 }
 
