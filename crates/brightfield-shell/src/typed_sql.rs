@@ -21,8 +21,8 @@
 //! once the text has rested for [`TYPED_PAUSE`], 100 ms. It parses the
 //! statement, runs it on the isolated connection with external access off and
 //! under the preview's file limit and deadline, reads its first page, and asks
-//! arc what it makes of the statement in a process of its own, which is killed
-//! when the read is stopped or after [`RECOGNISE_DEADLINE`]. So it runs on a
+//! arc's library what it makes of the statement, which ends when the read is
+//! stopped or after [`RECOGNISE_DEADLINE`]. So it runs on a
 //! worker, and a frame starts, stops and collects reads without waiting on
 //! one. An edit while a read is under way stops that read, and so does closing
 //! the form. A statement that is not exactly one query that reads rows is
@@ -426,8 +426,8 @@ pub(crate) fn lineage_model_of(name: &str, reads: &[String]) -> String {
 /// How long the text must rest after an edit before it is read: short, since a
 /// read runs on data already loaded and the next edit stops it. A key each
 /// 180 ms or so is read at nearly every edit, and a faster burst mostly at its
-/// end. A shorter pause starts many more reads in a burst, each asking arc in
-/// a process of its own, for a wait a few tens of milliseconds shorter.
+/// end. A shorter pause starts many more reads in a burst, for a wait a few
+/// tens of milliseconds shorter.
 pub const TYPED_PAUSE: Duration = Duration::from_millis(100);
 
 /// How long the text must rest after an edit before its refusal is said. Most
@@ -630,8 +630,7 @@ pub struct TypedAnswer {
     pub page: GridPage,
     /// The tables it reads and the column it turns on.
     pub reading: StatementReading,
-    /// What arc makes of it: [`Recognised::Other`] when there is no runner or
-    /// arc could not say.
+    /// What arc makes of it: [`Recognised::Other`] when arc could not say.
     pub recognised: Recognised,
     /// The rows of the root table the condition keeps, counted on their own,
     /// when arc reads the statement as a filter of the root table.
@@ -1566,16 +1565,10 @@ fn read_typed(
         return None;
     }
     let reading = parsed.unwrap_or_default();
-    let recognised = source
-        .runner
-        .as_ref()
-        .and_then(|runner| {
-            recognise_until(runner, text, RECOGNISE_DEADLINE, || {
-                over.is_stopped() || stop.is_stopped()
-            })
-            .ok()
-        })
-        .unwrap_or(Recognised::Other);
+    let recognised = recognise_until(text, RECOGNISE_DEADLINE, || {
+        over.is_stopped() || stop.is_stopped()
+    })
+    .unwrap_or(Recognised::Other);
     if over.is_stopped() || stop.is_stopped() {
         return None;
     }

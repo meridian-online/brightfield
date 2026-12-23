@@ -943,10 +943,23 @@ fn find_statement_cursor_for_output(sql: &str, target_label: &str) -> Option<usi
     None
 }
 
+/// What a step's preview may read outside its Protocol folder `dir`: the folders
+/// access is allowed to, and the data files the Protocol was made from, which
+/// its load steps read where they are. Each of those is allowed as that one
+/// file, never the folder it is in. The worker reads nothing for a Protocol that
+/// is not trusted, whatever its record of sources names.
+fn paths_a_preview_may_read(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = crate::grants::store().folders();
+    // A record may name a file from the Protocol's folder.
+    let sources = crate::own_files::source_files(dir).unwrap_or_default();
+    paths.extend(sources.iter().map(|file| dir.join(file)));
+    paths
+}
+
 fn extract_local_file_signature(sql: &str) -> String {
     let lower = sql.to_ascii_lowercase();
     let mut parts = Vec::new();
-    for needle in ["read_csv", "read_parquet", "read_json_auto"] {
+    for needle in ["read_csv", "read_parquet", "read_json_auto", "read_xlsx"] {
         let mut from = 0usize;
         while let Some(rel) = lower[from..].find(needle) {
             let start = floor_char_boundary(sql, from + rel);
@@ -991,16 +1004,16 @@ fn empty_analysis(sql: &str) -> CursorAnalysis {
     }
 }
 
-/// Quiet background worker running `arc sql recognise` for valid statements.
+/// Quiet background worker asking arc's library what valid statements are read as.
 #[derive(Default)]
 struct RecogniseWorker {
-    tx: Option<Sender<(StepId, String, crate::run::Runner)>>,
+    tx: Option<Sender<(StepId, String)>>,
     rx: Option<Receiver<(StepId, String, Option<String>)>>,
     last_sent: Option<(StepId, String)>,
 }
 
 impl RecogniseWorker {
-    fn ask(&mut self, ctx: &egui::Context, runner: &crate::run::Runner, step: &str, sql: &str) {
+    fn ask(&mut self, ctx: &egui::Context, step: &str, sql: &str) {
         let trimmed = sql.trim();
         if trimmed.is_empty()
             || self
@@ -1011,14 +1024,14 @@ impl RecogniseWorker {
             return;
         }
         if self.tx.is_none() {
-            let (req_tx, req_rx) = mpsc::channel::<(StepId, String, crate::run::Runner)>();
+            let (req_tx, req_rx) = mpsc::channel::<(StepId, String)>();
             let (res_tx, res_rx) = mpsc::channel::<(StepId, String, Option<String>)>();
             let wake = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("step-sql-recognise".to_owned())
                 .spawn(move || {
-                    while let Ok((step_id, stmt, runner)) = req_rx.recv() {
-                        let badge = match crate::operation::recognise(&runner, &stmt) {
+                    while let Ok((step_id, stmt)) = req_rx.recv() {
+                        let badge = match crate::operation::recognise(&stmt) {
                             Ok(crate::operation::Recognised::FilterRows { .. }) => {
                                 Some("Recognised: filter-rows".to_owned())
                             }
@@ -1033,7 +1046,7 @@ impl RecogniseWorker {
         }
         self.last_sent = Some((step.to_owned(), trimmed.to_owned()));
         if let Some(tx) = &self.tx {
-            let _ = tx.send((step.to_owned(), trimmed.to_owned(), runner.clone()));
+            let _ = tx.send((step.to_owned(), trimmed.to_owned()));
         }
     }
 
@@ -1718,11 +1731,9 @@ impl MeridianApp {
                     });
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
-                    if let Some(runner) = self.runner.as_ref() {
-                        self.step_pane
-                            .recognise_worker
-                            .ask(ctx, runner, &reply.step, &preview_sql);
-                    }
+                    self.step_pane
+                        .recognise_worker
+                        .ask(ctx, &reply.step, &preview_sql);
                 }
                 WorkerOutcome::Error(msg) => {
                     self.step_pane.error_line = Some(msg.clone());
@@ -1820,6 +1831,7 @@ impl MeridianApp {
             .run()
             .map_or(&[][..], |r| r.params.as_slice());
         let params = load_step_preview_params(&dir, last_run_params);
+        let granted_paths = paths_a_preview_may_read(&dir);
         let req = WorkerRequest {
             seq: 0,
             step: step.to_owned(),
@@ -1829,7 +1841,7 @@ impl MeridianApp {
             protocol_dir: dir,
             upstream_tables,
             later_in_place_tables,
-            granted_paths: crate::grants::store().folders(),
+            granted_paths,
             params,
             snapshot_revision: self.step_pane.snap_revision,
             can_execute,
@@ -3045,6 +3057,165 @@ mod tests {
             warm_covers_reads(&analysis, &empty_loaded, &unpreviewable_extra),
             "unpreviewable view must not force repeated warm connection reopens"
         );
+    }
+
+    /// What the worker answers for the step `sql` of the Protocol in `dir`, the
+    /// cursor where a step opens with it.
+    fn previewed(dir: &Path, sql: &str) -> WorkerOutcome {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+        handle_worker_request(
+            &WorkerRequest {
+                seq: 1,
+                step: "load_orders".to_owned(),
+                sql: sql.to_owned(),
+                cursor_byte: 0,
+                db_path: None,
+                protocol_dir: dir.to_path_buf(),
+                upstream_tables: Vec::new(),
+                later_in_place_tables: BTreeSet::new(),
+                granted_paths: paths_a_preview_may_read(dir),
+                params: BTreeMap::new(),
+                snapshot_revision: 0,
+                can_execute: true,
+                stop: PreviewStop::default(),
+            },
+            Some(&conn),
+            &mut None,
+            &mut None,
+            &mut None,
+            &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .outcome
+    }
+
+    fn assert_previews_three_rows(outcome: WorkerOutcome, of: &str) {
+        match outcome {
+            WorkerOutcome::Ready { total_rows, .. } => assert_eq!(total_rows, 3, "{of}"),
+            WorkerOutcome::Error(why) => panic!("{of}: no rows: {why}"),
+            _ => panic!("{of}: no rows"),
+        }
+    }
+
+    /// A folder `data` of three orders in `root`, the Protocol made from it beside
+    /// it, and the text of the Protocol's load step.
+    fn orders_protocol(root: &Path, data: &str) -> (PathBuf, String) {
+        let data = root.join(data);
+        std::fs::create_dir(&data).expect("the data's folder");
+        std::fs::write(data.join("orders.csv"), "id\n1\n2\n3\n").expect("orders");
+        let made = crate::own_files::create_scratch_in(&root.join("made"), &data)
+            .expect("a Protocol over the folder");
+        let load = std::fs::read_to_string(made.dir.join("models/01_load_orders.sql"))
+            .expect("the load step");
+        (made.dir, load)
+    }
+
+    #[test]
+    fn a_load_step_previews_a_data_file_outside_the_protocol_folder_and_not_its_neighbour() {
+        for folder in ["data", "data [2024]"] {
+            let root = tempfile::tempdir().expect("a folder");
+            std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
+            let (dir, load) = orders_protocol(root.path(), folder);
+            assert_previews_three_rows(previewed(&dir, &load), folder);
+
+            // Beside the data, and in no record of what the Protocol was made from.
+            std::fs::write(root.path().join(folder).join("private.csv"), "id\n1\n")
+                .expect("private");
+            let neighbour = load.replace("orders.csv", "private.csv");
+            assert_ne!(load, neighbour);
+            assert!(
+                matches!(previewed(&dir, &neighbour), WorkerOutcome::Error(_)),
+                "{folder}: a file the Protocol was not made from was read"
+            );
+
+            // A run would read this one for the folder named `data [2024]`.
+            std::fs::create_dir(root.path().join("data 2")).expect("another folder");
+            std::fs::write(root.path().join("data 2/orders.csv"), "id\n9\n").expect("others");
+            let now = previewed(&dir, &load);
+            if folder == "data" {
+                assert_previews_three_rows(now, folder);
+            } else {
+                assert!(
+                    matches!(now, WorkerOutcome::Error(_)),
+                    "the preview showed other rows than a run would load"
+                );
+            }
+        }
+    }
+
+    /// The App Sandbox grants the data's folder and not the one above it, so
+    /// nothing may depend on listing the folder above.
+    #[cfg(unix)]
+    #[test]
+    fn a_load_step_previews_when_the_folder_above_its_data_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |dir: &Path, mode: u32| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        for folder in ["data", "data [2024]"] {
+            let root = tempfile::tempdir().expect("a folder");
+            std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
+            let (dir, load) = orders_protocol(root.path(), folder);
+            mode(root.path(), 0o311);
+            let listed = std::fs::read_dir(root.path()).is_ok();
+            let outcome = previewed(&dir, &load);
+            mode(root.path(), 0o755);
+            assert!(
+                !listed,
+                "the folder above could be listed, so this tests nothing"
+            );
+            assert_previews_three_rows(outcome, folder);
+        }
+    }
+
+    /// The Protocol made from `data` in `root`, its record and its load step
+    /// rewritten to name the file from the Protocol's folder.
+    fn orders_protocol_by_relative_path(root: &Path) -> (PathBuf, String) {
+        std::fs::create_dir(root.join("made")).expect("the Protocol's parent");
+        let (dir, load) = orders_protocol(root, "data");
+        let [recorded] = &crate::own_files::source_files(&dir).expect("a record")[..] else {
+            panic!("one source file");
+        };
+        let absolute = recorded.to_string_lossy().into_owned();
+        let relative = "../../data/orders.csv";
+        let record = dir.join(crate::own_files::SOURCES_FILE);
+        let text = std::fs::read_to_string(&record).expect("the record");
+        assert!(text.contains(&absolute));
+        std::fs::write(&record, text.replace(&absolute, relative)).expect("rewrite the record");
+        assert!(load.contains(&absolute));
+        let load = load.replace(&absolute, relative);
+        (dir, load)
+    }
+
+    #[test]
+    fn a_source_recorded_from_the_protocol_folder_is_found_from_there() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (dir, load) = orders_protocol_by_relative_path(root.path());
+        assert_previews_three_rows(previewed(&dir, &load), "a relative source");
+    }
+
+    #[test]
+    fn a_relative_source_is_not_read_from_a_folder_its_full_path_also_matches() {
+        let root = tempfile::tempdir().expect("a folder");
+        let work = root.path().join("work [2024]");
+        std::fs::create_dir(&work).expect("the work folder");
+        let (dir, load) = orders_protocol_by_relative_path(&work);
+        let other = root.path().join("work 2/data");
+        std::fs::create_dir_all(&other).expect("another folder");
+        std::fs::write(other.join("orders.csv"), "id\n9\n").expect("others");
+
+        // The file's full path, unescaped, reads the other folder's one row.
+        let full = std::fs::canonicalize(work.join("data/orders.csv")).expect("the full path");
+        let unescaped: i64 = duckdb::Connection::open_in_memory()
+            .expect("in-memory duckdb")
+            .query_row(
+                "SELECT count(*) FROM read_csv(?)",
+                [full.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .expect("a count");
+        assert_eq!(unescaped, 1);
+
+        assert_previews_three_rows(previewed(&dir, &load), "work [2024]");
     }
 
     #[test]

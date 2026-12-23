@@ -1,9 +1,9 @@
 //! A step that writes a file: read back from the model arc generates, kept out
 //! of the tables other steps read, and previewed by the rows it would write.
 //!
-//! The arc this build links holds no operation that writes a file yet, so what
-//! arc answers for one is written out here ([`answered`]), and a record naming
-//! one stands for a Protocol made by an arc that does.
+//! Where a test needs each kind of destination, what arc answers is written out
+//! here ([`answered`]);
+//! `a_saved_export_previews_from_the_model_arc_writes_for_it` asks arc itself.
 
 use std::path::Path;
 
@@ -131,11 +131,61 @@ fn hand_edited_sink_model_returns_not_previewed() {
     let chain = preview_chain(&made, "export").expect("the export is a step");
     assert_eq!(chain, [("export".to_string(), edited)]);
 
-    // An operation this arc does not hold is not called an edit.
-    let made = protocol(vec![export("COPY orders TO 'exports/orders.csv';\n")]);
+    // An operation this arc does not hold, as a later arc may record, is not
+    // called an edit.
+    let later = model("COPY orders TO 'exports/orders.csv';\n")
+        .replace("write-delimited", "write-in-a-later-arc");
+    let made = protocol(vec![parse_generated("export", &later).expect("it reads")]);
     let chain = preview_chain(&made, "export").expect("the export is a step");
     let unread = PreviewOp::NotPreviewed(SINK_UNREAD.to_string());
     assert_eq!(chain, [("export".to_string(), unread)]);
+}
+
+/// A step saved by `arc operation record write-delimited` is read back from its
+/// model alone: its rows are arc's preview query, and the same step with its
+/// SQL changed says it was edited.
+#[test]
+fn a_saved_export_previews_from_the_model_arc_writes_for_it() {
+    let arguments = serde_json::json!({ "path": "exports/orders.csv" });
+    let written = arc::spec::operation_model(&arc::spec::OperationRequest {
+        long_name: "write-delimited",
+        on: Some("orders"),
+        reads: &serde_json::Map::new(),
+        name: "export",
+        arguments: arguments.as_object().expect("an object"),
+        description: None,
+        stage: None,
+        group: None,
+        tags: &[],
+        secrets: &[],
+    })
+    .expect("arc writes the model")
+    .model;
+    let op = |text: &str| {
+        let made = protocol(vec![parse_generated("export", text).expect("it reads")]);
+        let mut chain = preview_chain(&made, "export").expect("the export is a step");
+        assert_eq!(chain.len(), 1);
+        chain.remove(0).1
+    };
+    let PreviewOp::Sink {
+        preview_sql,
+        destination,
+        output_kind,
+        ..
+    } = op(&written)
+    else {
+        panic!("previews as {:?}", op(&written));
+    };
+    assert_eq!(preview_sql, "SELECT * FROM orders");
+    assert_eq!(destination, "exports/orders.csv");
+    assert_eq!(output_kind, SinkOutputKind::File);
+
+    let changed = written.replace("COPY orders TO", "COPY (FROM orders LIMIT 1) TO");
+    assert_ne!(changed, written);
+    assert_eq!(
+        op(&changed),
+        PreviewOp::NotPreviewed(SINK_EDITED.to_string())
+    );
 }
 
 #[test]

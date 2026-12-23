@@ -6,8 +6,9 @@
 //! ([`mark_could_summarise`]), so the shelf writes no summary the saved file
 //! would not read back as one.
 //!
-//! **A bar starts on the average.** A bar over raw rows draws a group's rows
-//! in one place, so the edit that first gives a bar a column on each axis writes `avg`
+//! **A bar starts on the average.** A bar over raw rows stacks them to a
+//! total, which for a figure such as wind says mostly how many rows the group
+//! has, so the edit that first gives a bar a column on each axis writes `avg`
 //! beside it ([`settle`]). A bar whose summary was taken out keeps its rows
 //! when another column is put on it. Any other mark draws its rows until a
 //! summary is chosen, and keeps the one it has when its kind changes.

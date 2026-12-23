@@ -2119,11 +2119,23 @@ impl ChartDoc {
     /// Whether there is a dashboard to draw.
     ///
     /// A composed dashboard's size is the union of its placed plots' rects, and
-    /// [`crate::pipeline::compose_spec`] fails outright rather than returning a
-    /// dashboard with none, so zero area means zero plots.
+    /// [`crate::pipeline::compose_spec`] fails outright when it lays plots out
+    /// and draws no mark. A table with no chart composes to a blank page of one
+    /// pixel ([`Self::has_no_charts`]), so zero area means no dashboard is
+    /// loaded here, as while a Protocol is open without a chart.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.composed.width == 0 || self.composed.height == 0
+    }
+
+    /// Whether the page is a table's with no chart on it: the table has no
+    /// column to chart, and its rows are in the grid. Not [`Self::is_empty`],
+    /// which is no dashboard loaded here.
+    #[must_use]
+    pub fn has_no_charts(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| crate::pipeline::page_has_no_charts(live.spec()))
     }
 
     /// The dashboard's title, or the product's if the spec named none.

@@ -289,7 +289,11 @@ impl MeridianApp {
             | CanvasHolds::Step { .. } => false,
         };
         hold(
-            !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
+            !door
+                && a_chart
+                && model_pane.is_none()
+                && !self.charts.doc.is_empty()
+                && !self.charts.doc.has_no_charts(),
             Selected::Chart,
         );
         // The grid draws a Protocol's table, and a live chart's rows where no
