@@ -118,6 +118,16 @@ fn destination_modal_defaults_to_portable_relative_path_and_normalises_local_pic
     assert!(picker::outside_protocol("../orders.csv", dir).is_some());
     assert!(picker::outside_protocol("exports/orders.csv", dir).is_none());
 
+    // A path typed from the home folder is recorded as a picked one is.
+    let home = std::env::home_dir().expect("a home folder");
+    let under_home = home.join("a-protocol-of-this-test");
+    let at = |typed: &str| {
+        let held = modal(EVERYWHERE, false).holding(typed, None, StorageLayer::Local);
+        held.destination(Some(&under_home)).expect("a path").path
+    };
+    assert_eq!(at("~/a-protocol-of-this-test/out/a.csv"), "out/a.csv");
+    assert_eq!(at("~/a.csv"), home.join("a.csv").to_string_lossy());
+
     // With no folder yet, the panel opens on Downloads; then the Protocol, then exports.
     assert!(picker::browse_from(None).ends_with("Downloads"));
     assert_eq!(picker::browse_from(dir), protocol);

@@ -1479,6 +1479,23 @@ fn section_heading(ui: &mut egui::Ui, text: &str, style: &DrawStyle) {
     );
 }
 
+/// Keep a destination's refusal as its field's fault, or clear the one kept.
+fn record_refusal(
+    parse_errors: &mut BTreeMap<String, String>,
+    path: &str,
+    refused: Option<&'static str>,
+) {
+    let with_path = format!("with.{path}");
+    if let Some(why) = refused {
+        parse_errors.insert(with_path, why.to_string());
+    } else if parse_errors
+        .get(&with_path)
+        .is_some_and(|held| held == crate::destination_picker::INSIDE_ONLY)
+    {
+        parse_errors.remove(&with_path);
+    }
+}
+
 /// Draw one top-level `with:` property, giving the slot's [`OperatorUi::field_widget`]
 /// hook first refusal before falling through to the shared schema renderer.
 fn draw_top_level_field(
@@ -1505,11 +1522,12 @@ fn draw_top_level_field(
             secret_picks: &mut making.secret_picks,
             picker_action: &mut making.picker_action,
             destination_ask: &mut making.destination_ask,
+            refused: None,
             changed: false,
             mode: style.mode,
         };
         if hook(&field.key, &mut cx, ui) {
-            let mutated = cx.changed;
+            let (mutated, refused) = (cx.changed, cx.refused);
             if mutated {
                 // Keep text/YAML/map caches aligned if the bespoke widget wrote
                 // into `draft.with`.
@@ -1521,6 +1539,7 @@ fn draw_top_level_field(
                     field.required,
                 );
             }
+            record_refusal(&mut making.parse_errors, &field.key, refused);
             return mutated;
         }
     }
@@ -1896,6 +1915,13 @@ fn draw_string_widget(
                 *rcx.destination_ask = Some((meta.path.to_string(), ask));
             }
         }
+        let written = value.as_ref().and_then(serde_json::Value::as_str);
+        let refused = crate::destination_picker::refusal(
+            written.unwrap_or_default(),
+            options,
+            rcx.protocol_dir,
+        );
+        record_refusal(rcx.parse_errors, meta.path, refused);
         return;
     }
     let is_secret_env = meta

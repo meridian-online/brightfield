@@ -462,16 +462,21 @@ pub fn normalise_local(picked: &Path, protocol_dir: Option<&Path>, directory: bo
     }
 }
 
+/// The path `text` names on this computer, with a `file://` or `~/` start worked out.
+fn local_target(text: &str) -> PathBuf {
+    let text = text.trim();
+    let text = text.strip_prefix("file://").unwrap_or(text);
+    match text.strip_prefix("~/") {
+        Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
+        None => PathBuf::from(text),
+    }
+}
+
 /// The path on this computer `text` names, when it is outside the Protocol's
 /// folder: `None` inside it.
 #[must_use]
 pub fn outside_protocol(text: &str, protocol_dir: Option<&Path>) -> Option<PathBuf> {
-    let text = text.trim();
-    let text = text.strip_prefix("file://").unwrap_or(text);
-    let path = match text.strip_prefix("~/") {
-        Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
-        None => PathBuf::from(text),
-    };
+    let path = local_target(text);
     let Some(dir) = protocol_dir else {
         return path.is_absolute().then_some(path);
     };
@@ -877,9 +882,9 @@ impl DestinationModal {
                 if self.options.inside_only && outside_protocol(text, protocol_dir).is_some() {
                     return Err(INSIDE_ONLY);
                 }
-                let text = text.strip_prefix("file://").unwrap_or(text);
-                let path = if Path::new(text).is_absolute() {
-                    normalise_local(Path::new(text), protocol_dir, self.directory)
+                let target = local_target(text);
+                let path = if target.is_absolute() {
+                    normalise_local(&target, protocol_dir, self.directory)
                 } else if self.directory {
                     as_folder(text)
                 } else {
@@ -1262,15 +1267,26 @@ pub fn field(
         }
     });
     if RemoteService::of_address(text).is_none() && !text.trim().is_empty() {
-        note(
-            ui,
-            match place_note(text, protocol_dir) {
-                OUTSIDE if options.inside_only => INSIDE_ONLY,
-                place => place,
-            },
-        );
+        // A refused path is said by the form, as the field's fault.
+        if refusal(text, options, protocol_dir).is_none() {
+            note(ui, place_note(text, protocol_dir));
+        }
     }
     event
+}
+
+/// Why a form may not keep `text` as a destination: a step that writes only inside the
+/// Protocol's folder is given a path elsewhere, or one that starts with `~`, which arc
+/// takes as a folder's name.
+#[must_use]
+pub fn refusal(
+    text: &str,
+    options: DestinationOptions,
+    protocol_dir: Option<&Path>,
+) -> Option<&'static str> {
+    let elsewhere =
+        || text.trim().starts_with('~') || outside_protocol(text, protocol_dir).is_some();
+    (options.inside_only && !text.trim().is_empty() && elsewhere()).then_some(INSIDE_ONLY)
 }
 
 /// [`field`] over the value `key` of an operation's draft.
@@ -1339,6 +1355,8 @@ pub fn operator_field(
         }
         FieldEvent::Browse(ask) => *cx.destination_ask = Some((key.to_string(), ask)),
     }
+    let written = cx.draft.with.get(key).and_then(serde_json::Value::as_str);
+    cx.refused = refusal(written.unwrap_or_default(), options, cx.protocol_dir);
     if let Some(fault) = cx.fault {
         let critical = critical_ink(ui);
         ui.label(egui::RichText::new(fault).font(ui_font()).color(critical));

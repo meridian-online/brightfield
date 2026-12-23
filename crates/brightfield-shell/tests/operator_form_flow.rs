@@ -475,6 +475,26 @@ fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
             Some(&serde_json::json!("out/all.parquet"))
         );
         assert!(making.can_keep(), "{:?}", making.first_fault());
+
+        // The form holds a path typed in its own field to the same rule.
+        let elsewhere = root.join("all.parquet").to_string_lossy().into_owned();
+        for (path, keeps) in [
+            (elsewhere.as_str(), false),
+            ("out/again.parquet", true),
+            ("~/all.parquet", false),
+            ("../all.parquet", false),
+            ("out/all.parquet", true),
+        ] {
+            let making = win.app.making_operator_mut().expect("the form is open");
+            making.take_destination("dest", path);
+            win.settle();
+            let making = win.app.making_operator().expect("the form is open");
+            assert_eq!(making.can_keep(), keeps, "{path}");
+            if !keeps {
+                let why = making.first_fault().expect("a refusal");
+                assert!(why.contains(destination_picker::INSIDE_ONLY), "{why}");
+            }
+        }
     });
 }
 
