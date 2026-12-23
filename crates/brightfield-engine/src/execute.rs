@@ -537,7 +537,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// The emit or DuckDB error of the first mark that fails. A caller that
+    /// The emit or DuckDB error of the first mark whose rows cannot be counted.
+    /// A failed [`Self::bar_sum_marks`] is not one: the bar's rows are counted
+    /// in its place. A caller that
     /// cannot get a count has no basis to sample and should draw complete.
     pub fn drawn_primitive_estimate(&self) -> Result<u64, EngineError> {
         // Any rate at all: the comparison asks whether the clause REACHED the
@@ -558,7 +560,12 @@ impl Session {
 
         let mut total = 0_u64;
         for index in 0..self.mark_index_map.len() {
-            // A bar added up whatever the rate draws its sums, not its rows.
+            // A bar added up whatever the rate draws its sums, not its rows. When
+            // the count that says so fails, its rows are counted below instead.
+            // Returning the error would have the caller draw the page complete,
+            // with nothing to bound this bar or the marks beside it. Counting
+            // rows can only ask for a sample that was not needed, and a sampled
+            // plot says it is one.
             if let Ok(Some(counts)) = self.bar_sum_marks(index, params) {
                 if counts.rows > SUMMED_BAR_ROWS {
                     total = total.saturating_add(counts.marks);
