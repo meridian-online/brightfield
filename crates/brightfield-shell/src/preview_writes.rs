@@ -2,8 +2,9 @@
 //! Protocol by itself to make the tables it shows: when an own-files Protocol
 //! opens, when a file or a join is added to it, and when the canvas moves to a
 //! node no run has reached. A step whose SQL is `COPY ... TO` or `EXPORT
-//! DATABASE` would write or overwrite its file on each of those, so such a
-//! preview leaves the writing out, and only the analyst's Run writes the file.
+//! DATABASE`, or whose operator writes or publishes a file (`PUBLISHERS`),
+//! would do so on each of those, so such a preview leaves the writing out, and
+//! the file is left to the analyst's Run.
 //!
 //! arc runs a whole manifest, and runs the manifest of the folder it works in.
 //! So a preview of a Protocol that writes a file runs in a **stand-in** folder:
@@ -11,17 +12,21 @@
 //! writing, and the Protocol's database named by its path. The tables land where
 //! the Protocol reads them, and the run's record under the Protocol's `build/`.
 //! arc does not record the step as done, and what it recorded of the step in an
-//! earlier run is forgotten once a preview has run anything, so the next Run
+//! earlier run is marked out of date once a preview has run anything, so the next Run
 //! writes the file from the tables as they are and does not skip it as current.
 //!
 //! What is left out:
 //!
-//! - a step whose SQL only writes a file;
+//! - a step whose SQL only writes a file, or whose operator writes or publishes
+//!   one;
 //! - the writing statements of a step that also makes a table, which runs
 //!   without them;
 //! - a step that reads a file one of those would write and that is not on disk
 //!   yet, and each step that reads or changes what such a step makes, since the
-//!   run would stop at it.
+//!   run would stop at it;
+//! - a step that reads such a file once it is there and has run before, with
+//!   each step that has run and reads, makes or changes the same tables, which
+//!   stand as they are until the next Run.
 //!
 //! A hook is left out for the same reasons.
 //!
@@ -59,7 +64,7 @@ pub fn run(dir: &Path, runner: &Runner) -> Finished {
 
 /// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
 /// copy is not the analyst's, so it is written, for a step that reads it. One
-/// that would land outside the copy is left out.
+/// that would land outside the copy is left out, and so is any lake.
 #[must_use]
 pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
     run_in(dir, runner, true)
@@ -154,9 +159,46 @@ struct Without {
     db: PathBuf,
 }
 
-/// `path` without a leading `./`.
+/// The operators that write a file or publish one for others to read, each with
+/// the `with:` keys that say where on this machine: the operators arc stages as
+/// `publish`, less those that only check a file
+/// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
+///
+/// An operator that fetches, unpacks or models writes a file too, but as a step
+/// on the way to a table, and a preview runs it.
+const PUBLISHERS: [(&str, &[&str]); 5] = [
+    ("parquet_export", &["dest", "descriptor_out"]),
+    ("datapackage_describe", &["out"]),
+    ("ducklake_write", &["local_catalog"]),
+    ("ducklake_publish", &["catalog"]),
+    ("lake_descriptor", &["out", "all"]),
+];
+
+/// The operators arc refuses to run where a folder they write under is a link
+/// out of the Protocol's, as `build/` is in the stand-in.
+const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+
+/// The operator `op` names, with or without a version.
+fn op_name(op: &str) -> &str {
+    op.split_once('@').map_or(op, |(name, _)| name).trim()
+}
+
+/// The `with:` keys naming what the operator `op`, as a step writes it with or
+/// without a version, publishes; `None` when it is not one of [`PUBLISHERS`].
+fn published_by(op: &str) -> Option<&'static [&'static str]> {
+    let name = op_name(op);
+    PUBLISHERS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, keys)| *keys)
+}
+
+/// `path` without a leading `./`, nor the `ducklake:` a lake's catalogue may
+/// be named with.
 fn plain(path: &str) -> &str {
-    path.trim_start_matches("./")
+    path.strip_prefix("ducklake:")
+        .unwrap_or(path)
+        .trim_start_matches("./")
 }
 
 /// The name of the step `step`.
@@ -205,8 +247,26 @@ impl Without {
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
 
+        let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
+
         // The step `step` without its writing; whether any of it is left.
         let mut strip = |step: &mut Value| -> Result<bool, String> {
+            let op = step.get("op").and_then(Value::as_str);
+            if let Some(keys) = op.and_then(published_by) {
+                let with = step.get("with");
+                let to: Vec<&str> = keys
+                    .iter()
+                    .filter_map(|key| with?.get(key)?.as_str())
+                    .collect();
+                // A lake may be on a server, whatever its catalogue is named.
+                let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
+                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                    return Ok(true);
+                }
+                writes_a_file = true;
+                unwritten.extend(to.into_iter().map(str::to_string));
+                return Ok(false);
+            }
             let Some(rel) = step.get("sql").and_then(Value::as_str) else {
                 return Ok(true);
             };
@@ -222,17 +282,15 @@ impl Without {
                 Err(why) => return Err(why),
             };
             let all = found.writes.len();
-            found.writes.retain(|write| {
-                let to = write.to.as_deref();
-                !(a_copy && to.is_some_and(crate::node_preview::writes_inside))
-            });
+            found.writes.retain(|w| !w.to.as_deref().is_some_and(stays));
+            // A statement that stays is work the step still does.
+            found.makes_more |= found.writes.len() < all;
             if found.writes.is_empty() {
                 return Ok(true);
             }
-            let some_kept = found.writes.len() < all;
             writes_a_file = true;
             unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
-            if !found.makes_more && !some_kept {
+            if !found.makes_more {
                 return Ok(false);
             }
             let file = format!(".preview-{}.sql", files.len());
@@ -266,7 +324,10 @@ impl Without {
         }
 
         // An address cannot be looked for, so it counts as not there.
-        unwritten.retain(|to| to.contains("://") || !dir.join(plain(to)).exists());
+        let (written, unwritten): (Vec<String>, Vec<String>) = unwritten
+            .into_iter()
+            .partition(|to| !to.contains("://") && dir.join(plain(to)).exists());
+        let db = arc::spec::protocol_db_path(dir).map_err(|e| e.to_string())?;
         let sql_of = |step: &Value| -> String {
             let Some(rel) = ["sql", "check", "measure"]
                 .iter()
@@ -279,7 +340,7 @@ impl Without {
                 |(_, text)| text.clone(),
             )
         };
-        let waits = |step: &Value| {
+        let reads_one_of = |step: &Value, files: &[String]| {
             let mut read = string_literals(&sql_of(step));
             for key in ["with", "depends_on"] {
                 if let Some(value) = step.get(key) {
@@ -287,8 +348,9 @@ impl Without {
                 }
             }
             read.iter()
-                .any(|read| unwritten.iter().any(|to| names(read, to)))
+                .any(|read| files.iter().any(|to| names(read, to)))
         };
+        let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let waiting: BTreeSet<String> = steps
@@ -301,6 +363,25 @@ impl Without {
                 (out, unmade) = with_what_reads_them(dir, waiting)?;
                 left_out.extend(out);
                 steps.retain(|step| !left_out.contains(name_of(step)));
+            }
+        }
+        // arc counts a file no step makes among what the step reading it is
+        // judged by, so without the export that step would run again at each
+        // open, and a match or a model can take hours. One that has run keeps
+        // what it made until the next Run.
+        if !written.is_empty() {
+            let ran = crate::own_files::recorded_steps(&db)?;
+            if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
+                let stand: BTreeSet<String> = steps
+                    .iter()
+                    .map(|step| (step, name_of(step)))
+                    .filter(|(step, name)| ran.contains(*name) && reads_one_of(step, &written))
+                    .map(|(_, name)| name.to_string())
+                    .collect();
+                if !stand.is_empty() {
+                    left_out.extend(with_what_shares_their_tables(dir, stand, &ran)?);
+                    steps.retain(|step| !left_out.contains(name_of(step)));
+                }
             }
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
@@ -323,6 +404,10 @@ impl Without {
             .flatten()
             .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         {
+            let op = step.get("op").and_then(Value::as_str).map(op_name);
+            if op.is_some_and(|op| REFUSES_LINKS.contains(&op)) {
+                return Err(format!("{} does not run over links", name_of(step)));
+            }
             let mut read = vec![sql_of(step)];
             strings(step, &mut read);
             if read.iter().any(|text| text.contains("../")) {
@@ -344,7 +429,6 @@ impl Without {
             manifest.remove("report");
         }
 
-        let db = arc::spec::protocol_db_path(dir).map_err(|e| e.to_string())?;
         let db = std::path::absolute(&db).unwrap_or(db);
         manifest["db"] = db.to_string_lossy().into_owned().into();
         Ok(Some(Self {
@@ -362,6 +446,48 @@ fn may_write(sql: &str) -> bool {
     sql.contains("copy") || sql.contains("export")
 }
 
+/// arc's reading of the Protocol in `dir`.
+fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
+    let options = arc::spec::ReadOptions {
+        duckdb: crate::run::reading_duckdb(),
+    };
+    arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())
+}
+
+/// The steps `stand` of the Protocol in `dir`, with each step of `ran` that
+/// reads, makes or changes a table one of them makes or changes, and so on from
+/// those. They are left together, so their tables stay as the last run left
+/// them: one that ran without the rest would add its rows to a table again, or
+/// make it afresh without theirs
+/// (`tables_built_from_an_export_stand_together_until_the_next_run`).
+///
+/// A step that has not run is not among them, since the tables it reads are there.
+fn with_what_shares_their_tables(
+    dir: &Path,
+    mut stand: BTreeSet<String>,
+    ran: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let reading = reading_of(dir)?;
+    loop {
+        let tables: BTreeSet<&String> = reading
+            .steps
+            .iter()
+            .filter(|step| stand.contains(&step.name))
+            .flat_map(|step| step.creates.iter().chain(&step.changes))
+            .collect();
+        let before = stand.len();
+        for step in &reading.steps {
+            let mut touches = step.reads.iter().chain(&step.creates).chain(&step.changes);
+            if ran.contains(&step.name) && touches.any(|table| tables.contains(table)) {
+                stand.insert(step.name.clone());
+            }
+        }
+        if stand.len() == before {
+            return Ok(stand);
+        }
+    }
+}
+
 /// The steps `out` of the Protocol in `dir`, with each step that reads or
 /// changes what one of them makes, as arc reads the Protocol; and what those
 /// steps make.
@@ -369,10 +495,7 @@ fn with_what_reads_them(
     dir: &Path,
     mut out: BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let options = arc::spec::ReadOptions {
-        duckdb: crate::run::reading_duckdb(),
-    };
-    let reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let reading = reading_of(dir)?;
     let mut unmade = BTreeSet::new();
     // In run order, so one pass meets each step after what it reads.
     for step in &reading.steps {
@@ -679,8 +802,174 @@ mod tests {
     }
 
     #[test]
+    fn every_operator_arc_stages_as_publish_is_left_out_or_only_checks() {
+        // Each reads a file, says whether it is sound, and writes nothing.
+        const CHECKS: [&str; 2] = ["finetype_validate", "frictionless_validate"];
+        for name in arc::spec::operator_catalog_names() {
+            let publishes = arc::spec::default_stage_for_operator(name) == Some("publish");
+            let keys = published_by(&format!("{name}@1"));
+            assert_eq!(
+                keys.is_some(),
+                publishes && !CHECKS.contains(&name),
+                "{name}"
+            );
+            let writes = arc::spec::operator_roles(name)
+                .unwrap_or_else(|| panic!("arc describes {name}"))
+                .writes;
+            if CHECKS.contains(&name) {
+                assert!(writes.is_empty(), "{name} writes {writes:?}");
+            }
+            for role in writes {
+                assert!(
+                    keys.is_none_or(|keys| keys.contains(&role.name.as_str())),
+                    "{name} also writes {}",
+                    role.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_operator_that_refuses_links_holds_the_preview() {
+        let dir = protocol(
+            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: child\n    \
+             op: run_protocol@1\n    with:\n      protocol: ./child\n",
+            &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
+        );
+        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+        let held = Without::of(dir.path(), false).err();
+        assert_eq!(held.as_deref(), Some("child does not run over links"));
+    }
+
+    #[test]
+    fn a_copy_runs_an_operator_that_writes_inside_it() {
+        let dir = protocol(
+            "steps:\n  - name: export\n    op: parquet_export@1\n    with:\n      \
+             input: a\n      dest: out/a.parquet\n  - name: away\n    op: parquet_export@1\n    \
+             with:\n      input: a\n      dest: /elsewhere/a.parquet\n  - name: publish\n    \
+             op: ducklake_publish@1\n    with:\n      file: out/a.parquet\n      \
+             catalog: lake.ducklake\n      table: a\n",
+            &[],
+        );
+        let without = Without::of(dir.path(), true)
+            .unwrap()
+            .expect("it writes outside");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["away", "publish"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn an_operator_that_publishes_is_left_out_with_what_reads_its_file() {
+        let steps = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                     - name: export\n    op: parquet_export@1\n    with:\n      input: a\n      \
+                     dest: ./out/a.parquet\n  \
+                     - name: check\n    op: finetype_validate@1\n    with:\n      \
+                     parquet: out/a.parquet\n      schema: a.json\n  \
+                     - name: publish\n    op: ducklake_publish@1\n    with:\n      \
+                     file: out/a.parquet\n      catalog: ducklake:lake.ducklake\n      table: a\n  \
+                     - name: back\n    sql: models/back.sql\n  \
+                     - name: lake\n    sql: models/lake.sql\n  \
+                     - name: more\n    sql: models/more.sql\n";
+        let dir = protocol(
+            steps,
+            &[
+                ("a.sql", "CREATE TABLE a AS SELECT 1 AS n;"),
+                (
+                    "back.sql",
+                    "CREATE TABLE back AS FROM read_parquet('out/a.parquet');",
+                ),
+                (
+                    "lake.sql",
+                    "ATTACH 'ducklake:lake.ducklake' AS l; CREATE TABLE lake AS FROM l.a;",
+                ),
+                ("more.sql", "CREATE TABLE more AS FROM a;"),
+            ],
+        );
+        let left_out = || {
+            Without::of(dir.path(), false)
+                .unwrap()
+                .expect("it publishes")
+                .left_out
+        };
+        assert_eq!(
+            left_out(),
+            BTreeSet::from(["export", "check", "publish", "back", "lake"].map(String::from))
+        );
+
+        // Once a Run has written them, what reads them is previewed over them.
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/a.parquet"), "").unwrap();
+        std::fs::write(dir.path().join("lake.ducklake"), "").unwrap();
+        assert_eq!(
+            left_out(),
+            BTreeSet::from(["export", "publish"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_step_that_also_reads_an_unwritten_file_waits_with_what_reads_it() {
+        let dir = protocol(
+            "hooks:\n  on_success:\n    name: after\n    sql: models/after.sql\nsteps:\n  \
+             - name: b\n    sql: models/b.sql\n  - name: c\n    sql: models/c.sql\n  \
+             - name: back\n    sql: models/back.sql\n  - name: new\n    sql: models/new.sql\n",
+            &[
+                ("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';"),
+                ("c.sql", "COPY (SELECT 1 AS n) TO 'c.csv';"),
+                (
+                    "back.sql",
+                    "CREATE TABLE back AS FROM read_csv(['b.csv', 'c.csv']);",
+                ),
+                ("new.sql", "CREATE TABLE new AS FROM back;"),
+                ("after.sql", "CREATE TABLE after AS FROM back;"),
+            ],
+        );
+        std::fs::write(dir.path().join("b.csv"), "n\n1\n").unwrap();
+        let db = arc::spec::protocol_db_path(dir.path()).unwrap();
+        if let Some(folder) = db.parent() {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        duckdb::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE _arcform_state AS SELECT 'back' AS step_name, 'success' AS status;",
+            )
+            .unwrap();
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["b", "c", "back", "new"].map(String::from))
+        );
+        assert!(
+            !without.manifest.contains("on_success"),
+            "{}",
+            without.manifest
+        );
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_read_holds_the_preview() {
+        let dir = protocol(
+            "steps:\n  - name: b\n    sql: models/b.sql\n",
+            &[("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';")],
+        );
+        std::fs::write(dir.path().join("b.csv"), "n\n1\n").unwrap();
+        assert!(Without::of(dir.path(), false).unwrap().is_some());
+        let db = arc::spec::protocol_db_path(dir.path()).unwrap();
+        if let Some(folder) = db.parent() {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(&db, "not a database".repeat(1000)).unwrap();
+        assert!(Without::of(dir.path(), false).is_err());
+    }
+
+    #[test]
     fn a_literal_names_the_file_the_folder_or_a_glob_over_it() {
         for (read, file, expected) in [
+            ("ducklake:./l.ducklake", "l.ducklake", true),
             ("./out/a.csv", "out/a.csv", true),
             ("out/a.csv", "out/b.csv", false),
             ("out/parts/x.parquet", "out/parts", true),
