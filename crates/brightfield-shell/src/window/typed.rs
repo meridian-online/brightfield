@@ -458,7 +458,8 @@ impl MeridianApp {
                 crate::data_grid::PreviewStatistics::of(&profile, &self.charts.doc.column_facts());
             let preview = crate::data_grid::GridPreview::of_typed(step.clone(), part.page.clone())
                 .with_statistics(statistics)
-                .with_part_line(line);
+                .with_part_line(line)
+                .of_a_part();
             self.charts.doc.show_typed_preview(preview);
             self.typed_in_grid = Some(shown_as);
             self.typed_profile_in_grid = Some(profile);

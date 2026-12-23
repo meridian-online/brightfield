@@ -181,6 +181,18 @@ fn the_cte_at_the_cursor_is_previewed_and_named_and_the_whole_statement_after_it
             .is_some_and(|p| p.is_faded()),
         "the CTE's last rows are drawn faded"
     );
+    // Typing on in the refused CTE keeps them faded while the edit waits to
+    // be read, rather than drawing them whole between pauses.
+    win.type_text("x");
+    assert!(
+        win.app
+            .chart_doc()
+            .grid_preview()
+            .is_some_and(|p| p.is_faded()),
+        "still faded while the next edit waits"
+    );
+    win.keys(egui::Key::Backspace, 1);
+    win.read();
     win.keys(egui::Key::Backspace, " and".len());
     win.read();
     assert!(
@@ -219,6 +231,26 @@ fn a_subquery_that_cannot_be_read_alone_says_why_over_the_whole_statement() {
         "{line}"
     );
     assert_eq!(win.page().0, ["house_age"], "the whole statement's rows");
+}
+
+#[test]
+fn an_empty_cte_says_it_returned_no_rows_not_the_statement() {
+    let mut win = Window::open();
+    let last = "select count(*) as n from old";
+    win.state(&[
+        "with old as (select house_age from california_housing where house_age > 9000)",
+        last,
+    ]);
+    win.keys(egui::Key::ArrowLeft, last.len() + 2);
+    win.read();
+    let preview = win.app.chart_doc().grid_preview().expect("a preview");
+    assert!(preview.is_part(), "the rows are the CTE's");
+    assert!(preview.page().is_some_and(|p| p.rows.is_empty()));
+    let statistics = preview.statistics().expect("the band's line").part_line();
+    assert!(
+        statistics.contains("the part at the cursor"),
+        "{statistics}"
+    );
 }
 
 #[test]

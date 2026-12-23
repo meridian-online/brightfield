@@ -2471,6 +2471,20 @@ pub const PREVIEW_STATISTICS_STOPPED: &str =
 /// What that line says before the reason when the rows could not be profiled.
 pub const PREVIEW_STATISTICS_FAILED: &str = "The typed statement's column statistics were not read";
 
+/// The line over the rows of the part of a typed statement at the cursor once
+/// the band is drawn from their own profile ([`PreviewStatistics::part_line`]).
+pub const PART_STATISTICS: &str =
+    "Column statistics \u{b7} every row of the part at the cursor, not the whole statement";
+
+/// What that line says while the part's rows are being profiled.
+pub const PART_STATISTICS_READING: &str =
+    "Reading the column statistics of the part at the cursor\u{2026}";
+
+/// What that line says before the reason when the part's rows could not be
+/// profiled.
+pub const PART_STATISTICS_FAILED: &str =
+    "The column statistics of the part at the cursor were not read";
+
 /// **The column band of a typed statement's rows**: their profile, being read,
 /// or why it could not be.
 #[derive(Clone, Debug)]
@@ -2552,6 +2566,18 @@ impl PreviewStatistics {
             Self::Reading => PREVIEW_STATISTICS_READING.to_string(),
             Self::Stopped => PREVIEW_STATISTICS_STOPPED.to_string(),
             Self::Failed(why) => format!("{PREVIEW_STATISTICS_FAILED}: {why}"),
+        }
+    }
+
+    /// [`Self::line`] over the rows of the part of the statement at the
+    /// cursor, whose figures are the part's and not the whole statement's.
+    #[must_use]
+    pub fn part_line(&self) -> String {
+        match self {
+            Self::Read(_) => PART_STATISTICS.to_string(),
+            Self::Reading => PART_STATISTICS_READING.to_string(),
+            Self::Stopped => PREVIEW_STATISTICS_STOPPED.to_string(),
+            Self::Failed(why) => format!("{PART_STATISTICS_FAILED}: {why}"),
         }
     }
 
@@ -3277,6 +3303,9 @@ pub struct GridPreview {
     /// statement form's caret is in ([`Self::with_part_line`]): `None` while
     /// the rows are the whole statement's.
     part_line: Option<String>,
+    /// Whether the rows are the part of a typed statement at the caret
+    /// ([`Self::of_a_part`]) rather than the whole statement's.
+    of_part: bool,
 }
 
 /// What the preview of an operation being made carries beside its page.
@@ -3295,12 +3324,24 @@ pub const FADED_PREVIEW_OPACITY: f32 = 0.45;
 /// returned nothing, so the empty table is not taken for one still being read.
 pub const TYPED_NO_ROWS: &str = "This statement returned no rows.";
 
+/// What the grid says over the empty page of the part of a statement at the
+/// cursor, which says nothing of the whole statement's rows.
+pub const PART_NO_ROWS: &str = "This part of the statement returned no rows.";
+
 /// Say [`TYPED_NO_ROWS`] at the leading edge of `table_rect`, under the header
 /// `drawn` drew, or under the statement form where the form would cover it
 /// (`the_no_rows_message_stands_below_a_form_that_would_cover_it` in
 /// `tests/typed_sql_palette.rs`). `faded` as the table is, when the statement
-/// is an earlier one.
-fn say_no_rows(ui: &egui::Ui, table_rect: egui::Rect, drawn: &TableDrawn, faded: bool, mode: Mode) {
+/// is an earlier one. `words` is [`TYPED_NO_ROWS`], or [`PART_NO_ROWS`] over
+/// a part's rows.
+fn say_no_rows(
+    ui: &egui::Ui,
+    table_rect: egui::Rect,
+    drawn: &TableDrawn,
+    faded: bool,
+    mode: Mode,
+    words: &str,
+) {
     let header = drawn
         .header_cells
         .iter()
@@ -3311,7 +3352,7 @@ fn say_no_rows(ui: &egui::Ui, table_rect: egui::Rect, drawn: &TableDrawn, faded:
         painter.multiply_opacity(FADED_PREVIEW_OPACITY);
     }
     let ink = chrome::colour(semantic(mode.is_dark()).text.muted);
-    let words = painter.layout_no_wrap(TYPED_NO_ROWS.to_owned(), cell_font(), ink);
+    let words = painter.layout_no_wrap(words.to_owned(), cell_font(), ink);
     let mut at = egui::Rect::from_min_size(
         egui::pos2(
             table_rect.left() + spacing::SPACE_2,
@@ -3381,6 +3422,7 @@ impl GridPreview {
             statistics: None,
             faded: false,
             part_line: None,
+            of_part: false,
         }
     }
 
@@ -3404,6 +3446,21 @@ impl GridPreview {
     pub(crate) fn with_part_line(mut self, line: String) -> Self {
         self.part_line = Some(line);
         self
+    }
+
+    /// This typed statement's preview as the rows of the part of it at the
+    /// caret, so the band's line and the no-rows message speak of the part.
+    #[must_use]
+    pub(crate) const fn of_a_part(mut self) -> Self {
+        self.of_part = true;
+        self
+    }
+
+    /// Whether these are the rows of the part of a typed statement at the
+    /// caret.
+    #[must_use]
+    pub const fn is_part(&self) -> bool {
+        self.of_part
     }
 
     /// The line naming the part of a typed statement these rows are: `None`
@@ -3786,6 +3843,7 @@ impl ChartDoc {
             statistics: None,
             faded: false,
             part_line: None,
+            of_part: false,
         });
     }
 
@@ -4281,9 +4339,13 @@ impl DataGridItem {
         // says so, or says they are being read or why they are not.
         if let Some(statistics) = preview.statistics().filter(|_| preview.page().is_some()) {
             ui.label(
-                egui::RichText::new(statistics.line())
-                    .font(cell_font())
-                    .color(chrome::colour(sem.text.muted)),
+                egui::RichText::new(if preview.of_part {
+                    statistics.part_line()
+                } else {
+                    statistics.line()
+                })
+                .font(cell_font())
+                .color(chrome::colour(sem.text.muted)),
             );
         }
         // An operation being made states its own missing values: the header
@@ -4368,7 +4430,12 @@ impl DataGridItem {
                     .as_ref()
                     .filter(|_| preview.typed && preview.draft.is_none() && page.rows.is_empty())
                 {
-                    say_no_rows(ui, table_rect, table, faded, mode);
+                    let words = if preview.of_part {
+                        PART_NO_ROWS
+                    } else {
+                        TYPED_NO_ROWS
+                    };
+                    say_no_rows(ui, table_rect, table, faded, mode, words);
                 }
             }
             (None, Some(refusal)) => {
@@ -4946,7 +5013,7 @@ impl Item<ChartDoc> for DataGridItem {
             // as drawn are the condition's, which the bands say.
             table.rows = typed.rows.unwrap_or(table.rows);
             if table.rows == 0 {
-                say_no_rows(ui, table_rect, &table, faded, mode);
+                say_no_rows(ui, table_rect, &table, faded, mode, TYPED_NO_ROWS);
             }
             drawn = Some(table);
             if doc.making().is_some_and(|m| m.patch.is_some()) {
@@ -5708,6 +5775,7 @@ mod tests {
                 statistics: None,
                 faded: false,
                 part_line: None,
+                of_part: false,
             };
             if preview.reading_label() == Some("Installing fts\u{2026}") {
                 assert_eq!(
@@ -5742,6 +5810,7 @@ mod tests {
                 statistics: None,
                 faded: false,
                 part_line: None,
+                of_part: false,
             };
             if !preview.is_reading() {
                 final_preview = Some(preview);
@@ -5773,6 +5842,7 @@ mod tests {
                 statistics: None,
                 faded: false,
                 part_line: None,
+                of_part: false,
             };
             if !preview.is_reading() {
                 second_preview = Some(preview);

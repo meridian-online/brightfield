@@ -51,7 +51,7 @@ use brightfield_engine::{
 use super::names::{bracketed_queries_around, ctes_before_caret};
 use super::{
     free_table_name, on_warm, profile_rows, split_chain, ProfileOf, TypedProfile, TypedReads,
-    TypedSource, WarmAsk, WarmSlot,
+    TypedSource, WarmAsk, WarmSlot, REFUSAL_PAUSE,
 };
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
 
@@ -165,6 +165,11 @@ pub(super) struct Parts {
     profiling: bool,
     shown: Option<PartAnswer>,
     refused: Option<(PartKey, String)>,
+    /// Whether the shown rows are drawn faded: the refusal of the part they
+    /// are of has been said since they were read. Kept through edits of that
+    /// refused part, as a refused statement's rows are, so the rows do not
+    /// flicker between pauses.
+    stale: bool,
 }
 
 impl TypedReads {
@@ -243,18 +248,53 @@ impl TypedReads {
         self.parts.shown.as_ref().map(PartView::Rows)
     }
 
-    /// Whether the part's rows the grid shows are an earlier edit's of the
-    /// part at the cursor, kept while that part as it stands is refused: the
-    /// grid draws them faded, as it does a refused statement's last rows.
+    /// Whether the part's rows the grid shows are drawn faded: rows of the
+    /// part at the cursor whose refusal has been said since they were read
+    /// ([`Self::fade_part_once_said`]), kept faded while later edits of it are
+    /// read, as a refused statement's last rows are.
     #[must_use]
     pub fn part_faded(&self) -> bool {
-        matches!(self.part_view(), Some(PartView::Rows(_)))
-            && self.part().is_some_and(|at| {
-                self.parts
-                    .refused
-                    .as_ref()
-                    .is_some_and(|(key, _)| key.0 == self.text && key.1 == at.sql)
-            })
+        self.parts.stale && matches!(self.part_view(), Some(PartView::Rows(_)))
+    }
+
+    /// Fade the shown part's rows once the refusal of the part at the cursor,
+    /// which they are the last rows of, is said: after [`REFUSAL_PAUSE`], or
+    /// at once when the read was asked for. True when they were whole until
+    /// now.
+    pub(super) fn fade_part_once_said(&mut self, now: Instant) -> bool {
+        let Some(at) = self.part() else {
+            return false;
+        };
+        let refused = self
+            .parts
+            .refused
+            .as_ref()
+            .is_some_and(|(key, _)| key.0 == self.text && key.1 == at.sql);
+        let theirs = self
+            .parts
+            .shown
+            .as_ref()
+            .is_some_and(|shown| same_part(&shown.part, at));
+        let said = self.asked
+            || self
+                .edited
+                .is_none_or(|edited| now.saturating_duration_since(edited) >= REFUSAL_PAUSE);
+        let fades = !self.parts.stale && refused && theirs && said;
+        self.parts.stale |= fades;
+        fades
+    }
+
+    /// Draw the shown part's rows whole again when the text comes back to
+    /// the one they were read in.
+    pub(super) fn unfade_part_on_return(&mut self) {
+        if self
+            .parts
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.text == self.text)
+        {
+            self.parts.stale = false;
+        }
     }
 
     /// Whether a part's read is under way.
@@ -393,6 +433,7 @@ impl TypedReads {
                 // A refusal goes once another part reads, so coming back to
                 // the refused part reads it again.
                 self.parts.refused = None;
+                self.parts.stale = false;
                 self.parts.shown = Some(PartAnswer {
                     text: read.key.0.clone(),
                     part: read.part.clone(),
@@ -413,6 +454,7 @@ impl TypedReads {
                     .is_some_and(|shown| !same_part(&shown.part, &read.part))
                 {
                     self.parts.shown = None;
+                    self.parts.stale = false;
                 }
                 self.parts.refused = Some((read.key.clone(), why));
                 self.parts.in_flight = None;

@@ -1033,6 +1033,7 @@ impl TypedReads {
             self.profile_again();
             // Back at the statement the rows are of, they are its answer.
             self.stale &= self.current().is_none();
+            self.unfade_part_on_return();
             if self
                 .in_flight
                 .as_ref()
@@ -1318,13 +1319,15 @@ impl TypedReads {
 
     /// Fade the shown rows once the text's refusal is said
     /// ([`Self::refusal_left`]), so they fade with the reason and not ahead of
-    /// it. True when they were whole until now.
+    /// it, and the last rows of the part at the cursor by the same rule. True
+    /// when either was whole until now.
     pub fn fade_once_said(&mut self, now: Instant) -> bool {
         let fades = !self.stale
             && self.shown.is_some()
             && self.refusal_left(now).is_some_and(|left| left.is_zero());
         self.stale |= fades;
-        fades
+        // The part at the cursor's last rows fade by the same rule.
+        self.fade_part_once_said(now) || fades
     }
 
     /// Read the text now because the author asked for it: started without
