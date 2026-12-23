@@ -21,6 +21,9 @@
 //!   `UPDATE EXTENSIONS`, which would download code;
 //! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file,
 //!   or declares one in `extensions:`;
+//! - a step whose SQL copies rows out to an Azure address ([`AZURE_SCHEMES`]), which DuckDB writes
+//!   through its `azure` extension. A copy to a local path, or to S3, R2 or Google Cloud Storage
+//!   through the built-in `httpfs`, runs;
 //! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`) whose database type
 //!   requires a DuckDB extension the app does not have built in (such as `postgres`, `mysql`,
 //!   `motherduck`, `bigquery`, `snowflake`, `athena`, or `redshift`; `duckdb`, `sqlite`, and
@@ -174,6 +177,10 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("convert_charset", None),
     ("encrypt_column", None),
 ];
+
+/// The schemes of an address DuckDB reaches through its `azure` extension, which the app does not
+/// have built in, and those arc reads as the same store.
+pub const AZURE_SCHEMES: &[&str] = &["az", "azure", "azblob", "abfss"];
 
 /// The operator keys that name a DuckDB extension file the step loads.
 const EXTENSION_KEYS: &[&str] = &["extension"];
@@ -571,13 +578,32 @@ fn is_assignment(word: &str) -> bool {
 /// unbundled extension, `FORCE INSTALL`, another repository, a `VERSION` clause, or a file path);
 /// an `UPDATE EXTENSIONS`, which would download code; and a `LOAD` of a bare name not in
 /// [`BUILT_IN_EXTENSIONS`] or of any file path, since that DuckDB loads no extension from a file.
+/// Then the extension a `COPY ... TO` an Azure address needs, which DuckDB would load by itself.
 /// Comments are not read.
 fn sql_extension_beyond(sql: &str) -> Option<Reason> {
-    use brightfield_engine::extensions::{refused_when_built_in, Verb};
-    refused_when_built_in(sql).map(|s| match s.verb {
-        Verb::Install => Reason::Install(s.target),
-        Verb::Update => Reason::UpdateExtensions,
-        Verb::Load => Reason::Extension(s.target),
+    use brightfield_engine::extensions::{
+        refused_when_built_in, statement_kinds, StatementKind, Verb,
+    };
+    refused_when_built_in(sql)
+        .map(|s| match s.verb {
+            Verb::Install => Reason::Install(s.target),
+            Verb::Update => Reason::UpdateExtensions,
+            Verb::Load => Reason::Extension(s.target),
+        })
+        .or_else(|| {
+            statement_kinds(sql)
+                .iter()
+                .any(|kind| matches!(kind, StatementKind::CopyTo(Some(to)) if is_azure(to)))
+                .then(|| Reason::Extension("azure".to_string()))
+        })
+}
+
+/// Whether `address` is in one of [`AZURE_SCHEMES`].
+fn is_azure(address: &str) -> bool {
+    address.split_once("://").is_some_and(|(scheme, _)| {
+        AZURE_SCHEMES
+            .iter()
+            .any(|azure| azure.eq_ignore_ascii_case(scheme))
     })
 }
 
@@ -686,6 +712,48 @@ mod tests {
             sql_extension_beyond("FORCE INSTALL AND LOAD spatial;"),
             Some(Reason::Install("spatial".to_string()))
         );
+    }
+
+    #[test]
+    fn a_copy_out_runs_in_the_managed_edition_unless_it_writes_to_azure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = Manifest::from_yaml_str(
+            "name: export\nengine: duckdb\nsteps:\n  - name: out\n    sql: out.sql\n",
+        )
+        .expect("manifest parses");
+        let of = |to: &str, edition| {
+            let sql = format!("COPY (SELECT 'az://no/k' AS x) TO '{to}' (HEADER);\n");
+            std::fs::write(dir.path().join("out.sql"), sql).expect("the model writes");
+            beyond_edition(dir.path(), &manifest, edition)
+        };
+        for to in [
+            "exports/az.csv",
+            "/tmp/out.csv",
+            "s3://b/k.csv",
+            "r2://b/k.csv",
+            "gcs://b/k.csv",
+            "gs://b/k.csv",
+        ] {
+            assert_eq!(of(to, Edition::Managed), None, "{to}");
+        }
+        for to in ["az://c/k.csv", "AZURE://c/k.csv", "azblob://c/k.csv"] {
+            let beyond = of(to, Edition::Managed).expect("Azure is beyond the edition");
+            assert_eq!(
+                beyond.reason,
+                Reason::Extension("azure".to_string()),
+                "{to}"
+            );
+            assert_eq!(of(to, Edition::Full), None, "{to}");
+        }
+        // A query's parameter does not hide where its rows go.
+        std::fs::write(
+            dir.path().join("out.sql"),
+            "COPY (SELECT * FROM t WHERE region = $region) TO 'az://c/k.csv';\n",
+        )
+        .expect("the model writes");
+        let beyond = beyond_edition(dir.path(), &manifest, Edition::Managed)
+            .expect("Azure is beyond the edition");
+        assert_eq!(beyond.reason, Reason::Extension("azure".to_string()));
     }
 
     #[test]

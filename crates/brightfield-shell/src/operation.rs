@@ -68,7 +68,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::run::{arc_with_args, arc_with_args_unless_cancelled, Runner};
+use crate::run::{arc_with_args, arc_with_args_unless_cancelled, arc_with_args_until, Runner};
 
 /// What `arc operation describe` says an operation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +153,8 @@ pub enum ValueShape {
     },
     /// A path or a URL to a file.
     Path,
+    /// Where the step writes: a path or an address of a file or a folder.
+    OutputPath,
     /// Text arc gives no kind.
     Text,
 }
@@ -306,6 +308,7 @@ fn shape_of(property: &serde_json::Value) -> ValueShape {
             Some("type") => ValueShape::Sql(SqlKind::Type),
             Some("column") => ValueShape::Column,
             Some("path") => ValueShape::Path,
+            Some("output_path") => ValueShape::OutputPath,
             _ => ValueShape::Text,
         },
     }
@@ -627,7 +630,12 @@ pub enum Recognised {
     Other,
 }
 
-/// Ask arc whether `sql` is an operation it holds.
+/// How long arc may take to say what a statement is. It parses the text and
+/// reads no data, so a call still running after this has hung.
+pub const RECOGNISE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Ask arc whether `sql` is an operation it holds, waiting no longer than
+/// [`RECOGNISE_DEADLINE`].
 ///
 /// Run with the system temp directory as its working directory, since the call
 /// reads no Protocol.
@@ -635,10 +643,30 @@ pub enum Recognised {
 /// # Errors
 ///
 /// arc's refusal without its `error: ` prefix (text DuckDB cannot parse), why
-/// the runner could not be started or its answer read, or that a `filter-rows`
-/// answer lacked its table or condition.
+/// the runner could not be started or its answer read, that it did not answer
+/// in time, or that a `filter-rows` answer lacked its table or condition.
 pub fn recognise(runner: &Runner, sql: &str) -> Result<Recognised, String> {
-    let out = arc_with_args(runner, &neutral_dir(), &["sql", "recognise", sql]);
+    recognise_until(runner, sql, RECOGNISE_DEADLINE, || false)
+}
+
+/// [`recognise`], waiting no longer than `deadline`, and killing arc once
+/// `stopped` answers true.
+///
+/// # Errors
+///
+/// As [`recognise`], and when it was stopped.
+pub(crate) fn recognise_until(
+    runner: &Runner,
+    sql: &str,
+    deadline: Duration,
+    stopped: impl Fn() -> bool,
+) -> Result<Recognised, String> {
+    let started = Instant::now();
+    let Some(out) = arc_with_args_until(runner, &neutral_dir(), &["sql", "recognise", sql], || {
+        stopped() || started.elapsed() >= deadline
+    }) else {
+        return Err("arc did not say what the statement is in time".to_string());
+    };
     if !out.succeeded {
         return Err(refusal(&out.stderr));
     }
@@ -2188,6 +2216,19 @@ impl StepDescriptions {
 }
 
 #[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_read_and_a_path_written_are_two_shapes() {
+        let shape = |kind: &str| shape_of(&serde_json::json!({"type": "string", "x-kind": kind}));
+        assert_eq!(shape("path"), ValueShape::Path);
+        assert_eq!(shape("output_path"), ValueShape::OutputPath);
+        assert_eq!(shape("a_later_kind"), ValueShape::Text);
+    }
+}
+
+#[cfg(test)]
 mod removal_tests {
     use super::*;
 
@@ -2590,5 +2631,36 @@ mod step_values_tests {
         let err = OperatorDescription::parse(sql_raw)
             .expect_err("SQL operation must be refused by OperatorDescription::parse");
         assert!(err.contains("expected an operator description"), "{err}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod recognise_deadline_tests {
+    use super::*;
+
+    /// An arc that never answers is given up on at the deadline, so the read
+    /// that asked it goes on.
+    #[test]
+    fn a_hung_arc_is_given_up_on_at_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bf-recognise-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the script");
+        let script = dir.join("arc.sh");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n").expect("the script writes");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
+        let asked = Instant::now();
+        let answer = recognise_until(
+            &Runner::at(&script),
+            "select 1",
+            Duration::from_millis(200),
+            || false,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            answer,
+            Err("arc did not say what the statement is in time".to_string())
+        );
+        assert!(asked.elapsed() < Duration::from_secs(60));
     }
 }

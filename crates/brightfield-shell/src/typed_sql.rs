@@ -21,7 +21,8 @@
 //! once the text has rested for [`TYPED_PAUSE`], 300 ms. It parses the
 //! statement, runs it on the isolated connection with external access off and
 //! under the preview's file limit and deadline, reads its first page, and asks
-//! arc what it makes of the statement in a process of its own. So it runs on a
+//! arc what it makes of the statement in a process of its own, which is killed
+//! when the read is stopped or after [`RECOGNISE_DEADLINE`]. So it runs on a
 //! worker, and a frame starts, stops and collects reads without waiting on
 //! one. An edit while a read is under way stops that read, and so does closing
 //! the form. A statement that is not exactly one query that reads rows is
@@ -59,13 +60,16 @@
 //!   unrecorded, with no step of its own, and recorded at Save as the step the
 //!   filter key records (see [`crate::grid_foot`]). While it is on the form,
 //!   the row under the query line says `filter-rows on <table> · <n> rows` and
-//!   the grid previews the condition with that count.
+//!   the grid previews the condition with that count over its first page, which
+//!   is as far as the grid scrolls. When the page was refused, the grid
+//!   keeps the rows it had, and the row says the filter's are not shown and why.
 //! - Any other statement is kept as a SQL step. While it is on the form the
 //!   row says `a SQL step`, or `replaces <name>` when it would correct the
 //!   held step, and the grid previews its first page under the preview
 //!   label; kept, it is laid out at the foot of the Protocol, its
 //!   table is brought to the front in the grid with the cursor on its first
-//!   cell, and its rows are counted on a worker. A palette opened over a kept
+//!   cell, and its rows are counted on a worker. A count that was refused is
+//!   tried again when the step's grid is next brought to the front. A palette opened over a kept
 //!   statement's grid holds that statement, selected: kept again, it corrects
 //!   the step in place under its name, unless it reads that step's own table,
 //!   which makes it the step after it. When Save or Run recorded the held
@@ -150,7 +154,7 @@ use crate::generated::{
     declared_extensions_for_chain, sql_step_name_for, GeneratedStep, StepEffect,
 };
 use crate::one_step::ColumnFacts;
-use crate::operation::{recognise, Recognised};
+use crate::operation::{recognise_until, Recognised, RECOGNISE_DEADLINE};
 use crate::run::Runner;
 
 /// The name for a step made from the statement `reading` describes: the first
@@ -625,9 +629,12 @@ pub struct TypedAnswer {
     /// The first page of those rows, read as the applied grid reads them:
     /// under [`TypedSource::order`] when an order is pending, else in the
     /// unordered window's order. `None` when the statement is not a filter of
-    /// the root table, or when this read was refused (too large, too slow), in
-    /// which case the grid previews no rows for the filter.
+    /// the root table, or when this read was refused.
     pub filter_page: Option<GridPage>,
+    /// Why [`Self::filter_page`] was refused, when it was: too large, too slow,
+    /// or an order DuckDB cannot read. The grid then keeps the applied view's
+    /// rows, and the row under the statement says so.
+    pub filter_refused: Option<String>,
     /// The profile of every row the statement returns, which the grid's
     /// statistics row draws: read after the page, so it lands after it.
     pub profile: TypedProfile,
@@ -1516,12 +1523,17 @@ fn read_typed(
     let recognised = source
         .runner
         .as_ref()
-        .and_then(|runner| recognise(runner, text).ok())
+        .and_then(|runner| {
+            recognise_until(runner, text, RECOGNISE_DEADLINE, || {
+                over.is_stopped() || stop.is_stopped()
+            })
+            .ok()
+        })
         .unwrap_or(Recognised::Other);
     if over.is_stopped() || stop.is_stopped() {
         return None;
     }
-    let (filter_rows, filter_page) = match &recognised {
+    let (filter_rows, filter_page, filter_refused) = match &recognised {
         Recognised::FilterRows { on, condition } if on.eq_ignore_ascii_case(&source.root_table) => {
             // Named apart from the statement's own step, so the warm
             // connection keeps the statement's table beside the filter's for
@@ -1565,7 +1577,7 @@ fn read_typed(
             let (root, filter) = source.read_over(filter);
             let (upstream, steps) = split_chain(&filter, ordered);
             let filter_page_exts = source.extensions_for_chain(&filter, &[], None);
-            let page = match on_warm(
+            let (page, refused) = match on_warm(
                 &WarmAsk {
                     hooks,
                     slot: warm,
@@ -1580,17 +1592,20 @@ fn read_typed(
                 },
                 |preview| preview.chain_page(steps, PREVIEW_ROWS, stop),
             ) {
-                Ok(batches) => Some(crate::data_grid::page_of_hiding(
-                    &batches,
-                    &source.shown,
-                    &source.raw_columns(),
-                )),
+                Ok(batches) => (
+                    Some(crate::data_grid::page_of_hiding(
+                        &batches,
+                        &source.shown,
+                        &source.raw_columns(),
+                    )),
+                    None,
+                ),
                 Err(PreviewRefusal::Superseded) => return None,
-                Err(_) => None,
+                Err(refusal) => (None, Some(refusal.to_string())),
             };
-            (rows, page)
+            (rows, page, refused)
         }
-        _ => (None, None),
+        _ => (None, None, None),
     };
     Some((
         Ok(TypedAnswer {
@@ -1600,6 +1615,7 @@ fn read_typed(
             recognised,
             filter_rows,
             filter_page,
+            filter_refused,
             profile: TypedProfile::Reading,
         }),
         Some(of),
@@ -1644,6 +1660,20 @@ mod tests {
             load_extensions: Vec::new(),
             extensions: PreviewExtensionConfig::default(),
         }
+    }
+
+    /// The lineage graph is handed quoted names, so a table or step name with a
+    /// space, a keyword or a quote in it is one name to the graph's parser.
+    #[test]
+    fn the_lineage_model_quotes_every_name() {
+        assert_eq!(
+            lineage_model_of("by \"age\"", &["order".to_owned(), "my table".to_owned()]),
+            r#"CREATE OR REPLACE TABLE "by ""age""" AS SELECT * FROM "order", "my table""#
+        );
+        assert_eq!(
+            lineage_model_of("select", &[]),
+            r#"CREATE OR REPLACE TABLE "select" AS SELECT 1"#
+        );
     }
 
     /// Dropping [`TypedReads`] while a slow query is inside DuckDB stops the

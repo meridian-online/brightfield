@@ -1074,6 +1074,11 @@ impl MeridianApp {
         let landing = self.landing.take_if(|landing| landing.dir == dir);
         // Whichever document is open: the failure is the folder's.
         self.note_run_landed(&dir, finished.record.is_some());
+        // Whichever of the model's tables the run was started from, the one in the grid was read
+        // before it landed.
+        if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
+            model.grid_before_run = model.in_grid.is_some();
+        }
         if !self.holds_protocol(&dir, &protocol) {
             // Gone to another document: a start that was waiting on this run
             // has nothing to land on. A shipped start's failed run still

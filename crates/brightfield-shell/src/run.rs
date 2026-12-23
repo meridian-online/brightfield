@@ -987,12 +987,23 @@ pub(crate) fn arc_with_args_unless_cancelled(
     args: &[&str],
     cancelled: &AtomicBool,
 ) -> Option<ArcOutput> {
-    if cancelled.load(Ordering::Acquire) {
+    arc_with_args_until(runner, dir, args, || cancelled.load(Ordering::Acquire))
+}
+
+/// [`arc_with_args`], returning `None` once `ended` answers true, before or
+/// while the child runs. A child still running then is killed and reaped.
+pub(crate) fn arc_with_args_until(
+    runner: &Runner,
+    dir: &Path,
+    args: &[&str],
+    ended: impl Fn() -> bool,
+) -> Option<ArcOutput> {
+    if ended() {
         return None;
     }
     let _hold = hold_for(dir);
     let mut command = arc_command(runner.program(), dir, args);
-    if cancelled.load(Ordering::Acquire) {
+    if ended() {
         return None;
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1021,7 +1032,7 @@ pub(crate) fn arc_with_args_unless_cancelled(
         })
     });
     loop {
-        if cancelled.load(Ordering::Acquire) {
+        if ended() {
             let _ = child.kill();
             let _ = child.wait();
             return None;

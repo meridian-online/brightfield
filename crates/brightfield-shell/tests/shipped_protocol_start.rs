@@ -1126,8 +1126,8 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     ),
     (
         starts::USGS_EARTHQUAKES,
-        6,
-        "37393bacc90d44e85f45e6aaafd0fc28cf116fc4f62f115fe125a2fb64131c1f",
+        7,
+        "b59f8f4d44b1cae3ba84eb8e009e02d6cea1c2fa1cc9bb88c12072ecd819e591",
     ),
     (
         starts::NYC_YELLOW_TAXI,
@@ -1570,8 +1570,7 @@ fn first_plot_layers(panel: &str) -> Vec<serde_yaml::Value> {
 /// **The earthquake start's map draws its points over the world's
 /// countries**: the panel's map plot opens with a `geo` layer over the
 /// bundled `countries` the start's Protocol now reads, drawn before both
-/// layers of points, and the start lands with the `ZeroBaseline` chart check
-/// (one banner and one diagnostic from the log-scaled depth histogram) and no
+/// layers of points, and the start lands with no banner, no diagnostic and no
 /// mark the engine refused. Antarctica is kept, or filtered out, as the
 /// generated point map decides it: by whether the start's own quakes reach
 /// south of 60°S.
@@ -1582,24 +1581,14 @@ fn the_earthquake_map_draws_over_countries() {
     let protocol = start.protocol.as_ref().expect("it is a Protocol start");
     let mut win = Window::open(runner());
     win.take_and_land(protocol);
-    // The shipped earthquake dashboard intentionally uses a log scale on its
-    // depth histogram, which raises the non-blocking `ZeroBaseline` chart check
-    // ("Value axis without zero"). Assert that is the sole banner and diagnostic,
-    // with zero blocking or advisory diagnostics and zero engine mark faults.
+    // One of the first dashboards a newcomer opens, so nothing on it may raise a
+    // banner, a chart check included.
     let banners = win.banners();
-    assert!(
-        banners.len() == 1
-            && banners[0].starts_with(brightfield_conformance::CheckRule::ZeroBaseline.heading()),
-        "expected only the ZeroBaseline banner on earthquake start, got: {banners:?}"
-    );
+    assert!(banners.is_empty(), "the start opened with {banners:?}");
     let composed = &win.app.chart_doc().composed;
     assert!(
-        composed.diagnostics.diagnostics.len() == 1
-            && composed.diagnostics.diagnostics[0].severity
-                == brightfield_conformance::DiagnosticSeverity::Check(
-                    brightfield_conformance::CheckRule::ZeroBaseline,
-                ),
-        "expected only the ZeroBaseline diagnostic, got: {:?}",
+        composed.diagnostics.diagnostics.is_empty(),
+        "{:?}",
         composed.diagnostics.lines()
     );
     assert!(
@@ -1628,6 +1617,47 @@ fn the_earthquake_map_draws_over_countries() {
         backdrop["data"].get("filter").is_none(),
         south < -60.0,
         "the quakes reach {south}°, so Antarctica is kept only when that is south of 60°S"
+    );
+}
+
+/// **The earthquake map's mark cell names the hexbin a reader sees**, not the
+/// grey dots drawn behind it, and the list switches it to points and back: the
+/// hexbin alone is retyped, over the ghost dots and countries it leaves as they
+/// were, and choosing `hexbin` again,
+/// or undoing, puts it back.
+#[test]
+fn the_earthquake_maps_shelf_names_its_hexbin_and_switches_it_to_points() {
+    use brightfield_spec::MarkKind;
+    let _config = datasets_into_scratch("earthquake_shelf_mark");
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("it is a Protocol start");
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    assert_eq!(
+        win.app.shelf_band().expect("the shelf").channels().mark,
+        "hexbin"
+    );
+
+    let doc = win.app.chart_doc_mut();
+    assert!(doc.preview_shelf_mark(0, MarkKind::Dot));
+    assert!(doc.chart_fault().is_none(), "{:?}", doc.chart_fault());
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Dot]
+    );
+    assert!(doc.composed.mark_faults.is_empty());
+    assert!(doc.keep_shelf_mark(0, MarkKind::Dot));
+    assert!(doc.keep_shelf_mark(0, MarkKind::Hexbin));
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Hexbin],
+        "choosing the hexbin again leaves the grey dots behind it"
+    );
+    assert!(doc.undo_shelf_edit().is_some());
+    assert!(doc.undo_shelf_edit().is_some());
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Hexbin]
     );
 }
 

@@ -1065,6 +1065,20 @@ pub fn count_text(rows: u64, columns: usize, under_selection: bool) -> String {
     )
 }
 
+/// The count while a typed filter is previewed: `first 128 of 8,831 rows · 9
+/// columns` when the condition keeps more rows than the `held` ones the
+/// preview read, which are all the table scrolls through; otherwise
+/// [`count_text`]'s.
+#[must_use]
+pub fn typed_count_text(held: u64, total: u64, columns: usize) -> String {
+    let counted = count_text(total, columns, false);
+    if held < total {
+        format!("first {held} of {counted}")
+    } else {
+        counted
+    }
+}
+
 /// **Draw the band in `rect`**: each field after its word, the not-recorded dot
 /// on a field whose applied text is in no file, and the count of `rows` and
 /// `columns` at the trailing end.
@@ -1108,10 +1122,12 @@ pub fn foot_band(
         .is_some_and(LiveDashboard::rows_narrowed);
     let count = if fixed.is_some() || uncounted {
         crate::data_grid::PREVIEW_COUNT.to_owned()
-    } else {
+    } else if let Some(typed) = &state.typed {
         // A typed filter's count was read apart from the session, under no
-        // selection.
-        count_text(rows, columns, state.typed.is_none() && narrowed)
+        // selection, and the table holds its first page.
+        typed_count_text(typed.page.rows.len() as u64, rows, columns)
+    } else {
+        count_text(rows, columns, narrowed)
     };
     let applied = doc.grid_view().clone();
     let editing_order = fixed.is_none()
