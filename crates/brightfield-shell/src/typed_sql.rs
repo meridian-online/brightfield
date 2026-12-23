@@ -42,6 +42,13 @@
 //! opens (`the_file_is_loaded_once_while_the_form_is_open` in
 //! `tests/typed_sql_reads.rs`).
 //!
+//! **Names are offered as they are typed** ([`TypedReads::names_at`]): the
+//! Protocol's tables after `FROM` or `JOIN`, and elsewhere the columns of the
+//! tables the statement reads. While they are listed at the caret, Up and Down
+//! choose, Enter or Tab takes the chosen one, quoted where it must be, and Esc
+//! closes the list and not the form; Ctrl+Space lists them with no letter
+//! typed. With no list, those keys do what they do on the form.
+//!
 //! **The statistics row is the preview's.** Once a read has sent its page, the
 //! same worker profiles every row the statement returns, on the connection the
 //! page was read on and from the table the page was read from, and sends the
@@ -157,6 +164,10 @@ use crate::generated::{
 use crate::one_step::ColumnFacts;
 use crate::operation::{recognise_until, Recognised, RECOGNISE_DEADLINE};
 use crate::run::Runner;
+
+mod names;
+
+pub use names::NamesOffered;
 
 /// The name for a step made from the statement `reading` describes: the first
 /// table it reads and the column it turns on, made free of `taken`.
@@ -898,6 +909,8 @@ pub struct TypedReads {
     /// Each worker started and not yet seen to finish, so dropping the reader
     /// can wait for them after stopping active reads.
     workers: Vec<std::thread::JoinHandle<()>>,
+    /// What the names offered as the text is typed are worked out from.
+    names: names::Names,
 }
 
 impl TypedReads {
@@ -927,6 +940,7 @@ impl TypedReads {
             warm: WarmSlot::default(),
             over: PreviewStop::default(),
             workers: Vec::new(),
+            names: names::Names::default(),
         }
     }
 
@@ -935,6 +949,7 @@ impl TypedReads {
     /// does as the form opens. A statement that reads a step's table loads
     /// again with that step's chain.
     pub fn warm_up(&mut self) {
+        self.open_parser();
         let (source, hooks, slot, over) = (
             self.source.clone(),
             self.hooks.clone(),
@@ -1048,6 +1063,7 @@ impl TypedReads {
             return;
         }
         self.stop_profiling();
+        self.stop_unwanted_names();
         if let Some((_, stop, _)) = self.in_flight.take() {
             stop.stop();
             self.superseded += 1;
@@ -1090,10 +1106,12 @@ impl TypedReads {
         self.started += 1;
     }
 
-    /// Take a finished read off the worker, if one has finished. True when
-    /// what is shown or said changed.
+    /// Take a finished read off the worker, if one has finished, and whatever
+    /// names are offered from. True when what is shown, said or offered may
+    /// have changed.
     pub fn poll(&mut self) -> bool {
-        let profiled = self.poll_profile();
+        let named = self.poll_names();
+        let profiled = self.poll_profile() || named;
         let Some((text, _, answer)) = &self.in_flight else {
             return profiled;
         };
@@ -1298,6 +1316,7 @@ impl TypedReads {
     /// them.
     pub(crate) fn stop_all(&mut self) {
         self.over.stop();
+        self.stop_names();
         self.stop();
     }
 

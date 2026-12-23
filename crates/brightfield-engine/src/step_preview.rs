@@ -2416,6 +2416,49 @@ impl crate::WarmPreview {
     /// distinct built-in and prefix-defined functions and macros.
     #[must_use]
     pub fn introspect_schema(&self) -> WarmSchema {
+        let tables = self.table_columns();
+
+        let query_functions = || -> Vec<String> {
+            let mut names: BTreeSet<String> = SQL_BUILTIN_EXPRESSIONS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT DISTINCT function_name FROM duckdb_functions() \
+                 WHERE function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for name in rows.flatten() {
+                        names.insert(name);
+                    }
+                }
+            }
+            names.into_iter().collect()
+        };
+
+        let functions = if let Some(state) = &self.protocol {
+            let mut cache = state
+                .cached_functions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = cache.as_ref() {
+                cached.clone()
+            } else {
+                let fresh = query_functions();
+                *cache = Some(fresh.clone());
+                fresh
+            }
+        } else {
+            query_functions()
+        };
+
+        WarmSchema { tables, functions }
+    }
+
+    /// The non-internal tables and views this connection holds, each with its
+    /// `(column_name, duckdb_type)` entries in order.
+    #[must_use]
+    pub fn table_columns(&self) -> Vec<(String, Vec<(String, String)>)> {
         let mut relations: BTreeMap<String, (String, String, String)> = BTreeMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
             "SELECT database_name, schema_name, table_name FROM duckdb_tables() \
@@ -2471,42 +2514,7 @@ impl crate::WarmPreview {
             }
             tables.push((name, cols));
         }
-
-        let query_functions = || -> Vec<String> {
-            let mut names: BTreeSet<String> = SQL_BUILTIN_EXPRESSIONS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect();
-            if let Ok(mut stmt) = self.conn.prepare(
-                "SELECT DISTINCT function_name FROM duckdb_functions() \
-                 WHERE function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')",
-            ) {
-                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                    for name in rows.flatten() {
-                        names.insert(name);
-                    }
-                }
-            }
-            names.into_iter().collect()
-        };
-
-        let functions = if let Some(state) = &self.protocol {
-            let mut cache = state
-                .cached_functions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = cache.as_ref() {
-                cached.clone()
-            } else {
-                let fresh = query_functions();
-                *cache = Some(fresh.clone());
-                fresh
-            }
-        } else {
-            query_functions()
-        };
-
-        WarmSchema { tables, functions }
+        tables
     }
 
     /// Snapshot revision supplied to [`Self::open_from_protocol_db`] (0 otherwise).
