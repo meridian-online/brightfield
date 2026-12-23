@@ -1054,6 +1054,12 @@ fn spec_scratch_dir() -> PathBuf {
     std::env::temp_dir().join(format!("brightfield-generated-{}", std::process::id()))
 }
 
+/// Whether `path` is a generated spec's temporary file rather than one the
+/// analyst or a Protocol keeps.
+pub(crate) fn is_generated_spec(path: &Path) -> bool {
+    path.starts_with(spec_scratch_dir())
+}
+
 /// Where `data`'s generated spec is written: one path per data file, and the
 /// same path each time that file is opened, however the caller spelled it.
 ///

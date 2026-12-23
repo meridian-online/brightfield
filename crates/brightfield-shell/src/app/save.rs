@@ -88,6 +88,12 @@ pub enum ChartSaveError {
         /// The filesystem's answer.
         error: std::io::Error,
     },
+    /// The chart file is there and this document never read it, so text typed
+    /// over the generated chart was not written over it.
+    NotRead {
+        /// The chart file, left as it is.
+        path: std::path::PathBuf,
+    },
     /// An edit could not be placed into the file's text, so none was written.
     Unplaced {
         /// The edit and the tile it was made on, as the private
@@ -112,6 +118,12 @@ impl std::fmt::Display for ChartSaveError {
             Self::Read { path, error } => {
                 write!(f, "Could not read {}: {error}.", path.display())
             }
+            Self::NotRead { path } => write!(
+                f,
+                "{} was not opened in this window, so it was left as it is. Open that chart to \
+                 change it.",
+                path.display()
+            ),
             Self::Unplaced { edit, refusal } => {
                 write!(
                     f,
@@ -267,6 +279,16 @@ impl ChartDoc {
         else {
             return Ok(None);
         };
+        // Text typed over the generated chart holds none of what is in a file this document never
+        // read, and no banner has said a Save replaces it, as one has for an unread chart
+        // (`text_typed_over_a_generated_chart_never_replaces_a_dashboard_the_window_did_not_read`).
+        if self.generated_text_saved
+            && self.stepped_back.is_none()
+            && replaced.is_some()
+            && !self.unread(&target)
+        {
+            return Err(ChartSaveError::NotRead { path: target });
+        }
         if !keep_countries_backdrop {
             placed = crate::protocol_panels::strip_countries_backdrop_layers(&placed);
         }
@@ -287,6 +309,7 @@ impl ChartDoc {
         // The file now holds what the document shows: it is adopted, and the next Save places
         // into it as into any chart file.
         self.unread_chart = None;
+        self.generated_text_saved = false;
         // What the Save wrote is in the file: `u` takes back no edit before it.
         self.shelf_undo.seal();
         self.plot_edit_undo.clear();
@@ -319,7 +342,7 @@ impl ChartDoc {
         target: &std::path::Path,
     ) -> Result<Option<SaveText>, ChartSaveError> {
         let target = target.to_path_buf();
-        if self.unread(&target) && self.stepped_back.is_none() {
+        if (self.unread(&target) || self.generated_text_saved) && self.stepped_back.is_none() {
             return self.save_text_over_unread(target);
         }
         let (text, on_disk) = match std::fs::read_to_string(&target) {
@@ -379,7 +402,8 @@ impl ChartDoc {
     /// [`Self::save_text`] for the chart file this document was opened past without adopting it
     /// ([`Self::set_unread_chart`]): the edits are placed into the text the document shows, the
     /// generated dashboard [`Self::spec_path`] names, and the unread file's text, when it is there,
-    /// is what the Save replaces, so it is recorded as a version rather than written into.
+    /// is what the Save replaces, so it is recorded as a version rather than written into. Text the
+    /// YAML editor saved into the generated dashboard is written the same way.
     fn save_text_over_unread(
         &self,
         target: std::path::PathBuf,
@@ -395,7 +419,7 @@ impl ChartDoc {
             }
         };
         // With no edit there is nothing to save: the unread file stays as it is until an edit is.
-        if self.pending_edits.is_empty() {
+        if self.pending_edits.is_empty() && !self.generated_text_saved {
             return Ok(None);
         }
         let Some(from) = self.spec_path.clone() else {

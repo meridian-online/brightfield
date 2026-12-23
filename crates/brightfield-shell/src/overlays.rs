@@ -75,10 +75,10 @@ use meridian_egui::{PickerDelegate, PickerHint, PickerOutcome, PickerRow};
 /// not a hand-copied mirror of it) and proves each of these longnames
 /// changes real state when confirmed.
 ///
-/// These are the verbs that mean the same over whichever window. The two that
-/// act on the Protocol behind the chart, Save and Run, are in the private
-/// `PROTOCOL_CHART_VERBS`, and [`chart_palette_verbs`] is the two lists
-/// with each built operation's verb after them. A row whose command is missing an input here is listed greyed
+/// The two saves are both here, the YAML editor's and the Protocol's, since
+/// the editor declares a button for each. Run and the others that act on the
+/// Protocol behind the chart are in the private `PROTOCOL_CHART_VERBS`, and
+/// [`chart_palette_verbs`] is the two lists with each built operation's verb after them. A row whose command is missing an input here is listed greyed
 /// with the sentence it declares, from the situation the window gives the
 /// palette ([`CommandPalette::with_situation`]).
 pub const CHART_PALETTE_VERBS: &[&str] = &[
@@ -95,22 +95,21 @@ pub const CHART_PALETTE_VERBS: &[&str] = &[
     crate::navigation::verb::RESET_EXTENT,
     crate::window::COPY_CHART_PICTURE,
     crate::window::EXPORT_CHART_PICTURE,
+    crate::window::SAVE_SPEC,
+    crate::window::SAVE_PROTOCOL,
 ];
 
 /// The chart palette verbs that act on the Protocol behind the chart:
-/// `save-spec` writes it (`MeridianApp::save_protocol`), `run-protocol` runs
-/// what Save writes (`MeridianApp::run_protocol`), and `save-rows-excel` and
-/// `save-rows-csv` copy the focused table's rows out of the last run's
+/// `run-protocol` runs what Save writes (`MeridianApp::run_protocol`), and
+/// `save-rows-excel` and `save-rows-csv` copy the focused table's rows out of the last run's
 /// database. Each declares its needs, so where those are unmet its row is
 /// greyed with that sentence
 /// (`the_chart_palette_greys_save_where_there_is_nothing_to_save`).
 ///
 /// They are apart from [`CHART_PALETTE_VERBS`] because the inspector rail reads
-/// that list for the pane entries it may draw, and the entry a pane declares
-/// for `save-spec` is the editor's own buffer save, a different write under the
-/// same verb name (`inspector::dispatchable`).
+/// that list for the pane entries it may draw, and no pane declares an entry
+/// for one of these (`inspector::dispatchable`).
 const PROTOCOL_CHART_VERBS: &[&str] = &[
-    "save-spec",
     crate::window::RUN_PROTOCOL,
     crate::window::SAVE_ROWS_EXCEL,
     crate::window::SAVE_ROWS_CSV,
@@ -1761,11 +1760,9 @@ mod tests {
 
     /// **What a window offers is a property of that window.** Over a chart
     /// with no Protocol to act on, Save and Run are listed greyed, each with
-    /// the sentence it declares; over one with a Protocol they are live. No
-    /// other row moves with that.
-    ///
-    /// The rows used to be live over each window, so confirming Save over a
-    /// shipped start closed the palette and did nothing.
+    /// the sentence it declares; over one with a Protocol holding unsaved work
+    /// they are live. No other row moves with that, the editor's own save
+    /// included.
     #[test]
     fn the_chart_palette_greys_save_where_there_is_nothing_to_save() {
         use brightfield_keys::{Condition, Selected};
@@ -1778,7 +1775,7 @@ mod tests {
                 Condition::ProtocolToRun,
                 Condition::NotRunning,
                 Condition::SecretsSupplied,
-                Condition::ProtocolToSave,
+                Condition::UnsavedWork,
                 Condition::Trusted,
             ],
             ..chart_start.clone()
@@ -1791,15 +1788,18 @@ mod tests {
                 .unwrap_or_else(|| panic!("{verb} is not listed on the chart palette"))
                 .clone()
         };
-        let on_the_protocol = ["save-spec", crate::window::RUN_PROTOCOL];
-        for verb in on_the_protocol {
+        let on_the_protocol = [crate::window::SAVE_PROTOCOL, crate::window::RUN_PROTOCOL];
+        for (verb, says) in on_the_protocol
+            .into_iter()
+            .zip(["Nothing to save", "needs a Protocol"])
+        {
             let greyed = row(&without, verb);
             assert!(!greyed.enabled, "{verb} is live with no Protocol to act on");
             assert!(
                 greyed
                     .missing
                     .as_deref()
-                    .is_some_and(|sentence| sentence.contains("needs a Protocol")),
+                    .is_some_and(|sentence| sentence.contains(says)),
                 "{verb} says {:?}",
                 greyed.missing
             );
