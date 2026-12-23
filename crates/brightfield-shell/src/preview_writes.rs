@@ -71,9 +71,18 @@ pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
 }
 
 fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+    // Held from before arc's record is read, which cannot be done while another
+    // process runs the Protocol
+    // (`a_preview_waits_its_turn_to_read_what_has_run`), until that record is
+    // put right below, so a run in another Brightfield process neither meets
+    // that write nor reads the record before it
+    // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
+    let lock = crate::run_lock::wait(dir);
     let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
+            // The run takes its own turn, and would wait for this one.
+            drop(lock);
             let finished = Run::begin(runner, dir, || {}).wait();
             crate::run::mark_preview(dir, &finished);
             return finished;
@@ -83,16 +92,13 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // The stand-in is at a path no trust record names, so the Protocol's own
     // folder is asked: a refused run ends at once, unrun, saying why.
     if crate::trust::refuses_run(dir) {
+        drop(lock);
         return Run::begin(runner, dir, || {}).wait();
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
         Err(why) => return held(dir, &why),
     };
-    // Held until arc's record is put right below, so a run in another Brightfield
-    // process neither meets that write nor reads the record before it
-    // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
-    let lock = crate::run_lock::wait(dir);
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
     crate::protocol_panels::wait_for_db_reads(dir);
@@ -353,36 +359,33 @@ impl Without {
         let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-            let waiting: BTreeSet<String> = steps
-                .iter()
-                .filter(|step| waits(step))
-                .map(|step| name_of(step).to_string())
-                .collect();
+            let reading = |files: &[String]| -> BTreeSet<String> {
+                steps
+                    .iter()
+                    .filter(|step| reads_one_of(step, files))
+                    .map(|step| name_of(step).to_string())
+                    .collect()
+            };
+            let (waiting, mut stand) = (reading(&unwritten), reading(&written));
             if !waiting.is_empty() {
                 let out;
                 (out, unmade) = with_what_reads_them(dir, waiting)?;
+                stand.extend(out.iter().cloned());
                 left_out.extend(out);
-                steps.retain(|step| !left_out.contains(name_of(step)));
             }
-        }
-        // arc counts a file no step makes among what the step reading it is
-        // judged by, so without the export that step would run again at each
-        // open, and a match or a model can take hours. One that has run keeps
-        // what it made until the next Run.
-        if !written.is_empty() {
-            let ran = crate::own_files::recorded_steps(&db)?;
-            if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-                let stand: BTreeSet<String> = steps
-                    .iter()
-                    .map(|step| (step, name_of(step)))
-                    .filter(|(step, name)| ran.contains(*name) && reads_one_of(step, &written))
-                    .map(|(_, name)| name.to_string())
-                    .collect();
+            // arc counts a file no step makes among what the step reading it is
+            // judged by, so without the export that step would run again at each
+            // open, and a match or a model can take hours. One that has run
+            // keeps what it made until the next Run, whether its file is there
+            // or not.
+            if !stand.is_empty() {
+                let ran = crate::own_files::recorded_steps(&db)?;
+                stand.retain(|name| ran.contains(name));
                 if !stand.is_empty() {
                     left_out.extend(with_what_shares_their_tables(dir, stand, &ran)?);
-                    steps.retain(|step| !left_out.contains(name_of(step)));
                 }
             }
+            steps.retain(|step| !left_out.contains(name_of(step)));
         }
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
@@ -953,8 +956,11 @@ mod tests {
     #[test]
     fn a_database_that_cannot_be_read_holds_the_preview() {
         let dir = protocol(
-            "steps:\n  - name: b\n    sql: models/b.sql\n",
-            &[("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';")],
+            "steps:\n  - name: b\n    sql: models/b.sql\n  - name: c\n    sql: models/c.sql\n",
+            &[
+                ("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';"),
+                ("c.sql", "CREATE TABLE c AS FROM read_csv('b.csv');"),
+            ],
         );
         std::fs::write(dir.path().join("b.csv"), "n\n1\n").unwrap();
         assert!(Without::of(dir.path(), false).unwrap().is_some());

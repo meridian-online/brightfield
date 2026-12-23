@@ -719,7 +719,9 @@ fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
     let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
     assert!(run.succeeded, "{}", run.log);
     let db = arc::spec::protocol_db_path(&p.dir).unwrap();
-    let recorded = "SELECT step_name FROM _arcform_state WHERE step_name = 'export'";
+    // A preview marks the record of a step it left out, so that the next run does not skip it.
+    let recorded = "SELECT step_name FROM _arcform_state WHERE step_name = 'export' \
+                    AND sql_hash <> 'left out of a preview'";
     assert_eq!(query_strings(&db, recorded), ["export"]);
 
     // The source changes, so the next open's preview runs its steps again.
@@ -753,6 +755,29 @@ fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
         query_strings(&copy, recorded).is_empty(),
         "the next run would skip the export as current"
     );
+}
+
+#[test]
+fn a_preview_waits_its_turn_to_read_what_has_run() {
+    let (p, _outside) = exporting("exporting-waits");
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+
+    // A run in another process holds the database, so it cannot be read until its turn ends.
+    let turn = brightfield_shell::run_lock::try_take(&p.dir).expect("no run is under way");
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let aside = db.with_extension("aside");
+    std::fs::rename(&db, &aside).unwrap();
+    std::fs::write(&db, "not a database".repeat(1000)).unwrap();
+    let dir = p.dir.clone();
+    let preview =
+        std::thread::spawn(move || brightfield_shell::preview_writes::run(&dir, &runner()));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::rename(&aside, &db).unwrap();
+    drop(turn);
+
+    let preview = preview.join().unwrap();
+    assert!(preview.succeeded, "{}", preview.log);
 }
 
 #[test]
@@ -985,6 +1010,10 @@ fn tables_built_from_an_export_stand_together_until_the_next_run() {
              dest: out/orders.parquet\n",
         );
         text.push_str(&add(&after));
+        text.push_str(&add(&[(
+            "apart",
+            "CREATE OR REPLACE TABLE apart AS SELECT 1 AS n".to_string(),
+        )]));
         std::fs::write(&manifest, text).unwrap();
         let db = arc::spec::protocol_db_path(&p.dir).unwrap();
         let total = || query_strings(&db, "SELECT count(*)::VARCHAR FROM total");
@@ -1013,6 +1042,21 @@ fn tables_built_from_an_export_stand_together_until_the_next_run() {
         }
         run();
         assert_eq!(total(), ["2"], "{shape}, after the next Run");
+
+        // With the file gone, what reads it waits, and a preview that runs another step must not
+        // leave the reader to be run again without the step that makes its table.
+        std::fs::remove_file(p.dir.join("out/orders.parquet")).unwrap();
+        std::fs::write(
+            p.dir.join("models/apart.sql"),
+            "CREATE OR REPLACE TABLE apart AS SELECT 2 AS n;\n",
+        )
+        .unwrap();
+        own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+        let apart = query_strings(&db, "SELECT n::VARCHAR FROM apart");
+        assert_eq!(apart, ["2"], "{shape}: the preview ran the changed step");
+        assert_eq!(total(), ["2"], "{shape}, opened with the file gone");
+        run();
+        assert_eq!(total(), ["2"], "{shape}, run with the file gone");
     }
 }
 
