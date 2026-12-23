@@ -260,7 +260,7 @@ fn ends(lo: i64, hi: i64) -> SpecValue {
     SpecValue::Array(vec![SpecValue::Integer(lo), SpecValue::Integer(hi)])
 }
 
-/// **AC2.** A typed low end previews on the axis before it is kept, `Enter` on the
+/// A typed low end previews on the axis before it is kept, `Enter` on the
 /// low moves to the high, `Enter` on the high keeps `xDomain: [low, high]` and the
 /// axis is drawn over it, and `⌫` takes the key out so the axis runs over its rows
 /// again.
@@ -305,7 +305,7 @@ fn typed_ends_preview_on_the_axis_are_kept_as_xdomain_and_backspace_takes_them_o
     assert!(!win.range_row().1);
 }
 
-/// **AC2.** A high at or below the low is refused under the row and nothing is
+/// A high at or below the low is refused under the row and nothing is
 /// kept, so the axis stays over its rows.
 #[test]
 fn a_high_at_or_below_the_low_keeps_nothing_in_the_window() {
@@ -329,7 +329,7 @@ fn a_high_at_or_below_the_low_keeps_nothing_in_the_window() {
     assert_eq!(win.x_ends(), rows);
 }
 
-/// **AC4.** A scale change on the axis takes a set range out in the same edit:
+/// A scale change on the axis takes a set range out in the same edit:
 /// the row reads auto, the status band says so in the shelf's words, and one `u`
 /// restores the scale and the range together.
 #[test]
@@ -370,7 +370,7 @@ fn a_scale_change_puts_a_set_range_back_to_auto_and_one_u_restores_both() {
     assert_eq!(win.x_ends(), (1.0, 10.0));
 }
 
-/// **AC4.** A new column put on the axis takes a set range out in the same edit,
+/// A new column put on the axis takes a set range out in the same edit,
 /// the status band says so, and one `u` restores the column and the range
 /// together.
 #[test]
@@ -420,7 +420,7 @@ fn a_new_column_puts_a_set_range_back_to_auto_and_one_u_restores_both() {
     );
 }
 
-/// **AC6.** On a log axis a low end at zero is refused: the status band names it,
+/// On a log axis a low end at zero is refused: the status band names it,
 /// nothing is kept, and the chart keeps the ends it last drew.
 #[test]
 fn a_log_axis_refuses_a_range_through_zero_in_the_window_and_keeps_its_drawn_ends() {

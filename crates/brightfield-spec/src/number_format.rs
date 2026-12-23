@@ -887,7 +887,7 @@ mod tests {
             .format(value)
     }
 
-    /// AC1 of the card that read the tick format: a specifier that names a
+    /// A specifier that names a
     /// precision prints as d3-format prints it.
     #[test]
     fn a_format_with_a_precision_prints_as_d3_format_does() {
@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(fmt("d", 2.5), "3");
     }
 
-    /// AC2: with no precision the axis chooses one from the step, and an SI
+    /// With no precision the axis chooses one from the step, and an SI
     /// axis shares the prefix its larger end takes.
     #[test]
     fn a_format_with_no_precision_takes_the_ticks_step() {

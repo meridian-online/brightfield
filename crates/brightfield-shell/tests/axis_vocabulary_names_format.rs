@@ -185,7 +185,7 @@ fn strs(items: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — a format on an axis of names
+// A format on an axis of names
 // ---------------------------------------------------------------------------
 
 /// **A number format and a date format on an axis of names each draw the names
@@ -284,7 +284,7 @@ fn a_format_under_plot_defaults_is_named_at_the_plot_whose_names_it_lands_on() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — no new line
+// No new line
 // ---------------------------------------------------------------------------
 
 /// **A plot that sets no format on an axis of names says nothing, and a format

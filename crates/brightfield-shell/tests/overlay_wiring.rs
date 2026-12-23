@@ -181,7 +181,7 @@ fn question_mark_opens_the_help_sheet_on_both_views() {
     assert_eq!(win.app.open_overlay(), None);
 }
 
-/// **AC1 + AC6.** `space` opens the palette over a chart too — the gate that
+/// `space` opens the palette over a chart too — the gate that
 /// used to fire only where the graph held the canvas now fires either way —
 /// and escape closes it exactly as it does over the graph. The candidate list
 /// it opens with is restricted to [`CHART_PALETTE_VERBS`]; that restriction
@@ -283,7 +283,7 @@ fn slash_focuses_protocol_filter_search_and_escape_blurs() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 + AC3: the chart palette lists nothing it cannot run
+// The chart palette lists nothing it cannot run
 // ---------------------------------------------------------------------------
 
 /// How many rows a mark's own query holds — the un-fakeable read: it comes
@@ -603,7 +603,7 @@ fn own_frame(prove: impl FnOnce()) {
     prove();
 }
 
-/// **AC2 + AC3.** Every verb the chart palette lists is dispatchable at the
+/// Every verb the chart palette lists is dispatchable at the
 /// chart altitude.
 ///
 /// This walks the REAL candidate list — [`chart_palette_candidates`], not a
@@ -612,7 +612,7 @@ fn own_frame(prove: impl FnOnce()) {
 /// one piece of live state that verb is documented to change. An
 /// unrecognised longname panics rather than being skipped: that is what
 /// stops a verb added to [`CHART_PALETTE_VERBS`] later from riding through
-/// this sweep unproven, which is the exact silent-no-op AC3 exists to catch.
+/// this sweep unproven, which is the exact silent no-op the sweep exists to catch.
 ///
 /// Proof this sweep can fail: deleting the `"reset-extent" => { ... }` arm
 /// below (so it falls to the `other => panic!` case) reddens this test with

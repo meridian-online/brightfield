@@ -216,8 +216,8 @@ fn the_layout_file_survives_a_restart_and_every_way_it_can_be_broken() {
     assert_eq!(restored.window.position, Some([12.0, 34.0]));
     assert_eq!(restored.workspace.panes(), saved.workspace.panes());
 
-    // A pane on disk is the item's own name and nothing else — the whole of
-    // AC3, read off the bytes rather than off the type.
+    // A pane on disk is the item's own name and nothing else, read
+    // off the bytes rather than off the type.
     //
     // Would catch: a `PaneKey` that grew a field back, or lost
     // `#[serde(transparent)]`. Either puts an object where a string belongs,

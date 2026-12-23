@@ -155,7 +155,7 @@ fn insert_before(text: &str, before: &str, line: &str) -> String {
     format!("{}{line}\n{}", &text[..at], &text[at..])
 }
 
-// ------------------------------------------------------------------ AC1
+// ---- a switch adds one line
 
 /// The y scale switch on one generated tile adds one line inside that tile's
 /// plot, and the rest of the file — the header comment and the comment on
@@ -175,7 +175,7 @@ fn a_scale_switch_on_a_generated_tile_adds_one_line_inside_its_plot() {
     assert!(written.starts_with("# Brightfield wrote this dashboard"));
 }
 
-// ------------------------------------------------------------------ AC2
+// ---- a switch rewrites the line that is there
 
 const WITH_SCALE: &str = "\
 # A hand-kept chart.
@@ -237,7 +237,7 @@ fn a_value_already_on_the_plot_is_replaced_and_its_comment_stays() {
     assert_eq!(written, expected);
 }
 
-// ------------------------------------------------------------------ AC3
+// ---- the written text parses to the same spec
 
 /// Parsing the written text gives the spec `apply` gives, for each key the
 /// switches write, on a plot that lacks the key and on one that carries it.
@@ -265,7 +265,7 @@ fn the_written_text_parses_to_the_spec_apply_makes() {
     }
 }
 
-// ------------------------------------------------------------------ AC4
+// ---- a nested plot is found by its path
 
 const NESTED: &str = "\
 vconcat:
@@ -314,7 +314,7 @@ fn a_plot_two_levels_down_is_changed_in_place() {
     assert_eq!(written, expected);
 }
 
-// ------------------------------------------------------------------ AC5
+// ---- edits refused by kind
 
 /// Add mark is refused with a reason that names the kind, and no text comes
 /// back. Set channel and change mark type each have writers of their own.
@@ -536,7 +536,7 @@ fn removing_a_plots_only_mark_is_refused() {
     );
 }
 
-// ------------------------------------------------------------------ AC6
+// ---- edits naming no plot
 
 /// An edit naming a plot the text does not hold is refused with a reason —
 /// a path past the end of a list, and a path to an item that is not a plot.

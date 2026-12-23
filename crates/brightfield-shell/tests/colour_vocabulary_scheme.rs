@@ -97,7 +97,7 @@ fn along(scheme: SequentialScheme, min: f64, max: f64, value: f64) -> u32 {
     packed(Color::new(ramp.map_continuous(value)))
 }
 
-/// **AC1.** A dot filled by a number column under `colorScheme: blues`,
+/// A dot filled by a number column under `colorScheme: blues`,
 /// `turbo` or `meridian` paints each point along that scheme's ramp, and the
 /// legend's ramp is the same stops. With `viridis` and with no `colorScheme`
 /// the plot draws what it draws without one.
@@ -155,7 +155,7 @@ fn swept_spec(attrs: &str) -> String {
     )
 }
 
-/// **AC2.** After a range is swept on the other tile, the plot is redrawn in
+/// After a range is swept on the other tile, the plot is redrawn in
 /// the scheme it names — its points and its legend — and not in viridis.
 #[test]
 fn a_plot_redrawn_after_a_range_is_swept_elsewhere_keeps_its_scheme() {
@@ -233,7 +233,7 @@ fn count_grid_spec(attrs: &str) -> String {
     )
 }
 
-/// **AC3.** A `cell` mark with a counted fill — the count grid's mark — on a
+/// A `cell` mark with a counted fill — the count grid's mark — on a
 /// plot that names `colorScheme: blues` paints along blues: the ramp, the
 /// legend and each cell's colour.
 #[test]
@@ -278,7 +278,7 @@ fn a_cell_with_a_counted_fill_paints_along_the_scheme_its_plot_names() {
     assert_ne!(painted(&blues), painted(&none), "the cells drew viridis");
 }
 
-/// **AC4.** A `colorScheme` given as a `$param` draws as the param's value
+/// A `colorScheme` given as a `$param` draws as the param's value
 /// would when the param holds one of the names it draws, and as a plot with no
 /// `colorScheme` when it does not — and a redraw after the param is written
 /// draws in the scheme the param then holds.
@@ -333,7 +333,7 @@ fn a_param_scheme_draws_as_its_value_would_and_as_none_when_it_names_no_scheme()
     );
 }
 
-/// **AC5.** A plot whose fill is a string column, and one whose fill is a
+/// A plot whose fill is a string column, and one whose fill is a
 /// colour literal, draws as it does without a `colorScheme` under each of the
 /// four names.
 #[test]

@@ -465,15 +465,15 @@ fn collect_text(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Rect, String)
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the question
+// The question
 // ---------------------------------------------------------------------------
 
-/// **AC1.** A close request on a window that carries the mark leaves the window
+/// A close request on a window that carries the mark leaves the window
 /// open — `CancelClose` sent, no `Close` — and shows the question with its
 /// three answers.
 #[test]
 fn a_close_request_over_the_mark_leaves_the_window_open_and_asks() {
-    let mut session = Session::saved_and_marked("ac1");
+    let mut session = Session::saved_and_marked("asks");
     session.take_sent();
 
     session.request_close();
@@ -501,16 +501,16 @@ fn a_close_request_over_the_mark_leaves_the_window_open_and_asks() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — save
+// Save
 // ---------------------------------------------------------------------------
 
-/// **AC2.** Save writes the chart and `arcform.yaml` exactly as the Save verb
+/// Save writes the chart and `arcform.yaml` exactly as the Save verb
 /// does, and then the window goes to the front door, where a close request is
 /// not asked about again.
 #[test]
 fn save_writes_the_chart_as_the_save_verb_does_and_closes() {
     // The Save verb's own write, in a window of its own, is the reference.
-    let mut reference = Session::saved_and_marked("ac2-verb");
+    let mut reference = Session::saved_and_marked("save-verb");
     reference.save_verb();
     assert!(
         reference.chart_file().exists(),
@@ -519,7 +519,7 @@ fn save_writes_the_chart_as_the_save_verb_does_and_closes() {
     let verb_chart = reference.written(&reference.chart_file());
     let verb_arcform = reference.written(&reference.arcform_file());
 
-    let mut session = Session::saved_and_marked("ac2-question");
+    let mut session = Session::saved_and_marked("save-answer");
     session.take_sent();
     session.request_close();
     session.answer("Save and close");
@@ -550,17 +550,17 @@ fn save_writes_the_chart_as_the_save_verb_does_and_closes() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — close without saving
+// Close without saving
 // ---------------------------------------------------------------------------
 
-/// **AC3.** Close without saving goes to the front door and writes nothing of its
+/// Close without saving goes to the front door and writes nothing of its
 /// own in the data folder: the chart file and `arcform.yaml`, both there from
 /// an earlier Save, are byte-identical, and no file was added. arc's log gains
 /// the one line it writes for the unsaved version the close keeps. A close
 /// request on the door it lands on is not asked about again.
 #[test]
 fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
-    let mut session = Session::marked("ac3");
+    let mut session = Session::marked("close");
     session.save_verb();
     assert!(session.chart_file().exists() && session.arcform_file().exists());
     // A second edit, unsaved: the window carries the mark again.
@@ -597,12 +597,12 @@ fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
     assert_eq!(snapshot(&session.folder), after, "the close fed back wrote");
 }
 
-/// **AC3, before any Save.** Casual exploration of an unsaved dropped file
+/// **Before any Save.** Casual exploration of an unsaved dropped file
 /// with no chart file and no `arcform.yaml` yet closes straight to the front
 /// door without prompting and writes no file in the data folder.
 #[test]
 fn close_without_saving_before_any_save_writes_no_file() {
-    let mut session = Session::marked("ac3-first");
+    let mut session = Session::marked("close-first");
     assert!(!session.chart_file().exists() && !session.arcform_file().exists());
     let before = snapshot(&session.folder);
 
@@ -614,16 +614,16 @@ fn close_without_saving_before_any_save_writes_no_file() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — cancel
+// Cancel
 // ---------------------------------------------------------------------------
 
-/// **AC4.** Keep editing returns to the window with the edit still drawn and the
+/// Keep editing returns to the window with the edit still drawn and the
 /// mark still in the title, and the next close request asks again. Escape and a
 /// click outside the card are cancel too.
 #[test]
 fn keep_editing_returns_to_the_window_with_the_edit_and_the_mark() {
     for how in ["button", "escape", "backdrop"] {
-        let mut session = Session::saved_and_marked(&format!("ac4-{how}"));
+        let mut session = Session::saved_and_marked(&format!("keep-{how}"));
         let before = snapshot(&session.folder);
         let title = session.app.title();
         session.take_sent();
@@ -666,15 +666,15 @@ fn keep_editing_returns_to_the_window_with_the_edit_and_the_mark() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — no mark, no question
+// No mark, no question
 // ---------------------------------------------------------------------------
 
-/// **AC5.** A close request on a window without the mark goes to the front
+/// A close request on a window without the mark goes to the front
 /// door with no question: no overlay opens, and the app does not end — on a
 /// window that was never edited, and on one whose edit a Save wrote.
 #[test]
 fn a_close_request_without_the_mark_closes_with_no_question() {
-    let mut clean = Session::open("ac5-clean");
+    let mut clean = Session::open("clean");
     assert!(!clean.carries_mark());
     clean.take_sent();
     clean.request_close();
@@ -685,7 +685,7 @@ fn a_close_request_without_the_mark_closes_with_no_question() {
     assert!(!clean.take_sent().close);
     assert_eq!(clean.app.open_overlay(), None);
 
-    let mut saved = Session::marked("ac5-saved");
+    let mut saved = Session::marked("saved");
     saved.save_verb();
     assert!(!saved.carries_mark());
     saved.take_sent();
@@ -699,10 +699,10 @@ fn a_close_request_without_the_mark_closes_with_no_question() {
 }
 
 // ---------------------------------------------------------------------------
-// AC7 — a save that fails
+// A save that fails
 // ---------------------------------------------------------------------------
 
-/// **AC7, the chart's write refused.** The Protocol is written and the chart's
+/// **The chart's write refused.** The Protocol is written and the chart's
 /// folder refuses the chart: the window stays open, the mark stays, and the
 /// banner says why. A close request after the fault is mended asks again and
 /// the save then closes.
@@ -711,7 +711,7 @@ fn a_close_request_without_the_mark_closes_with_no_question() {
 fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut session = Session::open_saved_manifest_and_marked("ac7-chart");
+    let mut session = Session::open_saved_manifest_and_marked("refused-chart");
     let dashboards = session.folder.join("dashboards");
     std::fs::create_dir_all(&dashboards).expect("dashboards/");
     let _restore = Restore(dashboards.clone());
@@ -763,14 +763,14 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
     assert!(session.chart_file().exists());
 }
 
-/// **AC7, the Protocol's write refused.** The data file's folder refuses
+/// **The Protocol's write refused.** The data file's folder refuses
 /// `arcform.yaml`: the window stays open with the Protocol's banner.
 #[cfg(unix)]
 #[test]
 fn a_save_whose_protocol_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut session = Session::saved_and_marked("ac7-protocol");
+    let mut session = Session::saved_and_marked("refused-protocol");
     std::fs::remove_file(session.arcform_file()).expect("remove arcform.yaml so Save rewrites it");
     let _restore = Restore(session.folder.clone());
     std::fs::set_permissions(&session.folder, std::fs::Permissions::from_mode(0o555))
@@ -797,7 +797,7 @@ fn a_save_whose_protocol_write_fails_keeps_the_window_open_and_says_why() {
     );
 }
 
-/// **AC7, a window with no Protocol to write into.** A chart spec opened
+/// **A window with no Protocol to write into.** A chart spec opened
 /// directly has no folder for a Save to write beside, and the Save verb does
 /// nothing there. Choosing save must not close over an edit nothing kept: the
 /// window stays open and the banner says there is no Protocol.
@@ -817,7 +817,7 @@ fn a_save_in_a_window_with_no_protocol_keeps_it_open_and_says_why() {
         screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
         folder: PathBuf::new(),
         sent: Sent::default(),
-        _root: TempDir::new("ac7-no-protocol"),
+        _root: TempDir::new("no-protocol"),
     };
     session.settle();
     session.y_log_first_plot();

@@ -164,7 +164,7 @@ fn columns(app: &MeridianApp) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the open route
+// The open route
 // ---------------------------------------------------------------------------
 
 /// **Opened by a path with a directory in it, from a working directory that is
@@ -221,7 +221,7 @@ fn a_protocol_opened_from_another_directory_reads_the_file_beside_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — Save, then reopen
+// Save, then reopen
 // ---------------------------------------------------------------------------
 
 /// A window under test: one `egui::Context` for its whole life and one screen

@@ -125,7 +125,7 @@ fn fill_categories(composed: &Composed) -> (Vec<String>, Vec<[f32; 4]>) {
     }
 }
 
-/// **AC1.** With `colorReverse: true`, a plot whose dots are filled by a number
+/// With `colorReverse: true`, a plot whose dots are filled by a number
 /// column paints its smallest value in the colour its largest wore, and its
 /// largest in the colour its smallest wore; the legend's ramp is flipped and its
 /// two ends read the values they read before.
@@ -191,7 +191,7 @@ fn a_number_fill_paints_its_smallest_value_in_the_colour_its_largest_wore() {
     );
 }
 
-/// **AC2.** On a diverging scale the two arms change sides: the colour the
+/// On a diverging scale the two arms change sides: the colour the
 /// values below the pivot wore, the values above it wear, and the midpoint
 /// colour stays at the pivot.
 #[test]
@@ -279,7 +279,7 @@ fn a_diverging_scale_puts_its_arms_on_each_others_sides_and_the_midpoint_stays()
     );
 }
 
-/// **AC3.** On a string column the first category wears the colour the last one
+/// On a string column the first category wears the colour the last one
 /// wore, and the legend lists the categories in the reversed order.
 #[test]
 fn a_string_fill_gives_the_first_category_the_colour_the_last_wore() {
@@ -354,7 +354,7 @@ height: 480
     )
 }
 
-/// **AC3, sampled.** On a plot whose rows are sampled, the categories a sample
+/// **Sampled.** On a plot whose rows are sampled, the categories a sample
 /// dropped are put back in the scale in their own order, and the reversal is
 /// made after that, so the reversed list is the complete plot's list reversed
 /// and not the sampled rows' own.
@@ -408,7 +408,7 @@ fn the_reversal_holds_on_a_sampled_plot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **AC4.** A `colorReverse` that is not `true` or `false`, a number say, draws
+/// A `colorReverse` that is not `true` or `false`, a number say, draws
 /// as a file without the key draws, and the page's warning names the key and the
 /// value. A `$param`, `null` and a switch raise none.
 #[test]
@@ -523,7 +523,7 @@ fn mark_specs(attrs: &str) -> Vec<(&'static str, String)> {
     .collect()
 }
 
-/// **AC5.** With `colorReverse: false`, and with no `colorReverse`, a plot draws
+/// With `colorReverse: false`, and with no `colorReverse`, a plot draws
 /// as it does today; and a cell, a heatmap and a raster keep the ramp they draw
 /// under `colorReverse: true`.
 #[test]

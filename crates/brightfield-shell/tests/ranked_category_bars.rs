@@ -194,7 +194,7 @@ fn the_two_bar_inks_are_not_each_other_and_neither_is_the_furniture() {
 /// `side` is what makes the ghost readable. Selecting one `side` selects EVERY
 /// row of half the categories and NOT ONE ROW of the other half — so under a
 /// filter the second half would produce no group at all and leave the axis,
-/// which is the failure AC3's second clause names, while the device keeps them
+/// which is the failure the ghost bars prevent, while the device keeps them
 /// standing at full length with no solid ink in them.
 fn fixture_rows(n: usize) -> String {
     let mut rows = Vec::new();
@@ -439,7 +439,7 @@ fn assert_ratios(found: &[f64], expected: &[f64], case: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — ranked, with a default cap and a settable one
+// Ranked, with a default cap and a settable one
 // ---------------------------------------------------------------------------
 
 /// **The module ranks, in pixels.**
@@ -491,7 +491,7 @@ fn a_configured_cap_leaves_exactly_its_own_bars_on_the_page() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — each bar carries a readable number
+// Each bar carries a readable number
 // ---------------------------------------------------------------------------
 
 /// Frame pixels strictly inside a bar that are NOT the bar's own ink — right of
@@ -522,7 +522,7 @@ fn unfilled_pixels_inside_bars(img: &RgbaImage, frame: &Frame) -> usize {
         .sum()
 }
 
-/// **AC2, in pixels.** A labelled module knocks its number out of the bar; the
+/// **In pixels.** A labelled module knocks its number out of the bar; the
 /// same module with the label turned off does not.
 ///
 /// The control is the whole assertion. Ink inside a bar is not evidence on its
@@ -1145,7 +1145,7 @@ fn assert_labels(found: &[(String, f64, f64)], expected: &[&str], case: &str) {
     }
 }
 
-/// **AC2's other half: the label says the right thing.**
+/// **The label says the right thing.**
 ///
 /// Six categories worth one to six rows. `side: b` selects every row of the
 /// odd-numbered ones and none of the even, so the six bars stand for
@@ -1206,7 +1206,7 @@ fn a_percentage_is_a_percentage_of_what_the_mark_drew() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 / AC4 — the total behind the subset, and the reach across the spec
+// The total behind the subset, and the reach across the spec
 // ---------------------------------------------------------------------------
 
 /// The interaction a click on `plot`'s band axis produces, picking `value`.
@@ -1250,8 +1250,8 @@ fn click_on_band(plot: &PlotHandle, value: &str) -> Interaction {
     }
 }
 
-/// **The device, verified by raster** — and the sharpest form of AC3's second
-/// clause available.
+/// **The device, verified by raster** — and the sharpest check here that a
+/// filtered-out category keeps its bar.
 ///
 /// The gesture is made on the `side` module and read off the `cat` module, for
 /// two reasons. It puts a genuine cross-filter under the assertion — the
@@ -1381,7 +1381,7 @@ fn interior_rows(bars: &[Bar]) -> impl Iterator<Item = usize> + '_ {
         .flat_map(|b| (b.first_row + 2)..b.end_row.saturating_sub(2))
 }
 
-/// **AC4.** A selection made on the module reaches a chart that is not the
+/// A selection made on the module reaches a chart that is not the
 /// module, in the same spec.
 ///
 /// Two consumers, because a selection reaches its readers two ways and the
