@@ -3292,42 +3292,36 @@ pub const FADED_PREVIEW_OPACITY: f32 = 0.45;
 pub const TYPED_NO_ROWS: &str = "This statement returned no rows.";
 
 /// Say [`TYPED_NO_ROWS`] at the leading edge of `table_rect`, under the header
-/// `drawn` drew, clear of the statement form that stands over the grid's
-/// head. `faded` as the table is, when the statement is an earlier one.
-fn say_no_rows(
-    ui: &mut egui::Ui,
-    table_rect: egui::Rect,
-    drawn: &TableDrawn,
-    faded: bool,
-    mode: Mode,
-) {
+/// `drawn` drew, or under the statement form where the form would cover it
+/// (`the_no_rows_message_stands_below_a_form_that_would_cover_it` in
+/// `tests/typed_sql_palette.rs`). `faded` as the table is, when the statement
+/// is an earlier one.
+fn say_no_rows(ui: &egui::Ui, table_rect: egui::Rect, drawn: &TableDrawn, faded: bool, mode: Mode) {
     let header = drawn
         .header_cells
         .iter()
         .map(|(_, rect, _)| rect.bottom())
         .fold(table_rect.top(), f32::max);
-    let at = egui::Rect::from_min_max(
+    let mut painter = ui.painter_at(table_rect);
+    if faded {
+        painter.multiply_opacity(FADED_PREVIEW_OPACITY);
+    }
+    let ink = chrome::colour(semantic(mode.is_dark()).text.muted);
+    let words = painter.layout_no_wrap(TYPED_NO_ROWS.to_owned(), cell_font(), ink);
+    let mut at = egui::Rect::from_min_size(
         egui::pos2(
             table_rect.left() + spacing::SPACE_2,
             header + spacing::SPACE_2,
         ),
-        table_rect.max,
+        words.size(),
     );
-    // A pane too short for a row under its header has no room for the words,
-    // which are kept off the row at the foot.
-    if !at.is_positive() {
-        return;
+    let form = ui
+        .ctx()
+        .memory(|m| m.area_rect(egui::Id::new(crate::typed_card::STATEMENT_CARD_ID)));
+    if let Some(form) = form.filter(|form| form.intersects(at)) {
+        at = at.translate(egui::vec2(0.0, form.bottom() + spacing::SPACE_2 - at.top()));
     }
-    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(at));
-    inside.shrink_clip_rect(table_rect);
-    if faded {
-        inside.multiply_opacity(FADED_PREVIEW_OPACITY);
-    }
-    inside.label(
-        egui::RichText::new(TYPED_NO_ROWS)
-            .font(cell_font())
-            .color(chrome::colour(semantic(mode.is_dark()).text.muted)),
-    );
+    painter.galley(at.min, words, ink);
 }
 
 /// The words before the missing counts of an operation's preview.

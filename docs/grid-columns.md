@@ -92,9 +92,9 @@ Every place the window names a column by its type - the compact and full column 
 - **A refusal fades the last good rows.** While a statement is on the statement form, the grid shows the rows of the last text that read. Once the text is refused (incomplete, or failing in DuckDB), those rows stay, drawn at the opacity a refused operation's preview is (`FADED_PREVIEW_OPACITY`), with DuckDB's reason on the form. The fade says they are an earlier statement's; clearing them would make the grid jump at each pause. Before any text has read there are no such rows, and the grid shows its own, whole.
 - **How long it lasts** (`TypedReads::faded`): an edit of text that read fades nothing until it is refused, as for an operation. An edit of refused text leaves the rows faded while it is read, because someone part way through a clause is refused at pause after pause and the rows would flicker between. A text that answers, or a return to the statement the rows are of, draws them whole.
 - **When the grid gives the rows up**: when the form closes, or its text stops being a statement and the palette is a search again.
-- **No rows is an answer.** A statement that reads and returns nothing says `This statement returned no rows.` under the header, at the leading edge, clear of the form.
+- **No rows is an answer.** A statement that reads and returns nothing says `This statement returned no rows.` under the header at the leading edge, or below the form where the form would cover it, as it can beside a chart.
 
-A filter of the loaded table and any other statement are drawn by different paths, and both follow these rules (`a_refused_statement_fades_the_last_rows_until_the_line_returns_to_theirs`, `a_refused_statement_fades_the_rows_of_the_last_typed_filter` and `a_statement_that_returns_no_rows_says_so` in `tests/typed_sql_palette.rs`).
+A filter of the loaded table and any other statement are drawn by different paths, and both follow these rules (`a_refused_statement_fades_the_last_rows_until_the_line_returns_to_theirs`, `a_refused_statement_fades_the_rows_of_the_last_typed_filter`, `a_statement_that_returns_no_rows_says_so` and `the_no_rows_message_stands_below_a_form_that_would_cover_it` in `tests/typed_sql_palette.rs`).
 
 ## The column band over typed SQL
 

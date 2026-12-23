@@ -680,3 +680,49 @@ fn a_statement_that_returns_no_rows_says_so() {
         assert!(!win.drew("0 rows match the grid's condition."));
     }
 }
+
+/// Beside a chart the grid starts under the form, which grows down over the
+/// grid's header as lines are added: the message then stands below the form.
+#[test]
+fn the_no_rows_message_stands_below_a_form_that_would_cover_it() {
+    let (mut win, _f) = Window::housing(&TempDir::new("no-rows-split"));
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    win.key(egui::Key::Space);
+    for line in [
+        "select",
+        "house_age,",
+        "count(*) as n",
+        "from california_housing",
+        "where house_age > 9000",
+        "group by",
+        "house_age",
+        "order by",
+        "house_age",
+    ] {
+        win.type_text(line);
+        win.key(egui::Key::Enter);
+    }
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    let raw = egui::RawInput {
+        screen_rect: Some(win.screen),
+        time: Some(win.time + 1.0),
+        ..Default::default()
+    };
+    let out = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    let said = brightfield_shell::text_ink::flattened_text(&out.shapes)
+        .into_iter()
+        .find(|t| t.text == TYPED_NO_ROWS)
+        .expect("the grid says there are no rows");
+    let grid = win.app.canvas_panes().pane("grid").unwrap().rect;
+    let card = win.app.typed_card_rect().unwrap();
+    assert!(
+        said.ink.x_range().intersects(card.x_range()),
+        "the form {card:?} does not stand over the grid's leading edge {:?}, so \
+         this asks nothing",
+        said.ink
+    );
+    assert!(!said.ink.intersects(card), "{:?} under {card:?}", said.ink);
+    assert!(grid.contains_rect(said.ink), "{:?} in {grid:?}", said.ink);
+}
