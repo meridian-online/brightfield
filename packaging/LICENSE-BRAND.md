@@ -19,7 +19,7 @@ the repository's MIT grant covers them as it covers the rest of the tree.
 ## What you may do
 
 - Read, build and run this repository, including the packaging that copies these
-  files into `Brightfield.app`.
+  files into `Brightfield Studio.app`.
 - Reproduce the mark **unmodified** when referring to Meridian — writing about
   it, linking to it, listing it among tools you use.
 

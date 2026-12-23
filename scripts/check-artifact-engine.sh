@@ -64,10 +64,17 @@ COMPLETED=""
 cleanup() {
   local rc=$?
   if [ -n "$MOUNT" ]; then
-    local n=0
-    until hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1; do
+    local n=0 st
+    until "$HERE/hdiutil-limited.sh" detach "$MOUNT" -quiet >/dev/null 2>"$TMP/detach.err"; do
+      st=$?
       n=$((n + 1))
-      [ "$n" -lt 5 ] || { hdiutil detach "$MOUNT" -force -quiet >/dev/null 2>&1 || true; break; }
+      # "Resource busy" is retried quietly. A stall (124) is shown and goes
+      # straight to force: trying again would wait the limit out again.
+      [ "$st" -ne 124 ] || cat "$TMP/detach.err" >&2
+      if [ "$st" -eq 124 ] || [ "$n" -ge 5 ]; then
+        "$HERE/hdiutil-limited.sh" detach "$MOUNT" -force -quiet >/dev/null || true
+        break
+      fi
       sleep 1
     done
   fi
@@ -85,14 +92,17 @@ trap cleanup EXIT
 # failed attempt left behind; the same measured flake and the same answer as
 # attach_image in scripts/check-artifact-type-source.sh.
 attach_image() {
-  local n=0 dev img
+  local n=0 rc dev img
   img="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
-  until hdiutil attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
-    for dev in $(hdiutil info | awk -v p="$img" '
+  until "$HERE/hdiutil-limited.sh" attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
+    rc=$?
+    for dev in $("$HERE/hdiutil-limited.sh" info | awk -v p="$img" '
       $1 == "image-path" { hit = (index($0, p) > 0); next }
       hit && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; hit = 0 }'); do
-      hdiutil detach "$dev" -force -quiet >/dev/null 2>&1 || true
+      "$HERE/hdiutil-limited.sh" detach "$dev" -force -quiet >/dev/null 2>&1 || true
     done
+    # 124 is a stall that ran out its time limit: trying again would wait it out again.
+    [ "$rc" -ne 124 ] || return 1
     n=$((n + 1))
     [ "$n" -lt 4 ] || return 1
     sleep 2
@@ -115,8 +125,8 @@ case "$ARTIFACT" in
     attach_image "$ARTIFACT" "$TMP/volume" || fail "could not attach ${ARTIFACT}"
     MOUNT="$TMP/volume"
     PKG="$MOUNT"
-    ENGINE_REL="Brightfield.app/Contents/Helpers/duckdb"
-    EXE="./Brightfield.app/Contents/MacOS/brightfield"
+    ENGINE_REL="Brightfield Studio.app/Contents/Helpers/duckdb"
+    EXE="./Brightfield Studio.app/Contents/MacOS/brightfield"
     ;;
   *)
     fail "not an artifact this script knows: ${ARTIFACT} (expected .tar.gz or .dmg)"
