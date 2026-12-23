@@ -1827,6 +1827,11 @@ fn collect_brushable_bindings(
             // — and this is what makes it true.
             let curved = crate::layout::resolve_projection(p)
                 .is_some_and(|proj| !proj.axes_invert_separately());
+            // A plot split into small multiples has one pixel for each value in
+            // every panel and the scales of the first, so a sweep or a click
+            // cannot be read back. The parser says so
+            // (`ParseWarning::BrushOnSplitPlot`).
+            let split = crate::layout::plot_is_split(p);
             // A `toggle` on a plot that draws shapes is a click on a shape.
             let draws_shapes = p
                 .items
@@ -1847,6 +1852,9 @@ fn collect_brushable_bindings(
                         else {
                             continue;
                         };
+                        if split {
+                            continue;
+                        }
                         if curved
                             && matches!(
                                 kind,

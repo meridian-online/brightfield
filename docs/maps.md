@@ -121,7 +121,7 @@ The chart shelf's colour scale row offers both after `linear`, `diverging` and `
 
 ## Shipped starts
 
-- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`, revision 3): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
+- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`, revision 7): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
 - **Online Retail II** (`examples/starts/online-retail-ii`, revision 3): includes `countries`, `country_names`, the `retail_orders_countries` join step, `model.ossie.yaml`, and a log-scaled choropleth of orders by country beside its "Orders, by country (top eight)" bar, both wired to `$sel`. A log scale is used because the United Kingdom holds roughly nine orders in ten, so a linear scale leaves every other country near the bottom of the ramp. Aliases match `EIRE`, `RSA` and `USA`; unmatched values (such as `Unspecified`, `European Community` and small territories outside 1:110m) appear in the unmatched note.
 
 ## Design rulings (Hugh, 2026-11-26)

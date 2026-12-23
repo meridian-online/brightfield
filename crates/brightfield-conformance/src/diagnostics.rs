@@ -149,6 +149,8 @@ impl AdvisoryKind {
             | ParseWarning::IntervalSliderIncomplete { .. }
             | ParseWarning::UnconsumedChannelTransform { .. }
             | ParseWarning::ColourNameShadowsColumn { .. }
+            | ParseWarning::BrushOnSplitPlot { .. }
+            | ParseWarning::SmallChartsLeftOut { .. }
             | ParseWarning::MarkDrewNothing { .. } => Self::DrawingNote,
         }
     }
@@ -528,11 +530,14 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         ParseWarning::AspectRatioWithProjection { mark }
         | ParseWarning::MarkCannotProject { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
-        ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. } => interactor.clone(),
+        ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
+        | ParseWarning::BrushOnSplitPlot { interactor } => interactor.clone(),
         // The widget the author asked for by name, so the banner names
         // something they can search their own file for.
         ParseWarning::IntervalSliderIncomplete { .. } => "slider".to_string(),
-        ParseWarning::VersionMismatch { .. } | ParseWarning::ColoursRepeat { .. } => String::new(),
+        ParseWarning::VersionMismatch { .. }
+        | ParseWarning::ColoursRepeat { .. }
+        | ParseWarning::SmallChartsLeftOut { .. } => String::new(),
     }
 }
 
@@ -550,6 +555,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         ParseWarning::InteractorBindingMissing { .. }
         | ParseWarning::InteractorBindingNonSelection { .. }
         | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
+        | ParseWarning::BrushOnSplitPlot { .. }
         | ParseWarning::HighlightBindingMissing { .. }
         | ParseWarning::HighlightBindingNonSelection { .. } => "interactor",
         // The node parses as an interactor (`select:` wins the discriminator)
@@ -581,6 +587,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::UnreadColourKey { .. }
         | ParseWarning::UndrawnScale { .. }
         | ParseWarning::ColoursRepeat { .. }
+        | ParseWarning::SmallChartsLeftOut { .. }
         | ParseWarning::UnreadAxisEnds { .. }
         | ParseWarning::AxisEndsOnFixedAxis { .. }
         | ParseWarning::AxisEndsThroughZeroOnLog { .. }

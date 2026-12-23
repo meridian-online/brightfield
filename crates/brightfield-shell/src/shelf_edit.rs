@@ -231,17 +231,6 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
         };
         if let Some(existing) = existing {
             existing.mark_ordinals.push(ordinal);
-            // Prefer the kind of the first mark in the layer that binds x or y
-            // so a rule or auxiliary mark listed first does not mask the
-            // primary mark's kind.
-            let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
-                .iter()
-                .any(|&o| marks[o].options.contains_key("x") || marks[o].options.contains_key("y"));
-            if !prev_positioned
-                && (mark.options.contains_key("x") || mark.options.contains_key("y"))
-            {
-                existing.kind = mark.kind;
-            }
             continue;
         }
         layers.push(ShelfLayer {
@@ -249,6 +238,14 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
             table,
             kind: mark.kind,
         });
+    }
+    // A layer is named by the mark a reader sees, so neither a rule listed first
+    // nor a ghost drawn behind the selected rows names it.
+    for layer in &mut layers {
+        let of_layer: Vec<&Mark> = layer.mark_ordinals.iter().map(|&o| marks[o]).collect();
+        if let Some(mark) = positioned_mark(&of_layer) {
+            layer.kind = mark.kind;
+        }
     }
     if layers.is_empty() && !marks.is_empty() {
         for (ordinal, mark) in marks.iter().enumerate() {
@@ -1247,7 +1244,26 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
         .collect()
 }
 
-/// The plot's primary mark: the first mark that binds `x` or `y`, or else the
+/// The one of `marks` a reader sees as the picture: the first that binds `x` or
+/// `y` and reads through a selection, or else the first that binds either.
+///
+/// A plot may draw its whole table behind the rows selected in a different mark,
+/// as the earthquake start does with grey dots under a hexbin. The layer drawn
+/// over the ghost carries the encoding, so it names the mark, as it already
+/// names the colour.
+fn positioned_mark<'a>(marks: &[&'a Mark]) -> Option<&'a Mark> {
+    let positioned = || {
+        marks
+            .iter()
+            .copied()
+            .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    };
+    positioned()
+        .find(|m| reads_selection(m))
+        .or_else(|| positioned().next())
+}
+
+/// The plot's primary mark: the mark `positioned_mark` finds, or else the
 /// first non-backdrop mark, or the first mark when every mark is a backdrop.
 ///
 /// Shared by [`crate::shelf::ShelfChannels::of_plot`], [`put_mark`] and
@@ -1256,10 +1272,7 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
 pub(crate) fn primary_mark(plot: &PlotNode) -> Option<&Mark> {
     let marks = marks_of(plot);
     let first = *marks.first()?;
-    marks
-        .iter()
-        .copied()
-        .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    positioned_mark(&marks)
         .or_else(|| marks.iter().copied().find(|m| !is_backdrop(m)))
         .or(Some(first))
 }
@@ -1394,9 +1407,11 @@ pub fn offer_marks_for_layer(
 ///
 /// Each non-backdrop mark on the plot that carries the plot's primary mark
 /// kind (`primary_mark`) is retyped together, so a two-layer plot such as a
-/// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
-/// for the kind the plot already carries yields no edits and leaves `spec`
-/// equal.
+/// ghost-and-highlighted scatter moves both layers in one edit batch. A change
+/// to `hexbin` is the exception: it moves the highlighted layer alone, because a
+/// hexbin draws no literal ink, so a ghost retyped with it would stand as solid
+/// hexagons around the counted ones. Asking for
+/// the kind the plot already carries yields no edits and leaves `spec` equal.
 ///
 /// # Errors
 ///
@@ -1429,8 +1444,12 @@ pub fn put_mark_layer(
     if current == new_kind {
         return Ok(Vec::new());
     }
+    let marks = marks_of(target);
+    let ghost_stays =
+        new_kind == MarkKind::Hexbin && ordinals.iter().any(|&i| reads_selection(marks[i]));
     let edits: Vec<ChartEdit> = ordinals
         .into_iter()
+        .filter(|&i| !ghost_stays || reads_selection(marks[i]))
         .map(|mark_ordinal| ChartEdit::ChangeMarkType {
             plot: plot.clone(),
             mark_ordinal,
@@ -1815,11 +1834,7 @@ fn mark_reason_for_layer(
                 .iter()
                 .filter_map(|&ord| marks.get(ord).copied())
                 .collect();
-            layer_marks
-                .iter()
-                .copied()
-                .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
-                .or_else(|| layer_marks.first().copied())
+            positioned_mark(&layer_marks).or_else(|| layer_marks.first().copied())
         })
     }) else {
         return Some("chart has no mark".to_string());
@@ -2519,5 +2534,42 @@ mod layer_tests {
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].table.as_deref(), Some("sales"));
         assert_eq!(layers[0].mark_ordinals, vec![0]);
+    }
+
+    /// A ghost of the whole table in one mark with the selected rows over it in
+    /// another is one layer, named by the mark on top, and a new mark retypes
+    /// that one alone. Both the lone layer and one beside a second table hold it.
+    #[test]
+    fn a_ghost_in_another_mark_neither_names_the_layer_nor_is_retyped() {
+        let plot = ComponentPath("root".to_string());
+        let map = "params:\n  sel: { select: crossfilter }\nplot:\n  - mark: dot\n    data: { from: quakes }\n    x: lon\n    y: lat\n    fill: \"#b7b3ae\"\n  - mark: hexbin\n    data: { from: quakes, filterBy: $sel }\n    x: lon\n    y: lat\n    fill: { count: }\n";
+        let second = "  - mark: line\n    data: { from: faults }\n    x: lon\n    y: lat\n";
+        for source in [map.to_string(), format!("{map}{second}")] {
+            let mut spec = parse_spec(&source, Format::Yaml).expect("parses").spec;
+            let target = plot_at_path(&spec, "root").expect("plot");
+            assert_eq!(shelf_layers(target)[0].kind, MarkKind::Hexbin);
+            let channels =
+                crate::shelf::ShelfChannels::of_plot_layer(target, 0).expect("the channels");
+            assert_eq!(channels.mark, "hexbin");
+            let offered = offer_marks_for_layer(target, 0, &[]);
+            assert!(offered
+                .iter()
+                .any(|m| m.kind == MarkKind::Dot && m.available()));
+
+            let edits = put_mark_layer(&mut spec, &plot, 0, MarkKind::Dot).expect("retype");
+            assert_eq!(edits.len(), 1, "{edits:?}");
+            assert_eq!(edits[0].mark_ordinal(), 1, "the ghost was retyped");
+
+            put_mark_layer(&mut spec, &plot, 0, MarkKind::Hexbin).expect("retype back");
+            let kinds: Vec<MarkKind> = marks_of(plot_at_path(&spec, "root").expect("plot"))
+                .iter()
+                .map(|m| m.kind)
+                .collect();
+            assert_eq!(
+                kinds[..2],
+                [MarkKind::Dot, MarkKind::Hexbin],
+                "choosing the hexbin again puts the map back as it was"
+            );
+        }
     }
 }
