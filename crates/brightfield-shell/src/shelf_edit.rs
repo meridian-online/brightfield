@@ -886,7 +886,7 @@ fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
     }
 }
 
-/// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is none.
+/// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
 fn names_key(plot: &PlotNode, key: &str) -> bool {
     plot.attributes
         .get(key)
