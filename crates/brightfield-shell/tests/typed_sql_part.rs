@@ -165,6 +165,18 @@ fn the_cte_at_the_cursor_is_previewed_and_named_and_the_whole_statement_after_it
     // Keeping is still the whole statement's.
     assert_eq!(win.app.typed_said().as_deref(), Some("a SQL step"));
 
+    // Half typed, the CTE and the statement are both refused: the CTE's
+    // last rows stay, under its name, rather than older rows of the whole.
+    win.type_text(" and");
+    win.read();
+    assert_eq!(
+        win.app.typed_part_line().as_deref(),
+        Some("Previewing old, the part of the statement at the cursor")
+    );
+    assert_eq!(win.page().0, ["house_age"]);
+    win.keys(egui::Key::Backspace, " and".len());
+    win.read();
+
     // Forward again: the whole statement.
     win.keys(egui::Key::ArrowRight, back);
     win.read();

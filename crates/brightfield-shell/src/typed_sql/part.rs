@@ -207,12 +207,16 @@ impl TypedReads {
     /// **What the grid shows of the part at the cursor**: `None` while the
     /// cursor is in no part, or before any part has read, when the grid shows
     /// the whole statement. A part's rows stay shown, under that part's name,
-    /// until the rows of the part the cursor is now in land.
+    /// until the rows of the part the cursor is now in land, and while the
+    /// part at the cursor and the whole statement are both refused.
     #[must_use]
     pub fn part_view(&self) -> Option<PartView<'_>> {
         let at = self.part()?;
+        // Said only over the whole statement's answer to the text as it
+        // stands: while the statement does not read either, as when it is
+        // half typed, the last part's rows stay.
         if let Some((key, why)) = &self.parts.refused {
-            if key.0 == self.text && key.1 == at.sql {
+            if key.0 == self.text && key.1 == at.sql && self.current().is_some() {
                 return Some(PartView::Refused(at, why));
             }
         }
