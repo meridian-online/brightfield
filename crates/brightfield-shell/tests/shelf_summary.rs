@@ -533,6 +533,30 @@ fn a_colour_that_names_another_column_stays_when_the_groups_change() {
 }
 
 #[test]
+fn a_colour_scale_stays_when_the_groups_change_to_the_column_it_is_of() {
+    let text = chart(
+        "colorDomain: [1, 50]\ncolorScale: log\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n  fill: goal\n- mark: barY\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  fill: weather\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "goal",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    // The bars' colour follows them to the goals the dot paints by already.
+    assert_eq!(saved.matches("fill: goal").count(), 2, "{saved}");
+    for kept in ["colorDomain: [1, 50]", "colorScale: log"] {
+        assert!(saved.contains(kept), "{kept} went:\n{saved}");
+    }
+}
+
+#[test]
 fn a_plain_grey_mark_behind_the_groups_does_not_hold_their_colour_scale() {
     let text = chart(
         "colorDomain: [rain, sun]\n",
@@ -583,10 +607,15 @@ fn bars_split_by_a_colour_start_on_their_rows_with_the_bars_behind_them() {
     assert_eq!(whole.matches("avg: wind").count(), 2, "{whole}");
 }
 
-#[test]
-fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
-    let mut win = weather_bars("sumrange");
-    open_summary(&mut win);
+/// What the window says its last kept shelf edit was.
+fn last_edit(win: &Window) -> String {
+    let said = win.app.chart_doc().last_shelf_edit();
+    said.expect("an edit was kept").to_string()
+}
+
+/// Set y's range to 0 to 9, typed into its row by key.
+fn set_y_range(win: &mut Window) {
+    open_summary(win);
     for _ in 0..12 {
         let list = win.app.protocol_model().column_list().expect("y's list");
         if list.setting_cursor().map(|r| r.name) == Some(RANGE_ROW) {
@@ -600,21 +629,43 @@ fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
     win.type_text("9");
     win.press("enter");
     win.settle();
-    close_list(&mut win);
-    let words = |win: &Window| {
-        let said = win.app.chart_doc().last_shelf_edit();
-        said.expect("an edit was kept").to_string()
-    };
-    let ranged = words(&win);
+    close_list(win);
+    let ranged = last_edit(win);
     assert!(
         ranged.contains("0 \u{2013} 9"),
         "no range was set: {ranged}"
     );
+}
+
+#[test]
+fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
+    let mut win = weather_bars("sumrange");
+    set_y_range(&mut win);
 
     // Bars by wind draw no average of wind, so y goes back to its rows.
     put(&mut win, "x", "wind");
     assert_eq!(cell(&win, ShelfChannel::Y), "wind");
-    let said = words(&win);
+    let said = last_edit(&win);
+    assert!(
+        said.ends_with(", and the y range 0 \u{2013} 9 \u{2192} auto"),
+        "the edit said {said}"
+    );
+}
+
+#[test]
+fn a_mark_that_starts_a_summary_says_whose_range_went() {
+    let mut win = new_chart("markrange");
+    put(&mut win, "m", "dot");
+    set_y_range(&mut win);
+
+    // A dot and a line both draw the rows, so the range stands and goes unnamed.
+    put(&mut win, "m", "line");
+    let said = last_edit(&win);
+    assert!(!said.contains("range"), "the edit said {said}");
+
+    put(&mut win, "m", "barY");
+    assert_eq!(cell(&win, ShelfChannel::Y), "wind, average");
+    let said = last_edit(&win);
     assert!(
         said.ends_with(", and the y range 0 \u{2013} 9 \u{2192} auto"),
         "the edit said {said}"

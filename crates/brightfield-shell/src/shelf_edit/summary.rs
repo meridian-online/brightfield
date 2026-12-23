@@ -287,12 +287,12 @@ pub(super) fn colour_follows(
         .map(|&(i, _)| i)
         .collect();
     // The plot has one colour scale. While another mark still paints by a column
-    // of its own, the scale's domain and kind are that column's and stay.
+    // of its own, the scale's domain and kind are that column's and stay, even
+    // where that column is the one the groups now are.
     let shared = before.iter().enumerate().any(|(i, mark)| {
         [super::COLOUR_KEY, "stroke"].into_iter().any(|key| {
-            column_of(mark, key).is_some_and(|held| {
-                held != column && !is_colour_literal(held) && !named.contains(&(i, held))
-            })
+            column_of(mark, key)
+                .is_some_and(|held| !is_colour_literal(held) && !named.contains(&(i, held)))
         })
     });
     let mut edits = Vec::new();
