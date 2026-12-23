@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use brightfield_engine::ColumnProfile;
+use brightfield_engine::{ColumnProfile, SqlPredicate};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::edit::{self, ChartEdit, UndoOutcome, UndoStack};
@@ -115,13 +115,17 @@ struct PageLoad {
     region_columns: Vec<crate::regions::KnownColumn>,
     placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     named_chart_paths: Vec<String>,
+    /// The grid's `where`, as the page's selections hold it
+    /// ([`ChartDoc::grid_clauses_for`]).
+    clauses: Vec<(String, ComponentPath, SqlPredicate)>,
 }
 
 /// **Load a page from `load.spec`**, set to what the window decided about the
 /// page it replaces: its viewport, ink mode, the profiled columns the region
 /// names read, the component paths of any named chart entries, and which plots
-/// are composed (`placements`, `None` for each). `dir` is the base the first
-/// load resolved relative `file:` sources against.
+/// are composed (`placements`, `None` for each). It is composed once under
+/// `clauses` where it can be ([`LiveDashboard::present_holding`]). `dir`
+/// is the base the first load resolved relative `file:` sources against.
 fn load_page(load: PageLoad) -> LoadedPage {
     LiveDashboard::load(load.spec, load.dir.as_deref()).and_then(|mut live| {
         live.set_viewport(load.viewport);
@@ -129,7 +133,8 @@ fn load_page(load: PageLoad) -> LoadedPage {
         live.set_region_columns(load.region_columns);
         live.set_named_chart_paths(load.named_chart_paths);
         let _ = live.set_plot_placements(load.placements);
-        live.present().map(|composed| (live, composed))
+        live.present_holding(load.clauses)
+            .map(|composed| (live, composed))
     })
 }
 
@@ -840,6 +845,7 @@ impl ChartDoc {
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let rebuilt = load_page(PageLoad {
             spec,
             dir,
@@ -848,6 +854,7 @@ impl ChartDoc {
             region_columns,
             placements,
             named_chart_paths,
+            clauses,
         });
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
@@ -1223,6 +1230,7 @@ impl ChartDoc {
         let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
             load: PageLoad {
@@ -1233,6 +1241,7 @@ impl ChartDoc {
                 region_columns,
                 placements,
                 named_chart_paths,
+                clauses,
             },
             send,
         });
@@ -1984,6 +1993,7 @@ impl ChartDoc {
         let region_columns = live.region_columns().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         if let Err(e) = self.shelf_worker.ask(PageRequest {
             load: PageLoad {
@@ -1994,6 +2004,7 @@ impl ChartDoc {
                 region_columns,
                 placements,
                 named_chart_paths,
+                clauses,
             },
             send,
         }) {
