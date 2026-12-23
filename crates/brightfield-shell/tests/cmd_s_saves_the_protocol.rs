@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::support::harness::{button as button_at, command, press};
+use crate::support::harness::{button as button_at, collect_text, command, press};
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL};
 use brightfield_workbench::PaneKey;
 
 /// The condition every test keeps on the grid, and the word the step arc records for it carries.
@@ -253,6 +253,328 @@ impl Window {
             "the click gave the editor's text the keyboard"
         );
     }
+}
+
+/// Which of the two saves a test presses in the inspector rail.
+const SAVE_FILE: &str = "Save file";
+const SAVE_PROTOCOL: &str = "Save Protocol";
+
+impl Window {
+    /// Take the keyboard from whatever text field holds it, leaving the pane focused.
+    fn leave_the_text(&mut self) {
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        self.settle();
+    }
+
+    /// Where `label` is drawn in the inspector rail, if it is.
+    fn in_the_inspector(&mut self, label: &str) -> Option<egui::Pos2> {
+        let rail = self.app.region_rect(INSPECTOR_RAIL)?;
+        self.time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let mut text = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut text);
+        }
+        text.into_iter()
+            .find(|(at, said)| said == label && rail.contains(*at))
+            .map(|(at, _)| at + egui::vec2(4.0, 4.0))
+    }
+
+    /// Turn the right rail to the Inspector, open, and click the button named `label` in it.
+    fn click_in_the_inspector(&mut self, label: &str) {
+        self.app
+            .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+        self.settle();
+        if self.in_the_inspector(label).is_none() {
+            self.app.open_queue().ask_verb("toggle-inspector");
+            self.settle();
+        }
+        let at = self
+            .in_the_inspector(label)
+            .unwrap_or_else(|| panic!("the inspector rail draws no {label}"));
+        self.click(at);
+    }
+
+    /// A kept filter and an edited editor buffer, both unsaved, with the editor's pane focused and
+    /// its text left. Answers the editor's file.
+    fn with_both_unsaved(name: &str) -> (Self, PathBuf) {
+        let mut win = Self::opened(name);
+        win.keep_filter();
+        win.click_into_the_editor();
+        win.type_text("# typed in the editor\n");
+        win.leave_the_text();
+        let spec = win.app.chart_doc().spec_path.clone().expect("a file");
+        assert!(win.app.chart_doc().editor_buffer().is_some());
+        (win, spec)
+    }
+
+    /// Assert the editor's text reached its file and the kept filter is still a draft.
+    fn assert_only_the_file_saved(&self, spec: &Path, from: &str) {
+        let text = std::fs::read_to_string(spec).expect("the spec reads");
+        assert!(text.contains("# typed in the editor"), "{from}: {text}");
+        assert!(self.app.chart_doc().editor_buffer().is_none(), "{from}");
+        assert!(
+            !self.manifest().contains(&self.filter_step()),
+            "{from} saved the Protocol as well"
+        );
+        assert!(self.app.title().contains(UNSAVED_MARK), "{from}");
+    }
+}
+
+#[test]
+fn the_inspectors_save_file_writes_the_editors_file_and_not_the_protocol() {
+    let (mut win, spec) = Window::with_both_unsaved("rail_save_file");
+    win.click_in_the_inspector(SAVE_FILE);
+    win.assert_only_the_file_saved(&spec, "Save file");
+}
+
+#[test]
+fn the_inspectors_save_protocol_writes_both() {
+    let (mut win, spec) = Window::with_both_unsaved("rail_save_protocol");
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    let text = std::fs::read_to_string(&spec).expect("the spec reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+    win.assert_saved("by the inspector's button");
+}
+
+#[test]
+fn save_spec_from_the_palette_writes_the_editors_file_and_not_the_protocol() {
+    let (mut win, spec) = Window::with_both_unsaved("palette_save_spec");
+    win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+    win.settle();
+    win.type_text("save-spec");
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None);
+    win.assert_only_the_file_saved(&spec, "save-spec");
+}
+
+/// Typed text and nothing else unsaved, in a Protocol whose chart was never saved: the editor's file
+/// is then the generated temporary one, and no file of the Protocol's holds the text.
+impl Window {
+    fn with_only_the_editor_unsaved(name: &str) -> Self {
+        let mut win = Self::opened(name);
+        win.type_over_the_generated_chart();
+        win
+    }
+
+    fn type_over_the_generated_chart(&mut self) {
+        assert_eq!(self.dashboard(), None, "no chart is saved");
+        self.click_into_the_editor();
+        self.type_text("# typed in the editor\n");
+        assert!(self.app.chart_doc().editor_buffer().is_some());
+    }
+
+    /// The text of the dashboard the Protocol keeps, if it keeps one.
+    fn dashboard(&self) -> Option<String> {
+        std::fs::read_to_string(
+            self.dir()
+                .join("dashboards")
+                .join(format!("{}.yaml", self.name)),
+        )
+        .ok()
+    }
+
+    /// Assert the typed text is in the Protocol's dashboard and nothing is left to save.
+    fn assert_the_dashboard_holds_the_text(&self, from: &str) {
+        let text = self
+            .dashboard()
+            .unwrap_or_else(|| panic!("{from} wrote no dashboard: {}", self.said()));
+        assert!(text.contains("# typed in the editor"), "{from}: {text}");
+        assert!(!self.app.title().contains(UNSAVED_MARK), "{from}");
+    }
+}
+
+#[test]
+fn text_saved_only_to_the_generated_file_stays_unsaved_until_the_protocol_is_saved() {
+    use brightfield_keys::Availability;
+
+    // Reopened from its folder: a file just dropped in closes without asking.
+    let mut win = Window::opened("generated_save_file");
+    let ctx = win.ctx.clone();
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    let dir = win.dir();
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+    win.type_over_the_generated_chart();
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    assert!(win.app.chart_doc().editor_buffer().is_none(), "file saved");
+    assert_eq!(win.dashboard(), None, "Save file wrote the Protocol");
+    assert!(win.app.title().contains(UNSAVED_MARK), "the mark stays");
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Available)
+    );
+
+    win.close_request();
+    let question = win.app.close_question().expect("closing asks");
+    assert_eq!(
+        question.edits,
+        vec!["YAML editor \u{b7} generated_save_file.yaml edited".to_owned()]
+    );
+    win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    win.settle();
+
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save Protocol after Save file");
+}
+
+/// A file just dropped in closes without asking and keeps its edits as a version, text the editor
+/// saved only to the generated file with them.
+#[test]
+fn closing_a_dropped_file_keeps_text_saved_only_to_the_generated_file_as_a_version() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("versions"));
+    let mut win = Window::with_only_the_editor_unsaved("generated_closed");
+    win.app.set_history(Some(store.clone()));
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    assert!(win.app.chart_doc().editor_buffer().is_none(), "file saved");
+
+    win.close_request();
+    assert_eq!(win.app.open_overlay(), None, "the close asked");
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    assert_eq!(win.dashboard(), None, "the close wrote the Protocol");
+    let file = win.dir().join("dashboards").join("generated_closed.yaml");
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+}
+
+#[test]
+fn save_protocol_writes_text_typed_over_a_generated_chart_into_the_dashboard() {
+    let mut win = Window::with_only_the_editor_unsaved("generated_save_protocol");
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save Protocol");
+}
+
+#[test]
+fn cmd_s_in_the_editor_writes_text_typed_over_a_generated_chart_into_the_dashboard() {
+    let mut win = Window::with_only_the_editor_unsaved("generated_cmd_s");
+    win.cmd_s();
+    win.assert_the_dashboard_holds_the_text("Cmd+S in the editor");
+}
+
+impl Window {
+    /// A never-saved chart reopened from its folder, with one version kept by an earlier close.
+    fn reopened_with_a_kept_version(name: &str) -> Self {
+        let store = brightfield_protocol::HistoryStore::At(scratch().join(name));
+        let mut win = Self::opened(name);
+        win.app.set_history(Some(store));
+        win.click_into_the_editor();
+        win.type_text("# typed earlier\n");
+        win.leave_the_text();
+        win.click_in_the_inspector(SAVE_FILE);
+        win.close_request();
+        assert!(win.app.front_door_is_live(), "{}", win.said());
+        let dir = win.dir();
+        win.app.open_queue().push(OpenRequest::Path(dir));
+        win.settle();
+        win
+    }
+
+    /// Step back to the version the close kept, from the Versions panel.
+    fn step_back_to_the_kept_version(&mut self) {
+        let tab = self
+            .app
+            .rail_name_rect(LEDGER_RAIL, 2)
+            .expect("the ledger rail drew its Versions tab")
+            .center();
+        self.click(tab);
+        self.settle();
+        let listing = self.app.chart_doc().versions().listing().clone();
+        assert!(
+            self.app.chart_doc_mut().move_version_cursor(true),
+            "the panel lists the version the close kept: {listing:?}"
+        );
+        assert!(
+            self.app.chart_doc_mut().step_back_to_cursor(),
+            "stepped back to it: {}",
+            self.said()
+        );
+        self.settle();
+        assert!(self.app.chart_doc().stepped_back_to().is_some());
+    }
+}
+
+/// Text typed after a step back to a kept version is what the save writes, not the version.
+#[test]
+fn text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes() {
+    let mut win = Window::reopened_with_a_kept_version("generated_stepped");
+    win.step_back_to_the_kept_version();
+    win.type_over_the_generated_chart();
+    win.cmd_s();
+    win.assert_the_dashboard_holds_the_text("Cmd+S after a step back");
+}
+
+/// A step back made after the editor's save replaces that text, so the close question does not
+/// list the text.
+#[test]
+fn the_close_question_leaves_out_editor_text_a_step_back_replaced() {
+    let mut win = Window::reopened_with_a_kept_version("generated_replaced");
+    win.type_over_the_generated_chart();
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    win.step_back_to_the_kept_version();
+
+    win.close_request();
+    let edits = &win.app.close_question().expect("closing asks").edits;
+    assert!(
+        !edits.iter().any(|edit| edit.starts_with("YAML editor")),
+        "text no Save writes is listed: {edits:?}"
+    );
+}
+
+/// A dashboard written while the window shows a chart that was never saved is one the window never
+/// read: the save leaves it as it is, says so, and keeps the typed text unsaved.
+#[test]
+fn text_typed_over_a_generated_chart_never_replaces_a_dashboard_the_window_did_not_read() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("not_read"));
+    let mut win = Window::with_only_the_editor_unsaved("generated_not_read");
+    win.app.set_history(Some(store.clone()));
+    let file = win.dir().join("dashboards").join("generated_not_read.yaml");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+    let authored = "# written by someone else\n";
+    std::fs::write(&file, authored).expect("the dashboard writes");
+
+    win.cmd_s();
+    assert_eq!(win.dashboard().as_deref(), Some(authored), "{}", win.said());
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the text is unsaved"
+    );
+    assert!(
+        win.said().contains("was not opened in this window"),
+        "the window says why: {}",
+        win.said()
+    );
+
+    win.close_request();
+    if win.app.close_question().is_some() {
+        win.run(vec![press(egui::Key::D, egui::Modifiers::NONE)]);
+        win.settle();
+    }
+    assert_eq!(win.dashboard().as_deref(), Some(authored));
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
 }
 
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.

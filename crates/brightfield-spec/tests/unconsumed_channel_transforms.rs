@@ -404,8 +404,9 @@ plot:
 /// would have gone quiet while still drawing nothing: this milestone's defect
 /// arriving through the back door.
 ///
-/// What the band lift computes instead is a NAMED pair — an aggregate on a
-/// bar's value axis against a plain column on its band axis — resolved the
+/// What the lift computes instead is a NAMED pair — an aggregate on one axis
+/// against a plain column on the other, for the kinds and axes
+/// `MarkKind::summary_axes` lists — resolved the
 /// same way the histogram's `bin`+`count` pair is. Everything outside that
 /// shape keeps warning, and the four synthesised refusals below are the edges
 /// of it.
@@ -441,22 +442,21 @@ plot:
         lone_count.contains("y:count"),
         "a `count` with no positional `bin` opposite it is uncomputed: {lone_count:?}"
     );
-    // A mark with no band axis at all. `dot` places both channels
-    // continuously, so there is no category to group by and nothing to draw
-    // one bar per.
-    let dot = transforms(
+    // A mark that draws no summary on an axis at all: `text` writes a row's own
+    // words, which a grouped row does not hold.
+    let text = transforms(
         "data:
   athletes: { file: data/athletes.parquet }
 plot:
-- mark: dot
+- mark: text
   data: { from: athletes }
   x: { sum: gold }
   y: nationality
 ",
     );
     assert!(
-        dot.contains("x:sum"),
-        "a `dot` has no band axis, so its positional aggregate is uncomputed: {dot:?}"
+        text.contains("x:sum"),
+        "a `text` draws no summary, so its positional aggregate is uncomputed: {text:?}"
     );
     // The aggregate on the WRONG half of a barX's pair. `barX` runs its bars
     // along `x`; an aggregate on `y` with the category on `x` is a barY
