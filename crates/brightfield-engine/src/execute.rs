@@ -185,9 +185,15 @@ impl Session {
     /// added up when the session has a rate, and when it holds more than
     /// [`SUMMED_BAR_ROWS`] rows even without one, so that a large bar takes no
     /// part in choosing the rate for the marks beside it.
+    ///
+    /// A bar whose count got no answer is added up too: its total is then
+    /// right however many rows it has, where a sampled one would fall short.
     fn sums_bar_rows(&self, index: usize, params: Option<&ParamValues>) -> bool {
-        self.bar_sum_marks(index, params)
-            .is_some_and(|counts| self.sample.is_some() || counts.rows > SUMMED_BAR_ROWS)
+        match self.bar_sum_marks(index, params) {
+            Ok(Some(counts)) => self.sample.is_some() || counts.rows > SUMMED_BAR_ROWS,
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     /// The rows of the bar at `index` and the marks it draws once they are
@@ -198,11 +204,20 @@ impl Session {
     ///
     /// Measured once per statement, over the mark's rows before any brush or
     /// zoom, so a gesture asks nothing. Kept by mark, so that dragging a
-    /// parameter the statement names replaces the answer. A count that was
-    /// cancelled or lost its connection is not kept, and the next emit asks
-    /// again.
-    fn bar_sum_marks(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumCounts> {
-        let pass = self.bar_sum_pass(index, params)?;
+    /// parameter the statement names replaces the answer.
+    ///
+    /// # Errors
+    ///
+    /// DuckDB's error when the count was cancelled or lost its connection.
+    /// That is not kept, and the next call asks again.
+    fn bar_sum_marks(
+        &self,
+        index: usize,
+        params: Option<&ParamValues>,
+    ) -> Result<Option<BarSumCounts>, duckdb::Error> {
+        let Some(pass) = self.bar_sum_pass(index, params) else {
+            return Ok(None);
+        };
         let emit = |passes: &[Box<dyn Pass>]| {
             emit_query_keyed(
                 &self.spec,
@@ -214,12 +229,17 @@ impl Session {
                 &self.geometry_keys,
             )
         };
-        let (rows, sums) = (emit(&[]).ok()?.sql, emit(&[Box::new(pass)]).ok()?.sql);
+        let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
+            return Ok(None);
+        };
+        let (rows, sums) = (rows.sql, sums.sql);
         let known = match self.bar_sums.borrow().get(&index) {
             Some((statement, counts)) if *statement == sums => Some(*counts),
             _ => None,
         };
-        let counts = known.unwrap_or_else(|| {
+        let counts = if let Some(counts) = known {
+            counts
+        } else {
             let sql = format!(
                 "SELECT (SELECT count(*) FROM ({rows}) AS __bf_bar_rows), \
                  (SELECT count(*) FROM ({sums}) AS __bf_sums)"
@@ -233,7 +253,7 @@ impl Session {
             });
             let counts = match counts {
                 Ok(counts) => Some(counts),
-                Err(e) if error_is_interrupt(&e) || error_is_network_shaped(&e) => return None,
+                Err(e) if error_is_interrupt(&e) || error_is_network_shaped(&e) => return Err(e),
                 Err(e) => {
                     eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
                     None
@@ -241,8 +261,8 @@ impl Session {
             };
             self.bar_sums.borrow_mut().insert(index, (sums, counts));
             counts
-        });
-        counts.filter(|c| c.marks <= SUMMED_BAR_ROWS && c.marks.saturating_mul(2) <= c.rows)
+        };
+        Ok(counts.filter(|c| c.marks <= SUMMED_BAR_ROWS && c.marks.saturating_mul(2) <= c.rows))
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -506,7 +526,7 @@ impl Session {
         let mut total = 0_u64;
         for index in 0..self.mark_index_map.len() {
             // A bar added up whatever the rate draws its sums, not its rows.
-            if let Some(counts) = self.bar_sum_marks(index, params) {
+            if let Ok(Some(counts)) = self.bar_sum_marks(index, params) {
                 if counts.rows > SUMMED_BAR_ROWS {
                     total = total.saturating_add(counts.marks);
                     continue;
@@ -1540,8 +1560,8 @@ plot:
         assert_eq!(bar_rows(&mut session), expected);
     }
 
-    /// A count that a newer interaction cancels is asked again, so the bar is
-    /// still summed afterwards.
+    /// A bar whose count is cancelled is summed rather than sampled, and the
+    /// count is asked again afterwards.
     #[test]
     fn a_cancelled_count_does_not_stop_a_bar_being_summed() {
         let mut session = bar_session(BARS);
@@ -1565,9 +1585,11 @@ plot:
             }
         });
         let counts = session.bar_sum_marks(0, None);
+        let drawn = session.emitted_sql_for_mark(0).expect("the bar's query");
         drop(done);
         cancel.join().expect("the cancelling thread");
-        assert_eq!(counts, None, "the count was cancelled");
+        assert!(counts.is_err(), "the count was not cancelled: {counts:?}");
+        assert!(drawn.contains("SUM("), "{drawn}");
         session
             .conn
             .execute_batch(
@@ -1577,6 +1599,8 @@ plot:
             )
             .expect("a quick table");
         assert_eq!(bar_rows(&mut session).len(), 4, "a sum for each category");
+        let counts = session.bar_sum_marks(0, None).expect("an answer");
+        assert_eq!(counts.map(|c| (c.rows, c.marks)), Some((4_096, 4)));
     }
 
     /// The highlighted part of a bar is summed apart from the rest of it.
