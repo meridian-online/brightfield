@@ -155,10 +155,15 @@ fn remove_step_takes_a_kept_draft_back() {
     let on_table = hide(&win.table());
     keep(&mut win, "h", &on_table);
     win.select_made_by("h");
+    assert!(win.rows().iter().any(|r| r.label == "h"));
     win.d_d();
     assert!(win.kept().is_empty(), "{}", win.banners());
     assert!(!win.app.has_unsaved_work());
-    assert!(!win.spine_labels().iter().any(|l| l == "Step h"));
+    assert!(
+        !win.rows().iter().any(|r| r.label == "h"),
+        "{:?}",
+        win.spine_labels()
+    );
     assert_eq!(win.snapshot(), before);
 }
 
