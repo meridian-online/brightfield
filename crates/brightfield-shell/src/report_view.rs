@@ -788,6 +788,9 @@ pub struct ReportCanvasContext<'a> {
     pub can_run: bool,
     /// Reason *Run Protocol* cannot currently run, when unavailable.
     pub run_unavailable_reason: Option<String>,
+    /// Whether the title band's Run is the window's filled button on this frame. The panel's
+    /// *Run Protocol* is then drawn at the default weight, so the screen shows one filled button.
+    pub run_filled_in_band: bool,
     /// Whether this Protocol also carries panel tiles to return to.
     pub has_panels: bool,
     /// Window light/dark appearance mode.
@@ -804,6 +807,7 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
         export_unavailable_reason,
         can_run,
         run_unavailable_reason,
+        run_filled_in_band,
         has_panels,
         mode,
     } = cx;
@@ -834,8 +838,11 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
                 ui,
                 heading,
                 detail,
-                can_run,
-                run_unavailable_reason.as_deref(),
+                RunOffer {
+                    can_run,
+                    unavailable_reason: run_unavailable_reason.as_deref(),
+                    filled_in_band: run_filled_in_band,
+                },
                 &mut state.controls,
                 mode,
             ) == Some(true)
@@ -1123,12 +1130,21 @@ fn draw_failed_guards_banner(ui: &mut egui::Ui, guards: &[GuardNotice], mode: Mo
     });
 }
 
+/// How the needs-run panel offers *Run Protocol*.
+struct RunOffer<'a> {
+    /// Whether the Protocol may run now.
+    can_run: bool,
+    /// Why it cannot, when it cannot.
+    unavailable_reason: Option<&'a str>,
+    /// Whether the title band's Run is filled, which leaves this one at the default weight.
+    filled_in_band: bool,
+}
+
 fn draw_needs_run_panel(
     ui: &mut egui::Ui,
     heading: &str,
     detail: &str,
-    can_run: bool,
-    run_unavailable_reason: Option<&str>,
+    offer: RunOffer<'_>,
     controls: &mut Vec<chrome::NamedControl>,
     mode: Mode,
 ) -> Option<bool> {
@@ -1164,13 +1180,20 @@ fn draw_needs_run_panel(
                         .color(chrome::colour(sem.text.secondary)),
                 );
                 ui.add_space(t.control_gap);
-                let unavailable_reason = (!can_run).then(|| {
-                    run_unavailable_reason.unwrap_or("This Protocol cannot currently run.")
+                let unavailable_reason = (!offer.can_run).then(|| {
+                    offer
+                        .unavailable_reason
+                        .unwrap_or("This Protocol cannot currently run.")
                 });
+                let weight = if offer.filled_in_band {
+                    Weight::Default
+                } else {
+                    Weight::Primary
+                };
                 let run_btn_spec = match unavailable_reason {
-                    None => Button::new("Run Protocol").weight(Weight::Primary),
+                    None => Button::new("Run Protocol").weight(weight),
                     Some(reason) => Button::new("Run Protocol")
-                        .weight(Weight::Primary)
+                        .weight(weight)
                         .unavailable(reason),
                 };
                 let key = run_key_label();
@@ -1368,6 +1391,7 @@ mod tests {
                             export_unavailable_reason: None,
                             can_run: true,
                             run_unavailable_reason: None,
+                            run_filled_in_band: false,
                             has_panels: true,
                             mode: Mode::Light,
                         },
@@ -1414,6 +1438,7 @@ mod tests {
                         export_unavailable_reason: None,
                         can_run: true,
                         run_unavailable_reason: None,
+                        run_filled_in_band: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1462,6 +1487,7 @@ mod tests {
                         export_unavailable_reason: Some("Run first.".to_string()),
                         can_run: false,
                         run_unavailable_reason: Some(run_reason.to_string()),
+                        run_filled_in_band: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1504,6 +1530,7 @@ mod tests {
                             export_unavailable_reason: Some("Run first.".to_string()),
                             can_run: false,
                             run_unavailable_reason: Some(run_reason.to_string()),
+                            run_filled_in_band: false,
                             has_panels: false,
                             mode: Mode::Light,
                         },

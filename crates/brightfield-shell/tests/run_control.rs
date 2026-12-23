@@ -35,7 +35,9 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp, NOT_RUN_YET, RUN_LABEL, RUN_PROTOCOL};
+use brightfield_shell::window::{
+    Boot, Filled, MeridianApp, ACTIVITY_CONTROL_NAME, RUN_LABEL, RUN_PROTOCOL,
+};
 use brightfield_workbench::arrangement::{LEDGER_RAIL, TITLE_BAND};
 
 /// How long a run may take before the test calls it hung. A run here is a
@@ -926,6 +928,34 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         win.activity_words().iter().any(|w| w == "1 of 1"),
         "the activity area does not count the step done"
     );
+    // A click on the area opens the ledger on its Log, where the run is written out.
+    let area = win
+        .app
+        .activity_area_rect()
+        .expect("the band draws the activity area during a run");
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == ACTIVITY_CONTROL_NAME && c.rect == area),
+        "the activity area is not among the band's named controls"
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the ledger is open already, so the click below would show nothing"
+    );
+    win.click(area.center());
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the activity area left the ledger closed"
+    );
+    let title = win.app.rail_pane_title(LEDGER_RAIL);
+    assert!(
+        title
+            .as_deref()
+            .is_some_and(|t| t.to_lowercase().contains("log")),
+        "the ledger opened on {title:?}"
+    );
     let run_at = win.app.run_control_rect().expect("Run").center();
     win.frame(vec![egui::Event::PointerMoved(run_at)]);
     let said = win.frame(vec![egui::Event::PointerMoved(run_at)]);
@@ -960,7 +990,11 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
     let path = dir.housing();
     let mut win = Window::over_file(&path, Some(Runner::at(dir.path().join("no-runner-here"))));
     assert_eq!(win.app.last_run(), None, "a file never run has no last run");
-    assert_eq!(win.activity_words(), vec![NOT_RUN_YET.to_string()]);
+    assert_eq!(
+        win.app.activity_area_rect(),
+        None,
+        "at rest the band tells of no run"
+    );
     win.take_run_control();
     win.drive_until_landed();
 
@@ -968,10 +1002,11 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
     let last = win.app.last_run().expect("the refused run is the last run");
     assert_eq!(last.state, brightfield_workbench::RunState::Failed);
     assert_eq!(last.age, "just now");
-    // The activity area tells of the failed run, not of a run still going.
+    // The band stops telling of the run once it has ended.
     assert_eq!(
-        win.activity_words(),
-        vec![last.when.clone(), last.age.clone()]
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the activity area after the run ended"
     );
     assert!(
         records(dir.path()).is_empty(),
@@ -1024,9 +1059,9 @@ fn after_a_run_the_last_run_says_when_and_how_long_ago() {
         chrono::Local::now().format("ran %-d %b").to_string()
     );
     assert_eq!(
-        win.activity_words(),
-        vec![last.when.clone(), last.age.clone()],
-        "the activity area does not say when the Protocol ran"
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the activity area after the run landed"
     );
 }
 
@@ -1160,5 +1195,98 @@ fn the_last_run_follows_the_folders_runs_whichever_document_is_open() {
         state(&win),
         Some(RunState::Failed),
         "the CSV's refused run, landed while the housing file was open, took its failure"
+    );
+}
+
+/// **One button is filled, and Run is it only when a saved step is owed a run.**
+///
+/// The housing file just opened has a step no run has made, and no manifest on disk: the step
+/// opening a file makes does not count, so nothing is filled and Run draws no key. Saved, the
+/// Protocol holds a saved step that has not run: Run is filled and draws its key. A change not
+/// yet saved comes before a run, so Run is quiet again while one stands. And once the run lands
+/// nothing is owed, so nothing is filled.
+#[test]
+fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
+    let dir = TempDir::new("filled");
+    let path = dir.housing();
+    let mut win = Window::over_file(&path, Some(runner()));
+    let key = brightfield_keys::keys_label("cmd-enter", brightfield_keys::KeyPlatform::host());
+    let run_words = |win: &mut Window| {
+        let run = win.app.run_control_rect().expect("the band drew Run");
+        win.text_in(run)
+    };
+
+    assert_eq!(win.app.last_run(), None, "the file has not run");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a file just opened fills a button"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run at rest reads {words:?}"
+    );
+
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "the Save failed: {saved:?}");
+    win.settle();
+    assert!(!win.app.has_unsaved_work(), "the Save left work unsaved");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Run,
+        "a saved Protocol not yet run does not fill Run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && words.contains(&key),
+        "the filled Run shows no {key}: {words:?}"
+    );
+
+    // A view of the rows not yet saved is a step the person made.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("1 = 1".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.has_unsaved_work(), "the view is not unsaved work");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Save,
+        "an unsaved step does not come before the run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run is filled over an unsaved step: {words:?}"
+    );
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    assert_eq!(win.app.filled_button(), Filled::Run);
+
+    win.take_run_control();
+    assert!(win.app.run_in_progress(), "the filled Run started no run");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "Run is filled while it cannot be taken"
+    );
+    win.drive_until_landed();
+    let last = win.app.last_run().expect("the run landed a record");
+    assert_eq!(last.state, brightfield_workbench::RunState::Fresh);
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a button is filled after the run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run after a run reads {words:?}"
     );
 }

@@ -1014,6 +1014,8 @@ pub struct MeridianApp {
     choose_rect: Option<egui::Rect>,
     /// Where the title band drew Run on the last frame.
     run_rect: Option<egui::Rect>,
+    /// Where the title band drew the document's name on the last frame.
+    name_rect: Option<egui::Rect>,
     /// Where the title band drew the Share button on the last frame.
     share_rect: Option<egui::Rect>,
     /// The Share menu's rows as it drew them on the last frame it was open,
@@ -1877,6 +1879,7 @@ impl MeridianApp {
             refusal_asked: Vec::new(),
             choose_rect: None,
             run_rect: None,
+            name_rect: None,
             share_rect: None,
             share_menu_drawn: Vec::new(),
             activity_rect: None,
@@ -2377,6 +2380,12 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
+        // The title band's Name and Location fields are open over the document that was here:
+        // what is typed in one names that Protocol, so another document arriving closes them. A
+        // reload of the same document, or a move within it, leaves them as they are.
+        if matches!(rails, RailUpdate::Defaults) {
+            self.place_edit = None;
+        }
         self.ribbon_overflow_tab = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -3884,7 +3893,7 @@ pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,
-    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
+    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NAME_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
 };
 use trust::{draw_inline_restricted_banner, InlineRestrictedResult, RESTRICTED_BANNER};
 pub use trust::{Restricted, TrustScope, RESTRICTED_TITLE};

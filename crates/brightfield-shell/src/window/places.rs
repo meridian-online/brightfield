@@ -1,7 +1,7 @@
 //! The places above the spine and the title band's place fields: the open
 //! places' keys and verbs, bringing them into line with the documents and
-//! the canvas, their tabs, and the Protocol's name and Location fields at
-//! the title band's right end.
+//! the canvas, their tabs, and the Protocol's name and Location fields, which
+//! the title band's name opens at the band's right end.
 
 use brightfield_workbench::chrome;
 use meridian_design::{semantic, spacing};
@@ -53,8 +53,8 @@ pub(super) fn place_move_verb(
 /// ([`MeridianApp::title_place_rects`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TitlePlaceRects {
-    /// The Protocol's name, the field F2 and a click open: `None` when the window is too narrow
-    /// to draw it beside the subject.
+    /// The Protocol's name, the field F2 and a press on the band's name open: `None` when the
+    /// window is too narrow to draw it beside the subject.
     pub name: Option<egui::Rect>,
     /// The folder it is kept in, the field a click opens to move it: `None` when the window is
     /// too narrow, which gives this field up before the name.
@@ -86,10 +86,17 @@ const PLACE_FIELD_MIN_WIDTH: f32 = 96.0;
 /// The narrowest an open place field is drawn at all, once it is alone in the band.
 const PLACE_FIELD_FLOOR: f32 = 32.0;
 
+/// How far the ground the open fields stand on reaches past them on either side.
+pub(super) const PLACE_GROUND_PAD: f32 = spacing::SPACE_3;
+
 /// The open Protocol's place, at the right end of `rect` in the title band: its name and the
-/// folder it is in, each drawn as a link that opens a field for typing. The folder is named by its
-/// last part and its whole path is the tooltip, so a picture of the band is not a picture of one
-/// Mac's folders. Enter in a field enters it, and Esc or a click elsewhere closes it unchanged.
+/// folder it is in, one open for typing and the other drawn as a link that opens it. The folder is
+/// named by its last part and its whole path is the tooltip, so a picture of the band is not a
+/// picture of one Mac's folders. Enter in a field enters it, and Esc or a click elsewhere closes
+/// it unchanged. The band draws them only while one is open.
+///
+/// They stand on a ground of the raised tone, laid under them once their widths are known: a
+/// field's outline is too faint against the frame to be found there.
 ///
 /// An open field and its Choose… button are a grid row tall, centred in `rect`, so they keep the
 /// height they had in the shorter band they used to sit in.
@@ -110,6 +117,9 @@ pub(super) fn place_band_ui(
         rect.center(),
         egui::vec2(rect.width(), spacing::ROW_GRID.min(rect.height())),
     );
+    // The ground is painted under the fields, in a slot taken before any of them is drawn.
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let rect = rect.shrink2(egui::vec2(PLACE_GROUND_PAD, 0.0));
     let mut right = rect.right();
     let parent = dir.parent();
     let fields = [
@@ -281,21 +291,22 @@ pub(super) fn place_band_ui(
                         egui::text::CCursor::new(open.text.chars().count()),
                     )));
                 state.store(ui.ctx(), id);
-            } else if output.response.lost_focus() {
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    entered = Some(match field {
-                        PlaceField::Name => Move::Rename(open.text.clone()),
-                        PlaceField::Location => Move::Relocate(crate::rename::resolve_location(
-                            &open.text,
-                            dir.parent().unwrap_or(dir),
-                        )),
-                    });
-                    closed = true;
-                } else if !choose_rect.is_some_and(|r| ui.rect_contains_pointer(r)) {
-                    // A press on Choose… takes the focus from the field; the field stays for
-                    // the button's click to land.
-                    closed = true;
-                }
+            } else if output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                entered = Some(match field {
+                    PlaceField::Name => Move::Rename(open.text.clone()),
+                    PlaceField::Location => Move::Relocate(crate::rename::resolve_location(
+                        &open.text,
+                        dir.parent().unwrap_or(dir),
+                    )),
+                });
+                closed = true;
+            } else if !output.response.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+                // Esc, or a press anywhere else, took the keyboard from the field. A press
+                // takes it as it lands, and the fields stay until it is let go: they are drawn
+                // only while one is open, and a press on Choose… or on the other field's link
+                // needs its control still there for the click to land on.
+                closed = true;
             }
             if let Some(at) = choose_rect {
                 let button = ui.put(
@@ -327,6 +338,28 @@ pub(super) fn place_band_ui(
             }
         }
         right = left - spacing::SPACE_6;
+    }
+    if let Some(left) = rects
+        .iter()
+        .flatten()
+        .map(egui::Rect::left)
+        .reduce(f32::min)
+    {
+        let sem = semantic(mode.is_dark());
+        ui.painter().set(
+            ground,
+            egui::epaint::RectShape::filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(left - PLACE_GROUND_PAD, field_band.top() - spacing::SPACE_1),
+                    egui::pos2(
+                        rect.right() + PLACE_GROUND_PAD,
+                        field_band.bottom() + spacing::SPACE_1,
+                    ),
+                ),
+                meridian_design::radius::CONTROL,
+                chrome::colour(sem.surfaces.raised),
+            ),
+        );
     }
     if closed {
         *edit = None;

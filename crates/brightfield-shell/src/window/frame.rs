@@ -802,6 +802,12 @@ impl MeridianApp {
         }
         self.run_rect = bar.run_rect;
         self.share_rect = bar.share_rect;
+        self.name_rect = bar.name_rect;
+        // A press on the name is F2 by the pointer: it opens the fields with the name's to type in.
+        if bar.name_clicked {
+            self.open_place_field(super::PlaceField::Name);
+            ctx.request_repaint();
+        }
         if let Some((said, width)) = bar.activity_said.take() {
             if bar.activity_rect.is_none() {
                 // Measured unseen: run the pass again with the width known, so the frame shown
@@ -1817,6 +1823,7 @@ impl MeridianApp {
                 .running_here()
                 .map(|pending| pending.fetching.clone())
                 .or_else(|| self.asset_run_fetching());
+            let report_run_filled_in_band = self.filled_button() == super::Filled::Run;
             let report_can_run = self.restricted.is_none()
                 && self.held_untrusted().is_none()
                 && !self.run_in_progress();
@@ -2354,6 +2361,7 @@ impl MeridianApp {
                                         export_unavailable_reason: report_export_unavailable_reason,
                                         can_run: report_can_run,
                                         run_unavailable_reason: report_run_unavailable_reason,
+                                        run_filled_in_band: report_run_filled_in_band,
                                         has_panels: tiles.is_some(),
                                         mode,
                                     },

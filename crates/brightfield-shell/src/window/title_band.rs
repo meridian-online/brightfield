@@ -1,6 +1,7 @@
-//! The title band: the mark that goes home and opens the menus, the ribbon's
-//! tabs, the activity area that tells of the Protocol's runs, Run and Share,
-//! and where the last frame drew each.
+//! The title band: the mark that goes home and opens the menus, the document's
+//! name, which opens the Name and Location fields, the ribbon's tabs, the
+//! activity area while a run or a download is under way, Share and Run, and
+//! where the last frame drew each.
 
 use brightfield_protocol::layout::Flow;
 use brightfield_workbench::{chrome, RunState};
@@ -9,8 +10,8 @@ use meridian_design::{semantic, spacing};
 use crate::design::Mode;
 use crate::protocol::ui_font;
 
-use super::places::{name_field_width, place_band_ui, PlaceDrawn};
-use super::{MeridianApp, PlaceField, RUN_PROTOCOL};
+use super::places::{name_field_width, place_band_ui, PlaceDrawn, PLACE_GROUND_PAD};
+use super::{Filled, MeridianApp, PlaceField, RENAME_PROTOCOL, RUN_PROTOCOL};
 
 /// The mark's side in the title band, where it is the control that goes home.
 ///
@@ -28,6 +29,15 @@ pub const HOME_CONTROL_NAME: &str = "Home";
 
 /// The name of the mark where it opens the menus: on a host with no menu bar.
 pub const MENUS_CONTROL_NAME: &str = "Menus";
+
+/// What a press on the document's name does, as its hover says beside the key that does the same.
+pub const NAME_CONTROL_NAME: &str = "Rename or move";
+
+/// The size the document's name is drawn at in the title band, in the titles' weight.
+const TITLE_NAME_SIZE: f32 = 14.0;
+
+/// The family the titles' weight is registered under by the design system's fonts.
+const TITLE_NAME_FAMILY: &str = "Inter-SemiBold";
 
 /// What one frame of the top bar was asked to do, and where it put the controls
 /// that could ask.
@@ -50,8 +60,13 @@ pub(super) struct TopBar {
     pub(super) menu_drawn: Vec<crate::menu_bar::DrawnRow>,
     /// The command chosen from those menus this frame.
     pub(super) menu_choice: Option<&'static str>,
-    /// What the Protocol's name and Location fields did, on a frame that drew them.
+    /// What the Protocol's name and Location fields did, on a frame that drew them: one on which
+    /// they are open.
     pub(super) placed: Option<PlaceDrawn>,
+    /// Where the document's name was drawn.
+    pub(super) name_rect: Option<egui::Rect>,
+    /// Whether the name was pressed to open the Name and Location fields.
+    pub(super) name_clicked: bool,
     /// Run's rect, on a frame that drew it.
     pub(super) run_rect: Option<egui::Rect>,
     /// Whether Run was taken.
@@ -110,6 +125,16 @@ struct TitleRun {
     key: Option<String>,
     /// The sentence Run's unmet need declares; `None` while Run can act.
     reason: Option<String>,
+    /// Whether this is the window's one filled button: drawn solid, with its key beside it.
+    filled: bool,
+}
+
+/// One of the band's two commands at its right end, as [`title_command_ui`] draws it.
+struct TitleCommand<'a> {
+    label: &'a str,
+    icon: &'a meridian_egui::icons::Icon,
+    /// The id its reason is shown under while it is greyed and pointed at.
+    reason_id: &'static str,
 }
 
 /// What the title band drew of Run.
@@ -118,32 +143,51 @@ struct TitleRunDrawn {
     clicked: bool,
 }
 
-/// Draw Run at the right end of `band`, greyed with its reason where it cannot act, the reason
-/// shown under it while the pointer is on it.
-fn title_run_ui(ui: &mut egui::Ui, band: egui::Rect, run: &TitleRun) -> TitleRunDrawn {
+/// Draw `command` at the right end of `at`. At rest it is quiet on the frame and shows no key:
+/// its hover names the key. As the window's filled button it is solid with its key beside it.
+/// Where it cannot act it is greyed, and its reason is shown under it while the pointer is on it.
+fn title_command_ui(
+    ui: &mut egui::Ui,
+    at: egui::Rect,
+    command: &TitleCommand<'_>,
+    state: &TitleRun,
+) -> TitleRunDrawn {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(band)
+            .max_rect(at)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    let mut button = meridian_egui::Button::new(RUN_LABEL)
-        .icon(&meridian_egui::icons::PLAYER_PLAY)
-        .weight(meridian_egui::Weight::Quiet);
-    if let Some(key) = run.key.as_deref() {
+    let mut button = meridian_egui::Button::new(command.label).icon(command.icon);
+    button = if state.filled {
+        button.weight(meridian_egui::Weight::Primary)
+    } else {
+        button.weight(meridian_egui::Weight::Quiet).on_frame()
+    };
+    if let (true, Some(key)) = (state.filled, state.key.as_deref()) {
         button = button.keystroke(key);
     }
-    if let Some(reason) = run.reason.as_deref() {
+    if let Some(reason) = state.reason.as_deref() {
         button = button.unavailable(reason);
     }
     let drawn = meridian_egui::button(&mut child, button);
-    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, run.reason.as_deref()) {
-        let _ = meridian_egui::Popover::show_reason(
-            ui.ctx(),
-            "title-run-reason",
-            anchor,
-            reason,
-            run.key.as_deref(),
-        );
+    match (drawn.pointed_unavailable, state.reason.as_deref()) {
+        (Some(anchor), Some(reason)) => {
+            let _ = meridian_egui::Popover::show_reason(
+                ui.ctx(),
+                command.reason_id,
+                anchor,
+                reason,
+                state.key.as_deref(),
+            );
+        }
+        (_, Some(_)) => {}
+        (_, None) => {
+            let _ = meridian_egui::tooltip_for_action(
+                drawn.response.clone(),
+                command.label,
+                state.key.as_deref(),
+            );
+        }
     }
     TitleRunDrawn {
         rect: drawn.response.rect,
@@ -151,37 +195,114 @@ fn title_run_ui(ui: &mut egui::Ui, band: egui::Rect, run: &TitleRun) -> TitleRun
     }
 }
 
-/// Draw the Share button at the right end of `at`, greyed with its reason where it cannot act,
-/// as [`title_run_ui`] draws Run.
-fn title_share_ui(ui: &mut egui::Ui, at: egui::Rect, share: &TitleRun) -> TitleRunDrawn {
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(at)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+/// The font the document's name is drawn in: 14 points in the titles' weight, or the body family
+/// at that size on a context the design system's fonts were not installed on.
+fn title_name_font(ui: &egui::Ui) -> egui::FontId {
+    let semibold = egui::FontFamily::Name(TITLE_NAME_FAMILY.into());
+    let family = if ui.fonts(|f| f.families().contains(&semibold)) {
+        semibold
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::FontId::new(TITLE_NAME_SIZE, family)
+}
+
+/// What the title band drew of the document's name.
+struct TitleNameDrawn {
+    rect: egui::Rect,
+    /// Whether a press on it asks for the Name and Location fields.
+    opens: bool,
+}
+
+/// Draw the document's name where the band's cursor stands. With a Protocol to rename (`renames`
+/// then holds the key the hover names beside [`NAME_CONTROL_NAME`]) it is a quiet button on the
+/// frame; otherwise it is words alone. `open` says the fields it opens are open now, so that the press
+/// which closes them, landing on the name, does not open them again.
+fn title_name_ui(
+    ui: &mut egui::Ui,
+    title: &str,
+    about: Option<String>,
+    renames: Option<Option<&str>>,
+    open: bool,
+    sem: &meridian_design::semantic::Semantic,
+) -> TitleNameDrawn {
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        title_name_font(ui),
+        chrome::colour(sem.text.primary),
     );
-    let mut button = meridian_egui::Button::new(crate::share_menu::SHARE_LABEL)
-        .icon(&meridian_egui::icons::UPLOAD)
-        .weight(meridian_egui::Weight::Quiet);
-    if let Some(key) = share.key.as_deref() {
-        button = button.keystroke(key);
+    let size = egui::vec2(
+        galley.size().x + 2.0 * spacing::SPACE_3,
+        meridian_design::control::HEIGHT_MD,
+    );
+    let sense = if renames.is_some() {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let mut opens = false;
+    if renames.is_some() {
+        let fill = if response.is_pointer_button_down_on() {
+            Some(sem.surfaces.frame_active)
+        } else if response.hovered() {
+            Some(sem.surfaces.frame_hover)
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
+            ui.painter()
+                .rect_filled(rect, meridian_design::radius::CONTROL, chrome::colour(fill));
+        }
+        // A press that lands here while the fields are open closes them, as a press anywhere
+        // outside them does, and its release is not a second request to open them.
+        let closing = egui::Id::new("title-name-press-closes");
+        if open && response.is_pointer_button_down_on() {
+            ui.data_mut(|d| d.insert_temp(closing, true));
+        }
+        if response.clicked() {
+            opens = !ui.data_mut(|d| d.remove_temp::<bool>(closing).unwrap_or(false));
+        } else if !response.is_pointer_button_down_on() {
+            ui.data_mut(|d| d.remove::<bool>(closing));
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+        });
     }
-    if let Some(reason) = share.reason.as_deref() {
-        button = button.unavailable(reason);
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + spacing::SPACE_3,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        chrome::colour(sem.text.primary),
+    );
+    let response = match renames {
+        Some(key) => meridian_egui::tooltip_for_action(response, NAME_CONTROL_NAME, key),
+        None => response,
+    };
+    if let Some(about) = about {
+        let _ = response.on_hover_text(about);
     }
-    let drawn = meridian_egui::button(&mut child, button);
-    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, share.reason.as_deref()) {
-        let _ = meridian_egui::Popover::show_reason(
-            ui.ctx(),
-            "title-share-reason",
-            anchor,
-            reason,
-            share.key.as_deref(),
-        );
-    }
-    TitleRunDrawn {
-        rect: drawn.response.rect,
-        clicked: drawn.clicked,
-    }
+    TitleNameDrawn { rect, opens }
+}
+
+/// Fill the mark's cell with the frame's hover or pressed tone while the pointer is on it.
+fn mark_ground(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    response: &egui::Response,
+    sem: &meridian_design::semantic::Semantic,
+) {
+    let fill = if response.is_pointer_button_down_on() {
+        sem.surfaces.frame_active
+    } else if response.hovered() {
+        sem.surfaces.frame_hover
+    } else {
+        return;
+    };
+    ui.painter()
+        .rect_filled(rect, meridian_design::radius::CONTROL, chrome::colour(fill));
 }
 
 /// What the title band's ribbon tabs say, read before the band draws.
@@ -310,7 +431,8 @@ fn title_tabs_ui(
     }
 }
 
-/// What the title band's activity area tells of the Protocol's runs, read before the band draws.
+/// What the Protocol's runs have done: the run or the download under way, which the title band's
+/// activity area draws, and the last run or none, which it leaves to the rest of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TitleActivity {
     /// A run is under way.
@@ -563,6 +685,7 @@ impl MeridianApp {
                 Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
                 _ => None,
             },
+            filled: self.filled_button() == Filled::Run,
         });
         // Share, beside Run on every Protocol, opening the Share menu below it.
         let share = (!door).then(|| TitleRun {
@@ -571,8 +694,26 @@ impl MeridianApp {
                 Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
                 _ => None,
             },
+            filled: false,
         });
-        let activity = if door { None } else { self.activity() };
+        // The band tells of a run or a download while one is under way. At rest it says nothing
+        // of the last run, which is not the band's to tell.
+        let activity = if door { None } else { self.activity() }.filter(|activity| {
+            matches!(
+                activity,
+                TitleActivity::Running { .. } | TitleActivity::Downloading { .. }
+            )
+        });
+        // The name opens the fields wherever F2 would: over a Protocol with a folder to rename,
+        // while the command can act.
+        let renames = (place.is_some()
+            && matches!(
+                self.availability_of(RENAME_PROTOCOL),
+                Some(brightfield_keys::Availability::Available)
+            ))
+        .then(|| self.keycap_of(RENAME_PROTOCOL));
+        // The fields are drawn only while one of them is open.
+        let place = place.filter(|_| edit.is_some());
         // The width the area drew at while it said what it says now; nothing for words it has
         // not drawn, which are drawn to be measured.
         let activity_width = self
@@ -628,6 +769,7 @@ impl MeridianApp {
                 } else {
                     sem.text.secondary
                 };
+                mark_ground(ui, rect, &response, sem);
                 crate::brand::paint(ui.painter(), mark.as_ref(), rect, chrome::colour(ink));
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -661,6 +803,7 @@ impl MeridianApp {
                 } else {
                     sem.text.secondary
                 };
+                mark_ground(ui, rect, &response, sem);
                 crate::brand::paint(ui.painter(), mark.as_ref(), rect, chrome::colour(ink));
                 // The name reaches a reader through hover text and through the
                 // accessibility tree, because the control has no words of its
@@ -685,12 +828,21 @@ impl MeridianApp {
                 }
                 ui.add_space(spacing::SPACE_4);
             }
-            let name = ui.label(egui::RichText::new(title).color(chrome::colour(sem.text.primary)));
-            let name = match title_about {
-                Some(about) => name.on_hover_text(about),
-                None => name,
+            let name = title_name_ui(
+                ui,
+                &title,
+                title_about,
+                renames.as_ref().map(Option::as_deref),
+                place.is_some(),
+                sem,
+            );
+            bar.name_rect = Some(name.rect);
+            bar.name_clicked = name.opens;
+            if renames.is_some() {
+                bar.controls
+                    .push(chrome::NamedControl::labelled(name.rect, title.clone()));
             }
-            .rect;
+            let name = name.rect;
             // The renderer line is a developer diagnostic — a stranger's first
             // launch should not read "egui · Vello · wgpu 29". It appears only
             // under the devtools flag; the flow toggle is a real affordance and
@@ -705,7 +857,12 @@ impl MeridianApp {
             // against its left edge and none of it covers it.
             let mut right = ui.max_rect().right();
             if let Some(run) = &run {
-                let drawn = title_run_ui(ui, band, run);
+                let command = TitleCommand {
+                    label: RUN_LABEL,
+                    icon: &meridian_egui::icons::PLAYER_PLAY,
+                    reason_id: "title-run-reason",
+                };
+                let drawn = title_command_ui(ui, band, &command, run);
                 bar.run_rect = Some(drawn.rect);
                 bar.run = drawn.clicked;
                 bar.controls
@@ -716,7 +873,12 @@ impl MeridianApp {
             // the band's right end.
             if let Some(share) = &share {
                 let at = egui::Rect::from_min_max(band.min, egui::pos2(right, band.bottom()));
-                let drawn = title_share_ui(ui, at, share);
+                let command = TitleCommand {
+                    label: crate::share_menu::SHARE_LABEL,
+                    icon: &meridian_egui::icons::UPLOAD,
+                    reason_id: "title-share-reason",
+                };
+                let drawn = title_command_ui(ui, at, &command, share);
                 bar.share_rect = Some(drawn.rect);
                 bar.share = drawn.clicked;
                 bar.controls.push(chrome::NamedControl::labelled(
@@ -725,12 +887,12 @@ impl MeridianApp {
                 ));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
-            // The Protocol's name field keeps its room: on a narrow window the right-hand group
-            // gives way before it and the tabs are cut before it goes. The Location field and
-            // the activity area give way first.
+            // While the fields are open the Protocol's name field keeps its room: on a narrow
+            // window the right-hand group gives way before it and the tabs are cut before it
+            // goes. The Location field and the activity area give way first.
             let name_width = place.as_deref().map_or(0.0, |dir| {
                 let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
-                name_field_width(ui, dir, editing)
+                name_field_width(ui, dir, editing) + 2.0 * PLACE_GROUND_PAD
             });
             let keep = if place.is_some() {
                 name_width + spacing::SPACE_6
@@ -773,7 +935,7 @@ impl MeridianApp {
                 } else {
                     right - lead_end >= wanted
                 };
-            // The Protocol's place stands left of Run, and of the right-hand group when that is
+            // The open fields stand left of Share, and of the right-hand group when that is
             // drawn.
             let end = if group { end_with_group } else { right };
             let mut stretch_end = end;
@@ -898,6 +1060,12 @@ impl MeridianApp {
         self.run_rect
     }
 
+    /// Where the title band drew the document's name on the last frame.
+    #[must_use]
+    pub fn title_name_rect(&self) -> Option<egui::Rect> {
+        self.name_rect
+    }
+
     /// Where the title band drew the Share button on the last frame: `None` on the front door,
     /// which has no Protocol to share.
     #[must_use]
@@ -905,16 +1073,16 @@ impl MeridianApp {
         self.share_rect
     }
 
-    /// Where the title band drew the activity area on the last frame: `None` on the front door,
-    /// over a document with no run to tell of, and on a band too narrow to hold it.
+    /// Where the title band drew the activity area on the last frame: `None` while no run and no
+    /// download is under way, on the front door, and on a band too narrow to hold it.
     #[must_use]
     pub fn activity_area_rect(&self) -> Option<egui::Rect> {
         self.activity_rect
     }
 
-    /// What the title band's activity area says: the run under way, else the last run, else that
-    /// the Protocol has not run; `None` over a document Run cannot act on that has no run to tell
-    /// of, as a chart spec is.
+    /// What the Protocol's runs have done: the run or the download under way, else the last run,
+    /// else that the Protocol has not run; `None` over a document Run cannot act on that has no
+    /// run to tell of, as a chart spec is. The title band draws the first two only.
     pub(super) fn activity(&self) -> Option<TitleActivity> {
         if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {
