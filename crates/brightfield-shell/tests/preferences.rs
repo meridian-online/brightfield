@@ -505,6 +505,87 @@ fn an_open_protocol_is_moved_after_the_close_question_or_left() {
     assert!(report.said().contains("left_one"), "{}", report.said());
 }
 
+/// The old Protocols folder, when it is itself the open Protocol, is not one of those the move
+/// takes, so its draft is not asked about and stays.
+#[test]
+fn the_old_folder_open_as_a_protocol_keeps_its_draft_through_the_move() {
+    let _serial = serial();
+    let (parent, elsewhere) = roots("open_is_the_old_folder");
+    let mut win = Window::opened("outer");
+    let outer = win.dir().expect("a Protocol");
+    let copy = elsewhere.join("copy");
+    copy_dir(&outer, &copy);
+    std::fs::rename(&copy, outer.join("inner")).expect("a Protocol inside the open one");
+    // By way of a folder that holds neither, since a folder inside the one now is refused.
+    protocols_dir::set_root(&elsewhere).unwrap();
+    protocols_dir::set_root(&outer).unwrap();
+    win.keep_filter();
+    win.choose(&parent);
+    assert!(win.app.move_offer().is_some(), "{}", win.said());
+    win.answer_offer(true);
+    assert!(
+        win.app.close_question().is_none(),
+        "nothing is asked about a Protocol that is not moving"
+    );
+    let moved = win.report().moved;
+    assert_eq!(moved, vec![(outer.join("inner"), parent.join("inner"))]);
+    assert_eq!(win.dir(), Some(outer), "the open one stays");
+    assert!(win.app.title().contains(UNSAVED_MARK), "with its draft");
+}
+
+/// A map not saved, with the countries it added to the open Protocol, is kept through a move that
+/// does not take that Protocol.
+#[test]
+fn the_old_folder_open_as_a_protocol_keeps_its_unsaved_map_through_the_move() {
+    let _serial = serial();
+    let (parent, elsewhere) = roots("map_in_the_old_folder");
+    let csv = scratch().join("input").join("outer_orders.csv");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/orders_by_country.csv"),
+        &csv,
+    )
+    .expect("the orders copy");
+    let mut win = Window::new();
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let outer = win.dir().expect("a Protocol");
+    let copy = elsewhere.join("copy");
+    copy_dir(&outer, &copy);
+    std::fs::rename(&copy, outer.join("inner")).expect("a Protocol inside the open one");
+    protocols_dir::set_root(&elsewhere).unwrap();
+    protocols_dir::set_root(&outer).unwrap();
+
+    win.run(vec![press(
+        egui::Key::N,
+        egui::Modifiers {
+            alt: true,
+            ..command()
+        },
+    )]);
+    win.settle();
+    let cells = win.app.four_square_cells().expect("the four-square shows");
+    let map = cells
+        .iter()
+        .position(|says| says.starts_with("Fills each country by its rows"))
+        .unwrap_or_else(|| panic!("no cell offers the map: {cells:?}"));
+    assert!(win.app.pick_suggestion(&win.ctx.clone(), map));
+    win.settle();
+    let mapped = |win: &Window| win.app.draft().is_some_and(|d| d.wrote.is_some());
+    let manifest = || std::fs::read_to_string(outer.join("arcform.yaml")).expect("a manifest");
+    assert!(mapped(&win), "the map added its countries: {}", win.said());
+    let with_countries = manifest();
+
+    win.choose(&parent);
+    win.answer_offer(true);
+    assert!(win.app.close_question().is_none(), "nothing is asked");
+    assert_eq!(
+        win.report().moved,
+        vec![(outer.join("inner"), parent.join("inner"))]
+    );
+    assert!(mapped(&win), "the map stays: {}", win.said());
+    assert_eq!(manifest(), with_countries, "and the steps it added");
+}
+
 /// Copy the folder `from` to `to`.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a folder");
@@ -658,16 +739,67 @@ fn a_refused_new_folder_says_how_and_keeps_the_old() {
 }
 
 #[test]
-fn a_folder_inside_the_old_one_or_around_it_is_refused() {
+fn a_folder_inside_the_old_one_is_refused() {
     let _serial = serial();
     let (old, _new) = roots("nested");
     let inner = old.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     let inside = protocols_dir::set_root(&inner).expect_err("a folder inside the old one");
     assert!(inside.contains("inside"), "{inside}");
-    let around = protocols_dir::set_root(old.parent().unwrap()).expect_err("a folder around it");
-    assert!(around.contains("inside"), "{around}");
     assert_eq!(protocols_dir::root(), old);
+}
+
+/// A subfolder set by mistake is put right from Preferences: the folder holding it is taken, and
+/// what the subfolder holds is listed there already, so nothing is offered to move.
+#[test]
+fn a_folder_around_the_old_one_is_taken_and_lists_its_protocols_where_they_are() {
+    let _serial = serial();
+    let (old, _new) = roots("around");
+    let parent = old.parent().unwrap().to_path_buf();
+    let mut win = Window::opened("stays_put");
+    let dir = win.dir().expect("a Protocol");
+    win.home();
+    win.choose(&parent);
+    assert_eq!(protocols_dir::root(), parent, "{}", win.said());
+    assert_eq!(win.banner(PREFERENCES_BANNER), None);
+    assert_eq!(win.app.move_offer(), None, "nothing needs to move");
+    assert!(dir.join("arcform.yaml").is_file(), "it stayed in {dir:?}");
+    assert!(
+        win.tree_rows().contains(&"stays_put".to_string()),
+        "the door lists it under the new folder: {:?}",
+        win.tree_rows()
+    );
+}
+
+/// The door's tree looks for nothing inside a Protocol, so when the subfolder set by mistake is
+/// itself a Protocol, one made in it would drop out of the list, and the move is offered.
+#[test]
+fn protocols_the_folder_around_would_not_list_are_offered_a_move_up() {
+    let _serial = serial();
+    let (old, _new) = roots("around_a_protocol");
+    let parent = old.parent().unwrap().to_path_buf();
+    let mut win = Window::opened("made_inside");
+    win.home();
+    std::fs::write(old.join("arcform.yaml"), "name: old\n").expect("the old folder is a Protocol");
+    win.choose(&parent);
+    assert_eq!(protocols_dir::root(), parent, "{}", win.said());
+    assert_eq!(
+        win.app.move_offer(),
+        Some((old.as_path(), parent.as_path())),
+        "{}",
+        win.said()
+    );
+    win.answer_offer(true);
+    let to = parent.join("made_inside");
+    assert_eq!(
+        win.report().moved,
+        vec![(old.join("made_inside"), to.clone())],
+        "{}",
+        win.said()
+    );
+    assert!(to.join("arcform.yaml").is_file());
+    assert!(old.join("arcform.yaml").is_file(), "the old folder stays");
+    assert!(in_recents(&win.app, &to), "its Recents row followed");
 }
 
 /// The Preferences file in this file's config folder.
