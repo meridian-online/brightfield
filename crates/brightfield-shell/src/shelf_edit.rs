@@ -2179,8 +2179,8 @@ fn leading_backdrop_edits(
 }
 
 /// The two columns, longitude first, that make the plot a map while the marks
-/// in `mark_ordinals` hold them: the table's coordinate pair, or, when the table
-/// has none, the two columns a plot that carries the generator's projection
+/// in `mark_ordinals` hold them: the table's coordinate pair, or, in a table
+/// without one, the two columns a plot that carries the generator's projection
 /// already draws. The second is a map saved over columns no label or name calls
 /// coordinates, and a column put on either of its axes takes it off the map:
 /// `a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves`.
