@@ -16,7 +16,9 @@ use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::{route, OpenRequest, Route};
 use brightfield_shell::overlays::CloseAnswer;
+use brightfield_shell::protocol::{SpineRole, SpineRow};
 use brightfield_shell::run::Runner;
+use brightfield_shell::spine::SpineState;
 use brightfield_shell::window::{Boot, Leaving, MeridianApp};
 
 fn scratch() -> &'static Path {
@@ -372,19 +374,30 @@ fn a_link_is_refused_as_a_link() {
     );
 }
 
-/// The spine's step and table labels, in the order it lists them.
+/// The labels of the spine's rows as the Protocol opened, in the order it lists them.
 fn spine_labels(win: &Window) -> Vec<String> {
     win.app
         .protocol_model()
         .spine()
         .into_iter()
-        .filter(|row| row.depth == 0)
         .map(|row| row.label)
         .collect()
 }
 
-/// A file whose values cast lists neither the step that keeps values that did not cast nor its
-/// `__failed` table on the spine, and the same Protocol run with a row in that table lists both.
+/// The closed drawer under a table, where the spine keeps the steps that load its file, cast its
+/// values and keep the ones that did not cast.
+fn ingest_drawer(win: &Window) -> SpineRow {
+    win.app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|row| row.role == SpineRole::PlumbingDrawer)
+        .unwrap_or_else(|| panic!("no drawer in {:?}", spine_labels(win)))
+}
+
+/// A file whose values cast opens with neither the step that keeps values that did not cast nor
+/// its `__failed` table on the spine, and nothing on the drawer that holds them. The same Protocol
+/// run with a row in that table says so on the closed drawer, and on the step inside it.
 #[test]
 fn the_failed_rows_step_shows_only_when_rows_failed() {
     let clean = input("all-cast").join("all_cast.csv");
@@ -401,6 +414,7 @@ fn the_failed_rows_step_shows_only_when_rows_failed() {
         "{labels:?} {}",
         win.said()
     );
+    assert_eq!(ingest_drawer(&win).badge_text, None);
 
     // A value that did not cast, as the failed-rows step keeps one: its statement is made to
     // keep a row, and the Protocol opened again from its folder runs it.
@@ -423,12 +437,19 @@ fn the_failed_rows_step_shows_only_when_rows_failed() {
     .unwrap();
     let mut win = Window::new();
     win.open(&dir);
-    let labels = spine_labels(&win);
-    assert!(
-        labels.iter().any(|l| l == "failed_all_cast")
-            && labels.iter().any(|l| l == "all_cast__failed"),
-        "{labels:?} {}",
-        win.said()
+    assert_eq!(ingest_drawer(&win).badge_text.as_deref(), Some("1 failed"));
+    win.app.protocol_model_mut().expand_all_folds();
+    let rows = win.app.protocol_model().spine();
+    let step = rows
+        .iter()
+        .find(|row| row.step_id() == Some("failed_all_cast"))
+        .unwrap_or_else(|| panic!("the failed-rows step is listed: {}", win.said()));
+    assert_eq!(step.badge_text.as_deref(), Some("1 failed"));
+    assert_eq!(
+        step.quarantine_step
+            .as_ref()
+            .map(|(_, _, table, rows, _)| (table.as_str(), *rows)),
+        Some(("all_cast__failed", 1))
     );
 }
 
@@ -450,19 +471,16 @@ fn a_failed_rows_step_skipped_as_current_stays_off_the_spine() {
     let mut again = Window::new();
     again.open(&dir);
     // The second run found the steps current and skipped them, the failed-rows step among them.
-    let silver = again
+    let row = again
         .app
         .protocol_model()
         .spine()
         .into_iter()
-        .find(|row| row.label == "silver_twice_run")
-        .expect("the silver step is listed");
-    // Its table is current, so its row says so rather than reading as a step that did not happen.
-    assert!(
-        silver.kind.contains(brightfield_protocol::UP_TO_DATE),
-        "{}",
-        silver.kind
-    );
+        .find(|row| row.label == "twice_run")
+        .expect("the table is listed");
+    // The table is current, so its row is marked as made rather than as a step that did not
+    // happen.
+    assert_eq!(row.state, Some(SpineState::Ok));
     assert!(
         again.app.protocol_model().step_ran("silver_twice_run"),
         "a step skipped as current has made its table: {}",
@@ -1754,17 +1772,23 @@ fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
             !refused.contains("treating as opaque") && !refused.contains("os error"),
             "the banner carries no engine output: {refused}"
         );
+        // The step's row stands for the table nothing can name, and carries the flag that says why.
         let silver = again
             .app
             .protocol_model()
             .spine()
             .into_iter()
-            .find(|row| row.label == "silver_unreadable_step")
+            .find(|row| row.step_id() == Some("silver_unreadable_step"))
             .unwrap_or_else(|| panic!("the silver step is listed: {:?}", spine_labels(&again)));
-        assert_eq!(
-            silver.kind, "sql \u{b7} unreadable",
-            "the step whose file was refused is marked as unreadable"
+        assert!(
+            silver
+                .marks
+                .iter()
+                .any(|mark| mark.starts_with("unreadable")),
+            "the step whose file was refused is marked as unreadable: {:?}",
+            silver.marks
         );
+        assert!(silver.badge_text.is_some(), "its row shows no warning");
     }
 }
 

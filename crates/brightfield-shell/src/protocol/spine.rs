@@ -1941,7 +1941,10 @@ impl ProtocolModel {
                 None => self.assets.get(node_id).and_then(|meta| meta.row_count),
             };
             row.row_count = rows_measured;
-            row.output = if typed.is_some() && rows_measured.is_none() {
+            // The row of a step no file records, merged with its table's, says
+            // so in place of its count: its mark alone reads as any step not
+            // run. The count stays in `row_count` and the row's kind.
+            row.output = if typed.is_some() && (merged_step.is_some() || rows_measured.is_none()) {
                 Some(NOT_RECORDED.to_string())
             } else {
                 rows_measured.map(rows_output)
