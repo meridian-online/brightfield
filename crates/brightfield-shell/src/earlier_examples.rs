@@ -299,6 +299,10 @@ fn remove(dir: &Path) -> std::io::Result<()> {
     if name.ends_with(REMOVING_SUFFIX) {
         return std::fs::remove_dir_all(dir);
     }
+    // Asked and let go, since Windows renames no folder with a file open in it.
+    if crate::run_lock::try_take(dir).is_none() {
+        return Err(std::io::Error::other("another Brightfield is running it"));
+    }
     // Its database is found by the folder's path, so before the rename.
     let database = database_dir(dir);
     let aside = dir.with_file_name(format!("{name}{REMOVING_SUFFIX}"));

@@ -457,8 +457,9 @@ fn clearing_earlier_examples_removes_one_that_was_opened_and_run_and_its_databas
     );
 }
 
-/// **Clear keeps an earlier version the analyst changed, or has open.** A
-/// changed step, an added chart and the window's own folder are each kept.
+/// **Clear keeps an earlier version the analyst changed, has open or is
+/// running.** A changed step, an added chart, the window's own folder and one
+/// whose run lock is held are each kept.
 #[test]
 fn clearing_earlier_examples_keeps_one_that_was_changed_or_is_open() {
     let _config = datasets_into_scratch("earlier_kept");
@@ -481,6 +482,12 @@ fn clearing_earlier_examples_keeps_one_that_was_changed_or_is_open() {
 
     clear(Some(&dir)).unwrap();
     assert!(step.is_file(), "the open Protocol was cleared");
+
+    let running = run_lock::try_take(&dir).expect("no run holds the folder");
+    let refused = clear(None).expect_err("a folder a run holds was cleared");
+    assert!(refused.contains("another Brightfield"), "{refused}");
+    assert!(step.is_file(), "a folder a run holds was cleared");
+    drop(running);
 
     // Each of those was the only thing keeping it.
     clear(None).unwrap();
