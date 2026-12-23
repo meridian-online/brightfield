@@ -49,7 +49,8 @@ pub struct StepSettings {
     inherited: Option<u32>,
     /// The longest arc waits between attempts, when the retry caps it.
     longest_wait: Option<f64>,
-    /// Whether arc runs the step every time ([`runs_every_time`]).
+    /// What [`runs_every_time`] answers for the step
+    /// (`an_operator_arc_always_runs_is_not_said_to_be_skipped`).
     always_runs: bool,
     /// What the settings say, as the form starts from.
     pub(crate) says: Says,
