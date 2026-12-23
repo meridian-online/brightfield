@@ -1846,20 +1846,33 @@ pub(crate) fn forget_steps(db: &Path, names: &BTreeSet<String>) -> Result<(), St
     )
 }
 
-/// The steps arc's record says have run to the end, in the database at `db`; none when it cannot
-/// be read.
-pub(crate) fn recorded_steps(db: &Path) -> BTreeSet<String> {
+/// The steps arc's record says have run to the end, in the database at `db`, read without holding
+/// it from other readers; none when it is not there or arc has kept no record in it.
+pub(crate) fn recorded_steps(db: &Path) -> Result<BTreeSet<String>, String> {
+    if !db.is_file() {
+        return Ok(BTreeSet::new());
+    }
     let read = || -> duckdb::Result<BTreeSet<String>> {
-        let conn = duckdb::Connection::open(db)?;
+        let conn = duckdb::Connection::open_in_memory()?;
+        conn.execute_batch(&format!(
+            "ATTACH {} AS __run (READ_ONLY)",
+            literal(&db.to_string_lossy())
+        ))?;
+        let state: i64 = conn.query_row(
+            "SELECT count(*) FROM duckdb_tables() WHERE database_name = '__run' AND table_name = \
+             '_arcform_state'",
+            [],
+            |row| row.get(0),
+        )?;
+        if state == 0 {
+            return Ok(BTreeSet::new());
+        }
         let mut names =
-            conn.prepare("SELECT step_name FROM _arcform_state WHERE status = 'success'")?;
+            conn.prepare("SELECT step_name FROM __run._arcform_state WHERE status = 'success'")?;
         let names = names.query_map([], |row| row.get(0))?;
         names.collect()
     };
-    if !db.is_file() {
-        return BTreeSet::new();
-    }
-    read().unwrap_or_default()
+    read().map_err(|e| format!("{}: {e}", db.display()))
 }
 
 /// Run `statement` over arc's record of its steps, `_arcform_state`, in the database at `db`, when

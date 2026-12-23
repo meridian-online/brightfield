@@ -888,47 +888,89 @@ fn opening_an_own_files_protocol_runs_no_operator_that_exports_or_publishes() {
 }
 
 #[test]
-fn a_table_read_from_an_export_is_not_added_to_twice_by_a_later_step() {
-    let p = own_files::create(&csv_folder("exporting-more").join("orders.csv")).unwrap();
-    let manifest = p.dir.join("arcform.yaml");
-    let mut text = std::fs::read_to_string(&manifest).unwrap();
-    text.push_str(
-        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
-         dest: out/orders.parquet\n  - name: back\n    sql: models/back.sql\n  \
-         - name: more\n    sql: models/more.sql\n",
-    );
-    std::fs::write(&manifest, text).unwrap();
-    std::fs::write(
-        p.dir.join("models/back.sql"),
-        "CREATE OR REPLACE TABLE back AS SELECT id FROM read_parquet('out/orders.parquet');\n",
-    )
-    .unwrap();
-    std::fs::write(
-        p.dir.join("models/more.sql"),
-        "INSERT INTO back SELECT id FROM raw_orders;\n",
-    )
-    .unwrap();
-    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
-    let back = || query_strings(&db, "SELECT count(*)::VARCHAR FROM back");
+fn tables_built_from_an_export_stand_together_until_the_next_run() {
+    const READ: &str = "SELECT id FROM read_parquet('out/orders.parquet')";
+    const RAW: &str = "SELECT id FROM raw_orders";
+    // Each builds `total` from the exported rows and the source's, by two steps.
+    let shapes = [
+        (
+            "added-to",
+            vec![],
+            vec![
+                ("total", format!("CREATE OR REPLACE TABLE total AS {READ}")),
+                ("more", format!("INSERT INTO total {RAW}")),
+            ],
+        ),
+        (
+            "adds-to",
+            vec![("total", format!("CREATE OR REPLACE TABLE total AS {RAW}"))],
+            vec![("more", format!("INSERT INTO total {READ}"))],
+        ),
+        (
+            "one-step-on",
+            vec![],
+            vec![
+                ("back", format!("CREATE OR REPLACE TABLE back AS {READ}")),
+                (
+                    "total",
+                    "CREATE OR REPLACE TABLE total AS FROM back".to_string(),
+                ),
+                ("more", format!("INSERT INTO total {RAW}")),
+            ],
+        ),
+    ];
+    for (shape, before, after) in shapes {
+        let input = format!("exporting-{shape}");
+        let p = own_files::create(&csv_folder(&input).join("orders.csv")).unwrap();
+        let manifest = p.dir.join("arcform.yaml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        let add = |steps: &[(&str, String)]| {
+            let mut entries = String::new();
+            for (step, sql) in steps {
+                std::fs::write(
+                    p.dir.join(format!("models/{step}.sql")),
+                    format!("{sql};\n"),
+                )
+                .unwrap();
+                entries.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+            }
+            entries
+        };
+        text.push_str(&add(&before));
+        text.push_str(
+            "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+             dest: out/orders.parquet\n",
+        );
+        text.push_str(&add(&after));
+        std::fs::write(&manifest, text).unwrap();
+        let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+        let total = || query_strings(&db, "SELECT count(*)::VARCHAR FROM total");
+        let run = || {
+            let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+            assert!(run.succeeded, "{shape}: {}", run.log);
+        };
 
-    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
-    assert!(run.succeeded, "{}", run.log);
-    assert_eq!(back(), ["4"]);
-
-    // Two rows from the file as the Run left it, and one from the source as it is now.
-    std::fs::write(
-        csv_folder("exporting-more").join("orders.csv"),
-        "id,customer_id,total\n10,1,19.5\n",
-    )
-    .unwrap();
-    for open in ["first", "second"] {
+        run();
+        assert_eq!(total(), ["4"], "{shape}");
         own_files::reopen_one_source(&p.dir, &runner()).unwrap();
-        assert_eq!(back(), ["3"], "after the {open} open");
-    }
+        assert_eq!(total(), ["4"], "{shape}, opened with nothing changed");
+        run();
+        assert_eq!(total(), ["4"], "{shape}, run again with nothing changed");
 
-    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
-    assert!(run.succeeded, "{}", run.log);
-    assert_eq!(back(), ["2"]);
+        std::fs::write(
+            csv_folder(&input).join("orders.csv"),
+            "id,customer_id,total\n10,1,19.5\n",
+        )
+        .unwrap();
+        for open in ["first", "second"] {
+            own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+            assert_eq!(total(), ["4"], "{shape}, after the {open} open");
+            let raw = query_strings(&db, "SELECT count(*)::VARCHAR FROM raw_orders");
+            assert_eq!(raw, ["1"], "{shape}: the source is read again");
+        }
+        run();
+        assert_eq!(total(), ["2"], "{shape}, after the next Run");
+    }
 }
 
 #[test]
