@@ -3665,6 +3665,7 @@ mod tests {
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),
+            undrawn_splits: Vec::new(),
             shapes: None,
             navigated_empty: false,
             committed_rect: None,

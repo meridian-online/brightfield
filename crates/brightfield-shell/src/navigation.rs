@@ -144,6 +144,9 @@ pub enum AxisRefusal {
     Categorical,
     /// The plot draws nothing on this axis, so there is no scale to move.
     Missing,
+    /// The plot is split into small multiples. Its scales place one panel, and
+    /// a frame that held no row of some panel would drop that panel.
+    Split,
 }
 
 impl AxisRefusal {
@@ -155,6 +158,9 @@ impl AxisRefusal {
                 format!("The {axis} axis shows categories; pan and zoom require numbers or dates.")
             }
             Self::Missing => format!("This chart has no {axis} axis to zoom or pan."),
+            Self::Split => {
+                "Pan and zoom are not available yet on a chart split into small charts.".to_string()
+            }
         }
     }
 }
@@ -185,6 +191,9 @@ fn continuous(scales: &ScaleSet, channel: Channel) -> Result<(f64, f64, f64, f64
     let Some(scale) = scales.get(channel) else {
         return Err(AxisRefusal::Missing);
     };
+    if scales.is_split() {
+        return Err(AxisRefusal::Split);
+    }
     match scale {
         Scale::Band { .. } => Err(AxisRefusal::Categorical),
         _ => {

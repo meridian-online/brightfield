@@ -1723,7 +1723,9 @@ impl LiveDashboard {
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     for plot in &mut composed.plots {
-        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+        // A split plot's scales place its first panel, so no band is placed by
+        // them.
+        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 || plot.scales.is_split() {
             continue;
         }
         let held = plot_selection(session, plot);
