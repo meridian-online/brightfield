@@ -14,7 +14,7 @@ WHAT IT REFUSES
         exit 5  CHANGELOG.md has no `## [X.Y.Z]` heading for that number
         exit 6  the heading is there with nothing under it
         exit 9  changelog.d/ still holds an entry, which the release would carry
-                and its notes would miss (scripts/changelog.py gathers them)
+                and its notes would miss
 
     On success it writes that heading's section of the changelog as the step
     output `notes` (to the file `--github-output` names, which on a runner is
@@ -174,7 +174,7 @@ def changelog_section(changelog: Path, version: str) -> str:
     return body + "\n"
 
 
-def refuse_entries_left(root: Path) -> None:
+def refuse_entries_left(root: Path, version: str) -> None:
     """Refuse while changelog.d/ holds anything but its README or a dotfile.
 
     Read here rather than through scripts/changelog.py, so the rehearsal's copy
@@ -187,9 +187,10 @@ def refuse_entries_left(root: Path) -> None:
     if left:
         raise Refused(
             EXIT_ENTRIES_LEFT,
-            f"{ENTRIES_REL}/ still holds {', '.join(left)}. The release would carry those changes and its "
-            "notes would not. Run `scripts/changelog.py gather X.Y.Z` before tagging. If this version's "
-            f"section is already in {CHANGELOG_REL}, move the entries into it by hand and delete their files.",
+            f"{ENTRIES_REL}/ still holds {', '.join(left)}, and {CHANGELOG_REL}'s `## [{version}]` section is "
+            "already written. The release would carry those changes and its notes would not. Move the entries "
+            "into that section by hand and delete their files, or tag the release's own commit if they "
+            "merged after it.",
         )
 
 
@@ -230,7 +231,7 @@ def check_tag(root: Path, tag: str, github_output: Path | None) -> None:
             "Tag the commit that bumps the version, or bump it first.",
         )
     body = changelog_section(root / CHANGELOG_REL, version)
-    refuse_entries_left(root)
+    refuse_entries_left(root, version)
     if github_output is not None:
         write_output(github_output, body)
     print(f"{tag}: {MANIFEST_REL} and {CHANGELOG_REL} agree; release notes are that section.")
@@ -705,7 +706,7 @@ def self_test() -> int:
             ("the guard call replaced by `true`", (RELEASE_WORKFLOW, f"        run: {guard_call}", f"        run: true # {guard_call}")),
             ("the guard's notes sent nowhere", (RELEASE_WORKFLOW, '--github-output "${GITHUB_OUTPUT}"', "--github-output /dev/null")),
             ("the guard's manifest check removed", (SCRIPT_REL, "    if version != manifest_version:", "    if False:")),
-            ("the guard's check for entries left removed", (SCRIPT_REL, "    refuse_entries_left(root)\n", "")),
+            ("the guard's check for entries left removed", (SCRIPT_REL, "    refuse_entries_left(root, version)\n", "")),
         )
         for label, edit in rehearsal_cases:
             try:
