@@ -1167,6 +1167,47 @@ fn a_spec_loaded_again_reads_the_cast_columns() {
     reloaded.present().expect("the written spec composes");
 }
 
+/// **A cast table with no column to chart opens on its rows**, read through the cast. Its spec
+/// declares two sources, the file and the query that casts it, and the rows are the query's.
+#[test]
+fn a_cast_table_with_no_column_to_chart_reads_its_cast_rows() {
+    let path = typed_with(
+        "cast-no-chart",
+        "price,region\n$10.00,North\n$10.00,North\n",
+        &[("price", "finance.currency.amount")],
+    );
+    let (mut opened, _) = open_typed(&path, &unbundled());
+    assert!(opened.dashboard.tiles().is_empty(), "a column has a tile");
+    assert_eq!(opened.live.spec().data.len(), 2, "the column was not cast");
+    assert!(type_of(&mut opened.live, "price").starts_with("DECIMAL"));
+
+    // As opened, and as the written spec opens again on its own.
+    let written = opened.spec_file.as_ref().expect("the spec was written");
+    let text = std::fs::read_to_string(written).expect("the spec reads");
+    let mut reloaded = LiveDashboard::load_str(&text, None).expect("the written spec loads");
+    for live in [&mut opened.live, &mut reloaded] {
+        assert_eq!(live.rows_source(), Some(data_file::SOURCE));
+        assert_eq!(live.rows_selection().as_deref(), Some("sel"));
+        let page = fetch_page(
+            live.coordinator().session(),
+            0,
+            0..5,
+            RowsAudience::Reader,
+            &RowsView::default(),
+        )
+        .expect("the grid reads");
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"price"), "{names:?}");
+        let counted = live
+            .coordinator()
+            .session()
+            .step_rows_count(0, RowsAudience::Reader);
+        assert_eq!(counted.expect("the rows are counted"), 2);
+    }
+    let whole = reloaded.present().expect("the written spec composes");
+    assert!(whole.plots.is_empty());
+}
+
 /// **A column DuckDB already read as a number is not cast through its text**, which would turn
 /// `1e16` into `116.00` and round `123.456`.
 #[test]
