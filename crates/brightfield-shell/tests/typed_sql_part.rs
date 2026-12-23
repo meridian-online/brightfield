@@ -382,4 +382,22 @@ fn another_parts_rows_are_not_brought_back_under_the_part_at_the_cursor() {
         !line.as_deref().is_some_and(|l| l.contains("old")),
         "{line:?}"
     );
+    // Back to the CTE, and again into the subquery: half typed there, the
+    // CTE's rows still do not come back.
+    win.keys(egui::Key::Backspace, " and".len());
+    win.read();
+    win.keys(egui::Key::ArrowLeft, last.len() + 1);
+    win.read();
+    assert_eq!(
+        win.app.typed_part_line().as_deref(),
+        Some("Previewing old, the part of the statement at the cursor")
+    );
+    win.keys(egui::Key::ArrowRight, last.len() + 1);
+    win.read();
+    win.type_text(" and");
+    let line = win.app.typed_part_line();
+    assert!(
+        !line.as_deref().is_some_and(|l| l.contains("old")),
+        "{line:?}"
+    );
 }

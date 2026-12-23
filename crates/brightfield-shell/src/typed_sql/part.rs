@@ -322,6 +322,17 @@ impl TypedReads {
         let (held, warm) = (Arc::clone(&self.profiles_held), Arc::clone(&self.warm));
         self.workers.retain(|worker| !worker.is_finished());
         self.workers.push(std::thread::spawn(move || {
+            // A part that does not parse reads no table, so it is refused in
+            // DuckDB's words before the shared connection is asked for, and
+            // the steps loaded for the text that parsed last stay loaded.
+            if statement_reading(&sql).is_err() {
+                if let Err(why) = brightfield_engine::read_only_statement(&sql) {
+                    let why = PreviewRefusal::Engine(why).to_string();
+                    let _ = send.send(PartLanded::Page(Err(why)));
+                    wake();
+                    return;
+                }
+            }
             let of = part_of(&source, &text, &sql);
             let Some(page) = read_part_page(&hooks, &source, &warm, &of, &over, &stopped) else {
                 return;
@@ -365,6 +376,9 @@ impl TypedReads {
         };
         match landed {
             PartLanded::Page(Ok(page)) => {
+                // A refusal goes once another part reads, so coming back to
+                // the refused part reads it again.
+                self.parts.refused = None;
                 self.parts.shown = Some(PartAnswer {
                     text: read.key.0.clone(),
                     part: read.part.clone(),

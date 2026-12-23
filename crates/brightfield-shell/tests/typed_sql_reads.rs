@@ -613,6 +613,72 @@ fn text_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
     );
 }
 
+/// The part of the statement at the cursor, the caret after `marker`, read
+/// to its profile or refused.
+fn part(r: &mut TypedReads, text: &str, marker: &str) {
+    let caret = text.find(marker).expect("the marker") + marker.len();
+    r.edit(text, Instant::now());
+    let until = Instant::now() + Duration::from_secs(60);
+    // The part found for earlier text is not the part of this text.
+    while r.part().is_none() {
+        assert!(Instant::now() < until, "no part found");
+        r.caret_at(text, caret);
+        r.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.ask_part();
+    poll_until(r, TypedReads::part_answered, Duration::from_secs(60));
+}
+
+/// A part over a step keeps that step loaded while its text passes through
+/// words that do not parse, as the statement's own read does.
+#[test]
+fn a_part_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
+    use brightfield_shell::typed_sql::PartView;
+    let _beside = beside_the_others();
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let data = dir.path().join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let mut source = housing_source();
+    source.data = data.clone();
+    source.reader = FileReader::Csv;
+    source.root_table = "tally".into();
+    source.runner = None;
+    source.steps = vec![sql_step(
+        "doubled",
+        "select v * 2 as w from tally",
+        &["tally"],
+    )];
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    let rows = |r: &TypedReads| match r.part_view() {
+        Some(PartView::Rows(part)) => part.page.rows.len(),
+        _ => panic!("the part's rows are shown"),
+    };
+    part(
+        &mut r,
+        "with a as (select * from doubled) select * from a",
+        "doubled",
+    );
+    assert_eq!(rows(&r), 3);
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    part(
+        &mut r,
+        "with a as (select * from doubled where) select * from a",
+        "where",
+    );
+    part(
+        &mut r,
+        "with a as (select * from doubled where w > 0) select * from a",
+        "w > 0",
+    );
+    assert_eq!(
+        rows(&r),
+        3,
+        "the rows loaded before the text stopped parsing"
+    );
+}
+
 /// A refusal is read as soon as the text is, and said once the text has
 /// rested, unless the author asked for the read.
 #[test]
