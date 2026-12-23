@@ -702,6 +702,9 @@ impl MeridianApp {
                     if let Some(left) = typed.pause_left(now) {
                         ctx.request_repaint_after(left);
                     }
+                    if let Some(left) = typed.refusal_left(now).filter(|left| !left.is_zero()) {
+                        ctx.request_repaint_after(left);
+                    }
                 }
                 close = false;
                 match event {
@@ -733,7 +736,8 @@ impl MeridianApp {
                             }
                             None => {
                                 if let Some(typed) = self.typed.as_mut() {
-                                    typed.read_now();
+                                    typed.ask();
+                                    ctx.request_repaint();
                                 }
                             }
                         }
