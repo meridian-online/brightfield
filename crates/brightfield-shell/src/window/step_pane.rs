@@ -3144,6 +3144,31 @@ mod tests {
         }
     }
 
+    /// The App Sandbox grants the data's folder and not the one above it, so
+    /// nothing may depend on listing the folder above.
+    #[cfg(unix)]
+    #[test]
+    fn a_load_step_previews_when_the_folder_above_its_data_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |dir: &Path, mode: u32| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        for folder in ["data", "data [2024]"] {
+            let root = tempfile::tempdir().expect("a folder");
+            std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
+            let (dir, load) = orders_protocol(root.path(), folder);
+            mode(root.path(), 0o311);
+            let listed = std::fs::read_dir(root.path()).is_ok();
+            let outcome = previewed(&dir, &load);
+            mode(root.path(), 0o755);
+            assert!(
+                !listed,
+                "the folder above could be listed, so this tests nothing"
+            );
+            assert_previews_three_rows(outcome, folder);
+        }
+    }
+
     #[test]
     fn a_source_recorded_from_the_protocol_folder_is_found_from_there() {
         let root = tempfile::tempdir().expect("a folder");

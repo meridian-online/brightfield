@@ -1052,11 +1052,30 @@ fn split_glob_prefix(resolved: &Path) -> Option<(PathBuf, Vec<Component<'_>>)> {
     Some((prefix, suffix_parts))
 }
 
-/// `path` written so DuckDB reads that one file, whatever pattern characters its
-/// folders' names hold.
-fn as_one_file(path: &Path) -> String {
+/// Whether DuckDB, given `path` as it is written, reads the file at `canon` once
+/// and no other.
+fn reads_that_file_alone(conn: &Connection, path: &Path, canon: &Path) -> bool {
+    let read = || -> duckdb::Result<Vec<String>> {
+        conn.prepare("SELECT file FROM glob(?)")?
+            .query_map([path.to_string_lossy()], |r| r.get(0))?
+            .collect()
+    };
+    let is_the_file =
+        |found: &String| std::fs::canonicalize(found).is_ok_and(|found| found == canon);
+    read().is_ok_and(|read| matches!(&read[..], [only] if is_the_file(only)))
+}
+
+/// `canon` written so DuckDB reads that one file, whatever pattern characters its
+/// folders' names hold. The pattern characters are escaped when the path as it
+/// stands would read another file. An escaped path is found by listing the folder
+/// above, which the App Sandbox may refuse, so it is not the first choice.
+fn as_one_file(conn: &Connection, canon: &Path) -> String {
+    let path = canon.to_string_lossy();
+    if !path.contains(['*', '?', '[']) || reads_that_file_alone(conn, canon, canon) {
+        return path.into_owned();
+    }
     let mut out = String::new();
-    for ch in path.to_string_lossy().chars() {
+    for ch in path.chars() {
         if matches!(ch, '*' | '?' | '[') {
             out.extend(['[', ch, ']']);
         } else {
@@ -1079,15 +1098,7 @@ fn file_named_like_a_pattern(
     if !canon.is_file() || !canon_roots.iter().any(|root| canon.starts_with(root)) {
         return None;
     }
-    let mut stmt = conn.prepare("SELECT file FROM glob(?)").ok()?;
-    let read: Vec<String> = stmt
-        .query_map([resolved.to_string_lossy()], |r| r.get(0))
-        .ok()?
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let is_the_file =
-        |found: &String| std::fs::canonicalize(found).is_ok_and(|found| found == canon);
-    (!read.is_empty() && read.iter().all(is_the_file)).then_some(canon)
+    reads_that_file_alone(conn, resolved, &canon).then_some(canon)
 }
 
 /// Resolve literal local file-reader calls (`read_csv`, `read_parquet`,
@@ -1235,7 +1246,7 @@ fn check_local_reader_target(
         if total > file_limit {
             return Err(PreviewRefusal::TooLarge { bytes: total });
         }
-        return Ok(Some((as_one_file(&canon), meta.len())));
+        return Ok(Some((as_one_file(conn, &canon), meta.len())));
     }
 
     let Some((prefix, suffix_parts)) = split_glob_prefix(&resolved) else {
