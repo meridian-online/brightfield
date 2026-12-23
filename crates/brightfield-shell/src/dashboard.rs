@@ -383,7 +383,7 @@ pub enum ChosenBy {
     CoordinatePair {
         /// The paired latitude column's name.
         latitude: String,
-        /// Which test found the pair: `"label"`, `"name"`, or `"range"` — see
+        /// Which test found the pair: `"label"` or `"name"` — see
         /// this module's private `coordinate_pair`.
         rule: &'static str,
     },
@@ -1312,19 +1312,16 @@ fn trusted_label(semantic: &SemanticType) -> Option<&str> {
 /// index, the latitude's, and which test found them — or `None` when no pair
 /// is there.
 ///
-/// Three tests, in strength order, and the first that answers wins:
+/// Two tests, in strength order, and the first that answers wins:
 ///
 /// - **a finetype label** naming one column `geography.coordinate.longitude`
 ///   and another `geography.coordinate.latitude` — read straight off
 ///   [`role_of`], which already gives both that role;
 /// - **a column name**, case-insensitively `longitude`/`lon`/`lng` beside
-///   `latitude`/`lat`;
-/// - **a measured range that fits degrees**: a column whose profiled `min`/
-///   `max` both fall inside `[-90, 90]` (a plausible latitude) beside one
-///   whose range needs `[-180, 180]` — falls outside `[-90, 90]` somewhere,
-///   which a latitude cannot — and is still inside it. Applied only when each
-///   rule matches **exactly one** column, so a table with two candidate
-///   latitudes finds no pair rather than guessing which is real.
+///   `latitude`/`lat`.
+///
+/// A column's measured range is not a test: a rating from 0 to 1 beside a
+/// duration of 60 to 180 minutes fits degrees as well as a real pair does.
 ///
 /// Each candidate still has to be a column [`tile_for`] would draw in the
 /// first place — nameable, non-null, more than one distinct value, and
@@ -1364,32 +1361,6 @@ pub(crate) fn coordinate_pair(columns: &[ColumnProfile]) -> Option<(usize, usize
         if lon_i != lat_i {
             return Some((lon_i, lat_i, "name"));
         }
-    }
-
-    // Tier 3: the measured range.
-    let range = |c: &ColumnProfile| -> Option<(f64, f64)> {
-        let min: f64 = c.min.as_ref()?.parse().ok()?;
-        let max: f64 = c.max.as_ref()?.parse().ok()?;
-        (min <= max).then_some((min, max))
-    };
-    let candidates = |test: fn(f64, f64) -> bool| -> Vec<usize> {
-        columns
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| eligible(c))
-            .filter(|(_, c)| range(c).is_some_and(|(min, max)| test(min, max)))
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let lat_candidates =
-        candidates(|min, max| (-90.0..=90.0).contains(&min) && (-90.0..=90.0).contains(&max));
-    let lon_candidates = candidates(|min, max| {
-        (-180.0..=180.0).contains(&min)
-            && (-180.0..=180.0).contains(&max)
-            && (min < -90.0 || max > 90.0)
-    });
-    if let ([lat_i], [lon_i]) = (lat_candidates.as_slice(), lon_candidates.as_slice()) {
-        return Some((*lon_i, *lat_i, "range"));
     }
 
     None
@@ -2393,9 +2364,9 @@ mod tests {
     // columns keep the histogram every other column gets
     // -----------------------------------------------------------------
 
-    /// A profiled column carrying a measured `min`/`max`, for
-    /// [`coordinate_pair`]'s range tier — `DuckDB`'s own `CAST(min/max AS
-    /// VARCHAR)` rendering, which is plain decimal text for these values.
+    /// A profiled column carrying a measured `min`/`max`, written as `DuckDB`'s
+    /// own `CAST(min/max AS VARCHAR)` writes them, which is plain decimal text
+    /// for these values.
     fn ranged(name: &str, distinct: u64, min: f64, max: f64) -> ColumnProfile {
         ColumnProfile {
             min: Some(min.to_string()),
@@ -2534,43 +2505,43 @@ mod tests {
         assert_eq!(dash.tiles()[0].paired_column(), None);
     }
 
-    /// **The measured-range tier**, when neither a label nor a name helps: two
-    /// numeric columns named nothing like coordinates, one whose range is a
-    /// plausible latitude and one whose range escapes it but still fits a
-    /// longitude.
+    /// **A measured range alone never makes a pair.** Each table holds exactly
+    /// one column that fits a latitude and one that fits only a longitude, and
+    /// nothing else says they are coordinates: a rating beside a duration with
+    /// the labels FineType gives them, the same two as plain numbers, and two
+    /// unlabelled columns. Each column keeps its own histogram and no map is
+    /// drawn.
     #[test]
-    fn a_coordinate_pair_found_by_its_measured_range_names_the_range_tier() {
-        let dash = of(&[
-            ranged("y_coord", 900, 32.5, 41.9),
-            ranged("x_coord", 900, -124.3, -114.3),
-        ]);
-        // The joint map, then the two columns' own histograms.
-        assert_eq!(dash.tiles().len(), 3, "{dash:?}");
-        let tile = &dash.tiles()[0];
-        assert_eq!(tile.column(), "x_coord", "x is the longitude candidate");
-        assert_eq!(tile.paired_column(), Some("y_coord"));
-        match tile.chosen_by() {
-            ChosenBy::CoordinatePair { rule, .. } => assert_eq!(*rule, "range"),
-            other => panic!("{other:?}"),
+    fn columns_whose_ranges_fit_degrees_are_not_a_coordinate_pair() {
+        let with_label = |label: &str, profile: ColumnProfile| ColumnProfile {
+            semantic: labelled("", "DOUBLE", 2, label).semantic,
+            ..profile
+        };
+        let rating = || ranged("viewer_rating", 98, 0.03, 1.0);
+        let duration = || ranged("duration_minutes", 5, 60.0, 180.0);
+        let integer = "representation.numeric.integer_number";
+        for table in [
+            [
+                with_label("representation.numeric.percentage", rating()),
+                with_label(integer, duration()),
+            ],
+            [
+                with_label("representation.numeric.decimal_number", rating()),
+                with_label(integer, duration()),
+            ],
+            [rating(), duration()],
+        ] {
+            assert_eq!(coordinate_pair(&table), None, "{table:?}");
+            let dash = of(&table);
+            let columns: Vec<&str> = dash.tiles().iter().map(Tile::column).collect();
+            assert_eq!(columns, vec!["viewer_rating", "duration_minutes"]);
+            assert!(
+                dash.tiles()
+                    .iter()
+                    .all(|t| t.kind() != chart_kinds::POINT_MAP),
+                "two ordinary measures were paired into a map: {dash:?}"
+            );
         }
-    }
-
-    /// **An ambiguous range finds no pair rather than guessing.** Two columns
-    /// both fit inside a plausible latitude span, so the range tier — which
-    /// only answers when exactly one column matches each side — declines, and
-    /// each column keeps its own histogram.
-    #[test]
-    fn an_ambiguous_measured_range_is_not_guessed_into_a_pair() {
-        let dash = of(&[
-            ranged("metric_a", 900, 10.0, 40.0),
-            ranged("metric_b", 900, 5.0, 60.0),
-        ]);
-        let kinds: Vec<ChartKindId> = dash.tiles().iter().map(Tile::kind).collect();
-        assert_eq!(
-            kinds,
-            vec![chart_kinds::BINNED_HISTOGRAM, chart_kinds::BINNED_HISTOGRAM],
-            "two ordinary measures were paired into a map: {kinds:?}"
-        );
     }
 
     /// **The count grid can never be a per-column tile**, and the reason is its
