@@ -40,6 +40,7 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use brightfield_keys::BindingContext;
+use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_render::canvas_host::{Color, PixelSize};
 use brightfield_spec::layout::Rect;
 use brightfield_workbench::subject::{Affordance, EmptyState, Icon};
@@ -50,8 +51,8 @@ use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::protocol_panels::{
-    load_in, load_shipped_in, panel_paths, OpenProblem, PanelProblem, ProtocolPanels, ReloadCancel,
-    NOTE_HEIGHT,
+    load_in, load_shipped_in, panel_paths, yaml_paths, OpenProblem, PanelProblem, ProtocolPanels,
+    ReloadCancel, NOTE_HEIGHT,
 };
 
 /// The narrowest a tile is laid out: room for a bar chart's category labels,
@@ -123,7 +124,9 @@ type FileStat = Option<(Option<SystemTime>, u64)>;
 
 /// What the Protocol's folder held when it was last looked at: its run
 /// records, as [`RunMark`] has them, and its manifest and each of its
-/// `panels/*.yaml` with their modification times and byte lengths.
+/// `panels/*.yaml` with their modification times and byte lengths, with those
+/// of its `charts/` and `dashboards/` too when it is held restricted, since its
+/// tiles draw them then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FolderMark {
     runs: RunMark,
@@ -131,7 +134,7 @@ struct FolderMark {
 }
 
 impl FolderMark {
-    fn of(dir: &Path) -> Self {
+    fn of(dir: &Path, confined: bool) -> Self {
         let modified = |path: PathBuf| {
             let stat = std::fs::metadata(&path)
                 .ok()
@@ -139,9 +142,15 @@ impl FolderMark {
             (path, stat)
         };
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let folders: &[&str] = if confined {
+            &[DASHBOARDS_DIR, CHARTS_DIR]
+        } else {
+            &[]
+        };
         Self {
             runs: run_mark(dir),
             sources: std::iter::once(manifest)
+                .chain(folders.iter().flat_map(|folder| yaml_paths(dir, folder)))
                 .chain(panel_paths(dir))
                 .map(modified)
                 .collect(),
@@ -262,14 +271,19 @@ impl PanelTiles {
         let confined = panels.confined;
         let mode = panels.mode;
         let mut tiles = Self::over(dir, name, Ok(panels), Some((body, mode)));
-        tiles.confined = confined;
+        if confined {
+            tiles.confine();
+        }
         tiles
     }
 
     /// Hold the Protocol as restricted: each reload opens it from the results it carries,
     /// confined, as a Protocol nobody has trusted is opened.
     pub fn confine(&mut self) {
-        self.confined = true;
+        if !self.confined {
+            self.confined = true;
+            self.mark = FolderMark::of(&self.dir, true);
+        }
     }
 
     /// Whether the Protocol is held restricted ([`Self::confine`]).
@@ -294,7 +308,7 @@ impl PanelTiles {
         state: Result<ProtocolPanels, OpenProblem>,
         composed_at: Option<(egui::Vec2, Mode)>,
     ) -> Self {
-        let mark = FolderMark::of(&dir);
+        let mark = FolderMark::of(&dir, false);
         Self {
             dir,
             name,
@@ -389,7 +403,7 @@ impl PanelTiles {
         {
             return true;
         }
-        FolderMark::of(&self.dir) != self.mark
+        FolderMark::of(&self.dir, self.confined) != self.mark
     }
 
     /// The tiles the last frame drew, in file-name order. Empty while a tile is
@@ -448,7 +462,7 @@ impl PanelTiles {
         if locked && self.last_load.elapsed() >= self.locked_retry_every {
             return true;
         }
-        let mark = FolderMark::of(&self.dir);
+        let mark = FolderMark::of(&self.dir, self.confined);
         if mark == self.mark {
             return false;
         }
@@ -602,7 +616,7 @@ impl PanelTiles {
         // Marked before the load rather than after it: a file the agent writes
         // while `load` reads the folder then differs from the mark, and the
         // next check reloads for it rather than taking it as seen.
-        let mark = FolderMark::of(&self.dir);
+        let mark = FolderMark::of(&self.dir, self.confined);
         let manifest_moved = mark.sources.first() != self.mark.sources.first();
         let body = self
             .composed_at
