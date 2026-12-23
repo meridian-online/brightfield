@@ -220,7 +220,8 @@ fn bar_lowerer_escapes_quoted_column_names() {
         numeric_data_yaml()
     );
     let results = run_all_marks(&spec_yaml, &["t"]);
-    assert_eq!(results[0].0, 2);
+    // The limit keeps two categories, each with both of its rows.
+    assert_eq!(results[0].0, 4);
     assert_eq!(results[1].0, 2);
     assert!(results[1].1.iter().any(|c| c == HOSTILE_CAT));
     assert!(results[1].1.iter().any(|c| c == HOSTILE_VAL));

@@ -4,7 +4,9 @@
 //! Mutating operations (`Download`, `Update`, `RemovePack`, `RemoveRevision`,
 //! `ClearCategory`) drive `arc assets` via [`crate::assets`] on background
 //! workers and leave open `arcform.yaml` files untouched
-//! (`downloaded_assets_never_edits_open_protocol_yaml`). A transfer started from the
+//! (`downloaded_assets_never_edits_open_protocol_yaml`). `ClearCategory` for the
+//! earlier versions of examples is the exception: [`crate::earlier_examples`]
+//! removes them on a worker without arc. A transfer started from the
 //! sheet lives on [`MeridianApp`] rather than inside [`Overlay::DownloadedAssets`]
 //! so closing the sheet with Esc lets the download finish in the background with
 //! title-band progress and Cancel.
@@ -299,6 +301,20 @@ impl MeridianApp {
                 if self.run_outstanding() || self.asset_run_outstanding() {
                     return;
                 }
+                if category == crate::earlier_examples::CLEAR_CATEGORY {
+                    let open = self.step_values_dir();
+                    let wake = ctx.clone();
+                    self.hold_asset_action_job(
+                        ctx,
+                        "Clearing earlier versions of examples\u{2026}".to_string(),
+                        move |_| {
+                            crate::assets::clear_earlier_examples(open, move || {
+                                wake.request_repaint();
+                            })
+                        },
+                    );
+                    return;
+                }
                 self.start_asset_action_job(
                     ctx,
                     format!("Clearing {category}\u{2026}"),
@@ -363,6 +379,20 @@ impl MeridianApp {
     }
 
     fn start_asset_action_job(&mut self, ctx: &egui::Context, label: String, args: &[&str]) {
+        let wake = ctx.clone();
+        self.hold_asset_action_job(ctx, label, move |runner| {
+            run_asset_action(runner, args, move || wake.request_repaint())
+        });
+    }
+
+    /// Start a job that changes what is on disk and show `label` while it
+    /// runs, unless one is already under way.
+    fn hold_asset_action_job(
+        &mut self,
+        ctx: &egui::Context,
+        label: String,
+        begin: impl FnOnce(&crate::run::Runner) -> AssetActionJob,
+    ) {
         if self
             .assets_manager
             .as_deref()
@@ -378,8 +408,7 @@ impl MeridianApp {
             sheet.error = None;
             sheet.confirm_remove_pack = None;
         }
-        let wake = ctx.clone();
-        let job = run_asset_action(&runner, args, move || wake.request_repaint());
+        let job = begin(&runner);
         self.assets_manager_mut().action_job = Some((label, job));
         ctx.request_repaint();
     }

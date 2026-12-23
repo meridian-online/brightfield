@@ -496,6 +496,45 @@ else
 	failures=$((failures + 1))
 fi
 
+# A create refused with "Resource busy" is tried again, up to four times in
+# all. Every other failure, and every other verb, is reported after one try.
+# This stand-in fails its first BUSY_TIMES calls with BUSY_MESSAGE.
+BUSY="$TMP/busy"
+mkdir -p "$BUSY"
+cat >"$BUSY/hdiutil" <<SH
+#!/usr/bin/env bash
+echo "\$1" >>"$BUSY/calls"
+if [ "\$(wc -l <"$BUSY/calls")" -le "\$BUSY_TIMES" ]; then
+	echo "\$BUSY_MESSAGE" >&2
+	exit 1
+fi
+echo "created on call \$(wc -l <"$BUSY/calls" | tr -d ' ')"
+SH
+chmod +x "$BUSY/hdiutil"
+
+expect_calls() { # expect_calls WHAT VERB BUSY_TIMES MESSAGE WANT_STATUS WANT_CALLS
+	local got calls
+	rm -f "$BUSY/calls"
+	PATH="$BUSY:$PATH" BUSY_TIMES="$3" BUSY_MESSAGE="$4" BRIGHTFIELD_HDIUTIL_RETRY_SECONDS=0 \
+		"$HERE/hdiutil-limited.sh" "$2" "$TMP/busy.dmg" >"$out" 2>&1
+	got=$?
+	calls="$(wc -l <"$BUSY/calls" | tr -d ' ')"
+	if [ "$got" -ne "$5" ] || [ "$calls" -ne "$6" ] || ! grep -qF "$4" "$out"; then
+		echo "  FAIL ${1}: exit ${got} after ${calls} calls, not exit ${5} after ${6} with hdiutil's message:"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+	else
+		echo "  ok   ${1}"
+	fi
+}
+busy_message="hdiutil: create failed - Resource busy"
+expect_calls "a create that is busy twice is made on the third try" create 2 "$busy_message" 0 3
+expect_calls "a create that stays busy fails after four tries" create 99 "$busy_message" 1 4
+expect_calls "a create that fails for another reason is tried once" \
+	create 99 "hdiutil: create failed - No space left on device" 1 1
+expect_calls "a busy detach is left to its caller to retry" \
+	detach 99 "hdiutil: couldn't unmount - Resource busy" 1 1
+
 # all_stopped — the stand-in started its three processes and none is left.
 all_stopped() {
 	local pid left=0
@@ -519,6 +558,9 @@ status=$?
 if [ "$status" -ne 124 ] || ! grep -qF "STALLED: \`hdiutil create $TMP/stalled.dmg\`" "$out"; then
 	echo "  FAIL a stalled call exited ${status}, not 124 with a message naming it:"
 	sed 's/^/       /' "$out"
+	failures=$((failures + 1))
+elif [ "$(cat "$STALL/calls")" != "create" ]; then
+	echo "  FAIL a stalled create was tried more than once"
 	failures=$((failures + 1))
 elif ! all_stopped; then
 	failures=$((failures + 1))
