@@ -3169,11 +3169,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_source_recorded_from_the_protocol_folder_is_found_from_there() {
-        let root = tempfile::tempdir().expect("a folder");
-        std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
-        let (dir, load) = orders_protocol(root.path(), "data");
+    /// The Protocol made from `data` in `root`, its record and its load step
+    /// rewritten to name the file from the Protocol's folder.
+    fn orders_protocol_by_relative_path(root: &Path) -> (PathBuf, String) {
+        std::fs::create_dir(root.join("made")).expect("the Protocol's parent");
+        let (dir, load) = orders_protocol(root, "data");
         let [recorded] = &crate::own_files::source_files(&dir).expect("a record")[..] else {
             panic!("one source file");
         };
@@ -3184,10 +3184,40 @@ mod tests {
         assert!(text.contains(&absolute));
         std::fs::write(&record, text.replace(&absolute, relative)).expect("rewrite the record");
         assert!(load.contains(&absolute));
-        assert_previews_three_rows(
-            previewed(&dir, &load.replace(&absolute, relative)),
-            relative,
-        );
+        let load = load.replace(&absolute, relative);
+        (dir, load)
+    }
+
+    #[test]
+    fn a_source_recorded_from_the_protocol_folder_is_found_from_there() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (dir, load) = orders_protocol_by_relative_path(root.path());
+        assert_previews_three_rows(previewed(&dir, &load), "a relative source");
+    }
+
+    #[test]
+    fn a_relative_source_is_not_read_from_a_folder_its_full_path_also_matches() {
+        let root = tempfile::tempdir().expect("a folder");
+        let work = root.path().join("work [2024]");
+        std::fs::create_dir(&work).expect("the work folder");
+        let (dir, load) = orders_protocol_by_relative_path(&work);
+        let other = root.path().join("work 2/data");
+        std::fs::create_dir_all(&other).expect("another folder");
+        std::fs::write(other.join("orders.csv"), "id\n9\n").expect("others");
+
+        // The file's full path, unescaped, reads the other folder's one row.
+        let full = std::fs::canonicalize(work.join("data/orders.csv")).expect("the full path");
+        let unescaped: i64 = duckdb::Connection::open_in_memory()
+            .expect("in-memory duckdb")
+            .query_row(
+                "SELECT count(*) FROM read_csv(?)",
+                [full.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .expect("a count");
+        assert_eq!(unescaped, 1);
+
+        assert_previews_three_rows(previewed(&dir, &load), "work [2024]");
     }
 
     #[test]
