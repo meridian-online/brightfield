@@ -241,14 +241,19 @@ pub const fn bottom_rail_gaps() -> f32 {
 
 /// Which of a region's sides lie on the window's own edge.
 ///
-/// A band runs the window's width above and below every rail and the canvas,
-/// so the left and right sides are the two a sheet can meet the window on.
+/// The title band runs the window's width above every rail and the canvas, so
+/// no sheet meets the window's top. The status band runs below them wherever
+/// it is drawn; the front door draws none, and its sheets meet the window's
+/// foot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowSides {
     /// The region's left side is the window's left edge.
     pub left: bool,
     /// The region's right side is the window's right edge.
     pub right: bool,
+    /// The region's foot is the window's bottom edge: no band is drawn below
+    /// it.
+    pub bottom: bool,
 }
 
 impl WindowSides {
@@ -256,22 +261,36 @@ impl WindowSides {
     pub const NONE: Self = Self {
         left: false,
         right: false,
+        bottom: false,
     };
     /// A region whose left side is the window's.
     pub const LEFT: Self = Self {
         left: true,
         right: false,
+        bottom: false,
     };
     /// A region whose right side is the window's.
     pub const RIGHT: Self = Self {
         left: false,
         right: true,
+        bottom: false,
     };
     /// A region that runs the window's width.
     pub const BOTH: Self = Self {
         left: true,
         right: true,
+        bottom: false,
     };
+
+    /// These sides, for a region with no band below it: its foot is the
+    /// window's bottom edge too.
+    #[must_use]
+    pub const fn at_the_foot(self) -> Self {
+        Self {
+            bottom: true,
+            ..self
+        }
+    }
 }
 
 /// The margin a region leaves round its sheet: [`sheet_inset`] on a side it
@@ -290,7 +309,7 @@ pub fn sheet_margin(at: WindowSides) -> egui::Margin {
         left: side(at.left),
         right: side(at.right),
         top: sheet_inset() as i8,
-        bottom: sheet_inset() as i8,
+        bottom: side(at.bottom),
     }
 }
 
@@ -389,7 +408,11 @@ const SHEET_RADIUS: f32 = radius::PANEL;
 
 /// A sheet's corners where only its head is rounded: a strip or a header
 /// band, whose foot runs on into the body under it.
-fn head_corners() -> egui::CornerRadius {
+///
+/// Public for a band the shell draws as the head of a sheet, which a fill
+/// with four square corners would square off.
+#[must_use]
+pub fn sheet_head_corners() -> egui::CornerRadius {
     let r = SHEET_RADIUS as u8;
     egui::CornerRadius {
         nw: r,
@@ -412,6 +435,27 @@ pub fn sheet_foot_corners() -> egui::CornerRadius {
         ne: 0,
         sw: r,
         se: r,
+    }
+}
+
+/// Paint `band` as the head of a sheet whose body is the pane drawn directly
+/// under it: the raised tone, rounded at the band's head, and carried a
+/// corner's depth down at either end of its foot.
+///
+/// The pane under the band paints a sheet of its own with four rounded
+/// corners. Where the band's foot meets it, the pane's two outer corners would
+/// each leave a notch of the frame's tone, so those two are filled here. A
+/// pane group's inner corners, on its own gap, stay round.
+pub fn sheet_head(painter: &egui::Painter, band: egui::Rect, mode: Mode) {
+    let raised = colour(semantic(mode.is_dark()).surfaces.raised);
+    painter.rect_filled(band, sheet_head_corners(), raised);
+    let corner = egui::Vec2::splat(SHEET_RADIUS);
+    for left in [band.left(), band.right() - SHEET_RADIUS] {
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(left, band.bottom()), corner),
+            radius::NONE,
+            raised,
+        );
     }
 }
 
@@ -823,7 +867,7 @@ fn strip(
 ) -> StripDrawn {
     let sem = semantic(mode.is_dark());
     ui.painter()
-        .rect_filled(rect, head_corners(), colour(sem.surfaces.raised));
+        .rect_filled(rect, sheet_head_corners(), colour(sem.surfaces.raised));
 
     let mut control = None;
     let mut toggled = false;
@@ -1396,7 +1440,7 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     // The head of the pane's sheet, in the sheet's own tone: the divider at
     // its foot is what sets it off from the body.
     ui.painter()
-        .rect_filled(rect, head_corners(), colour(sem.surfaces.raised));
+        .rect_filled(rect, sheet_head_corners(), colour(sem.surfaces.raised));
 
     let mut x = rect.left() + b.pad_x;
     x += icon_slot(ui, rect, x, subject.icon, b.icon, mode);

@@ -440,7 +440,8 @@ pub struct CanvasPaneRects {
 /// side: a sheet's edge at a fractional x is antialiased across two device
 /// columns at neither's full strength, and the pane beside it starts half a
 /// pixel into the gap. `the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in`
-/// reads that frame back off a capture and counts the columns it runs across.
+/// reads the gap back off a capture and holds every device pixel of it, a
+/// pixel in from each sheet, to the frame's tone.
 ///
 /// `split` is clamped so that each pane keeps at least a point of width: the
 /// drag that writes it has its own floor, and this one is the arithmetic's,

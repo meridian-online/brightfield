@@ -919,8 +919,13 @@ fn draw_report_header(
     };
     let (bar_rect, _) =
         ui.allocate_exact_size(egui::vec2(total_width, bar_h), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(bar_rect, radius::NONE, chrome::colour(sem.surfaces.header));
+    // The bar is the head of the sheet the report stands on: the sheet's tone, rounded where
+    // the sheet is, with the rule at its foot to set it off from the pages.
+    ui.painter().rect_filled(
+        bar_rect,
+        chrome::sheet_head_corners(),
+        chrome::colour(sem.surfaces.raised),
+    );
     ui.painter().line_segment(
         [bar_rect.left_bottom(), bar_rect.right_bottom()],
         egui::Stroke::new(control::HAIRLINE, chrome::colour(sem.borders.subtle)),

@@ -1045,8 +1045,8 @@ pub(super) fn draw_sample_band(
     mode: Mode,
 ) -> bool {
     let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    // The head of the sheet the rows under it stand on, in the sheet's tone.
+    chrome::sheet_head(ui.painter(), band, mode);
     ui.painter().line_segment(
         [band.left_bottom(), band.right_bottom()],
         egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),

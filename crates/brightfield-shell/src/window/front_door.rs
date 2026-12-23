@@ -1423,7 +1423,7 @@ impl MeridianApp {
         if ui.is_rect_visible(rect) {
             let painter = ui.painter().with_clip_rect(rect);
             if response.hovered() {
-                painter.rect_filled(rect, radius::NONE, chrome::colour(sem.surfaces.raised));
+                painter.rect_filled(rect, radius::NONE, chrome::colour(door_row_hover(sem)));
             }
             let mid = rect.center().y;
             if !renaming {
@@ -1672,9 +1672,29 @@ impl MeridianApp {
     }
 }
 
+/// The fill under a hovered row of the door's Protocol list, which is the row F2 renames. The
+/// door stands on a sheet, so it is the tone a row on a sheet takes under the pointer.
+fn door_row_hover(sem: &semantic::Semantic) -> meridian_design::colour::Rgba {
+    sem.rows.hover_background
+}
+
 #[cfg(test)]
 mod tests {
     use super::relative_time;
+
+    /// A hovered row of the door's list shows against the sheet the door stands on, in light and
+    /// in dark: the raised tone under it would be no fill at all.
+    #[test]
+    fn a_hovered_door_row_shows_against_the_sheet() {
+        for dark in [false, true] {
+            let sem = meridian_design::semantic(dark);
+            assert_ne!(
+                super::door_row_hover(sem),
+                sem.surfaces.raised,
+                "dark: {dark}"
+            );
+        }
+    }
 
     /// Every bucket of a Protocols row's relative time, walked from both
     /// sides of every boundary.

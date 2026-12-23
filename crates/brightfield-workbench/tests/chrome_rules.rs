@@ -394,6 +394,13 @@ fn a_sheet_stands_a_whole_gap_in_from_the_windows_edge() {
             "a band runs above and below, so no sheet meets the window there"
         );
     }
+    // The front door draws no band below its regions, so their sheets meet the
+    // window's foot and stand the whole gap in from it.
+    let foot = chrome::sheet_margin(chrome::WindowSides::RIGHT.at_the_foot());
+    assert_eq!(
+        (foot.left, foot.right, foot.top, foot.bottom),
+        (half, gap, half, gap)
+    );
 }
 
 /// A pane's frame is a sheet: the raised tone over the whole of its
@@ -440,6 +447,44 @@ fn a_panes_frame_is_a_rounded_sheet_with_no_outline() {
             None,
             "the pane drew in the outline's ink in {mode:?}"
         );
+    }
+}
+
+/// A band drawn as the head of the sheet a pane carries on under it: rounded
+/// at its own two upper corners, and filled a corner's depth below either end
+/// of its foot, where the pane's own rounded corners would show the frame.
+#[test]
+fn a_band_over_a_pane_is_the_head_of_its_sheet() {
+    let band = egui::Rect::from_min_size(PANE.min, egui::vec2(PANE.width(), 28.0));
+    for mode in [Mode::Light, Mode::Dark] {
+        let sem = meridian_design::semantic(mode.is_dark());
+        let raised = chrome::colour(sem.surfaces.raised);
+        let (_, primitives) = frame_pixels(|ui| {
+            chrome::sheet_head(ui.painter(), band, mode);
+        });
+        let nearest = |corner: egui::Pos2| {
+            vertices(&primitives)
+                .filter(|v| v.color == raised)
+                .map(|v| (v.pos - corner).length())
+                .fold(f32::INFINITY, f32::min)
+        };
+        for corner in [band.left_top(), band.right_top()] {
+            assert!(
+                nearest(corner) > 1.0,
+                "the band's head corner at {corner:?} is square in {mode:?}"
+            );
+        }
+        // The pane's outer corners begin at the band's foot: the fill reaches
+        // each, and a corner's depth below it.
+        let depth = egui::vec2(0.0, meridian_design::radius::PANEL);
+        for corner in [band.left_bottom(), band.right_bottom()] {
+            for at in [corner, corner + depth] {
+                assert!(
+                    nearest(at) < 0.75,
+                    "no fill reaches {at:?} under the band's foot in {mode:?}"
+                );
+            }
+        }
     }
 }
 

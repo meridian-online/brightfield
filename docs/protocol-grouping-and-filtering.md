@@ -42,7 +42,7 @@ At rest, `FoldState::default_for` applies `AUTO_FOLD_STEP_THRESHOLD = 8` counted
 
 ## Navigator Spine in List and Thin widths
 
-In `SpineWidth::List` (248 pt default width, 160 pt minimum width), the Spine renders uniform left stage headers instead of bespoke model-first join curves or unjoined buckets (`model_first`, `UNJOINED_HEADING`, `join_curves`, and redundant `grid` view sub-rows are retired):
+In `SpineWidth::List` (the rail's sheet is 248 pt wide by default and 160 pt at its narrowest; the rail itself, with the 9 pt of gaps round its sheet, is 257 pt and 169 pt), the Spine renders uniform left stage headers instead of bespoke model-first join curves or unjoined buckets (`model_first`, `UNJOINED_HEADING`, `join_curves`, and redundant `grid` view sub-rows are retired):
 
 - **Left stage headers and groups.** Each stage band renders a collapsible header with its stage label and count, followed by optional group headers and rows.
 - **Merged 1:1 `(Step, Asset)` rows.** When a step produces a single table or dataset, Spine merges the step and its output into one row carrying the asset name, row count, and status mark; step duration and timing move to row hover, the Step pane header, and the Run log. Multi-output steps remain a parent step row with indented child asset rows beneath it.

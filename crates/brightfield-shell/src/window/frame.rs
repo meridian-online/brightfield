@@ -1114,7 +1114,7 @@ impl MeridianApp {
                 .frame(rail_frame_at(
                     navigator,
                     navigator_collapsed,
-                    chrome::WindowSides::LEFT,
+                    chrome::WindowSides::LEFT.at_the_foot(),
                     mode,
                 ))
                 .show(ui, |ui| {
@@ -1180,15 +1180,16 @@ impl MeridianApp {
             // padding a region leaves around an occupant that brings no
             // padding itself: a pane brings `chrome::pane_content_inset`, the
             // door's cards are drawn straight onto the sheet. No rail stands
-            // at the door's right, so its sheet meets the window's edge
-            // there. Recording it is what puts this branch
+            // at the door's right and no status band below it, so its sheet
+            // meets the window's edge on both sides. Recording it is what puts this branch
             // inside the same cover every other window is held to: a band
             // added here takes its height out of the door exactly as it would
             // out of a chart, and
             // `the_declared_regions_account_for_the_whole_window` reads that
             // off this frame like any other.
-            let door_frame = chrome::region_frame(canvas.frame, mode)
-                .inner_margin(chrome::sheet_margin(chrome::WindowSides::RIGHT));
+            let door_frame = chrome::region_frame(canvas.frame, mode).inner_margin(
+                chrome::sheet_margin(chrome::WindowSides::RIGHT.at_the_foot()),
+            );
             self.inspector_drawn.clear();
             self.charts.inspector_sections.begin();
             let drawn = CentralPanel::default().frame(door_frame).show(ui, |ui| {

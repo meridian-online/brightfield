@@ -931,6 +931,9 @@ impl PanelTiles {
         mode: Mode,
     ) -> Option<TilesAction> {
         let problem = self.problem()?;
+        // What is said in place of the tiles stands on a sheet, as any content does: each tile
+        // brings its own, and there is none here.
+        chrome::sheet(ui.painter(), ui.max_rect(), mode);
         if let Some(fetching) = running {
             chrome::empty_state(
                 ui,
@@ -1021,8 +1024,8 @@ pub fn back_band(
     mode: Mode,
 ) -> bool {
     let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    // The head of the sheet the document under it stands on, in the sheet's tone.
+    chrome::sheet_head(ui.painter(), band, mode);
     ui.painter().line_segment(
         [band.left_bottom(), band.right_bottom()],
         egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
@@ -1182,6 +1185,32 @@ fn run_mark(dir: &Path) -> RunMark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Protocol whose panels did not open says so on a sheet over the whole of its area, in
+    /// light and in dark, where the tiles would each have brought their own.
+    #[test]
+    fn a_protocol_that_did_not_open_says_so_on_a_sheet() {
+        let area = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(600.0, 400.0));
+        for mode in [Mode::Light, Mode::Dark] {
+            let dir = std::env::temp_dir().join("bf-no-such-protocol");
+            let mut tiles = PanelTiles::unopened(dir.clone(), OpenProblem::NotRun { dir });
+            let ctx = egui::Context::default();
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = tiles.ui(ui, area, None, None, mode);
+            });
+            let raised = chrome::colour(semantic(mode.is_dark()).surfaces.raised);
+            let sheet = out.shapes.iter().any(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Rect(rect) if rect.rect == area && rect.fill == raised
+                )
+            });
+            assert!(
+                sheet,
+                "no sheet of the raised tone covers {area:?} in {mode:?}"
+            );
+        }
+    }
 
     #[test]
     fn tiles_are_equal_and_never_overlap() {
