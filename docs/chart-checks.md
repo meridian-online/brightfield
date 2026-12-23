@@ -19,7 +19,7 @@ Both checks run per plot during composition in `crates/brightfield-shell/src/pip
 
 ## Default exemptions
 
-Brightfield's built-in Harbour categorical palette in light or dark mode (`is_harbour_palette`) and its built-in blue-red diverging pair (`is_own_diverging_range`) are not tested by the red-green check. No file is exempt from the zero-baseline check for where it came from: a shipped start is checked as any other file is, and the earthquake start, whose depth histogram counts on a log scale, raises the zero-baseline check when it opens.
+Brightfield's built-in Harbour categorical palette in light or dark mode (`is_harbour_palette`) and its built-in blue-red diverging pair (`is_own_diverging_range`) are not tested by the red-green check. No file is exempt from the zero-baseline check for where it came from: a shipped start is checked as any other file is. The earthquake start counts its depth histogram on a linear scale so that it opens with no banner; the few hundred quakes below 300 km draw as low bars there, which is the true proportion.
 
 ## Banner presentation and live refresh
 
