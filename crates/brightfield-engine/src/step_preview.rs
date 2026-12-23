@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use duckdb::Connection;
 
+use crate::file_pattern::{escaped, path_read_by};
 use crate::preview::{
     live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
     quote, refusal, warm_page_of, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
@@ -1074,15 +1075,21 @@ fn as_one_file(conn: &Connection, canon: &Path) -> String {
     if !path.contains(['*', '?', '[']) || reads_that_file_alone(conn, canon, canon) {
         return path.into_owned();
     }
-    let mut out = String::new();
-    for ch in path.chars() {
-        if matches!(ch, '*' | '?' | '[') {
-            out.extend(['[', ch, ']']);
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    escaped(&path)
+}
+
+/// The plain path of the file `literal` names when it is a path written as a
+/// pattern, as a load step writes a source in a folder named `data [2024]`
+/// ([`crate::file_pattern`]), and that file is there. The preview then reads it
+/// as it reads any one file, by its own grant and without listing the folder
+/// above.
+fn one_file_named(literal: &str, protocol_dir: Option<&Path>) -> Option<PathBuf> {
+    let plain = PathBuf::from(path_read_by(literal)?);
+    let file = match protocol_dir {
+        Some(base) => base.join(plain),
+        None => plain,
+    };
+    (file.is_absolute() && file.is_file()).then_some(file)
 }
 
 /// The file at `resolved`, when its name holds pattern characters and DuckDB
@@ -1162,12 +1169,14 @@ pub fn local_reader_file_stamps(
             i += 1;
             continue;
         };
-        let is_glob = literal.contains(['*', '?', '['])
+        let one_file = one_file_named(&literal, protocol_dir);
+        let is_glob = one_file.is_none()
+            && literal.contains(['*', '?', '['])
             && conn
                 .and_then(|c| file_named_like_a_pattern(c, &resolved, &canon_roots))
                 .is_none();
         if !is_glob {
-            record_file(&resolved, &mut stamps);
+            record_file(one_file.as_deref().unwrap_or(&resolved), &mut stamps);
         } else if let (Some(c), Some((prefix, suffix_parts))) = (conn, split_glob_prefix(&resolved))
         {
             if let Ok(canon_prefix) = std::fs::canonicalize(&prefix) {
@@ -1227,10 +1236,12 @@ fn check_local_reader_target(
         };
         base.join(raw_path)
     };
-    let is_glob = literal.contains(['*', '?', '['])
+    let one_file = one_file_named(literal, protocol_dir);
+    let is_glob = one_file.is_none()
+        && literal.contains(['*', '?', '['])
         && file_named_like_a_pattern(conn, &resolved, canon_roots).is_none();
     if !is_glob {
-        let Ok(canon) = std::fs::canonicalize(&resolved) else {
+        let Ok(canon) = std::fs::canonicalize(one_file.as_deref().unwrap_or(&resolved)) else {
             return Ok(None);
         };
         if !canon_roots.iter().any(|root| canon.starts_with(root)) {
@@ -2405,6 +2416,49 @@ impl crate::WarmPreview {
     /// distinct built-in and prefix-defined functions and macros.
     #[must_use]
     pub fn introspect_schema(&self) -> WarmSchema {
+        let tables = self.table_columns();
+
+        let query_functions = || -> Vec<String> {
+            let mut names: BTreeSet<String> = SQL_BUILTIN_EXPRESSIONS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT DISTINCT function_name FROM duckdb_functions() \
+                 WHERE function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for name in rows.flatten() {
+                        names.insert(name);
+                    }
+                }
+            }
+            names.into_iter().collect()
+        };
+
+        let functions = if let Some(state) = &self.protocol {
+            let mut cache = state
+                .cached_functions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = cache.as_ref() {
+                cached.clone()
+            } else {
+                let fresh = query_functions();
+                *cache = Some(fresh.clone());
+                fresh
+            }
+        } else {
+            query_functions()
+        };
+
+        WarmSchema { tables, functions }
+    }
+
+    /// The non-internal tables and views this connection holds, each with its
+    /// `(column_name, duckdb_type)` entries in order.
+    #[must_use]
+    pub fn table_columns(&self) -> Vec<(String, Vec<(String, String)>)> {
         let mut relations: BTreeMap<String, (String, String, String)> = BTreeMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
             "SELECT database_name, schema_name, table_name FROM duckdb_tables() \
@@ -2460,42 +2514,7 @@ impl crate::WarmPreview {
             }
             tables.push((name, cols));
         }
-
-        let query_functions = || -> Vec<String> {
-            let mut names: BTreeSet<String> = SQL_BUILTIN_EXPRESSIONS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect();
-            if let Ok(mut stmt) = self.conn.prepare(
-                "SELECT DISTINCT function_name FROM duckdb_functions() \
-                 WHERE function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')",
-            ) {
-                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                    for name in rows.flatten() {
-                        names.insert(name);
-                    }
-                }
-            }
-            names.into_iter().collect()
-        };
-
-        let functions = if let Some(state) = &self.protocol {
-            let mut cache = state
-                .cached_functions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = cache.as_ref() {
-                cached.clone()
-            } else {
-                let fresh = query_functions();
-                *cache = Some(fresh.clone());
-                fresh
-            }
-        } else {
-            query_functions()
-        };
-
-        WarmSchema { tables, functions }
+        tables
     }
 
     /// Snapshot revision supplied to [`Self::open_from_protocol_db`] (0 otherwise).

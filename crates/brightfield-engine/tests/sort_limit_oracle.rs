@@ -184,8 +184,8 @@ fn tied_totals_fall_back_to_the_band_order() {
     assert_eq!(order(&limited), vec!["a", "b"]);
 }
 
-/// A pre-aggregated bar ranks by its value COLUMN, with no `GROUP BY`
-/// invented for it. The same wrapper over `SimpleLowerer`'s pass-through rows.
+/// A bar over rows already holding one value a category ranks by those values,
+/// each being its category's total.
 #[test]
 fn a_pre_aggregated_bar_ranks_and_truncates_too() {
     let src = "data:\n  t:\n  - { cat: a, v: 2 }\n  - { cat: b, v: 9 }\n  \
@@ -198,6 +198,43 @@ fn a_pre_aggregated_bar_ranks_and_truncates_too() {
             .collect::<Vec<_>>(),
         vec!["b", "c"]
     );
+}
+
+/// Rows that share a category are ranked and kept as the stack they draw: by
+/// their total, whole, and in the order the table holds them.
+#[test]
+fn a_bar_over_plain_rows_ranks_and_keeps_whole_stacks() {
+    let src = |sort: &str| {
+        format!(
+            "data:\n  t:\n  - {{ cat: b, v: 8 }}\n  - {{ cat: a, v: 4 }}\n  \
+             - {{ cat: c, v: 1 }}\n  - {{ cat: a, v: 6 }}\nplot:\n- mark: barX\n  \
+             data: {{ from: t }}\n  x: v\n  y: cat\n  sort: {sort}\n"
+        )
+    };
+    let named = |rows: &[(&str, f64)]| -> Vec<Bar> {
+        rows.iter().map(|(b, v)| ((*b).to_string(), *v)).collect()
+    };
+    assert_eq!(
+        bars(&src("{ y: -x }")),
+        named(&[("a", 4.0), ("a", 6.0), ("b", 8.0), ("c", 1.0)])
+    );
+    assert_eq!(
+        bars(&src("{ y: -x, limit: 1 }")),
+        named(&[("a", 4.0), ("a", 6.0)])
+    );
+    assert_eq!(
+        bars(&src("{ y: x, limit: 2 }")),
+        named(&[("c", 1.0), ("b", 8.0)])
+    );
+}
+
+/// Rows with no category draw no bar, so their total takes no place in a limit.
+#[test]
+fn rows_with_no_category_take_no_place_in_a_limit() {
+    let src = "data:\n  t:\n  - { cat: a, v: 2 }\n  - { cat: null, v: 9 }\n  \
+               - { cat: b, v: 3 }\nplot:\n- mark: barX\n  data: { from: t }\n  \
+               x: v\n  y: cat\n  sort: { y: -x, limit: 1 }\n";
+    assert_eq!(bars(src), vec![("b".to_string(), 3.0)]);
 }
 
 /// The pre-aggregation layer serves the same ranked, truncated bars the direct

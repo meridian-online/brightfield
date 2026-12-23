@@ -157,6 +157,10 @@
 //! and the character is the answer that cannot silently be wrong, and it is the
 //! same answer a URL gets.
 //!
+//! A load step is different: Brightfield writes its SQL itself, so it knows the
+//! path is a name, and it does write that spelling
+//! ([`brightfield_engine::file_pattern`]), held to it by a test over each reader.
+//!
 //! The control-character half is the YAML side: a line break inside a
 //! single-quoted scalar is **folded to a space** by the parser, so
 //! `sales<LF>2026.csv` would come back as `sales 2026.csv` and open that file
@@ -1043,6 +1047,13 @@ pub(crate) fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Da
 /// whole of it.
 fn spec_scratch_dir() -> PathBuf {
     std::env::temp_dir().join(format!("brightfield-generated-{}", std::process::id()))
+}
+
+/// Remove the directory this process wrote its generated specs to, which a
+/// process calls as it ends: its name holds the process id, so no later run
+/// reads it.
+pub fn remove_generated_specs() {
+    let _ = std::fs::remove_dir_all(spec_scratch_dir());
 }
 
 /// Whether `path` is a generated spec's temporary file rather than one the

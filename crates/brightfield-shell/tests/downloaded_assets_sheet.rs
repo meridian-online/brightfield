@@ -399,6 +399,16 @@ impl Window {
             })
     }
 
+    /// The centre of the lowest drawn `exact` whose centre is above `limit`.
+    fn lowest(&self, exact: &str, limit: f32) -> egui::Pos2 {
+        self.frame_rects
+            .iter()
+            .filter(|(rect, text)| text == exact && rect.center().y < limit)
+            .map(|(rect, _)| rect.center())
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap_or_else(|| panic!("no {exact:?} above {limit}: {:?}", self.frame_text))
+    }
+
     fn click(&mut self, pos: egui::Pos2) {
         self.frame_with(vec![
             egui::Event::PointerMoved(pos),
@@ -1305,4 +1315,80 @@ fn remove_and_clear_are_refused_while_a_run_is_in_progress() {
     win.until("held run cancelled", |app| {
         app.asset_download().is_none() && !app.asset_work_pending() && !app.run_outstanding()
     });
+}
+
+/// **An earlier version of an example is a row under Runtime artefacts**, and
+/// a click on its Clear removes the unchanged folder and keeps the changed
+/// one, which the row then says.
+#[test]
+fn earlier_examples_are_listed_and_cleared_from_the_sheet() {
+    let fixture = Fixture::new(
+        &json!([]),
+        "name: packs\nengine: duckdb\nsteps:\n  - name: tally\n    sql: models/tally.sql\n",
+        None,
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/earlier-example");
+    let examples = brightfield_shell::starts::datasets_dir().join("protocols");
+    let _ = std::fs::remove_dir_all(&examples);
+    let untouched = examples.join("v4/palmer-penguins");
+    let changed = examples.join("v1/palmer-penguins");
+    for dir in [&untouched, &changed] {
+        copy_tree(&source.join("palmer-penguins"), dir);
+    }
+
+    let mut win = Window::open(&fixture);
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("the summary", |app| !app.downloaded_assets_work_pending());
+    assert!(
+        !win.shows("Earlier versions of examples"),
+        "collapsed at first"
+    );
+
+    let row = |app: &MeridianApp| {
+        let summary = app.downloaded_assets_sheet()?.summary.as_ref()?;
+        let items = &summary.runtime_artefacts.items;
+        items.iter().find(|i| i.id == "earlier_examples").cloned()
+    };
+    assert!(row(&win.app).expect("the row").bytes > 0);
+
+    // Runtime artefacts is the last category, so its Expand is the lowest.
+    let expand = win.lowest("Expand", f32::INFINITY);
+    win.click(expand);
+    let name = win.rect_of("Earlier versions of examples");
+    assert!(
+        win.shows("1 is kept because it is open or may hold your changes."),
+        "{:?}",
+        win.frame_text
+    );
+    // The row's own Clear is the one level with its name and note.
+    let clear = win.lowest("Clear", name.bottom() + 20.0);
+    assert!(
+        (clear.y - name.center().y).abs() < 20.0,
+        "no Clear on the row"
+    );
+    win.click(clear);
+    win.until("the clear", |app| !app.downloaded_assets_work_pending());
+
+    assert!(!untouched.exists(), "the unchanged folder is still there");
+    assert!(
+        changed.join("arcform.yaml").is_file(),
+        "the changed one went"
+    );
+    let left = row(&win.app).expect("the kept folder still has its row");
+    assert_eq!(left.bytes, 0);
+    assert!(left.note.is_some());
+    let _ = std::fs::remove_dir_all(&examples);
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

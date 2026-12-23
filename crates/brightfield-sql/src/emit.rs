@@ -858,6 +858,19 @@ pub fn lower_mark_plan_keyed(
     Ok((plan, (*mark_path).to_string()))
 }
 
+/// Whether `plan` ranks a bar's bands, whole or panel by panel. A selection
+/// narrows the rows such a ranking is of, so it belongs beneath it.
+fn plan_ranks_bands(plan: &QueryPlan) -> bool {
+    match plan {
+        QueryPlan::RankBands { .. } => true,
+        QueryPlan::Projection { input, columns } => ranks_bands(columns) || plan_ranks_bands(input),
+        QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::Filter { input, .. } => plan_ranks_bands(input),
+        _ => false,
+    }
+}
+
 /// Thread a compiled selection predicate into a lowered plan at the
 /// semantically correct level.
 ///
@@ -892,6 +905,25 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             input: Box::new(apply_selection_filter(*input, predicate)),
             limit,
             offset,
+        },
+        // The totals bands are ranked by are totals of the rows the selection
+        // keeps, sampled or not.
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => QueryPlan::RankBands {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            band,
+            value,
+            dir,
+            limit,
+        },
+        QueryPlan::Sample { input, modulus } if plan_ranks_bands(&input) => QueryPlan::Sample {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            modulus,
         },
         QueryPlan::Aggregation {
             input,
@@ -1797,6 +1829,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
         QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
     }
@@ -1824,6 +1857,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_returns_rows(input),
         QueryPlan::Source { .. } => true,
     }
