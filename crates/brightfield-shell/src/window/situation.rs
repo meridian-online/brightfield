@@ -121,8 +121,8 @@ impl MeridianApp {
 
     /// Why the work this window holds has nowhere to be saved: it is over a chart
     /// with no Protocol, or a Protocol whose folder cannot be written to, where
-    /// [`Self::save_protocol`] writes nothing and answers `None`. `None` where a
-    /// Save writes something, the YAML editor's changes included, or raises a
+    /// [`Self::save_protocol`] returns early without saying why. `None` where a
+    /// Save writes a file, the YAML editor's changes included, or raises a
     /// banner of its own, as over a deleted folder. A Protocol not yet trusted
     /// has its own sentence, so it is not answered for here.
     fn nowhere_to_save(&self) -> Option<&'static str> {
