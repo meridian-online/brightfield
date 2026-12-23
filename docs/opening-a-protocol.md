@@ -48,6 +48,13 @@ A shipped start that has not run needs more than turns:
 
 The system releases the lock when its process ends, so a crash leaves no folder that cannot run. The file itself stays, and means nothing without the lock. A folder that cannot be written, or a file system without locks, runs unlocked. `arc run` in a terminal does not take the lock.
 
+In a Protocol of the analyst's own files, two writes of the database do not take the lock, so either can fail beside another process's run:
+
+- **Reload data** runs the load steps in a temporary folder and then changes arc's record (`own_files::reload_one_source`).
+- **Dropping the tables a model leaves out** opens the database before the run that follows it (`own_files::drop_unmade_silver`).
+
+Why: the Model view makes both on the window's thread, where waiting for another process's run would stop the window for as long as that run lasts. A run the Model view makes does wait there, so its window does not respond until the other run ends. A shipped start does neither write.
+
 ## A step that writes a file
 
 Opening a Protocol of the analyst's own files runs it as a preview, and so does adding a file or a join to it, and moving the canvas to a table no run has made. None of those writes a file for the analyst: a step whose SQL is `COPY ... TO` or `EXPORT DATABASE` is left to their own Run (`crates/brightfield-shell/src/preview_writes.rs`).

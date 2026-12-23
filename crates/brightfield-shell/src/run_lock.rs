@@ -14,7 +14,9 @@
 //! window leaves out of a sample's copy.
 //!
 //! What it does not cover: `arc run` in a terminal takes no such lock, and neither does an `arc`
-//! child that outlives a Brightfield process killed during its run.
+//! child that outlives a Brightfield process killed during its run. In a Protocol of the analyst's
+//! own files, Reload data and the dropping of tables a model leaves out write the database without
+//! it (`docs/opening-a-protocol.md`).
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
