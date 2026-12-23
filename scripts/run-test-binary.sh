@@ -19,14 +19,15 @@
 # macOS drops DYLD_* from the environment of a script, and cargo names the
 # folders of a build's shared libraries there. The managed edition's unit tests
 # find libduckdb.dylib that way. cargo-nextest passes a copy under another
-# name; under cargo itself the folders are worked out from the binary's.
+# name; under cargo itself the folders are worked out from the binary's, and
+# libduckdb.dylib's is where scripts/build-duckdb.sh puts it.
 if [ "$(uname)" = Darwin ] && [ -z "${DYLD_FALLBACK_LIBRARY_PATH:-}" ]; then
   if [ -n "${NEXTEST_DYLD_FALLBACK_LIBRARY_PATH:-}" ]; then
     DYLD_FALLBACK_LIBRARY_PATH=$NEXTEST_DYLD_FALLBACK_LIBRARY_PATH
   else
     built=$(dirname "$1")
     [ "$(basename "$built")" != deps ] || built=$(dirname "$built")
-    managed=${BRIGHTFIELD_DUCKDB_MANAGED_DIR:-$(dirname "$built")/duckdb-managed}
+    managed=${BRIGHTFIELD_DUCKDB_MANAGED_DIR:-$(cd "$(dirname "$0")/.." && pwd)/target/duckdb-managed}
     DYLD_FALLBACK_LIBRARY_PATH=$built/deps:$built:$managed/lib:${HOME:-}/lib:/usr/local/lib:/usr/lib
   fi
   export DYLD_FALLBACK_LIBRARY_PATH
@@ -51,17 +52,21 @@ mkdir -p -m 700 "$runs" 2>/dev/null
 remove() {
   rm -rf "$1" 2>/dev/null || { chmod -R u+rwx "$1"; rm -rf "$1"; } 2>/dev/null
 }
-if [ -O "$runs" ]; then
-  for left in "$runs"/*-*; do
-    pid=${left##*/}
-    pid=${pid%%-*}
-    kill -0 "$pid" 2>/dev/null || remove "$left"
-  done
-fi
-if ! [ -O "$runs" ] || ! own=$(mktemp -d "$runs/$$-XXXXXX"); then
-  echo "run-test-binary.sh: cannot make a temporary folder in $runs" >&2
+# Where every user shares the temporary folder, another could have put a link
+# or a folder of theirs at this name.
+if [ -L "$runs" ] || ! [ -d "$runs" ] || ! [ -O "$runs" ]; then
+  echo "run-test-binary.sh: $runs is not a folder of this user's" >&2
   exit 1
 fi
+for left in "$runs"/*-*; do
+  pid=${left##*/}
+  pid=${pid%%-*}
+  case $pid in
+    '' | *[!0-9]*) continue ;;
+  esac
+  kill -0 "$pid" 2>/dev/null || remove "$left"
+done
+own=$(mktemp -d "$runs/$$-XXXXXX") || exit 1
 
 # A signal sent to the whole run reaches the test too. This script outlives it
 # to remove the folder.

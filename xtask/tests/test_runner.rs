@@ -160,6 +160,30 @@ fn a_killed_test_is_swept_by_the_next_and_a_running_one_is_not() {
     assert!(both.contains(&left[0]) && !killed_run.contains(&left[0]));
 }
 
+/// Another user could put a link at the runs' folder where all users share the
+/// temporary folder, so one is refused and what it points to is kept.
+#[test]
+fn a_link_in_place_of_the_runs_folder_is_refused() {
+    let system = System::new("link");
+    assert!(system
+        .runner("deps/t", "exit 0")
+        .status()
+        .unwrap()
+        .success());
+    let runs = fs::read_dir(system.tmp()).unwrap().next().unwrap().unwrap();
+    fs::remove_dir(runs.path()).unwrap();
+    let elsewhere = system.0.join("elsewhere");
+    let mut ended = Command::new("true").spawn().unwrap();
+    let kept = elsewhere.join(format!("{}-kept", ended.id()));
+    ended.wait().unwrap();
+    fs::create_dir_all(&kept).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, runs.path()).unwrap();
+
+    let out = system.runner("deps/t", "echo ran").output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(kept.is_dir());
+}
+
 #[test]
 fn only_a_test_binary_outside_xtask_is_given_a_folder() {
     let system = System::new("others");
@@ -216,8 +240,9 @@ fn a_test_is_given_back_the_library_path() {
     let said = traced(&mut system.runner("target/debug/deps/t", "exit 0"));
     let target = system.0.join("target");
     let target = target.display();
+    let repository = root().display();
     let expected = format!(
-        "DYLD_FALLBACK_LIBRARY_PATH={target}/debug/deps:{target}/debug:{target}/duckdb-managed/lib:"
+        "DYLD_FALLBACK_LIBRARY_PATH={target}/debug/deps:{target}/debug:{repository}/target/duckdb-managed/lib:"
     );
     assert!(said.contains(&expected), "{said}");
 }
