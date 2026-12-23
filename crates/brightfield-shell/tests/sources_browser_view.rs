@@ -1118,6 +1118,46 @@ fn an_add_holds_off_a_save_and_waits_for_a_close_question() {
     assert!(win.app.model_pane().is_some(), "{}", win.said());
 }
 
+/// While sources are added, the grid of a saved step reads nothing from the Protocol's database:
+/// the add's run writes it, and a read at that moment holds the lock the run needs.
+#[test]
+fn the_window_leaves_the_database_alone_while_sources_are_added() {
+    let (mut win, place) = one_table("worker-add-reads");
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("magnitude > 3".to_string()),
+            order: None,
+        });
+    win.settle();
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    win.settle();
+    win.until("the step's table is read", 120, |w| {
+        !w.app.node_preview_running() && w.app.step_tables_read() > 0
+    });
+    win.settle();
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(second));
+    let read = win.app.step_tables_read();
+    win.run(Vec::new());
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    // The manifest and the database have both changed under the grid by now.
+    win.settle();
+    assert_eq!(win.app.step_tables_read(), read, "{}", win.said());
+
+    win.app.hold_worker_opens(false);
+    win.settle();
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
 /// The unsaved versions the Protocol in `dir` keeps.
 fn unsaved_versions(dir: &Path) -> usize {
     arc::spec::read_versions(dir)

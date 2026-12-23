@@ -338,7 +338,7 @@ impl MeridianApp {
         // One preview at a time, and none beside the analyst's own run or an add
         // of sources to the folder, which runs the Protocol too: the move waits, and is asked
         // for again when the run lands.
-        if preview.job.is_some() || self.runs_folder(dir) || self.adding_to(dir) {
+        if preview.job.is_some() || self.runs_folder(dir) {
             self.node_preview.shown = Some((node.clone(), PreviewPane::Running));
             return;
         }

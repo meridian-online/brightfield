@@ -1873,6 +1873,14 @@ impl MeridianApp {
         self.holding_opens = hold;
     }
 
+    /// How many times the window has copied a step's table out of a Protocol's database. A test
+    /// hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_tables_read(&self) -> usize {
+        self.table_sessions.exports()
+    }
+
     /// Whether the open on a worker has finished reading and waits to land, held by
     /// [`Self::hold_worker_opens`]. Read at the head of each frame.
     #[doc(hidden)]
