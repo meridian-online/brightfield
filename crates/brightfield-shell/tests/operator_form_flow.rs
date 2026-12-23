@@ -478,8 +478,11 @@ fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
 
         // The form holds a path typed in its own field to the same rule.
         let elsewhere = root.join("all.parquet").to_string_lossy().into_owned();
+        let as_address = format!("file://{}/out/all.parquet", held.display());
         for (path, keeps) in [
             (elsewhere.as_str(), false),
+            ("s3://bucket/all.parquet", false),
+            (as_address.as_str(), false),
             ("out/again.parquet", true),
             ("~/all.parquet", false),
             ("../all.parquet", false),

@@ -1276,16 +1276,19 @@ pub fn field(
 }
 
 /// Why a form may not keep `text` as a destination: a step that writes only inside the
-/// Protocol's folder is given a path elsewhere, or one that starts with `~`, which arc
-/// takes as a folder's name.
+/// Protocol's folder is given a path elsewhere, or one that starts with `~` or holds
+/// `://`, which arc takes as a folder's name.
 #[must_use]
 pub fn refusal(
     text: &str,
     options: DestinationOptions,
     protocol_dir: Option<&Path>,
 ) -> Option<&'static str> {
-    let elsewhere =
-        || text.trim().starts_with('~') || outside_protocol(text, protocol_dir).is_some();
+    let elsewhere = || {
+        text.trim().starts_with('~')
+            || text.contains("://")
+            || outside_protocol(text, protocol_dir).is_some()
+    };
     (options.inside_only && !text.trim().is_empty() && elsewhere()).then_some(INSIDE_ONLY)
 }
 
