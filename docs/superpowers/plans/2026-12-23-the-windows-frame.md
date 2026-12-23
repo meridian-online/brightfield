@@ -36,6 +36,7 @@ Each can be changed without undoing the rest.
 - **The console's region may go away whole.** The arrangement's audit allowed that for a band only, because a band's reopening control is drawn elsewhere. The foot's run status is now that control for the console, so the audit allows it for a region that names the control that brings it back.
 - **The foot's count stands first at the left,** before the node and selection it already names. "idle" is no longer written; "working" still is.
 - **The foot's run status reads** "Not run yet", "Ran just now, 1.9 s", "Ran 23 Oct, 1.9 s", or "Failed 23 Oct" with the state's mark. The duration is the sum of the steps' recorded durations and is left out where no record holds one.
+- **A document with no Protocol to run still has the control.** Over a chart spec opened on its own the foot's entry reads "Console" and opens the console on the tab it last showed, since "Not run yet" would promise a run that document cannot have. Every document with a console therefore has a drawn control that reopens it.
 - **"Press ? for keys" is hidden while a text field has the keyboard,** since `?` types there and a key the chrome shows must act.
 - **Run's progress replaces Run for the length of the run.** A refused Run key's sentence is shown under the progress readout. The step's name is drawn when arc's stream gives one, which it does not today, so the readout says how many steps are done of how many.
 - **The name in the title band is a quiet button.** Pressed, or on F2, it opens the Name and Location fields in the band, on a fill of their own. They close on Enter, Escape or a press elsewhere.
@@ -48,7 +49,9 @@ Each can be changed without undoing the rest.
 
 Each task ends with `cargo xtask ci --step fmt`, `--step clippy`, the tests it names, a commit, then `--step comment-citations`. A task that changes what a pixel baseline shows does not redraw baselines; task 10 redraws them all once.
 
-Dependencies: 1 before all. 2 before 3, 5, 6. 3 before 4 and 7. 8 and 9 are independent of 2 to 7 after 1. 10 after 1 to 9. 11 after 10.
+The tasks are built in their numbered order, one at a time. 6 needs 3 and 5, 8 tests the bands that 3, 5, 6 and 7 settle, and 9 replaces the spinner in the readout that 6 moves.
+
+The shell's end-to-end tests are three suites. A filter names tests in the suite that declares their file: `region_gate`, `versions_panel` and `versions_step_back` are in `gpu`, which runs on one thread, and the rest named here are in `shell`. A filter that matches nothing passes without running anything, so each command's output is read for tests from every module it names.
 
 ### 1. Move the design pin
 
@@ -60,13 +63,13 @@ Verify: `cargo check --workspace --all-targets` passes. `cargo nextest run -p br
 
 In `crates/brightfield-workbench/src/chrome.rs`: `band_frame` fills `surfaces.frame`; `rail_frame` and `canvas_frame` fill `surfaces.frame` and carry the half-gap inset; `pane_frame` draws a sheet (`surfaces.raised`, `radius::PANEL`, no outline); the rail strips, the collapsed rail and the pane header take the sheet's own tone with the divider under them kept. In the shell: every edge panel passes `show_separator_line(false)`; the split's gap becomes the full gap; the right rail's Columns tab and the door's and the model's navigator stand on a sheet; the thin spine draws on the frame with `frame_hover`; the window's clear colour and the headless capture's are the frame tone. `chrome_budget`, `boot_tile_body` and `window_around` count the gaps.
 
-Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell region_gate:: arrangement:: canvas_pane_group::` pass, with these rewritten to the new rule and still able to fail: the band, rail and canvas fill is the frame tone; a sheet's corner pixel is the frame tone and its centre the raised tone; no pixel column between two neighbouring regions holds `borders.subtle` at rest; the regions tile the window.
+Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell arrangement:: canvas_pane_group::` and `cargo nextest run -p brightfield-shell --test gpu --test-threads 1 region_gate::` pass, with these rewritten to the new rule and still able to fail: the band, rail and canvas fill is the frame tone; a sheet's corner pixel is the frame tone and its centre the raised tone; no pixel column between two neighbouring regions holds `borders.subtle` at rest; the regions tile the window.
 
 ### 3. A quiet title band
 
 Run and Share are `Weight::Quiet` with `.on_frame()` and draw no key at rest. Each takes `tooltip_for_action` with its key. The document's name is 14-point SemiBold and is the quiet button that opens the Name and Location fields, which are no longer drawn at rest. The activity area is no longer drawn at rest (task 5 moves it). The mark takes the frame's hover fill.
 
-Verify: `cargo nextest run -p brightfield-shell --test shell title_band:: ribbon:: share_menu:: rename::` pass. New or rewritten tests: Run at rest records no keystroke and its tooltip names ⌘↩; pressing the name opens both fields and Escape closes them; F2 still renames.
+Verify: `cargo nextest run -p brightfield-shell --test shell title_band:: ribbon:: share_menu:: rename_protocol:: rename_chart::` pass. New or rewritten tests: Run at rest records no keystroke and its tooltip names ⌘↩; pressing the name opens both fields and Escape closes them; F2 still renames.
 
 ### 4. Which button is filled
 
@@ -78,7 +81,7 @@ Verify: unit tests for each line and its order, and `cargo nextest run -p bright
 
 The foot's right end is the run's status then "Press ? for keys"; its left end leads with the count. The run status is a clickable entry whose hover says "Open the run log" and which opens the console on Run log and teaches its key. `LastRun` gains the duration. The console draws nothing when collapsed: its region goes away whole, the audit allows it for a region that names its reopening control, and ⌘J, the View menu and the foot open it. Open, it is a sheet with its tabs and a Close control. The test helpers that opened the console from its strip open it with ⌘J first.
 
-Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell status_rail:: teaching:: rail_entry_ids:: console:: arrangement:: region_gate:: named_controls:: calm_screen1:: run_control:: one_step_protocol:: versions_panel::` pass. New tests: collapsed, the console has no rectangle and the canvas reaches the foot; a click on the foot's run status opens Run log; the foot reads "Not run yet" before a run and "Ran just now" with a duration after one; "Press ? for keys" is absent while the name field types.
+Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell status_rail:: teaching:: rail_entry_ids:: console:: arrangement:: named_controls:: calm_screen1:: run_control:: one_step_protocol:: bare_chart_rails::` and `cargo nextest run -p brightfield-shell --test gpu --test-threads 1 region_gate:: versions_panel::` pass. New tests: collapsed, the console has no rectangle and the canvas reaches the foot; a click on the foot's run status opens Run log; the foot reads "Not run yet" before a run and "Ran just now" with a duration after one; "Press ? for keys" is absent while the name field types; over a chart spec opened on its own, the console collapsed is reopened by a click on the foot's "Console" entry.
 
 ### 6. Progress where Run was
 
@@ -90,7 +93,7 @@ Verify: `cargo nextest run -p brightfield-shell --test shell run_control:: title
 
 The activity switcher's options, New chart and Step back draw no key at rest; each names its key in its hover tooltip. Width arithmetic that counted a key no longer does. The `?` sheet is titled "Keys" and names commands by label.
 
-Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell activity_switcher:: versions_step_back:: model_pane:: non_blocking_exploration:: help::` (or the file that holds the help sheet's tests) pass. A new test walks the first screen's drawn controls and fails if any records a keystroke while no button is filled.
+Verify: `cargo nextest run -p brightfield-workbench` and `cargo nextest run -p brightfield-shell --test shell activity_switcher:: model_pane:: non_blocking_exploration:: overlay_wiring::`, `cargo nextest run -p brightfield-shell --test gpu --test-threads 1 versions_step_back::` and `cargo nextest run -p brightfield-shell --lib overlays::` (the help sheet's own tests) pass. A new test walks the first screen's drawn controls and fails if any records a keystroke while no button is filled.
 
 ### 8. A minimum size
 
