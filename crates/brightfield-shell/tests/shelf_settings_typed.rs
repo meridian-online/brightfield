@@ -123,7 +123,7 @@ fn field(row: &'static str, typed: &str, selected: bool, refusal: Option<&str>) 
     }
 }
 
-/// **AC1.** `Enter` on the title row opens the field on brightfield's derived
+/// `Enter` on the title row opens the field on brightfield's derived
 /// title, the column's name, selected.
 #[test]
 fn enter_on_the_title_row_opens_the_field_on_the_derived_title_selected() {
@@ -137,7 +137,7 @@ fn enter_on_the_title_row_opens_the_field_on_the_derived_title_selected() {
     assert!(list.typing());
 }
 
-/// **AC1.** The first text typed replaces the selection, and each keystroke
+/// The first text typed replaces the selection, and each keystroke
 /// reports the title as it stands as a preview: the axis is drawn with it.
 #[test]
 fn what_is_typed_replaces_the_selection_and_is_reported_as_a_preview_each_keystroke() {
@@ -162,7 +162,7 @@ fn what_is_typed_replaces_the_selection_and_is_reported_as_a_preview_each_keystr
     assert_eq!(list.field(), Some(&field(TITLE_ROW, "Median", false, None)));
 }
 
-/// **AC1.** `Enter` keeps the typed title as a write the window makes, and the
+/// `Enter` keeps the typed title as a write the window makes, and the
 /// field closes.
 #[test]
 fn enter_keeps_the_typed_title_and_closes_the_field() {
@@ -180,7 +180,7 @@ fn enter_keeps_the_typed_title_and_closes_the_field() {
     assert_eq!(list.tab(), ListTab::Settings, "the list stays on its rows");
 }
 
-/// **AC1.** `Esc` drops the preview and the field and leaves the list open on
+/// `Esc` drops the preview and the field and leaves the list open on
 /// its rows; a second `Esc`, with no field open, is the one that backs out.
 #[test]
 fn esc_drops_the_preview_and_the_field_and_leaves_the_list_open() {
@@ -197,7 +197,7 @@ fn esc_drops_the_preview_and_the_field_and_leaves_the_list_open() {
     );
 }
 
-/// **AC1.** `Enter` on an emptied title is refused under the row in the words
+/// `Enter` on an emptied title is refused under the row in the words
 /// that a title needs text; the field stays open and nothing is written. The
 /// refusal waits for `Enter`: a title emptied on the way to its replacement is
 /// not scolded as it is typed.
@@ -232,7 +232,7 @@ fn enter_on_an_emptied_title_is_refused_in_words_and_the_field_stays_open() {
     ));
 }
 
-/// **AC1.** A title of spaces alone is no text.
+/// A title of spaces alone is no text.
 #[test]
 fn a_title_of_spaces_is_refused_as_an_empty_one_is() {
     let mut list = list_over("");
@@ -244,7 +244,7 @@ fn a_title_of_spaces_is_refused_as_an_empty_one_is() {
     );
 }
 
-/// **AC1.** `⌫` on the title row, with no field open, puts the derived title
+/// `⌫` on the title row, with no field open, puts the derived title
 /// back: it reports the row put to auto.
 #[test]
 fn backspace_on_the_title_row_puts_it_back_to_auto() {
@@ -259,7 +259,7 @@ fn backspace_on_the_title_row_puts_it_back_to_auto() {
     );
 }
 
-/// **AC2.** `0`, `2.5` and `abc` leave the field open, report no write and no
+/// `0`, `2.5` and `abc` leave the field open, report no write and no
 /// preview, and put a sentence under the row; `Enter` on them is refused too.
 #[test]
 fn a_count_that_is_not_one_leaves_the_field_open_and_says_why() {
@@ -295,7 +295,7 @@ fn a_count_that_is_not_one_leaves_the_field_open_and_says_why() {
     }
 }
 
-/// **AC2.** `4` and `Enter` keep a count of four; typing is previewed on the way.
+/// `4` and `Enter` keep a count of four; typing is previewed on the way.
 #[test]
 fn a_count_is_previewed_as_it_is_typed_and_kept_by_enter() {
     let mut list = list_on_ticks("");
@@ -319,7 +319,7 @@ fn a_count_is_previewed_as_it_is_typed_and_kept_by_enter() {
     assert_eq!(list.field(), None);
 }
 
-/// **AC2.** A refusal clears once the text is a count again, and the row then
+/// A refusal clears once the text is a count again, and the row then
 /// previews.
 #[test]
 fn a_refusal_clears_when_the_text_becomes_a_count_again() {
@@ -337,7 +337,7 @@ fn a_refusal_clears_when_the_text_becomes_a_count_again() {
     assert_eq!(list.field(), Some(&field(TICKS_ROW, "2", false, None)));
 }
 
-/// **AC2.** What the field keeps as a count is what the spec's own reader takes
+/// What the field keeps as a count is what the spec's own reader takes
 /// as one: the two are asked about every count from nought past the ceiling, so
 /// a range typed into the row and not into the reader would show here.
 #[test]
@@ -349,7 +349,7 @@ fn the_field_and_the_reader_agree_over_what_is_a_count() {
     }
 }
 
-/// **AC1, AC2.** A letter typed into a field is text, not a verb: `j` does not
+/// A letter typed into a field is text, not a verb: `j` does not
 /// move the cursor and `u` does not undo.
 #[test]
 fn a_letter_typed_into_the_field_is_text_and_not_a_verb() {
@@ -459,6 +459,15 @@ impl Window {
             win.app.protocol_model().column_list().map(ColumnList::tab),
             Some(ListTab::Settings),
             "Tab did not turn x's list to its settings"
+        );
+        // Income is a number across from another, so its summary comes first.
+        win.type_letter(egui::Key::J, "j");
+        assert_eq!(
+            win.app
+                .protocol_model()
+                .column_list()
+                .and_then(|l| l.setting_cursor().map(|r| r.name)),
+            Some(TITLE_ROW)
         );
         win
     }
@@ -628,7 +637,7 @@ impl Window {
     }
 }
 
-/// **AC1.** The title is typed, previewed on the axis, dropped by `Esc`, and
+/// The title is typed, previewed on the axis, dropped by `Esc`, and
 /// kept by `Enter`: the preview is painted but is no edit (the window's last
 /// edit, its unsaved state and the file Save writes are what they were), `Esc`
 /// paints the axis as before, and `Enter` writes `xLabel`.
@@ -689,7 +698,7 @@ fn a_title_is_previewed_on_the_axis_dropped_by_esc_and_kept_by_enter() {
     assert_ne!(written, saved);
 }
 
-/// **AC1.** `Enter` on an emptied title, in the window, is refused with the
+/// `Enter` on an emptied title, in the window, is refused with the
 /// field open, the axis as it was and no edit added.
 #[test]
 fn an_emptied_title_is_refused_in_the_window_and_adds_no_edit() {
@@ -706,7 +715,7 @@ fn an_emptied_title_is_refused_in_the_window_and_adds_no_edit() {
     assert_eq!(win.last_edit(), edit_before);
 }
 
-/// **AC1.** `⌫` on a kept title puts the derived one back: `xLabel` comes out
+/// `⌫` on a kept title puts the derived one back: `xLabel` comes out
 /// and the axis paints the column's name again.
 #[test]
 fn backspace_puts_the_derived_title_back_and_redraws() {
@@ -721,7 +730,7 @@ fn backspace_puts_the_derived_title_back_and_redraws() {
     assert_eq!(win.runs_of(glyphs), 0, "the typed title is still painted");
 }
 
-/// **AC3.** `u` after a kept title restores the one before and redraws, and
+/// `u` after a kept title restores the one before and redraws, and
 /// after two kept titles restores the first.
 #[test]
 fn u_after_a_kept_title_restores_the_one_before_and_redraws() {
@@ -750,7 +759,7 @@ fn u_after_a_kept_title_restores_the_one_before_and_redraws() {
     assert_eq!(win.runs_of(first.chars().count()), 0);
 }
 
-/// **AC5.** Typing the derived title is no choice: the key comes out, as `⌫`
+/// Typing the derived title is no choice: the key comes out, as `⌫`
 /// takes it out, and the file names nothing it does not need.
 #[test]
 fn typing_the_derived_title_removes_the_key() {
@@ -767,7 +776,7 @@ fn typing_the_derived_title_removes_the_key() {
     assert_eq!(win.save(), saved, "the derived title was written as a key");
 }
 
-/// **AC2.** A count is typed, previewed on the axis, refused when it is not one,
+/// A count is typed, previewed on the axis, refused when it is not one,
 /// dropped by `Esc` and kept by `Enter`. Painted tick labels are counted against
 /// the number the scale itself would tick at that target, and the two targets
 /// are checked to differ so the count read is the typed one.
@@ -831,7 +840,7 @@ fn a_count_is_previewed_refused_dropped_and_kept_on_the_axis() {
     );
 }
 
-/// **AC3.** `u` after a kept count restores the one before and redraws, and
+/// `u` after a kept count restores the one before and redraws, and
 /// after the first restores no key at all.
 #[test]
 fn u_after_a_kept_count_restores_the_one_before_and_redraws() {
@@ -861,7 +870,7 @@ fn u_after_a_kept_count_restores_the_one_before_and_redraws() {
     assert_eq!(win.x_tick_labels(), at_default);
 }
 
-/// **AC5.** Typing the default count removes the key, as `⌫` does, and the row
+/// Typing the default count removes the key, as `⌫` does, and the row
 /// reads *auto*. `row_default`'s count is what decides it, so a default that
 /// drifts from `DEFAULT_TICK_COUNT` writes `xTicks: 5` here and reddens this.
 #[test]

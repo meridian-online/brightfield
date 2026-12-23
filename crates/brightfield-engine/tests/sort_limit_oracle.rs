@@ -93,7 +93,7 @@ fn order(spec_yaml: &str) -> Vec<String> {
     bars(spec_yaml).into_iter().map(|(band, _)| band).collect()
 }
 
-/// **AC1.** `sort: {y: -x}` orders the band by the value channel.
+/// `sort: {y: -x}` orders the band by the value channel.
 ///
 /// The control is the same spec with the `sort:` line removed: it comes back
 /// in band order, which is what every ranked bar in the corpus drew before
@@ -140,7 +140,7 @@ fn ordering_does_not_change_what_the_bars_measure() {
     );
 }
 
-/// **AC2.** `limit: n` truncates to the top n **after** ordering.
+/// `limit: n` truncates to the top n **after** ordering.
 ///
 /// The two bands a `limit: 2` keeps differ under every ordering this fixture
 /// can be given — descending total keeps `b q`, ascending keeps `a c`, band

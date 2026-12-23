@@ -223,7 +223,7 @@ fn rest_at(app: &mut MeridianApp, ctx: &egui::Context, at: egui::Pos2) {
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — the pointer-stillness gate
+// The pointer-stillness gate
 // ---------------------------------------------------------------------------
 
 /// **A sweep across a plot issues no nearest-point query.**
@@ -378,7 +378,7 @@ fn a_paused_drag_reads_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4, at the window — the counters around a real hover
+// The counters around a real hover
 // ---------------------------------------------------------------------------
 
 /// The hover's query raises the execute count and leaves the SQL cache alone,
@@ -420,7 +420,7 @@ fn a_hover_read_raises_the_execute_count_without_touching_the_cache() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a hover is not an interaction
+// A hover is not an interaction
 // ---------------------------------------------------------------------------
 
 /// A fingerprint of the Protocol on the canvas: its node ids, its seam ids and
@@ -495,7 +495,7 @@ fn a_hover_is_not_an_interaction() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the row is one the chart is drawing, which means the layer that narrows
+// The row is one the chart is drawing, which means the layer that narrows
 // ---------------------------------------------------------------------------
 
 /// **With a selection on the shared crossfilter, a hover finds only rows the
@@ -630,7 +630,7 @@ fn brush(app: &mut MeridianApp, ctx: &egui::Context, from: egui::Pos2, to: egui:
 }
 
 // ---------------------------------------------------------------------------
-// AC7 and AC9 — what the readout says, read off the accessibility tree
+// What the readout says, read off the accessibility tree
 // ---------------------------------------------------------------------------
 
 /// A kittest harness over a window, settled.
@@ -874,7 +874,7 @@ fn no_hover_overlay_checkbox_is_drawn_on_a_window_holding_a_chart() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1, at the window — one row's worth held, and nothing growing behind it
+// One row's worth held, and nothing growing behind it
 // ---------------------------------------------------------------------------
 
 /// **A run of rests leaves the window holding one row's worth**, and leaves
@@ -995,10 +995,10 @@ fn a_run_of_rests_leaves_the_window_holding_one_rows_worth() {
 }
 
 // ---------------------------------------------------------------------------
-// AC8 — the shipped surfaces behave the same whether or not a hover happened
+// The shipped surfaces behave the same whether or not a hover happened
 // ---------------------------------------------------------------------------
 
-/// Everything AC8 names, read off one window: what the brush holds, what the
+/// What a hover must leave alone, read off one window: what the brush holds, what the
 /// cross-filter re-query produced, where the legend band and the inspector
 /// rail are, and the first page of the data grid.
 #[derive(Debug, PartialEq)]
@@ -1062,7 +1062,7 @@ fn surfaces(app: &mut MeridianApp) -> Surfaces {
 /// **The shipped surfaces do not notice a hover.**
 ///
 /// The same scripted brush is run twice — once with a rest over a mark
-/// inserted before it, once without — and everything AC8 names is compared.
+/// inserted before it, once without — and the two [`Surfaces`] are compared.
 /// The hover is asserted to have *happened* in the first run, so a comparison
 /// of two runs that both did nothing cannot pass this.
 #[test]

@@ -74,8 +74,7 @@ fn fixture_columns() -> Vec<String> {
 
 /// The window a settled frame is laid out in.
 ///
-/// 1440 by 900 — the size the composition this card is cut from was drawn at,
-/// and the second of the two windows AC2 names.
+/// 1440 by 900 — the size the composition was drawn at.
 const SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
     max: egui::pos2(1440.0, 900.0),
@@ -137,7 +136,7 @@ fn baseline_screen() -> egui::Rect {
     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))
 }
 
-/// **AC1's other half — the canvas draws no band of its own above the panes,
+/// **The canvas draws no band of its own above the panes,
 /// and the document's name is on screen once.**
 ///
 /// The contract this card is cut from says the panes carry the headers and
@@ -1087,7 +1086,7 @@ fn the_rows_pane_lists_the_rows_the_brush_selects() {
 // The column header band, beneath the hero — the compact density.
 // ---------------------------------------------------------------------------
 
-/// **AC1 — the grid pane beneath the hero draws the band at the compact
+/// **The grid pane beneath the hero draws the band at the compact
 /// density.**
 ///
 /// Per visible column: the finetype glyph and the name, the validity band with
@@ -1212,7 +1211,7 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
     }
 }
 
-/// **AC4 — the band scrolls with its columns and not with its rows.**
+/// **The band scrolls with its columns and not with its rows.**
 ///
 /// A horizontal wheel over the grid pane moves the band's cells by exactly
 /// what it moves the body's cells by; a vertical wheel over the same pane

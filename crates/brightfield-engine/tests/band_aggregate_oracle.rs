@@ -88,7 +88,7 @@ fn assert_bars(found: &[Bar], expected: &[(&str, f64)], case: &str) {
     }
 }
 
-/// **AC1.** The commonest chart device in the corpus: one bar per category,
+/// The commonest chart device in the corpus: one bar per category,
 /// its length the total of a value column.
 ///
 /// Five interleaved rows collapse to three bars carrying 11, 7 and 7 — the
@@ -100,7 +100,7 @@ fn a_positional_sum_totals_each_category() {
     assert_bars(&found, &[("a", 11.0), ("b", 7.0), ("c", 7.0)], "sum");
 }
 
-/// **AC2.** Every aggregate the vocabulary recognises lifts the same way, and
+/// Every aggregate the vocabulary recognises lifts the same way, and
 /// each returns its OWN number.
 ///
 /// Run together rather than as four tests because the point is the contrast:
@@ -190,7 +190,7 @@ fn a_pre_aggregated_bar_still_passes_its_rows_through() {
     );
 }
 
-/// **AC3, the half that is provable in SQL.** A selection clause lands
+/// **The half that is provable in SQL.** A selection clause lands
 /// *inside* the aggregation, so the bars are recomputed over the filtered
 /// rows rather than the totals being filtered after the fact.
 ///

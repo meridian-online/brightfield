@@ -554,6 +554,7 @@ fn verify_no_temp_secret_files(
         let allowed = rel_str == "arcform.yaml"
             || rel_str == "build/fetched.txt"
             || rel_str == "build/fetched.txt.arcmeta"
+            || rel_str == "build/.arcform/brightfield-run.lock"
             || rel_str.starts_with("build/.arcform/runs/");
         if !allowed {
             return Err(format!("unexpected file in Protocol folder: {rel_str}"));
@@ -762,6 +763,8 @@ mod tests {
         std::fs::create_dir_all(&cache_dir).expect("cache dir");
         std::fs::write(proto_dir.join("arcform.yaml"), "name: p\nengine: duckdb\n")
             .expect("manifest");
+        // The file every run locks, which a clean folder holds after one.
+        drop(crate::run_lock::try_take(&proto_dir));
         std::fs::write(&creds_path, "{}").expect("credentials");
 
         let secret = "bf-test-probe-secret-value-998877";
@@ -773,7 +776,7 @@ mod tests {
                 secret,
             )
             .is_ok(),
-            "clean proto, credentials, tmp, and cache directories must pass"
+            "a clean proto with its run lock, credentials, tmp, and cache directories must pass"
         );
 
         let leaked_tmp = tmp_dir.join("secret.txt");

@@ -2257,13 +2257,80 @@ pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
     })
 }
 
+/// Whether `mark` could draw a summary on its `value` channel (`x` or `y`) as
+/// its other options stand, whatever that channel holds now.
+///
+/// The conditions are the parser's for lifting `value: {avg: col}`
+/// (`parse::transforms::banded_aggregate`), asked of a parsed mark, so an
+/// editor can tell before it writes one that the file will read back as a
+/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`).
+#[must_use]
+pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
+    let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
+        return false;
+    };
+    let Some(ValueOrParamRef::Value(SpecValue::String(group_column))) = mark.options.get(group)
+    else {
+        return false;
+    };
+    if ["x1", "x2", "y1", "y2"]
+        .iter()
+        .any(|end| mark.options.contains_key(*end))
+    {
+        return false;
+    }
+    let splits = ["z", "fill", "stroke"]
+        .iter()
+        .any(|key| match mark.options.get(*key) {
+            None => false,
+            Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                s != group_column && (*key == "z" || !crate::vocab::is_colour_literal(s))
+            }
+            Some(_) => true,
+        });
+    let per_row = mark.kind.band_aggregate_axes().is_none()
+        && crate::parse::PER_ROW_FIELDS
+            .iter()
+            .any(|key| match mark.options.get(*key) {
+                Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                    s.trim().parse::<f64>().is_err()
+                }
+                Some(ValueOrParamRef::Value(
+                    SpecValue::Null
+                    | SpecValue::Bool(_)
+                    | SpecValue::Integer(_)
+                    | SpecValue::Float(_)
+                    | SpecValue::Array(_),
+                ))
+                | None => false,
+                Some(_) => true,
+            });
+    !splits && !per_row
+}
+
+/// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
+/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
+fn summarises_without_a_part(mark: &Mark) -> bool {
+    mark.kind.band_aggregate_axes().is_none()
+        && mark.kind.summary_axes().iter().any(|(value, _)| {
+            matches!(
+                mark.options.get(*value),
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            )
+        })
+}
+
 /// Whether `mark` can honour a plot's `select: highlight`.
 ///
-/// True when the mark's kind is in [`mark_honours_highlight`] and the mark does
-/// not aggregate by a non-additive function ([`non_additive_bar_aggregate`]).
+/// True when the mark's kind is in [`mark_honours_highlight`] and the mark is
+/// neither a bar that aggregates by a non-additive function
+/// ([`non_additive_bar_aggregate`]) nor another mark drawing a summary.
 #[must_use]
 pub fn mark_can_honour_highlight(mark: &Mark) -> bool {
-    mark_honours_highlight(mark.kind) && non_additive_bar_aggregate(mark).is_none()
+    mark_honours_highlight(mark.kind)
+        && non_additive_bar_aggregate(mark).is_none()
+        && !summarises_without_a_part(mark)
 }
 
 /// Mark kinds whose lowering AGGREGATES in SQL (GROUP BY / scalar aggregate),
@@ -2423,7 +2490,7 @@ fn collect_highlight_bindings(
                         // IFF the plot has at least one mark that can honour it.
                         for it in &p.items {
                             if let Component::Mark(m) = it {
-                                if mark_kind_aggregates(m.kind) {
+                                if mark_kind_aggregates(m.kind) || summarises_without_a_part(m) {
                                     warnings.push(ParseWarning::HighlightOnAggregate {
                                         selection: pr.0.clone(),
                                         mark: m.kind.wire_name().to_string(),

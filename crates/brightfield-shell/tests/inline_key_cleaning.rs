@@ -303,27 +303,50 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
         assert!(settled, "profile updated after clicking {chip_name}");
     }
 
-    // 2. Click 1-click fuzzy mapping button: `United States -> United States of America`.
-    let map_rect = win
-        .app
-        .join_workbench_drawn()
-        .expect("workbench drew")
-        .map_buttons
+    // 2. `United States of America` does not begin `United States`, so it is no
+    //    one-click offer. Open Choose on that row and pick it there.
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(
+        !drawn
+            .map_buttons
+            .iter()
+            .any(|(from, _, _)| from == "United States"),
+        "a near spelling must stay behind Choose: {:?}",
+        drawn.map_buttons
+    );
+    let choose_rect = drawn
+        .edit_buttons
         .iter()
-        .find(|(from, to, _)| from == "United States" && to == "United States of America")
+        .find(|(side, val, _)| *side == CleanSide::Left && val == "United States")
         .map(|(_, _, r)| *r)
         .unwrap_or_else(|| {
             panic!(
-                "expected 1-click Map button United States -> United States of America, got {:?}",
-                win.app.join_workbench_drawn().unwrap().map_buttons
+                "expected Choose on United States, got {:?}",
+                drawn.edit_buttons
             )
         });
-    win.click(map_rect.center());
+    win.click(choose_rect.center());
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    let suggestion_rect = drawn
+        .popover_suggestions
+        .iter()
+        .find(|(target, _)| target == "United States of America")
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected United States of America behind Choose, got {:?}",
+                drawn.popover_suggestions
+            )
+        });
+    win.click(suggestion_rect.center());
     let mapped_settled = win.wait_until(Duration::from_secs(60), |app| {
         app.join_workbench_drawn()
             .is_some_and(|d| !d.left_unmatched_keys.iter().any(|k| k == "United States"))
     });
-    assert!(mapped_settled, "United States matched after 1-click map");
+    assert!(
+        mapped_settled,
+        "United States matched after choosing its target"
+    );
 
     // 3. Open inline edit popover for `No country found for alpha-2 code: XK`
     //    and click `Exclude rows with this value` (NULL exclusion stays OFF).
