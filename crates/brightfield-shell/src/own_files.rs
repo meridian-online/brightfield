@@ -1819,22 +1819,52 @@ fn forget_after_loads(p: &OwnProtocol) -> Result<(), String> {
     let _writing = database_lock(&db);
     let mut loads: Vec<String> = load_steps(p).iter().map(|n| literal(n)).collect();
     loads.sort();
-    forget_steps_where(&db, &format!("step_name NOT IN ({})", loads.join(", ")))
+    change_state(
+        &db,
+        &format!(
+            "DELETE FROM _arcform_state WHERE step_name NOT IN ({})",
+            loads.join(", ")
+        ),
+    )
 }
 
-/// Forget arc's record of the steps `names` succeeding, in the database at `db`, whose lock the
+/// Have arc run the steps `names` again on its next run, in the database at `db`, whose lock the
 /// caller holds: a preview that left them out may have changed what they read, and arc would skip
-/// them as unchanged on the next run.
+/// them as unchanged. Their rows stay, with a hash no step has, so [`recorded_steps`] still says
+/// they have run.
 pub(crate) fn forget_steps(db: &Path, names: &BTreeSet<String>) -> Result<(), String> {
     if names.is_empty() {
         return Ok(());
     }
     let names: Vec<String> = names.iter().map(|n| literal(n)).collect();
-    forget_steps_where(db, &format!("step_name IN ({})", names.join(", ")))
+    change_state(
+        db,
+        &format!(
+            "UPDATE _arcform_state SET sql_hash = 'left out of a preview' WHERE step_name IN ({})",
+            names.join(", ")
+        ),
+    )
 }
 
-/// Forget arc's record of the steps `condition` holds for, in the database at `db`.
-fn forget_steps_where(db: &Path, condition: &str) -> Result<(), String> {
+/// The steps arc's record says have run to the end, in the database at `db`; none when it cannot
+/// be read.
+pub(crate) fn recorded_steps(db: &Path) -> BTreeSet<String> {
+    let read = || -> duckdb::Result<BTreeSet<String>> {
+        let conn = duckdb::Connection::open(db)?;
+        let mut names =
+            conn.prepare("SELECT step_name FROM _arcform_state WHERE status = 'success'")?;
+        let names = names.query_map([], |row| row.get(0))?;
+        names.collect()
+    };
+    if !db.is_file() {
+        return BTreeSet::new();
+    }
+    read().unwrap_or_default()
+}
+
+/// Run `statement` over arc's record of its steps, `_arcform_state`, in the database at `db`, when
+/// it has one.
+fn change_state(db: &Path, statement: &str) -> Result<(), String> {
     if !db.is_file() {
         return Ok(());
     }
@@ -1849,7 +1879,7 @@ fn forget_steps_where(db: &Path, condition: &str) -> Result<(), String> {
     if state == 0 {
         return Ok(());
     }
-    conn.execute_batch(&format!("DELETE FROM _arcform_state WHERE {condition}"))
+    conn.execute_batch(statement)
         .map_err(|e| format!("{}: {e}", db.display()))
 }
 

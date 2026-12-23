@@ -338,6 +338,13 @@ fn stays_inside(rel: &str) -> bool {
     true
 }
 
+/// Whether a file written to `to` lands inside the folder the run is in. DuckDB
+/// reads a leading `~` as the home folder, and `file:/` and `s3://` as
+/// addresses, none of which the path's parts show.
+pub(crate) fn names_inside(to: &str) -> bool {
+    !to.contains(':') && !to.starts_with('~') && stays_inside(to)
+}
+
 /// The folders at the top of a Protocol a sample's copy leaves out: arc's
 /// runs, the window's own copies of rows, and a repository's history.
 const NOT_COPIED: &[&str] = &["build", ".git", crate::model_inspector::GRID_DIR];
@@ -425,11 +432,7 @@ pub fn sample_run(
         let Some(to) = exported_by(dir, step) else {
             continue;
         };
-        // DuckDB reads a leading `~` as the home folder, and `file:/` and
-        // `s3://` as addresses, none of which the path's parts show.
-        let inside = to
-            .as_deref()
-            .is_some_and(|to| !to.contains(':') && !to.starts_with('~') && stays_inside(to));
+        let inside = to.as_deref().is_some_and(names_inside);
         if !inside && needs.needs(&step.name, to.as_deref()) {
             return Err(format!(
                 "{} writes outside the Protocol's folder, so a preview does not run it. A \
@@ -495,8 +498,8 @@ pub fn sample_run(
     }
 
     // A step the node needs may write outside the copy, so the copy's run leaves
-    // its writing out as any preview does (`a_sample_writes_no_file_outside_its_copy`).
-    let finished = crate::preview_writes::run(&folder, runner);
+    // that writing out; a file written inside it stays (`a_sample_writes_no_file_outside_its_copy`).
+    let finished = crate::preview_writes::run_copy(&folder, runner);
     if finished.succeeded {
         Ok(folder)
     } else {

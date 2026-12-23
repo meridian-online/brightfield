@@ -849,6 +849,19 @@ fn opening_an_own_files_protocol_runs_no_operator_that_exports_or_publishes() {
     let back = "SELECT count(*)::VARCHAR FROM back";
     assert_eq!(query_strings(&db, back), ["2"]);
 
+    // Opened again with nothing changed, no step runs again, the reader of the export included.
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    let newest = brightfield_shell::run::record_paths_newest_first(&p.dir).remove(0);
+    let view = brightfield_protocol::load_contract(&newest).unwrap();
+    for (name, step) in &view.steps {
+        assert_eq!(
+            step.state,
+            brightfield_protocol::contract::StepState::Skipped,
+            "{name} ran again"
+        );
+    }
+    assert_eq!(query_strings(&db, back), ["2"]);
+
     // A later open leaves the file alone though its table changed, and the next Run writes it.
     let before = std::fs::read(&exported).unwrap();
     std::fs::write(
@@ -859,6 +872,16 @@ fn opening_an_own_files_protocol_runs_no_operator_that_exports_or_publishes() {
     own_files::reopen_one_source(&p.dir, &runner()).unwrap();
     assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
     assert_eq!(std::fs::read(&exported).unwrap(), before);
+    // Nor does the reader run over the old file, at that open or the one after it.
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    for record in brightfield_shell::run::record_paths_newest_first(&p.dir)
+        .iter()
+        .take(2)
+    {
+        let view = brightfield_protocol::load_contract(record).unwrap();
+        assert!(view.steps.contains_key("counted"));
+        assert!(!view.steps.contains_key("back"), "the reader ran");
+    }
     let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
     assert!(run.succeeded, "{}", run.log);
     assert_eq!(query_strings(&db, back), ["1"]);
