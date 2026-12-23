@@ -1246,6 +1246,29 @@ pub struct LastRun {
     pub age: String,
     /// The run's state, as the window draws it.
     pub state: brightfield_workbench::RunState,
+    /// How long the run's steps took, in milliseconds: the sum of the durations the run's
+    /// record holds for them. `None` where no record holds one, as for a run that ended
+    /// without a record, or one recorded before arc measured its steps.
+    pub duration_ms: Option<u64>,
+}
+
+/// How long a run took, as the window's foot writes it: seconds to one place under ten
+/// (`1.9 s`), whole seconds under a minute (`42 s`), then minutes and seconds (`2 min 5 s`,
+/// and `3 min` on the minute).
+#[must_use]
+pub fn run_duration_words(ms: u64) -> String {
+    let tenths = ms.saturating_add(50) / 100;
+    if tenths < 100 {
+        return format!("{}.{} s", tenths / 10, tenths % 10);
+    }
+    let seconds = ms.saturating_add(500) / 1000;
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    match (seconds / 60, seconds % 60) {
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, rest) => format!("{minutes} min {rest} s"),
+    }
 }
 
 /// The day a run that finished at `finished_at`, an RFC 3339 time as `arc` records it, ran, and
@@ -1291,6 +1314,27 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runs_duration_is_written_to_the_place_its_length_calls_for() {
+        for (ms, words) in [
+            (0, "0.0 s"),
+            (1_900, "1.9 s"),
+            (1_949, "1.9 s"),
+            (1_950, "2.0 s"),
+            (9_949, "9.9 s"),
+            // Ten seconds to the nearest tenth is written whole.
+            (9_950, "10 s"),
+            (42_400, "42 s"),
+            (59_499, "59 s"),
+            (59_500, "1 min"),
+            (125_000, "2 min 5 s"),
+            (180_000, "3 min"),
+            (3_725_000, "62 min 5 s"),
+        ] {
+            assert_eq!(run_duration_words(ms), words, "{ms} ms");
+        }
+    }
 
     /// Watched redden, three mutations, each alone: the tarball candidate
     /// renamed to `engine/duckdb-cli`, the app candidate to

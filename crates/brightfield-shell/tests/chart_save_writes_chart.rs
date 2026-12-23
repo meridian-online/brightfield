@@ -194,25 +194,6 @@ impl Session {
         self.run(Vec::new());
     }
 
-    /// Press and release the primary button over `pos`, as five frames.
-    fn click(&mut self, pos: egui::Pos2) {
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(pos)],
-            vec![egui::Event::PointerMoved(pos), button(true)],
-            vec![egui::Event::PointerMoved(pos), button(false)],
-            Vec::new(),
-            Vec::new(),
-        ] {
-            self.run(events);
-        }
-    }
-
     /// Write `xScale: <kind>` onto `column`'s tile through the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
         let plot = self.plot_of(column);
@@ -852,13 +833,13 @@ fn after_a_save_the_editor_pane_shows_the_saved_chart_file() {
     assert_ne!(named, scratch, "the document still names the scratch spec");
     assert_eq!(absolute(&named), absolute(&session.chart_file()));
 
-    // Reach the editor the way a person does: its tab on the ledger rail.
-    let tab = session
-        .app
-        .rail_name_rect(LEDGER_RAIL, 3)
-        .expect("the ledger rail drew its editor tab")
-        .center();
-    session.click(tab);
+    // Reach the editor the way a person does: the console opened, then its tab.
+    crate::support::harness::open_console_tab(
+        &mut session,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(e),
+    );
     assert!(session.app.focus_pane(PaneKey::new(EDITOR)));
     session.settle();
     let rail = session

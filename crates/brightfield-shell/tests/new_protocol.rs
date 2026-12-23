@@ -1140,12 +1140,12 @@ fn adding_over_an_unsaved_yaml_buffer_asks() {
     win.add(&houses);
     assert!(win.app.own_protocol().is_some(), "{}", win.said());
 
-    let tab = win
-        .app
-        .rail_name_rect(brightfield_workbench::arrangement::LEDGER_RAIL, 3)
-        .expect("the ledger rail drew its editor tab")
-        .center();
-    win.click(tab);
+    crate::support::harness::open_console_tab(
+        &mut win,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(e),
+    );
     assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
         brightfield_shell::editor::EDITOR
     )));

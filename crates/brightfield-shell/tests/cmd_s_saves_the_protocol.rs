@@ -229,12 +229,12 @@ impl Window {
 
     /// Open the YAML editor on the ledger rail, focus it, and click into its text.
     fn click_into_the_editor(&mut self) {
-        let tab = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, 3)
-            .expect("the ledger rail drew its editor tab")
-            .center();
-        self.click(tab);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Editor,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         assert!(
             self.app
                 .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR)),

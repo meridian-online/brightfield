@@ -2188,8 +2188,8 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-backslash splits an editor in two in VS Code and Zed" }),
         },
         // The console, the bottom rail: the run log, the problems, the chart's
-        // versions and its editor. Closed, it is one line holding the latest
-        // entry; cmd-j opens it and puts it away again. It writes nothing.
+        // versions and its editor. Closed, it draws nothing; cmd-j opens it
+        // and puts it away again. It writes nothing.
         VerbEntry {
             longname: "toggle-console",
             label: "Console",
@@ -2200,7 +2200,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Open the console, or put it away to its one line",
+            help: "Open the console, or put it away",
             scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-j is the bottom panel in VS Code (workbench.action.togglePanel) and Zed" }),
         },
         // The open places above the spine. A browser's keys for its tabs: the

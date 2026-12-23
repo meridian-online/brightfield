@@ -482,6 +482,9 @@ impl RegionEntry {
         let collapse = match self.region.collapse {
             Collapse::To(size) => format!(", collapses to {size}pt"),
             Collapse::Away => ", can be put away".to_owned(),
+            Collapse::AwayReopenedBy(control) => {
+                format!(", can be put away and is brought back by `{control}`")
+            }
             Collapse::Fixed => String::new(),
         };
         format!(

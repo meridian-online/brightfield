@@ -198,10 +198,10 @@ pub(super) fn rail_collapse(
     region: &arrangement::Region,
     collapsed: bool,
 ) -> chrome::Collapse<'static> {
-    chrome::Collapse {
-        caret: collapse_caret(region.edge, collapsed),
-        hint: collapse_hint(region.id, collapsed),
-    }
+    chrome::Collapse::caret(
+        collapse_caret(region.edge, collapsed),
+        collapse_hint(region.id, collapsed),
+    )
 }
 
 /// What hovering each collapsible rail's caret says, open and collapsed — the
@@ -223,8 +223,8 @@ const COLLAPSE_HINTS: [(arrangement::RegionId, &str, &str); 3] = [
     ),
     (
         arrangement::LEDGER_RAIL,
-        "Hide the ledger",
-        "Show the ledger",
+        super::status::CLOSE_CONSOLE_CONTROL_NAME,
+        super::status::OPEN_CONSOLE_CONTROL_NAME,
     ),
 ];
 
@@ -426,13 +426,13 @@ pub(super) fn pane_labels(labels: &[String]) -> Vec<&str> {
 }
 
 impl MeridianApp {
-    /// Whether this window's ledger rail **opens closed to its strip**.
+    /// Whether this window's ledger rail **opens put away**.
     ///
     /// A Protocol of one step, which is what a data file opens as: the rail's
     /// declared 180 points would hold a list of one row, so the rail reads as
-    /// ceremony under the data rather than as the spine. Collapsed, it is its
-    /// strip — the step named at that strip's trailing end by
-    /// [`Self::latest_log_entry`], and the way back in one click.
+    /// ceremony under the data rather than as the spine. Put away, it draws
+    /// nothing, and the status band's run status is the way back in one
+    /// click.
     ///
     /// A property of the document, so it is re-derived when a document is
     /// adopted rather than decided once at construction: opening a Protocol of
@@ -721,8 +721,9 @@ impl MeridianApp {
     }
 
     /// Where the keycap of rail `id`'s strip drew in the last frame this
-    /// window drew, or `None` on a frame that strip was given no keycap: the
-    /// console's key, drawn where its command is available.
+    /// window drew, or `None` on a frame that strip was given no keycap. No
+    /// rail's strip is given one: the console's key is named on the hover of
+    /// the control that closes it.
     #[must_use]
     pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
         self.strips
@@ -1100,8 +1101,8 @@ impl MeridianApp {
         self.protocol.doc.step_values = Some(view);
     }
 
-    /// Open the console, or collapse it to its one line, where its verb is
-    /// available, over an open Protocol. Answers whether the console moved.
+    /// Open the console, or put it away, where its verb is available, over an
+    /// open Protocol. Answers whether the console moved.
     pub(super) fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.availability_of(TOGGLE_CONSOLE),

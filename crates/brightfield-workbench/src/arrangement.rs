@@ -69,10 +69,10 @@
 //! What stays behind is declared per region rather than taken from one
 //! constant. The navigator collapses to [`NAVIGATOR_THIN_WIDTH`] — room for
 //! its thin column of step marks — while the inspector collapses to
-//! [`chrome::rail_selector_height`] as a side stub and the bottom ledger rail
-//! leaves its selector strip whole — names drawn and live — sitting above the
-//! fixed bottom status band.
-//! `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` and
+//! [`chrome::rail_selector_height`] as a side stub. The bottom ledger rail
+//! leaves nothing: it goes away whole and names the control that brings it
+//! back, the status band's run status ([`Collapse::AwayReopenedBy`]).
+//! `the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot` and
 //! `the_navigator_rail_collapses_from_its_strip_and_reopens` are the two ends
 //! of that, drawn.
 //!
@@ -180,6 +180,10 @@ pub const LEDGER_RAIL_HEIGHT: f32 = 180.0 + chrome::bottom_rail_gaps();
 /// The ledger rail's floor, outer, in logical points: 120 for its sheet, and
 /// the gap above and below it.
 pub const LEDGER_RAIL_MIN_HEIGHT: f32 = 120.0 + chrome::bottom_rail_gaps();
+/// The control that brings the ledger rail back while it is away: the status
+/// band's entry of this id, which says how the last run went and opens the
+/// rail when it is clicked.
+pub const LEDGER_REOPENER: &str = "run-status";
 
 // ---------------------------------------------------------------------------
 // The vocabulary
@@ -312,8 +316,8 @@ impl Extent {
 ///
 /// A different question from [`Extent`], which is why it is a different field
 /// on [`Region`] — the module docs argue that at length, and
-/// `the_rails_collapse_to_a_strip_the_ribbon_goes_away_and_other_bands_stay` is where the
-/// shipped answer is pinned.
+/// `the_side_rails_collapse_to_a_strip_the_ledger_and_ribbon_go_away_and_other_bands_stay` is
+/// where the shipped answer is pinned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Collapse {
     /// The region stays at its [`Extent`], and the draw path puts no control
@@ -326,15 +330,21 @@ pub enum Collapse {
     /// The user may put the region away entirely, leaving nothing of it on
     /// screen. A band's only: the control that brings it back is drawn
     /// elsewhere, as the ribbon's is by its tabs in the title band, whereas a
-    /// rail is reopened from its own strip and so keeps one.
+    /// rail is reopened from its own strip and so keeps one, unless it says
+    /// what else reopens it ([`Self::AwayReopenedBy`]).
     Away,
+    /// The user may put the rail away entirely, and it names the control,
+    /// drawn in another region, that brings it back. The name is the id that
+    /// control is drawn under, so a test can ask the frame for it while the
+    /// rail is away.
+    AwayReopenedBy(&'static str),
 }
 
 impl Collapse {
     /// Whether the user may collapse this region.
     #[must_use]
     pub const fn is_collapsible(self) -> bool {
-        matches!(self, Self::To(_) | Self::Away)
+        matches!(self, Self::To(_) | Self::Away | Self::AwayReopenedBy(_))
     }
 
     /// The extent the region takes while it is collapsed, or `None` for a
@@ -343,7 +353,7 @@ impl Collapse {
     pub const fn extent(self) -> Option<f32> {
         match self {
             Self::To(size) => Some(size),
-            Self::Away => Some(0.0),
+            Self::Away | Self::AwayReopenedBy(_) => Some(0.0),
             Self::Fixed => None,
         }
     }
@@ -598,10 +608,11 @@ static PROJECTIONS: &[Projection] = &[Projection {
 /// the inspector is the right rail; the ledger is the bottom rail.
 ///
 /// All three rails open, and each declares a [`Collapse`] the user can take
-/// them down to — the ledger onto its own selector strip, the two side rails
-/// onto a stub of the same measure. The ribbon band can be put away whole, and
-/// the other bands and the canvas do not collapse:
-/// `the_rails_collapse_to_a_strip_the_ribbon_goes_away_and_other_bands_stay`
+/// them down to: the navigator onto its thin column of step marks, the
+/// inspector onto a stub. The ledger goes away whole and is brought back from
+/// the status band's run status ([`LEDGER_REOPENER`]). The ribbon band can be
+/// put away whole, and the other bands and the canvas do not collapse:
+/// `the_side_rails_collapse_to_a_strip_the_ledger_and_ribbon_go_away_and_other_bands_stay`
 /// counts which is which off this list.
 static SPINE_LEFT: Arrangement = Arrangement {
     name: "spine left",
@@ -641,7 +652,7 @@ static SPINE_LEFT: Arrangement = Arrangement {
                 min: LEDGER_RAIL_MIN_HEIGHT,
             },
             occupant: Occupant::Panes(LEDGER_PANES),
-            collapse: Collapse::To(chrome::rail_selector_height()),
+            collapse: Collapse::AwayReopenedBy(LEDGER_REOPENER),
             frame: RegionFrame::Rail,
         },
         Region {
@@ -720,6 +731,10 @@ pub const fn default_arrangement() -> &'static Arrangement {
 /// - [`Collapse::Away`] on a region that is not a band
 ///   (`the_audit_refuses_away_on_anything_but_a_band`), since a rail put away
 ///   whole would take with it the strip it is reopened from;
+/// - [`Collapse::AwayReopenedBy`] on a region that is not a rail, or naming no
+///   control (`the_audit_refuses_a_rail_that_goes_away_and_names_no_control`):
+///   a rail may go away whole only when it says what brings it back
+///   (`the_audit_takes_a_rail_that_goes_away_and_names_its_control`);
 /// - a region declaring [`RegionFrame::Unstyled`], which is a region with no
 ///   style: it draws, and it draws in nothing anybody chose —
 ///   `an_undeclared_frame_paints_nothing` is what that comes to on screen.
@@ -767,6 +782,19 @@ pub fn audit_arrangement(arrangement: &Arrangement) -> Result<(), String> {
                 "{id}: goes away whole and is not a band; only a band is brought back from \
                  somewhere else"
             ));
+        }
+        if let Collapse::AwayReopenedBy(control) = region.collapse {
+            if !matches!(region.extent, Extent::Rail { .. }) {
+                findings.push(format!(
+                    "{id}: names the control that reopens it and is not a rail; a band that \
+                     goes away declares `Away`"
+                ));
+            }
+            if control.trim().is_empty() {
+                findings.push(format!(
+                    "{id}: goes away whole and names no control that brings it back"
+                ));
+            }
         }
         if let Collapse::To(collapsed) = region.collapse {
             if !collapsed.is_finite() || collapsed <= 0.0 {
@@ -922,13 +950,17 @@ mod tests {
     );
 
     #[test]
-    fn the_rails_collapse_to_a_strip_the_ribbon_goes_away_and_other_bands_stay() {
-        // A rail the user can drag is a rail the user can collapse onto its
-        // strip. The ribbon band is put away whole, and brought back by its
-        // tabs in the title band. Every other band carries one row of chrome
-        // with nothing to give back.
+    fn the_side_rails_collapse_to_a_strip_the_ledger_and_ribbon_go_away_and_other_bands_stay() {
+        // A side rail the user can drag is a rail the user can collapse onto
+        // its strip. The ledger goes away whole and names the status band's
+        // run status as what brings it back. The ribbon band is put away
+        // whole, and brought back by its tabs in the title band. Every other
+        // band carries one row of chrome with nothing to give back.
         for region in default_arrangement().regions {
             let want = match region.extent {
+                Extent::Rail { .. } if region.id == LEDGER_RAIL => {
+                    region.collapse == Collapse::AwayReopenedBy(LEDGER_REOPENER)
+                }
                 Extent::Rail { .. } => matches!(region.collapse, Collapse::To(_)),
                 Extent::Band(_) if region.id == RIBBON_BAND => region.collapse == Collapse::Away,
                 _ => region.collapse == Collapse::Fixed,
@@ -964,6 +996,88 @@ mod tests {
             .expect_err("a rail put away whole takes its own way back with it");
         assert!(
             findings.contains("is not a band"),
+            "the audit said: {findings}"
+        );
+    }
+
+    /// A rail may go away whole once it names the control that brings it back.
+    #[test]
+    fn the_audit_takes_a_rail_that_goes_away_and_names_its_control() {
+        static REGIONS: &[Region] = &[
+            region(
+                LEDGER_RAIL,
+                Edge::Bottom,
+                Extent::Rail {
+                    default: LEDGER_RAIL_HEIGHT,
+                    min: LEDGER_RAIL_MIN_HEIGHT,
+                },
+                Collapse::AwayReopenedBy(LEDGER_REOPENER),
+                RegionFrame::Rail,
+            ),
+            ONE_CANVAS,
+        ];
+        static ARRANGEMENT: Arrangement = Arrangement {
+            name: "a rail that goes away and says what reopens it",
+            regions: REGIONS,
+        };
+        assert_eq!(audit_arrangement(&ARRANGEMENT), Ok(()));
+        assert_eq!(
+            Collapse::AwayReopenedBy(LEDGER_REOPENER).extent(),
+            Some(0.0)
+        );
+        assert!(Collapse::AwayReopenedBy(LEDGER_REOPENER).is_collapsible());
+    }
+
+    /// The name is the whole of the allowance: with none, the rail is one that
+    /// takes its own way back with it.
+    #[test]
+    fn the_audit_refuses_a_rail_that_goes_away_and_names_no_control() {
+        static REGIONS: &[Region] = &[
+            region(
+                LEDGER_RAIL,
+                Edge::Bottom,
+                Extent::Rail {
+                    default: LEDGER_RAIL_HEIGHT,
+                    min: LEDGER_RAIL_MIN_HEIGHT,
+                },
+                Collapse::AwayReopenedBy(" "),
+                RegionFrame::Rail,
+            ),
+            ONE_CANVAS,
+        ];
+        static ARRANGEMENT: Arrangement = Arrangement {
+            name: "a rail that goes away and names nothing",
+            regions: REGIONS,
+        };
+        let findings = audit_arrangement(&ARRANGEMENT)
+            .expect_err("a rail that names no control has no way back");
+        assert!(
+            findings.contains("names no control"),
+            "the audit said: {findings}"
+        );
+    }
+
+    /// A band is brought back from elsewhere already, and says so with `Away`.
+    #[test]
+    fn the_audit_refuses_a_named_reopener_on_a_band() {
+        static REGIONS: &[Region] = &[
+            region(
+                RIBBON_BAND,
+                Edge::Top,
+                Extent::Band(RIBBON_BAND_HEIGHT),
+                Collapse::AwayReopenedBy(LEDGER_REOPENER),
+                RegionFrame::Rail,
+            ),
+            ONE_CANVAS,
+        ];
+        static ARRANGEMENT: Arrangement = Arrangement {
+            name: "a band that names a reopener",
+            regions: REGIONS,
+        };
+        let findings =
+            audit_arrangement(&ARRANGEMENT).expect_err("a named reopener is a rail's declaration");
+        assert!(
+            findings.contains("is not a rail"),
             "the audit said: {findings}"
         );
     }

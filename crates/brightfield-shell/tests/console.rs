@@ -1,17 +1,15 @@
 //! The bottom rail is the console: Run log, Problems, Versions and Editor.
-//! Collapsed, it is one line holding the latest entry and the key that opens
-//! it; ⌘J opens and closes it, and the palette opens it on a tab.
+//! Put away, it draws nothing and the canvas reaches the status band; ⌘J
+//! opens and closes it, and the palette opens it on a tab.
 
 use crate::support::scenes;
 
-use brightfield_keys::{keys_label, KeyPlatform};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::protocol::{self, ProtocolModel, NO_PROBLEMS};
 use brightfield_shell::window::Boot;
-use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::arrangement::{CANVAS, LEDGER_RAIL, NAVIGATOR_RAIL, STATUS_BAND};
 
-/// Put the console away to its one line, by its collapse control, if it is
-/// open.
+/// Put the console away, by the Close control on its strip, if it is open.
 fn collapse(win: &mut scenes::Window) {
     if !win.app.rail_is_collapsed(LEDGER_RAIL) {
         let control = win
@@ -64,7 +62,8 @@ fn over_run(tally_failed: bool) -> scenes::Window {
 /// title, and no fifth.
 #[test]
 fn the_console_names_run_log_problems_versions_and_editor() {
-    let win = scenes::data_file();
+    let mut win = scenes::data_file();
+    win.open_console();
     for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
         .into_iter()
         .enumerate()
@@ -82,49 +81,76 @@ fn the_console_names_run_log_problems_versions_and_editor() {
     assert_eq!(win.app.rail_name_rect(LEDGER_RAIL, 4), None);
 }
 
-/// Collapsed, the console is its one line: the latest entry, then the key
-/// that opens it, then the control it stands for.
-///
-/// Watched failing: with the window handing the strip no keycap, the expect on
-/// `rail_keycap_rect` fails.
+/// Put away, the console draws nothing: no rect, no strip, no name and no
+/// control. The canvas and the navigator take its room and end where the
+/// status band begins. Open, its strip ends in a Close control and draws no
+/// keycap.
 #[test]
-fn collapsed_the_console_is_one_line_with_the_latest_entry_and_its_key() {
+fn collapsed_the_console_draws_nothing_and_the_canvas_reaches_the_foot() {
     let mut win = scenes::data_file();
-    collapse(&mut win);
-    let summary = win
-        .app
-        .rail_summary_rect(LEDGER_RAIL)
-        .expect("the collapsed console drew its latest entry");
-    let keycap = win
-        .app
-        .rail_keycap_rect(LEDGER_RAIL)
-        .expect("the collapsed console drew its key");
-    let control = win
+    win.open_console();
+    let rect = |win: &scenes::Window, id| {
+        win.app
+            .region_rect(id)
+            .unwrap_or_else(|| panic!("{id:?} drew no rect"))
+    };
+    let open = rect(&win, LEDGER_RAIL);
+    let canvas_open = rect(&win, CANVAS);
+    assert!(
+        canvas_open.bottom() <= open.top() + 0.5,
+        "the canvas {canvas_open:?} runs under the open console {open:?}"
+    );
+    let close = win
         .app
         .rail_collapse_rect(LEDGER_RAIL)
-        .expect("the collapsed console drew its control");
-    let entry = win
-        .app
-        .latest_log_entry()
-        .expect("a Protocol with a step has a latest entry");
-    assert!(entry.starts_with("last "), "the entry reads {entry:?}");
-    assert!(
-        words_in(&win, summary).contains(&entry),
-        "the line reads {:?}, not {entry:?}",
-        words_in(&win, summary)
+        .expect("the open console drew the control that closes it");
+    assert_eq!(
+        words_in(&win, close),
+        [brightfield_shell::window::CLOSE_CONSOLE_LABEL],
+        "the control that closes the console is not drawn as its word"
     );
-    let key = keys_label("cmd-j", KeyPlatform::host());
     assert!(
-        words_in(&win, keycap).contains(&key),
-        "the keycap reads {:?}, not {key:?}",
-        words_in(&win, keycap)
+        open.right() - close.right() < 24.0,
+        "the Close control {close:?} is not at the right end of the console {open:?}"
     );
-    assert!(summary.right() <= keycap.left() && keycap.right() <= control.left());
-    let rail = win.app.region_rect(LEDGER_RAIL).expect("the console drew");
+    assert_eq!(
+        win.app.rail_keycap_rect(LEDGER_RAIL),
+        None,
+        "the console's strip still draws its key"
+    );
+
+    collapse(&mut win);
+    assert_eq!(
+        win.app.region_rect(LEDGER_RAIL),
+        None,
+        "the console put away still has a rect"
+    );
+    assert_eq!(win.app.rail_collapse_rect(LEDGER_RAIL), None);
+    assert_eq!(win.app.rail_summary_rect(LEDGER_RAIL), None);
+    for index in 0..4 {
+        assert_eq!(
+            win.app.rail_name_rect(LEDGER_RAIL, index),
+            None,
+            "the console put away drew its name at {index}"
+        );
+    }
+    let foot = rect(&win, STATUS_BAND);
+    for id in [CANVAS, NAVIGATOR_RAIL] {
+        let drawn = rect(&win, id);
+        assert!(
+            (foot.top() - drawn.bottom()).abs() < 0.5,
+            "{id:?} ends at {} and the status band begins at {}",
+            drawn.bottom(),
+            foot.top()
+        );
+    }
+    let canvas = rect(&win, CANVAS);
     assert!(
-        summary.center().y >= rail.top()
-            && summary.center().y <= rail.top() + keycap.height() * 2.0,
-        "the line is not the console's head"
+        (canvas.height() - canvas_open.height() - open.height()).abs() < 0.5,
+        "the canvas grew from {} to {}, which is not the console's {}",
+        canvas_open.height(),
+        canvas.height(),
+        open.height()
     );
 }
 
@@ -540,8 +566,8 @@ fn rect_for_text(win: &scenes::Window, rect: egui::Rect, want: &str) -> Option<e
 }
 
 /// During a run, the console takes each step's line from the live stream as
-/// that step finishes, both in the open Run log pane and as the latest entry on
-/// the collapsed strip, without duplicating lines across polls.
+/// that step finishes, both in the open Run log pane and as the latest entry at
+/// its strip's trailing end, without duplicating lines across polls.
 #[cfg(unix)]
 #[test]
 fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
@@ -662,16 +688,33 @@ fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
         [first, second, third]
     );
 
-    // Collapsed, the strip shows the newest step's line.
-    collapse(&mut win);
+    // The open console's strip shows the newest step's line at its trailing end.
     let summary = win
         .app
         .rail_summary_rect(LEDGER_RAIL)
-        .expect("the collapsed strip drew");
+        .expect("the open console's strip drew its latest entry");
     assert!(
         words_in(&win, summary).iter().any(|w| w == third),
-        "the collapsed strip reads {:?}, not {third:?}",
+        "the strip reads {:?}, not {third:?}",
         words_in(&win, summary)
+    );
+
+    // Put away, the console draws nothing, and the status band says a run is
+    // under way.
+    collapse(&mut win);
+    assert_eq!(win.app.region_rect(LEDGER_RAIL), None);
+    let run_status = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == brightfield_shell::window::RUN_STATUS_ID)
+        .map(|(_, rect)| *rect)
+        .expect("the status band drew its run status");
+    assert_eq!(
+        words_in(&win, run_status),
+        [brightfield_shell::window::RUN_STATUS_RUNNING],
+        "the status band does not say the run is under way"
     );
 
     std::fs::write(&release, b"").expect("release writes");

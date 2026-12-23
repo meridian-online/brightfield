@@ -281,16 +281,16 @@ fn assert_workflow_graph_structure(app: &MeridianApp) {
 
     assert!(
         app.rail_is_collapsed(brightfield_workbench::arrangement::LEDGER_RAIL),
-        "a one-step Protocol's ledger rail should open collapsed to its strip"
+        "a one-step Protocol's ledger rail should open put away"
     );
     assert!(
         !app.rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL),
         "a raw single-file drop's inspector rail opens at its default width"
     );
-    assert!(
-        app.rail_summary_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
-            .is_some(),
-        "the collapsed ledger rail drew no trailing summary in its strip"
+    assert_eq!(
+        app.region_rect(brightfield_workbench::arrangement::LEDGER_RAIL),
+        None,
+        "the ledger rail put away still drew"
     );
 
     let canvas = app

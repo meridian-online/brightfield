@@ -744,7 +744,7 @@ impl MeridianApp {
         }
     }
 
-    /// Open the console, or put it away to its one line, if the registry's
+    /// Open the console, or put it away, if the registry's
     /// `toggle-console` keystroke is down this frame, and open it on a tab if
     /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
     pub(super) fn console_key(&mut self, ctx: &egui::Context) {

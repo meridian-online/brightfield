@@ -1517,6 +1517,16 @@ impl ProtocolModel {
             .map(|s| s.kind.clone())
     }
 
+    /// How long the recorded run's steps took together, in milliseconds: the sum of the
+    /// durations its record holds. `None` when the record holds none, or there is no record.
+    #[must_use]
+    pub fn run_duration_ms(&self) -> Option<u64> {
+        self.steps
+            .values()
+            .filter_map(|step| step.duration_ms)
+            .reduce(u64::saturating_add)
+    }
+
     /// Last recorded duration of `step` in milliseconds, when measured.
     #[must_use]
     pub fn step_duration_ms(&self, step: &str) -> Option<u64> {

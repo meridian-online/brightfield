@@ -60,16 +60,6 @@ fn both() -> Boot {
     }
 }
 
-/// A boot carrying the protocol **and no chart**: a graph-on-canvas window
-/// where the collapsed ledger rail sits directly above the fixed bottom status
-/// band.
-fn protocol_only() -> Boot {
-    let spec = fixture("examples/protocol/edgar_gleif/arcform.yaml");
-    let inputs = load_protocol_offline(spec.to_str().expect("utf-8 fixture path"))
-        .unwrap_or_else(|e| panic!("load {}: {e}", spec.display()));
-    Boot::protocol(inputs, Flow::Vertical, None)
-}
-
 /// A settled window at the size the boot asks for.
 fn settled() -> MeridianApp {
     let boot = both();
@@ -659,12 +649,10 @@ fn the_doors_navigator_rail_collapses_from_its_strip_and_reopens() {
 /// says what the declaration is. All three rails, in one window, so a rail
 /// declared collapsible and never wired into the draw path fails here.
 ///
-/// The two side rails collapse to 24pt, the height of a selector strip, taken
-/// on their own axis as a width. The ledger is 56pt and deliberately not 24:
-/// it is the bottom-most panel on this surface, the status rail floats in a
-/// 32pt band anchored to the window's bottom edge, and a strip inside that
-/// band is a control nobody can click. The arrangement declares the clearance;
-/// this is the number it comes to.
+/// The navigator collapses to its thin spine and the inspector to 24pt, the
+/// height of a selector strip taken on its own axis as a width. The ledger
+/// goes away: put away it draws no rect at all, and its declared measure is
+/// nothing.
 #[test]
 fn each_rail_collapses_to_the_measure_it_declares() {
     let mut win = Live::open();
@@ -675,7 +663,6 @@ fn each_rail_collapses_to_the_measure_it_declares() {
             arrangement::NAVIGATOR_THIN_WIDTH,
         ),
         (arrangement::INSPECTOR_RAIL, 24.0),
-        (arrangement::LEDGER_RAIL, 24.0),
     ] {
         win.click_collapse(id);
         let drawn = win.extent(id);
@@ -684,6 +671,23 @@ fn each_rail_collapses_to_the_measure_it_declares() {
             "the collapsed {id} drew at {drawn}pt, not the {want}pt it declares"
         );
     }
+    assert!(
+        win.app.region_rect(arrangement::LEDGER_RAIL).is_some(),
+        "the ledger rail of a Protocol of several steps did not open with the window"
+    );
+    win.click_collapse(arrangement::LEDGER_RAIL);
+    assert_eq!(
+        win.app.region_rect(arrangement::LEDGER_RAIL),
+        None,
+        "the ledger rail put away still drew a rect"
+    );
+    assert_eq!(
+        arrangement::default_arrangement()
+            .expect_region(arrangement::LEDGER_RAIL)
+            .collapsed_extent(),
+        Some(0.0),
+        "the ledger rail declares a measure put away, which it does not draw at"
+    );
 }
 
 /// AC3. The room a collapsed rail gives up arrives at the canvas, measured
@@ -719,32 +723,23 @@ fn a_collapsed_rail_gives_its_room_back_to_the_canvas() {
     );
 }
 
-/// AC2. The ledger rail collapses onto its own selector strip, and the strip
-/// is still drawn, still carries both pane names, and is still what reopens
-/// the rail.
+/// The ledger rail put away draws nothing, and the control the arrangement
+/// names is what brings it back.
 ///
 /// The failure this refuses is the one that makes the gesture a trap:
-/// collapsing leaves nothing that can be clicked to get back. Asserted by
-/// clicking a name rather than by reading one — the rect comes back off the
-/// frame, so a strip that drew nothing has no rect to aim at, and a strip that
-/// drew somewhere unreachable swallows the click.
-///
-/// The second half of that is not hypothetical and is what this test found. A
-/// ledger collapsed to the selector strip's own height sat in the band the
-/// status rail floats in — `Context::layer_id_at` answered
-/// `workbench-status-rail` at every name — so the strip was drawn, was
-/// readable in the rect record, and could not be clicked. The arrangement now
-/// declares the clearance, and this click is what holds it.
+/// putting the rail away leaves nothing that can be clicked to get back. The
+/// arrangement's audit takes a rail that goes away only where it names its
+/// reopening control, and this holds the other half: the status band draws a
+/// control under that name while the rail is away, and a click on it, at the
+/// rect the frame recorded, opens the rail again at the extent it had, on the
+/// run log.
 #[test]
-fn the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it() {
+fn the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot() {
     let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
-    let collapsed = ledger
-        .collapsed_extent()
-        .expect("the arrangement declares the ledger rail collapsible");
-    assert!(
-        (collapsed - chrome::rail_selector_height()).abs() < 1e-3,
-        "the ledger rail collapses to its own {}pt strip, not {collapsed}pt",
-        chrome::rail_selector_height()
+    assert_eq!(
+        ledger.collapse,
+        arrangement::Collapse::AwayReopenedBy(arrangement::LEDGER_REOPENER),
+        "the ledger rail does not declare that it goes away and what reopens it"
     );
     let Occupant::Panes(panes) = ledger.occupant else {
         panic!("the ledger rail is occupied by panes");
@@ -753,166 +748,76 @@ fn the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it() {
     let mut win = Live::open();
     win.settle();
     let open = win.extent(arrangement::LEDGER_RAIL);
+    let canvas_open = win
+        .app
+        .region_rect(arrangement::CANVAS)
+        .expect("the canvas drew");
 
     win.click_collapse(arrangement::LEDGER_RAIL);
-    let drawn = win.extent(arrangement::LEDGER_RAIL);
-    assert!(
-        (drawn - collapsed).abs() < 1e-3,
-        "the collapsed ledger rail drew at {drawn}pt against the {collapsed}pt declared"
+    assert_eq!(
+        win.app.region_rect(arrangement::LEDGER_RAIL),
+        None,
+        "the ledger rail put away still drew a rect"
     );
-
     let names: Vec<Option<egui::Rect>> = (0..panes.len())
         .map(|i| win.app.rail_name_rect(arrangement::LEDGER_RAIL, i))
         .collect();
     assert!(
-        names.iter().all(Option::is_some),
-        "the collapsed ledger rail drew {names:?} for its {} pane names, so the \
-         strip went down with the body",
-        panes.len()
-    );
-
-    let last = names
-        .last()
-        .copied()
-        .flatten()
-        .expect("the ledger rail declares at least one pane");
-    win.run(vec![click_at(last.center()), Vec::new(), Vec::new()]);
-    let reopened = win.extent(arrangement::LEDGER_RAIL);
-    assert!(
-        (reopened - open).abs() < 1e-3,
-        "clicking a name in the collapsed ledger's strip left it at {reopened}pt \
-         rather than reopening it to {open}pt"
-    );
-}
-
-/// The topmost opaque rect covering `at`, which is the colour a person sees
-/// there on a surface drawn in flat fills.
-///
-/// `shapes` is in paint order, so the last fully opaque rect containing the
-/// point, clipped in, is what is on top.
-/// Text, strokes and native textures are skipped deliberately: the question is
-/// what colour the *background* at a point is, and a glyph over a fill does
-/// not change which fill it is over.
-fn top_fill_at(shapes: &[egui::epaint::ClippedShape], at: egui::Pos2) -> Option<egui::Color32> {
-    fn walk(shape: &egui::epaint::Shape, at: egui::Pos2, found: &mut Option<egui::Color32>) {
-        match shape {
-            egui::epaint::Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains(at) => {
-                *found = Some(rect.fill);
-            }
-            egui::epaint::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    walk(shape, at, found);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut found = None;
-    for clipped in shapes {
-        if clipped.clip_rect.contains(at) {
-            walk(&clipped.shape, at, &mut found);
-        }
-    }
-    found
-}
-
-/// The collapsed ledger rail is one sheet from its top edge to its bottom
-/// one, standing a gap in from the window's sides on the frame tone, and sits
-/// directly above the fixed bottom status band.
-///
-/// Two grids of samples. Inside the gap, each point's topmost fill is the
-/// sheet's raised tone, so the strip stands on no second fill. In the gap at
-/// each side, the topmost fill is the frame tone, so the sheet does not run
-/// to the window's edge. A strip filled edge to edge fails the second, and a
-/// strip left on the frame tone fails the first.
-#[test]
-fn the_collapsed_ledger_is_one_sheet_from_its_strip_to_its_bottom_edge() {
-    let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
-    let collapsed = ledger
-        .collapsed_extent()
-        .expect("the arrangement declares the ledger rail collapsible");
-    assert!(
-        (collapsed - chrome::rail_selector_height()).abs() < 1e-3,
-        "the ledger rail collapses to its own {}pt strip, not {collapsed}pt",
-        chrome::rail_selector_height()
-    );
-
-    let mut win = Live::over(protocol_only());
-    win.settle();
-    assert!(
-        win.app.graph_on_canvas(),
-        "this boot put a chart on the canvas rather than the graph"
-    );
-
-    win.click_collapse(arrangement::LEDGER_RAIL);
-    let rect = win
-        .app
-        .region_rect(arrangement::LEDGER_RAIL)
-        .expect("the collapsed ledger rail drew");
-    assert!(
-        (rect.height() - collapsed).abs() < 1e-3,
-        "the collapsed ledger drew at {}pt rather than the {collapsed}pt it declares",
-        rect.height()
+        names.iter().all(Option::is_none),
+        "the ledger rail put away drew {names:?} for its pane names"
     );
     let status = win
         .app
         .region_rect(arrangement::STATUS_BAND)
         .expect("the status band always draws as a bottom band");
+    let canvas = win
+        .app
+        .region_rect(arrangement::CANVAS)
+        .expect("the canvas drew");
     assert!(
-        rect.bottom() <= status.top() + 1e-3,
-        "the collapsed ledger {rect:?} overlaps the status band {status:?}"
+        (status.top() - canvas.bottom()).abs() < 0.5,
+        "the canvas ends at {} and the status band begins at {}: the ledger put away \
+         still holds room between them",
+        canvas.bottom(),
+        status.top()
+    );
+    assert!(
+        (canvas.height() - canvas_open.height() - open).abs() < 0.5,
+        "the canvas grew from {} to {}, which is not the {open}pt the ledger gave up",
+        canvas_open.height(),
+        canvas.height()
     );
 
-    let shapes = win.shapes();
-    let sem = meridian_design::semantic(Mode::Light.is_dark());
-    let sheet = chrome::colour(sem.surfaces.raised);
-    let ground = chrome::colour(sem.surfaces.frame);
-    assert_ne!(sheet, ground, "the sheet and the frame are one tone");
-    let gap = chrome::region_gap();
-    // Inset past the sheet's corners and the strip's bottom 2pt active-tab
-    // bar and 1pt divider rule: the sample is about the fill behind the strip
-    // rather than the indicator strokes on its foot.
-    let inset = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + gap + 1.0, rect.top() + 1.0),
-        egui::pos2(rect.right() - gap - 1.0, rect.bottom() - 3.5),
+    let reopener = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == arrangement::LEDGER_REOPENER)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| {
+            panic!(
+                "the status band drew no control named {:?} while the ledger was away: {:?}",
+                arrangement::LEDGER_REOPENER,
+                win.app.rail().drawn
+            )
+        });
+    assert!(
+        status.contains_rect(reopener),
+        "the reopening control {reopener:?} is outside the status band {status:?}"
     );
-    let mut samples = 0_usize;
-    for i in 0..=4 {
-        for j in 0..=4 {
-            let at = egui::pos2(
-                inset.left() + inset.width() * i as f32 / 4.0,
-                inset.top() + inset.height() * j as f32 / 4.0,
-            );
-            let fill = top_fill_at(&shapes, at);
-            assert_eq!(
-                fill,
-                Some(sheet),
-                "at {at:?}, {:.0}pt down the collapsed ledger's {:.0}pt, the \
-                 topmost fill is {fill:?} rather than the sheet's {sheet:?}",
-                at.y - rect.top(),
-                rect.height()
-            );
-            samples += 1;
-        }
-    }
+    win.run(vec![click_at(reopener.center()), Vec::new(), Vec::new()]);
+    let reopened = win.extent(arrangement::LEDGER_RAIL);
+    assert!(
+        (reopened - open).abs() < 1e-3,
+        "clicking the status band's run status left the ledger at {reopened}pt \
+         rather than reopening it to {open}pt"
+    );
     assert_eq!(
-        samples, 25,
-        "a loop that sampled {samples} points is not the grid this asserts over"
+        win.app.rail_pane_title(arrangement::LEDGER_RAIL).as_deref(),
+        Some("Run log"),
+        "the run status did not open the ledger on the run log"
     );
-    for x in [rect.left() + gap / 2.0, rect.right() - gap / 2.0] {
-        for j in 0..=4 {
-            let at = egui::pos2(x, rect.top() + 1.0 + (rect.height() - 2.0) * j as f32 / 4.0);
-            let fill = top_fill_at(&shapes, at);
-            assert_eq!(
-                fill,
-                Some(ground),
-                "at {at:?}, in the gap between the collapsed ledger's sheet \
-                 and the window's side, the topmost fill is {fill:?} rather \
-                 than the frame tone {ground:?}"
-            );
-        }
-    }
 }
 
 /// AC4. A rail dragged wider, collapsed and reopened comes back at the width

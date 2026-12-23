@@ -484,7 +484,7 @@ pub const ACTIVITY_CONTROL_NAME: &str = "Open the run log";
 /// What the title band's activity area says under the pointer while a pack download is under way.
 pub const DOWNLOAD_ACTIVITY_CONTROL_NAME: &str = "Open Downloaded assets";
 
-/// The activity area's words before any run.
+/// The status band's run status's words before any run.
 pub const NOT_RUN_YET: &str = "Not run yet";
 
 /// The mark the activity area gives a run that left the Protocol in `state`, or `None` for

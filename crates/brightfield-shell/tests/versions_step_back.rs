@@ -36,9 +36,6 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the third.
-const VERSIONS_AT: usize = 2;
-
 /// The local time the newest version is pinned to read, 14:02:50 on
 /// 2026-10-05: late in its minute, so a version a few seconds older reads 14:02
 /// too.
@@ -298,12 +295,12 @@ impl Session {
     /// Open the ledger on Versions by its strip name, then give the panel the
     /// keys with a press in it, below its rows.
     fn hold_versions(&mut self) {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.drag_ledger_to(RAIL_HEIGHT);
         self.focus_versions();

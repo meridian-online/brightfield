@@ -12,8 +12,11 @@ use crate::support::scenes;
 use crate::support::harness::button;
 use brightfield_keys::{keys_label, Availability, KeyPlatform};
 use brightfield_shell::menu_bar::MenuHost;
-use brightfield_shell::window::{Filled, PlaceField, NAME_CONTROL_NAME, RUN_LABEL, RUN_PROTOCOL};
-use brightfield_workbench::arrangement::TITLE_BAND;
+use brightfield_shell::window::{
+    run_status_words, Filled, PlaceField, KEYS_HINT, KEYS_HINT_STATUS_ID, NAME_CONTROL_NAME,
+    RUN_LABEL, RUN_PROTOCOL, RUN_STATUS_ID,
+};
+use brightfield_workbench::arrangement::{STATUS_BAND, TITLE_BAND};
 use scenes::Window;
 
 /// A point on the title band's empty stretch: left of Share, clear of the tabs the band draws
@@ -486,14 +489,19 @@ fn run_at_rest_draws_no_key_and_its_hover_names_it() {
     );
 }
 
-/// **The front door draws neither Run nor the activity area, and fills no button**: it holds no
-/// Protocol to run.
+/// **The front door draws neither Run nor the progress readout, fills no button, and draws no
+/// status band**: it holds no Protocol to run and no document to count.
 #[test]
-fn the_front_door_draws_no_run_and_no_activity() {
+fn the_front_door_draws_no_run_no_activity_and_no_status_band() {
     let win = scenes::door();
     assert_eq!(win.app.run_control_rect(), None);
     assert_eq!(win.app.activity_area_rect(), None);
     assert_eq!(win.app.filled_button(), Filled::None);
+    assert_eq!(win.app.region_rect(STATUS_BAND), None);
+    assert!(
+        !win.drawn.iter().any(|(_, text)| text == KEYS_HINT),
+        "the door draws the status band's keys hint"
+    );
 }
 
 /// **Over a shipped start, Run is greyed, and pointing at it says the sentence its needs
@@ -520,11 +528,13 @@ fn on_a_shipped_start_run_is_greyed_with_its_declared_sentence() {
     assert!(!win.app.run_in_progress(), "a greyed Run started a run");
 }
 
-/// **At rest the band says nothing of the Protocol's runs.** A data file's Protocol runs as it
-/// opens, so the window has a last run to tell of, and the band draws no activity area and none
-/// of its words. A run under way is drawn there, which `run_control.rs` drives.
+/// **At rest the title band says nothing of the Protocol's runs, and the status band says how
+/// the last one went.** A data file's Protocol runs as it opens, so the window has a last run to
+/// tell of. The title band draws no progress readout and none of the run's words, and the status
+/// band's run status reads them. A run under way is drawn in the title band, which
+/// `run_control.rs` drives.
 #[test]
-fn at_rest_the_title_band_says_nothing_of_the_last_run() {
+fn at_rest_the_title_band_says_nothing_of_the_last_run_and_the_status_band_tells_it() {
     let mut win = scenes::data_file();
     let last = win
         .app
@@ -540,6 +550,98 @@ fn at_rest_the_title_band_says_nothing_of_the_last_run() {
     assert!(
         !words.contains(&last.when) && !words.contains(&last.age),
         "the band tells of the last run at rest: {words:?}"
+    );
+    let want = run_status_words(&last);
+    assert!(
+        want.starts_with("Ran "),
+        "the run a data file opens with reads {want:?}"
+    );
+    assert!(
+        !words.contains(&want),
+        "the title band tells of the last run at rest: {words:?}"
+    );
+    let run_status = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == RUN_STATUS_ID)
+        .map(|(_, rect)| *rect)
+        .expect("the status band drew its run status");
+    assert_eq!(
+        text_in(&mut win, run_status, None),
+        [want],
+        "the status band's run status does not say how the last run went"
+    );
+}
+
+/// **The status band names the key that lists the keys only where that key acts.** `?` opens
+/// the sheet where no field has the keyboard and no overlay is open, so the hint is drawn at
+/// rest, is gone while the name's field takes the typing and while the palette is open, and
+/// comes back when each closes.
+#[test]
+fn the_keys_hint_is_not_drawn_while_a_field_or_an_overlay_takes_the_keys() {
+    fn hinted(win: &Window) -> bool {
+        let listed = win.app.rail().drawn.contains(&KEYS_HINT_STATUS_ID);
+        let drawn = win.drawn.iter().any(|(_, text)| text == KEYS_HINT);
+        assert_eq!(
+            listed, drawn,
+            "the band records the keys hint and the frame's words disagree"
+        );
+        drawn
+    }
+
+    let mut win = scenes::data_file();
+    assert!(hinted(&win), "at rest the band does not say {KEYS_HINT:?}");
+    let band = win.app.region_rect(STATUS_BAND).expect("the status band");
+    let hint = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == KEYS_HINT_STATUS_ID)
+        .map(|(_, rect)| *rect)
+        .expect("the band recorded where the hint drew");
+    assert!(
+        band.right() - hint.right() < 24.0,
+        "the hint at {hint:?} is not at the right end of the band {band:?}"
+    );
+    assert!(
+        !win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.rect.intersects(hint)),
+        "the hint is a control, where it is words to read"
+    );
+
+    let name = name_rect(&win);
+    win.click(name.center());
+    win.settle();
+    assert_eq!(win.app.place_field(), Some(PlaceField::Name));
+    assert!(
+        !hinted(&win),
+        "the band says {KEYS_HINT:?} while the name's field takes the typing"
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert_eq!(win.app.place_field(), None, "Escape left a field open");
+    assert!(
+        hinted(&win),
+        "the hint did not come back with the field shut"
+    );
+
+    win.press("cmd-shift-p");
+    assert_eq!(win.app.open_overlay(), Some("palette"));
+    assert!(
+        !hinted(&win),
+        "the band says {KEYS_HINT:?} under an open palette"
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "Escape left the palette open");
+    assert!(
+        hinted(&win),
+        "the hint did not come back with the palette shut"
     );
 }
 

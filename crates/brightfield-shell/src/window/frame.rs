@@ -1474,9 +1474,9 @@ impl MeridianApp {
             // Each strip's words are the panes' own `Subject` titles, read
             // before the closures below take their borrows of the documents.
             let ledger_summary = self.latest_log_entry();
-            // The console's key, beside the control it stands for, where the
-            // key acts now. Run is the title band's, so the strip carries no
-            // action.
+            // The console's key, named on the hover of the control that
+            // closes it, where the key acts now. The strip draws no key. Run
+            // is the title band's, so the strip carries no action.
             let console_keycap = matches!(
                 self.availability_of(TOGGLE_CONSOLE),
                 Some(brightfield_keys::Availability::Available)
@@ -1485,7 +1485,7 @@ impl MeridianApp {
             .flatten();
             let ledger_trailing = chrome::Trailing {
                 summary: ledger_summary.as_deref(),
-                keycap: console_keycap.as_deref(),
+                keycap: None,
                 action: None,
             };
             let ledger_labels = self.pane_titles(ledger_panes);
@@ -1999,123 +1999,99 @@ impl MeridianApp {
             // ---- the ledger rail, before the side rails so it spans the
             // window's width and they stop above it.
             //
-            // Collapsed, it is a second `Panel` under a second id rather than
-            // the same one at a smaller size, and the id is the mechanism:
-            // egui stores a panel's size per id, so drawing the open rail's id
-            // at the collapsed measure would overwrite the extent the user
-            // dragged it to and reopening would come back at that measure.
-            // Two ids keep the two sizes apart, which is what
-            // `a_rail_reopens_at_the_extent_it_was_dragged_to` measures.
-            // egui's own `Panel::show_switched` carries the same rule as a
-            // `debug_assert`.
-            let ledger_panel_widget = if ledger_collapsed {
-                Panel::bottom(panel_id(ledger, "collapsed"))
-                    .resizable(false)
-                    .exact_size(rail_collapsed(ledger))
-            } else {
-                Panel::bottom(panel_id(ledger, "open"))
+            // Collapsed, it is away whole: no panel is added, nothing is
+            // drawn and no rectangle is recorded for it, so the canvas and the
+            // side rails reach the status band. The status band's run status
+            // is what brings it back, as the arrangement declares, with the
+            // console's key and its tabs' verbs.
+            let mut ledger_strip = None;
+            if !ledger_collapsed {
+                let drawn = Panel::bottom(panel_id(ledger, "open"))
                     .default_size(rail_default(ledger))
                     .min_size(rail_min(ledger))
                     .resizable(true)
-            };
-            let ledger_panel_widget = ledger_panel_widget.show_separator_line(false);
-            // Open, the rail leaves the gap round its sheet. Collapsed, it is
-            // its strip's height and no more, so the strip's sheet takes the
-            // whole of that height and stands the gap in from the window's
-            // sides alone.
-            let ledger_frame = if ledger_collapsed {
-                let side = chrome::sheet_margin(chrome::WindowSides::BOTH);
-                chrome::ground_frame(mode).inner_margin(egui::Margin {
-                    top: 0,
-                    bottom: 0,
-                    ..side
-                })
-            } else {
-                rail_frame_at(ledger, false, chrome::WindowSides::BOTH, mode)
-            };
-            let mut ledger_strip = None;
-            let drawn = ledger_panel_widget.frame(ledger_frame).show(ui, |ui| {
-                let collapse = rail_collapse(ledger, ledger_collapsed);
-                if ledger_collapsed {
-                    // Collapsed, this rail is its own selector strip,
-                    // names live, and no body under it to put a pane in,
-                    // sitting above the fixed bottom status band.
-                    ledger_strip = Some(chrome::collapsed_rail(
-                        ui,
-                        ui.max_rect(),
-                        &pane_labels(&ledger_labels),
-                        ledger_panel,
-                        collapse,
-                        ledger_trailing,
+                    .show_separator_line(false)
+                    .frame(rail_frame_at(
+                        ledger,
+                        false,
+                        chrome::WindowSides::BOTH,
                         mode,
-                    ));
-                    return;
-                }
-                // `Panel::resizable`'s own doc: a resizable panel whose
-                // content does not claim the available space shrinks to
-                // content instead of holding its declared size, and egui
-                // *persists* the narrower number for next frame. This is
-                // the claim, on the axis this rail is resizable along.
-                ui.set_min_height(ui.available_height());
-                ui.set_min_width(ui.available_width());
-                chrome::sheet(ui.painter(), ui.max_rect(), mode);
-                let (strip, body) = chrome::rail_split(ui.max_rect());
-                ledger_strip = Some(chrome::rail_selector(
-                    ui,
-                    strip,
-                    &pane_labels(&ledger_labels),
-                    ledger_panel,
-                    Some(collapse),
-                    ledger_trailing,
-                    mode,
-                ));
-                let item = ledger_panes[ledger_panel];
-                // **Which document owns this pane**, asked of the registries
-                // rather than of a list of ids written here. The rail draws
-                // panes of both documents (Log and Quality are the
-                // protocol's, the Editor and Versions the chart's), and a
-                // literal `item == …` here is a second declaration of which
-                // is which, one a new pane joins the arrangement without.
-                // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
-                // reddens when a pane reaches the wrong arm: the item is
-                // not in that document's map, so nothing draws and the
-                // empty state it reads is not there.
-                if protocol.items.contains_key(&PaneKey::new(item)) {
-                    draw_protocol_pane(
-                        ui,
-                        body,
-                        protocol,
-                        PaneChromeContext {
-                            pane: PaneContext {
-                                ws,
-                                mode,
-                                focused,
-                                requests: &mut requests,
-                                affordances,
-                            },
-                            headed: &headed,
-                        },
-                        item,
-                    );
-                } else {
-                    draw_chart_pane(
-                        ui,
-                        body,
-                        charts,
-                        PaneChromeContext {
-                            pane: PaneContext {
-                                ws,
-                                mode,
-                                focused,
-                                requests: &mut requests,
-                                affordances,
-                            },
-                            headed: &headed,
-                        },
-                        item,
-                    );
-                }
-            });
+                    ))
+                    .show(ui, |ui| {
+                        // The control that puts the rail away is the word, at the
+                        // strip's trailing end, with the console's key on its hover.
+                        let collapse = chrome::Collapse {
+                            word: Some(super::CLOSE_CONSOLE_LABEL),
+                            key: console_keycap.as_deref(),
+                            ..rail_collapse(ledger, false)
+                        };
+                        // `Panel::resizable`'s own doc: a resizable panel whose
+                        // content does not claim the available space shrinks to
+                        // content instead of holding its declared size, and egui
+                        // *persists* the narrower number for next frame. This is
+                        // the claim, on the axis this rail is resizable along.
+                        ui.set_min_height(ui.available_height());
+                        ui.set_min_width(ui.available_width());
+                        chrome::sheet(ui.painter(), ui.max_rect(), mode);
+                        let (strip, body) = chrome::rail_split(ui.max_rect());
+                        ledger_strip = Some(chrome::rail_selector(
+                            ui,
+                            strip,
+                            &pane_labels(&ledger_labels),
+                            ledger_panel,
+                            Some(collapse),
+                            ledger_trailing,
+                            mode,
+                        ));
+                        let item = ledger_panes[ledger_panel];
+                        // **Which document owns this pane**, asked of the registries
+                        // rather than of a list of ids written here. The rail draws
+                        // panes of both documents (Log and Quality are the
+                        // protocol's, the Editor and Versions the chart's), and a
+                        // literal `item == …` here is a second declaration of which
+                        // is which, one a new pane joins the arrangement without.
+                        // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
+                        // reddens when a pane reaches the wrong arm: the item is
+                        // not in that document's map, so nothing draws and the
+                        // empty state it reads is not there.
+                        if protocol.items.contains_key(&PaneKey::new(item)) {
+                            draw_protocol_pane(
+                                ui,
+                                body,
+                                protocol,
+                                PaneChromeContext {
+                                    pane: PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                    headed: &headed,
+                                },
+                                item,
+                            );
+                        } else {
+                            draw_chart_pane(
+                                ui,
+                                body,
+                                charts,
+                                PaneChromeContext {
+                                    pane: PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                    headed: &headed,
+                                },
+                                item,
+                            );
+                        }
+                    });
+                regions.push((ledger.id, drawn.response.rect));
+            }
             if let Some(strip) = ledger_strip {
                 picks.ledger = strip.picked;
                 if strip.toggled {
@@ -2123,7 +2099,6 @@ impl MeridianApp {
                 }
                 strips.push((ledger.id, strip));
             }
-            regions.push((ledger.id, drawn.response.rect));
 
             // ---- the navigator rail: the protocol, as thin marks, a list, or the graph.
             //
@@ -2876,10 +2851,9 @@ impl MeridianApp {
             if let Some(next) = picks.projection {
                 self.projection = next;
             }
-            // A name picked in a collapsed rail's strip reopens it. Picking a
-            // pane you cannot see is a gesture with no result, and the strip
-            // stays live while the rail is down precisely so it is a way back
-            // in — `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it`.
+            // A name picked on the console's strip shows that pane. The strip
+            // is drawn only while the console is open, so the pick finds it
+            // open and leaves it so.
             if let Some(next) = picks.ledger {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);

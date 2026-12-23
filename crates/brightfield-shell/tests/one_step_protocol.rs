@@ -229,8 +229,19 @@ impl Window {
         text
     }
 
+    /// Open the console where it is put away, by its key: put away, it draws
+    /// nothing to click.
+    fn open_console(&mut self) {
+        crate::support::harness::open_console(self, |w| &w.app, |w, e| w.run(e));
+        self.settle();
+    }
+
     /// Pick rail `id`'s `index`-th name, at the place a pointer would find it.
+    /// The console is opened first where it is put away.
     fn pick_rail_tab(&mut self, id: brightfield_workbench::arrangement::RegionId, index: usize) {
+        if id == brightfield_workbench::arrangement::LEDGER_RAIL {
+            self.open_console();
+        }
         let at = self
             .app
             .rail_name_rect(id, index)
@@ -263,8 +274,13 @@ impl Window {
     /// [`Self::click_rail_caret`], called where rail `id` last drew collapsed
     /// to its stub — read off the drawn width against the stub's own measure,
     /// so a caller that does not know which default a fixture opened with can
-    /// still ask for the rail open.
+    /// still ask for the rail open. The console draws no stub, and is opened
+    /// by its key.
     fn reopen_if_collapsed(&mut self, id: brightfield_workbench::arrangement::RegionId) {
+        if id == brightfield_workbench::arrangement::LEDGER_RAIL {
+            self.open_console();
+            return;
+        }
         let width = self.app.region_rect(id).expect("the rail drew").width();
         if (width - brightfield_workbench::chrome::rail_selector_height()).abs() < 0.5 {
             self.click_rail_caret(id);
@@ -1171,9 +1187,9 @@ fn a_second_data_file_reopens_the_editor_pane_through_the_ledger_rail_and_abando
         "the editor pane is not in this window's tree"
     );
     win.settle();
-    // The ledger rail opens closed to its strip on a one-step Protocol (a
-    // data file) — reopened here for the room a real click into the code
-    // surface needs, the same move `reopen_if_collapsed` exists for.
+    // The console opens put away on a one-step Protocol (a data file), and
+    // `pick_rail_tab` opened it for the pick; this holds that it is open for
+    // the click into the code surface below.
     win.reopen_if_collapsed(LEDGER_RAIL);
 
     assert_eq!(
@@ -1225,10 +1241,9 @@ fn a_second_data_file_reopens_the_editor_pane_through_the_ledger_rail_and_abando
 
     // February's data file, opened into the same window January is already
     // open in — the entry point a second front-door pick reaches through.
-    // A one-step Protocol closes the ledger rail to its strip when a boot
-    // is adopted, February's included, so the reader has to open the
-    // editor's tab again to look at it — the same click `pick_rail_tab`
-    // above stood in for, driven a second time.
+    // A one-step Protocol puts the console away when a boot is adopted,
+    // February's included, so the reader has to open it on the editor's tab
+    // again to look at it, which `pick_rail_tab` does a second time.
     win.app.open_data_file(&ctx, &feb.to_string_lossy());
     win.settle();
     win.pick_rail_tab(LEDGER_RAIL, 3);
@@ -1907,11 +1922,12 @@ fn run_record(outcome: Outcome) -> RunView {
     }
 }
 
-/// **The ledger strip's summary reads the RUN's state, and it is derived.**
+/// **The open console's summary reads the RUN's state, and it is derived.**
 ///
-/// AC2, both halves in one loop. The first row is the run-less Protocol a
+/// Both halves in one loop. The first row is the run-less Protocol a
 /// hand-written manifest produces — the same state a data file opens in — and
-/// the strip has to say *last run · not run* over it. The rows after it give
+/// the strip of the console, once opened, has to say *last run · not run*
+/// over it. The rows after it give
 /// the same Protocol a run record whose outcome differs, and the strip has to
 /// say each outcome's own word.
 ///
@@ -1929,8 +1945,8 @@ fn run_record(outcome: Outcome) -> RunView {
 ///
 /// The step's own *status* is deliberately not varied here. It is the spine's
 /// column, from the per-step map, and
-/// `the_strip_reads_the_run_and_the_spine_reads_the_step` is where the two are
-/// held apart on one screen.
+/// `the_status_band_reads_the_run_and_the_spine_reads_the_step` is where the
+/// two are held apart on one screen.
 #[test]
 fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
     use brightfield_workbench::arrangement::LEDGER_RAIL;
@@ -1967,8 +1983,8 @@ fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
         assert_eq!(
             inputs.sheet_rows.len(),
             1,
-            "the fixture is a Protocol of ONE step, or the rail does not \
-             collapse and there is no strip to read"
+            "the fixture is a Protocol of ONE step, or the console does not \
+             open put away"
         );
         assert_eq!(
             inputs.sheet_rows[0].status, "not run",
@@ -1978,10 +1994,16 @@ fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
         inputs.run = run.map(run_record);
 
         let mut win = Window::over(Boot::protocol(inputs, Flow::Vertical, None));
+        assert_eq!(
+            win.app.region_rect(LEDGER_RAIL),
+            None,
+            "a Protocol of one step opens with its console put away, which draws nothing"
+        );
+        win.open_console();
         let rect = win
             .app
             .region_rect(LEDGER_RAIL)
-            .expect("the ledger rail drew");
+            .expect("the console drew once opened");
         let words = win.drawn_text_in(rect);
         assert!(
             words.iter().any(|w| w == want),
@@ -2012,6 +2034,7 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
     let path = dir.write("harbour.csv", HARBOUR_CSV);
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
+    win.open_console();
 
     for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
         .iter()
@@ -2052,11 +2075,11 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
 /// **Clicking Log opens the rail on the Log pane and its not-run empty state,
 /// and Quality likewise.**
 ///
-/// AC3, driven as a reader drives it: the rail is collapsed to its strip on a
-/// data file, and a click on a name at the rect the strip recorded is what
-/// reopens it on that pane. The pane is then identified two ways at once — the
+/// Driven as a reader drives it: the console is put away on a data file, its
+/// key opens it, and a click on a name at the rect the strip recorded is what
+/// shows that pane. The pane is then identified two ways at once: the
 /// rail reports the `Subject` title of the pane it is showing, and the frame
-/// carries that pane's empty-state headline and body line — so a rail that
+/// carries that pane's empty-state headline and body line. So a rail that
 /// opened on the wrong pane fails on the subject, and one that sent the pane
 /// to the wrong document's draw path, where no item answers to its key, fails
 /// on the empty state it then does not draw.
@@ -2116,27 +2139,26 @@ fn clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state() {
     }
 }
 
-/// **The strip reads the run and the spine reads the step, on one screen.**
+/// **The status band reads the run and the spine reads the step, on one
+/// screen.**
 ///
-/// The run's state is drawn in one place. Hugh ruled on 2026-09-11, from the running
-/// app, that both stay: the navigator spine's step row keeps the STEP's
-/// status, and the ledger strip reads `last run \u{b7} not run` as the RUN's
-/// state. The step row now carries that status as its mark, the not-run glyph
-/// a screen reader names, rather than as words, so the words are drawn in one
-/// place: this asserts the mark, and that nothing else on the first screen
-/// draws the words a second time.
+/// The run's state is said in one place. The navigator spine's step row keeps
+/// the STEP's status, as its mark, the not-run glyph a screen reader names,
+/// and the status band's run status reads `Not run yet` as the RUN's state.
+/// The console is put away on a file of one step and draws nothing, so it
+/// says the state nowhere. This asserts the mark, the band's words, and that
+/// nothing else on the first screen draws the words a second time.
 ///
 /// **The negative is counted over the whole frame, not searched band by
-/// band.** A band-by-band search passes when it looks in the wrong place, and
-/// a region that draws no rect this frame — the status band is an overlay and
-/// has one only when it has a line to draw — would be skipped silently by one.
+/// band.** A band-by-band search passes when it looks in the wrong place.
 /// Counting every galley the frame paints instead, and then placing each of
 /// them, cannot be vacuous: one galley carries the words and it is inside the
-/// ledger rail, so no other place has them. The named bands are read after
-/// that, because the count says how many there are and these say a particular
+/// status band, so no other place has them. The title band is read after
+/// that, because the count says how many there are and this says a particular
 /// band is not where one of them went.
 #[test]
-fn the_strip_reads_the_run_and_the_spine_reads_the_step() {
+fn the_status_band_reads_the_run_and_the_spine_reads_the_step() {
+    use brightfield_shell::window::{NOT_RUN_YET, RUN_STATUS_ID};
     use brightfield_workbench::arrangement::{
         LEDGER_RAIL, NAVIGATOR_RAIL, STATUS_BAND, TITLE_BAND,
     };
@@ -2150,15 +2172,29 @@ fn the_strip_reads_the_run_and_the_spine_reads_the_step() {
         win.settle();
     }
 
-    let ledger = win
+    assert_eq!(
+        win.app.region_rect(LEDGER_RAIL),
+        None,
+        "the console is put away on a file of one step, and drew a rect"
+    );
+    let run_status = win
         .app
-        .region_rect(LEDGER_RAIL)
-        .expect("the ledger rail drew");
-    let strip_words = win.drawn_text_in(ledger);
-    assert!(
-        strip_words.iter().any(|w| w == "last run \u{b7} not run"),
-        "the ledger strip drew {strip_words:?}, which does not read the run's \
-         state"
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == RUN_STATUS_ID)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| {
+            panic!(
+                "the status band drew no run status: {:?}",
+                win.app.rail().drawn
+            )
+        });
+    let status_words = win.drawn_text_in(run_status.expand(1.0));
+    assert_eq!(
+        status_words,
+        [NOT_RUN_YET],
+        "the status band's run status does not read the run's state"
     );
 
     let spine = win
@@ -2184,52 +2220,35 @@ fn the_strip_reads_the_run_and_the_spine_reads_the_step() {
         step.rect
     );
 
-    let whole: Vec<String> = win
-        .drawn_text()
-        .into_iter()
-        .filter(|w| w.contains("not run"))
-        .collect();
+    let says_not_run = |w: &String| w.to_lowercase().contains("not run");
+    let whole: Vec<String> = win.drawn_text().into_iter().filter(says_not_run).collect();
     assert_eq!(
         whole.len(),
         1,
         "the first screen drew {whole:?} — the run's state belongs to the \
-         ledger strip and the step's to the spine's mark, so a second galley \
+         status band and the step's to the spine's mark, so a second galley \
          carrying the words is a second place drawing the state"
     );
-    let in_ledger = strip_words.iter().filter(|w| w.contains("not run")).count();
-    assert_eq!(
-        in_ledger, 1,
-        "the one galley reading `not run` is not in the ledger rail: {whole:?}"
+    let band = win
+        .app
+        .region_rect(STATUS_BAND)
+        .expect("the status band drew");
+    assert!(
+        band.contains_rect(run_status),
+        "the run status at {run_status:?} is outside the status band at {band:?}"
     );
 
     // …and the title band, read by its own rect. It draws on each frame of
-    // this window, so a missing rect is a failure rather than a skip. The
-    // status band is an `Extent::Overlay` and has a rect on a frame it has a
-    // line for, and `StatusDrawn::drawn` is what says whether this was one.
+    // this window, so a missing rect is a failure rather than a skip.
     let rect = win
         .app
         .region_rect(TITLE_BAND)
         .unwrap_or_else(|| panic!("the title band drew no rect to read"));
     let words = win.drawn_text_in(rect);
     assert!(
-        !words.iter().any(|w| w.contains("not run")),
+        !words.iter().any(says_not_run),
         "the title band drew {words:?}, which carries the run's state"
     );
-    match win.app.region_rect(STATUS_BAND) {
-        Some(rect) => {
-            let words = win.drawn_text_in(rect);
-            assert!(
-                !words.iter().any(|w| w.contains("not run")),
-                "the status band drew {words:?}, which carries the run's state"
-            );
-        }
-        None => assert!(
-            win.app.rail().drawn.is_empty(),
-            "the status rail reports entries {:?} but pushed no rect, so this \
-             screen's status band went unread",
-            win.app.rail().drawn
-        ),
-    }
 }
 
 /// **The ledger default is re-derived when a document is adopted, in both
@@ -2251,7 +2270,11 @@ fn adopting_a_document_re_derives_the_ledger_default() {
 
     let region =
         brightfield_workbench::arrangement::default_arrangement().expect_region(LEDGER_RAIL);
-    let strip = region.collapsed_extent().expect("the collapsed measure");
+    assert_eq!(
+        region.collapsed_extent(),
+        Some(0.0),
+        "the console declares that it draws nothing put away"
+    );
     let open = region.default_extent().expect("the declared measure");
 
     let dir = TempDir::new("adopt-ledger");
@@ -2259,19 +2282,20 @@ fn adopting_a_document_re_derives_the_ledger_default() {
     let many = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/protocol/edgar_gleif/arcform.yaml");
 
-    // A window over the data file: one step, so the rail is its strip.
+    // A window over the data file: one step, so the console is put away and
+    // draws nothing, which reads as no height here.
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
     let height = |win: &mut Window| -> f32 {
         win.settle();
         win.app
             .region_rect(LEDGER_RAIL)
-            .expect("the ledger rail drew")
-            .height()
+            .map_or(0.0, |rect| rect.height())
     };
     assert!(
-        (height(&mut win) - strip).abs() < 0.5,
-        "the window did not open collapsed, so neither reading below is a change"
+        height(&mut win) < 0.5,
+        "the window did not open with its console put away, so neither reading below is a \
+         change"
     );
 
     // …and the many-step Protocol adopted into that same window, through the
@@ -2304,21 +2328,21 @@ fn adopting_a_document_re_derives_the_ledger_default() {
     win.app.open_data_file(&ctx, &path.to_string_lossy());
     let back = height(&mut win);
     assert!(
-        (back - strip).abs() < 0.5,
+        back < 0.5,
         "a one-step Protocol adopted into this window drew its ledger rail \
-         {back} points tall where its strip is {strip} — 180 points of rail \
+         {back} points tall where it is put away: 180 points of rail \
          holding one row, kept from the document before it"
     );
 }
 
-/// **AC4 — a one-step Protocol opens with its ledger rail closed to its strip,
-/// and the strip names the step.**
+/// **A one-step Protocol opens with its console put away, and the canvas and
+/// the side rails reach the status band.**
 ///
-/// Two halves, and both are read off a frame the window drew rather than off
-/// the state the window holds. The rail's **drawn** height comes back through
-/// `MeridianApp::region_rect`, so a rail that was recorded collapsed and drawn
-/// at its full height fails here; the strip's words come back through
-/// [`Window::drawn_text_in`], which is the galleys the painter was handed.
+/// Read off a frame the window drew rather than off the state the window
+/// holds. A console put away draws nothing, so `MeridianApp::region_rect` has
+/// no rect for it, and a rail that was recorded collapsed and drawn all the
+/// same fails here. The room it gave up is read off the canvas's and the
+/// navigator's own rects, which end where the status band begins.
 ///
 /// Driven through `Boot::data_file` and a real frame, the way the shell opens
 /// a file, rather than by calling the collapse path: a criterion driven
@@ -2326,78 +2350,60 @@ fn adopting_a_document_re_derives_the_ledger_default() {
 ///
 /// The **other** half of the claim is the one that keeps the protocol
 /// baselines still. A Protocol of several steps is not a one-row list, so its
-/// rail opens at the height it declares and its strip carries no summary; the
-/// same assertions are made over `examples/protocol/edgar_gleif`, in the
-/// negative, in the same test — because "collapsed for one step" and
-/// "collapsed always" are the same reading of a window with one file in it.
+/// console opens at the height it declares, with the run's state at its
+/// strip's trailing end; the same window is read over
+/// `examples/protocol/edgar_gleif` in the same test, because "put away for one
+/// step" and "put away always" are the same reading of a window with one file
+/// in it.
 #[test]
-fn a_one_step_protocol_opens_with_the_ledger_closed_to_its_strip() {
-    use brightfield_workbench::arrangement::LEDGER_RAIL;
+fn a_one_step_protocol_opens_with_the_console_put_away() {
+    use brightfield_workbench::arrangement::{CANVAS, LEDGER_RAIL, NAVIGATOR_RAIL, STATUS_BAND};
 
     let region =
         brightfield_workbench::arrangement::default_arrangement().expect_region(LEDGER_RAIL);
-    let strip = region
-        .collapsed_extent()
-        .expect("the ledger rail declares what it collapses to");
+    assert_eq!(
+        region.collapsed_extent(),
+        Some(0.0),
+        "the console declares that it draws nothing put away"
+    );
     let open = region
         .default_extent()
         .expect("the ledger rail declares what it opens at");
-    assert!(
-        strip < open,
-        "the ledger's collapsed measure {strip} is not smaller than its \
-         declared {open}, so nothing below distinguishes the two states"
-    );
 
     let dir = TempDir::new("ledger-strip");
     let path = dir.write("harbour.csv", HARBOUR_CSV);
-    let mut win =
+    let win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
-    let rect = win
-        .app
-        .region_rect(LEDGER_RAIL)
-        .expect("the ledger rail drew");
-    assert!(
-        (rect.height() - strip).abs() < 0.5,
-        "opening a data file drew the ledger rail {} points tall where the \
-         strip it collapses to is {strip} — it opened at its declared {open}, \
-         which is 180 points of rail holding one row",
-        rect.height()
+    assert_eq!(
+        win.app.region_rect(LEDGER_RAIL),
+        None,
+        "opening a data file drew the console, which is 180 points of rail holding one row"
     );
+    assert_eq!(
+        win.app.rail_name_rect(LEDGER_RAIL, 0),
+        None,
+        "the console put away still drew a name of its strip"
+    );
+    let foot = win
+        .app
+        .region_rect(STATUS_BAND)
+        .expect("the status band drew");
+    for id in [CANVAS, NAVIGATOR_RAIL] {
+        let rect = win
+            .app
+            .region_rect(id)
+            .unwrap_or_else(|| panic!("{id:?} drew no rect"));
+        assert!(
+            (foot.top() - rect.bottom()).abs() < 0.5,
+            "{id:?} ends at {} and the status band begins at {}: the console put away \
+             still holds room between them",
+            rect.bottom(),
+            foot.top()
+        );
+    }
 
-    // The RUN's state, said at the strip's trailing end. `not run` is derived
-    // rather than written: a data file opens as a Protocol no run stands
-    // behind, and the absence of a run record IS that state.
-    let words = win.drawn_text_in(rect);
-    assert!(
-        words.iter().any(|w| w == "last run \u{b7} not run"),
-        "the collapsed ledger's strip drew {words:?}, which does not name the \
-         last run's state"
-    );
-    let summary = win
-        .app
-        .rail_summary_rect(LEDGER_RAIL)
-        .expect("the strip drew a summary");
-    let control = win
-        .app
-        .rail_collapse_rect(LEDGER_RAIL)
-        .expect("the strip drew its collapse control");
-    assert!(
-        summary.right() <= control.left(),
-        "the summary drew at {summary:?} and the collapse control at \
-         {control:?} — the summary is under the control the reader clicks"
-    );
-    assert!(
-        rect.contains_rect(summary),
-        "the summary drew at {summary:?}, outside the rail's own {rect:?}"
-    );
-
-    // …and a Protocol of several steps keeps the rail it declares, AND keeps
-    // the summary — which is the half of this test the recut moves. While the
-    // summary was a summary of one step, a many-step Protocol had none to
-    // give and the assertions here were that it drew nothing. The summary is
-    // now the RUN's state, and a run of six steps has a state exactly as a run
-    // of one does: the contract's *"for a Protocol of one step or many"*
-    // clause. What still distinguishes the two windows is the rail's height.
+    // …and a Protocol of several steps keeps the rail it declares, with the
+    // RUN's state at its strip's trailing end.
     let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/protocol/edgar_gleif/arcform.yaml");
     let inputs = protocol::load_protocol_offline(spec.to_str().expect("utf-8 fixture path"))

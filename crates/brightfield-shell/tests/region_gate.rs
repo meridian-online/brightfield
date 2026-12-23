@@ -674,13 +674,16 @@ fn extent_across(edge: Edge, rect: egui::Rect) -> f32 {
 /// collapsed rail to `Region::collapsed_extent` exactly as it holds an open
 /// one to its default. Accepting *either* measure would have been the cheap
 /// repair and a worse gate: it would clear a rail that drew its strip on a
-/// window where it should have been open.
+/// window where it should have been open. The ledger put away declares no
+/// measure and draws no rect, which is held too: its room is the canvas's,
+/// and the canvas's own comparison below fails if it kept any.
 #[test]
 fn every_regions_drawn_extent_is_the_one_it_declares() {
     let plan = arrangement::default_arrangement();
     let mut fixed = 0_usize;
     let mut canvases = 0_usize;
     let mut overlays = 0_usize;
+    let mut away = 0_usize;
 
     for (name, boot, layout) in every_window_and_layout() {
         let (app, screen) = settled_with_layout(boot, layout);
@@ -693,6 +696,20 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
         let mut down = screen.height();
 
         for region in plan.regions {
+            // A rail that declares no measure put away draws no rect there, and
+            // one that drew is caught here rather than passed over below.
+            if matches!(region.extent, Extent::Rail { .. })
+                && app.rail_is_collapsed(region.id)
+                && region.collapsed_extent() == Some(0.0)
+            {
+                assert_eq!(
+                    app.region_rect(region.id),
+                    None,
+                    "{name}: {} is put away, declares that it draws nothing there, and drew",
+                    region.id
+                );
+                away += 1;
+            }
             let Some(rect) = app.region_rect(region.id) else {
                 continue; // a region this window does not draw
             };
@@ -705,6 +722,13 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
                 // the comparison below report the gap.
                 Extent::Rail { default: size, .. } if app.rail_is_collapsed(region.id) => {
                     region.collapsed_extent().unwrap_or(size)
+                }
+                // The door's navigator opens at a width of its own, which
+                // leaves the door's row of cards its room.
+                Extent::Rail { .. }
+                    if region.id == arrangement::NAVIGATOR_RAIL && app.front_door_is_live() =>
+                {
+                    brightfield_shell::window::DOOR_NAVIGATOR_WIDTH
                 }
                 Extent::Band(size) | Extent::Rail { default: size, .. } => size,
                 Extent::Overlay(size) => {
@@ -723,13 +747,6 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
             };
 
             let drawn = extent_across(region.edge, rect);
-                // The door's navigator opens at a width of its own, which
-                // leaves the door's row of cards its room.
-                Extent::Rail { .. }
-                    if region.id == arrangement::NAVIGATOR_RAIL && app.front_door_is_live() =>
-                {
-                    brightfield_shell::window::DOOR_NAVIGATOR_WIDTH
-                }
             assert!(
                 (drawn - declared).abs() < 1e-3,
                 "{name}: {} drew at {drawn}pt against the {declared}pt the \
@@ -762,10 +779,10 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
     // stands in it when there is no document — and no shipped region floats
     // (`no_shipped_region_floats`).
     assert!(
-        fixed >= 20 && canvases >= 6 && overlays == 0,
-        "the sweep compared {fixed} fixed extents, {canvases} canvases and \
-         {overlays} floating bands; expected at least 20 fixed, 6 canvases and \
-         0 floating bands"
+        fixed >= 20 && canvases >= 6 && overlays == 0 && away >= 1,
+        "the sweep compared {fixed} fixed extents, {canvases} canvases, \
+         {overlays} floating bands and {away} rails put away; expected at least 20 fixed, \
+         6 canvases, 0 floating bands and 1 rail put away"
     );
 }
 

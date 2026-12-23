@@ -2897,15 +2897,13 @@ impl MeridianApp {
     }
 
     /// **The console's latest entry**: the one line its strip carries at its
-    /// trailing end, open or collapsed, read through
+    /// trailing end while it is open, read through
     /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
     /// While a run is streaming step completions, this is the newest finished
     /// step's line. Once the run lands, it returns to the run's state (or, for
-    /// a run that wrote no record, the log's last line). It is drawn in both
-    /// the collapsed and the open console: the entry is as true with the
-    /// console open as with it shut, and a line that came and went with the
-    /// caret would read as a property of the caret.
+    /// a run that wrote no record, the log's last line). Put away, the console
+    /// draws nothing, and the status band's run status says how the run went.
     #[must_use]
     pub fn latest_log_entry(&self) -> Option<String> {
         self.protocol.doc.model.latest_log_entry()
@@ -3666,7 +3664,7 @@ pub const CYCLE_SPINE_WIDTH: &str = "cycle-spine-width";
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
-/// The console's verb: open it, or put it away to its one line.
+/// The console's verb: open it, or put it away.
 pub const TOGGLE_CONSOLE: &str = "toggle-console";
 
 /// The verb that shows the grid's stored values in place of its formatted
@@ -3885,9 +3883,11 @@ use start::{ArchiveJob, PendingLanding, REST_NOT_OPENED_BANNER};
 pub use start::{PendingStart, ARCHIVE_NOTICE_TITLE, LINK_NOTICE_TITLE};
 use status::TeachingShown;
 pub use status::{
-    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, SELECTED_ROWS_STATUS_ID,
-    SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID, STATUS_LEAD_ID, TEACH_FOR,
-    VERSION_SHOWN_STATUS_ID,
+    run_status_words, CLOSE_CONSOLE_CONTROL_NAME, CLOSE_CONSOLE_LABEL, COUNT_STATUS_ID,
+    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, KEYS_HINT,
+    KEYS_HINT_STATUS_ID, OPEN_CONSOLE_CONTROL_NAME, RUN_STATUS_CONSOLE, RUN_STATUS_ID,
+    RUN_STATUS_RUNNING, SELECTED_ROWS_STATUS_ID, SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID,
+    STATUS_LEAD_ID, TEACH_FOR, VERSION_SHOWN_STATUS_ID,
 };
 pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};

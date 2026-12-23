@@ -32,9 +32,6 @@ const QUESTION: &str = "close-question";
 const CONDITION: &str = "house_age > 28";
 const FILTER_STEP_SUFFIX: &str = "_filtered_by_house_age";
 
-/// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 2;
-
 /// How long a run may take before a test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
 
@@ -342,12 +339,12 @@ impl Window {
 
     /// Open the ledger on Versions and answer what the panel lists.
     fn versions_listed(&mut self) -> Listing {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.app.chart_doc().versions().listing().clone()
     }
@@ -1394,12 +1391,12 @@ impl Window {
 
     /// Open the YAML editor on the ledger rail, focus it, and click into its text.
     fn click_into_the_editor(&mut self) {
-        let tab = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, 3)
-            .expect("the ledger rail drew its editor tab")
-            .center();
-        self.click(tab);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Editor,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         assert!(
             self.app.focus_pane(brightfield_workbench::PaneKey::new(
                 brightfield_shell::editor::EDITOR

@@ -144,6 +144,16 @@ impl Live {
         }
     }
 
+    /// One frame with `events`.
+    fn events(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
     fn click(&mut self, at: egui::Pos2) {
         for events in [
             vec![egui::Event::PointerMoved(at)],
@@ -291,12 +301,12 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
         .expect("version records");
     versioned.app.chart_doc_mut().versions_mut().invalidate();
 
-    let versions_tab = versioned
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("Versions tab rect")
-        .center();
-    versioned.click(versions_tab);
+    crate::support::harness::open_console_tab(
+        &mut versioned,
+        crate::support::harness::ConsoleTab::Versions,
+        |w| &w.app,
+        |w, e| w.events(e),
+    );
     let versions_panel = versioned
         .app
         .region_rect(LEDGER_RAIL)
@@ -411,12 +421,12 @@ fn a_shown_version_with_a_plot_the_table_lacks_composes_its_hero_alone() {
         .expect("version records");
     versioned.app.chart_doc_mut().versions_mut().invalidate();
 
-    let versions_tab = versioned
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("Versions tab rect")
-        .center();
-    versioned.click(versions_tab);
+    crate::support::harness::open_console_tab(
+        &mut versioned,
+        crate::support::harness::ConsoleTab::Versions,
+        |w| &w.app,
+        |w, e| w.events(e),
+    );
     let versions_panel = versioned
         .app
         .region_rect(LEDGER_RAIL)

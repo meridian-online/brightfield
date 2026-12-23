@@ -334,6 +334,22 @@ pub enum HideAffordance {
         /// Lifetime in milliseconds.
         ms: u32,
     },
+    /// It goes when the whole status rail is hidden, and it is a control: a
+    /// click on it runs a command that dismisses nothing.
+    Control(StatusControl),
+}
+
+/// What makes a status entry a control: the command a click on it runs, and
+/// the words that say what the click does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusControl {
+    /// The command a click runs.
+    pub verb: Verb,
+    /// What a click does, in words: the entry's hover text, and its name
+    /// among the band's controls.
+    pub hover: &'static str,
+    /// A state's mark, drawn before the entry's words.
+    pub mark: Option<meridian_egui::StepMark>,
 }
 
 /// One entry in the status rail.
@@ -802,8 +818,10 @@ impl Subject {
             }
         }
         for entry in &self.status {
-            if let HideAffordance::Verb(v) = entry.hide {
-                verbs.push(v);
+            match entry.hide {
+                HideAffordance::Verb(v) => verbs.push(v),
+                HideAffordance::Control(control) => verbs.push(control.verb),
+                HideAffordance::WithRail | HideAffordance::Transient { .. } => {}
             }
         }
         verbs

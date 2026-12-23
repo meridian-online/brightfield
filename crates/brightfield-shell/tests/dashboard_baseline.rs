@@ -649,7 +649,7 @@ const SHORT_WINDOW: (f32, f32) = (1440.0, 900.0);
 /// the device path in the raster alone — the canvas pane reserves the same box
 /// and paints nothing into it — which is the property `tests/canvas_pane_group.rs`
 /// is built on.
-fn pane_rects(size: (f32, f32)) -> (Vec<brightfield_shell::window::CanvasPane>, egui::Pos2) {
+fn pane_rects(size: (f32, f32)) -> Vec<brightfield_shell::window::CanvasPane> {
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
@@ -670,35 +670,30 @@ fn pane_rects(size: (f32, f32)) -> (Vec<brightfield_shell::window::CanvasPane>, 
         input.events = events;
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     }
-    // The control that reopens the ledger rail, read before it is clicked and
-    // returned for the capture to aim at. A data file opens as a one-step
-    // Protocol, so the rail opens closed to its strip; reopening it puts the
-    // window in the state a reader who opened the ledger would see.
-    let control = app
-        .rail_collapse_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
-        .expect("the collapsed ledger drew the control that reopens it")
-        .center();
-    for events in reopen_the_ledger(control) {
+    // A data file opens as a one-step Protocol, so the console opens put
+    // away; opening it puts the window in the state a reader who opened the
+    // console would see. The frames are the ones the capture runs.
+    for events in open_the_console() {
         let mut input = raw.clone();
         input.events = events;
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     }
-    (app.canvas_panes().panes.clone(), control)
+    assert!(
+        !app.rail_is_collapsed(brightfield_workbench::arrangement::LEDGER_RAIL),
+        "the console's key did not open it, so the panes below are not the ones the capture \
+         draws"
+    );
+    app.canvas_panes().panes.clone()
 }
 
-/// The frames that reopen a collapsed ledger rail by clicking `control` — one
-/// to put the pointer there, one carrying the press and release, and three to
-/// settle the panel egui reads back on the frame after.
-fn reopen_the_ledger(control: egui::Pos2) -> Vec<Vec<egui::Event>> {
-    let button = |pressed| egui::Event::PointerButton {
-        pos: control,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
+/// The frames that open a console put away, by its key: one carrying the
+/// press, and three to settle the panel egui reads back on the frame after.
+fn open_the_console() -> Vec<Vec<egui::Event>> {
     vec![
-        vec![egui::Event::PointerMoved(control)],
-        vec![button(true), button(false)],
+        vec![crate::support::harness::press(
+            egui::Key::J,
+            crate::support::harness::command(),
+        )],
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -714,7 +709,7 @@ fn reopen_the_ledger(control: egui::Pos2) -> Vec<Vec<egui::Event>> {
 /// marks' own ink lands outside a pane's content rect.
 #[test]
 fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
-    let (panes, ledger_control) = pane_rects(SHORT_WINDOW);
+    let panes = pane_rects(SHORT_WINDOW);
     assert_eq!(
         panes.len(),
         2,
@@ -727,7 +722,7 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
     // Two empty frames close the script: a resizable panel's reported size is
     // read back on the frame after.
     let mut script = show_chart_script();
-    script.extend(reopen_the_ledger(ledger_control));
+    script.extend(open_the_console());
     script.extend([Vec::new(), Vec::new()]);
     let still = capture_short(script, "dashboard_pane_group_still");
 
@@ -1039,10 +1034,9 @@ fn the_time_axis_does_not_collide_at_240_or_720_points() {
 /// Where the navigator rail drew its `grid` row at [`SHORT_WINDOW`] — the
 /// point the captures below click.
 ///
-/// Read off a settled headless window rather than typed, for the reason
-/// [`pane_rects`] reads the ledger control off one: a click at a coordinate
-/// that missed would photograph the dashboard again and the pair below would
-/// pin the wrong picture. Read in light mode and used for both captures,
+/// Read off a settled headless window rather than typed: a click at a
+/// coordinate that missed would photograph the dashboard again and the pair
+/// below would pin the wrong picture. Read in light mode and used for both captures,
 /// because the rail's layout does not depend on the mode — the assertion in
 /// each test that the grid took the canvas is what says the click landed.
 fn grid_row_centre() -> egui::Pos2 {

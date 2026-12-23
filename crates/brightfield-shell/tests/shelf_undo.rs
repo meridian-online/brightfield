@@ -543,7 +543,7 @@ fn save_after_taking_back_the_colour_writes_the_x_edit_alone() {
 }
 
 /// **AC4.** The status band names the last kept column in the shelf's words,
-/// at its leading end, before the row count, with the key beside it; a second kept
+/// at its leading end, after the row count the band leads with, with the key beside it; a second kept
 /// column is named in place of the first; and a click on the line takes the
 /// column back, which names the one before.
 #[test]
@@ -573,9 +573,18 @@ fn the_status_band_names_the_last_kept_column_and_a_click_takes_it_back() {
         .iter()
         .position(|(_, t)| t.contains(" rows"))
         .unwrap_or_else(|| panic!("the band drew no row count in {drawn:?}"));
+    assert_eq!(
+        counted, 0,
+        "the band does not lead with the row count: {drawn:?}"
+    );
+    let run = drawn
+        .iter()
+        .position(|(_, t)| *t == brightfield_shell::window::NOT_RUN_YET)
+        .unwrap_or_else(|| panic!("the band drew no run status in {drawn:?}"));
     assert!(
-        at < counted,
-        "the edit is not named at the band's leading end, before the row count: {drawn:?}"
+        counted < at && at < run,
+        "the edit is not named at the band's leading end, after the row count and \
+         before the run status at its right end: {drawn:?}"
     );
 
     win.keep_value_on_colour();

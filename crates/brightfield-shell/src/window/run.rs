@@ -940,6 +940,7 @@ impl MeridianApp {
                 when,
                 age,
                 state: RunState::Failed,
+                duration_ms: None,
             });
         }
         let finished_at = self.protocol.doc.model.run()?.finished_at.as_deref()?;
@@ -948,6 +949,7 @@ impl MeridianApp {
             when,
             age,
             state: self.recorded_run_state(),
+            duration_ms: self.protocol.doc.model.run_duration_ms(),
         })
     }
 
@@ -1221,7 +1223,7 @@ impl MeridianApp {
             // No record: the run ended before `arc` reached its steps, so the
             // strip has no new outcome to read and the log is the whole of
             // the answer. The banner carries it as well as the Log pane, since
-            // the ledger is closed to its strip on a file of one step.
+            // the ledger is put away on a file of one step.
             eprintln!("the run of {protocol} wrote no record:\n{}", finished.log);
             self.notifications.raise(
                 Notification::new(banner, Severity::Error, "The run did not start").body(

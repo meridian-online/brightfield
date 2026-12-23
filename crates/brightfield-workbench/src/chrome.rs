@@ -571,15 +571,10 @@ pub fn pane_frame_drawn(
 /// The height of a rail's selector strip, in logical points.
 ///
 /// The grid rung, because the names in it are pointer targets. It is a split
-/// of the rail's rect rather than something painted inside the rail's body,
-/// and that split is what lets a collapsed rail keep its strip: a decoration
-/// painted inside the body would have gone down with the body, while a
-/// collapsed bottom rail is split the same way it is when open and draws this
-/// much of itself as the strip, names and all. Its collapsed rect can be
-/// taller than this — the ledger's is, so its strip clears the band the status
-/// rail floats in — and the strip itself is this. A side rail collapsed to
-/// this many points of *width* keeps the measure and loses the names, which is
-/// what [`rail_stub`] draws.
+/// of the rail's rect rather than something painted inside the rail's body.
+/// A side rail collapsed to this many points of *width* keeps the measure and
+/// loses the names, which is what [`rail_stub`] draws. The bottom rail keeps
+/// nothing when it is collapsed.
 ///
 /// Which regions collapse, and to what, is declared in
 /// [`crate::arrangement`], not decided here — see [`Collapse`] there.
@@ -665,6 +660,27 @@ pub struct Collapse<'a> {
     /// What hovering the control says. A caret draws no words, so this is
     /// the whole of the control's name.
     pub hint: &'a str,
+    /// The word a strip draws the control as, in place of the caret: a quiet
+    /// button at the strip's trailing end, named by this word, with
+    /// [`Self::hint`] and [`Self::key`] offered on hover. A stub and a thin
+    /// head draw the caret whatever this says.
+    pub word: Option<&'a str>,
+    /// The key that does what the control does, named on hover beside
+    /// [`Self::hint`] where the control is drawn as a word.
+    pub key: Option<&'a str>,
+}
+
+impl<'a> Collapse<'a> {
+    /// The control as a caret, named by `hint` on hover.
+    #[must_use]
+    pub const fn caret(caret: Caret, hint: &'a str) -> Self {
+        Self {
+            caret,
+            hint,
+            word: None,
+            key: None,
+        }
+    }
 }
 
 /// What one frame of a rail's strip drew, and what the pointer did to it.
@@ -789,13 +805,9 @@ pub fn rail_split(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
 /// and taking its room out of the same end, so the dropping rule above covers
 /// both without a second rule. See [`Trailing`].
 ///
-/// The same strip is drawn whether the rail is open or collapsed: a bottom
-/// rail collapsed to this height is exactly this strip, so its names stay
-/// drawn and stay clickable, and
-/// `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` aims a
-/// click at one of them. A rail whose collapsed rect is *taller* than the
-/// strip goes through [`collapsed_rail`] instead, which is this drawing with
-/// the rest of that rect painted the same colour.
+/// A collapse control that carries a word ([`Collapse::word`]) is drawn as a
+/// quiet button of that word at the same trailing end, as wide as the word
+/// needs.
 pub fn rail_selector(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -806,33 +818,6 @@ pub fn rail_selector(
     mode: Mode,
 ) -> StripDrawn {
     strip(ui, rect, names, active, collapse, trailing, mode)
-}
-
-/// What a collapsed bottom rail draws: a sheet over the whole of the rect it
-/// was given, with the strip at its head.
-///
-/// When the collapsed rect equals [`rail_selector_height`], the sheet is the
-/// strip alone; when a taller rect is handed in, the space below the strip is
-/// the same sheet, in the strip's own tone, with no frame tone showing under
-/// it.
-///
-/// **The strip keeps its rule here, as it does open.** The rule is the line-tab
-/// strip's own — the words stand on it and the open name's bar sits over it —
-/// and not a division between the strip and a pane, so a collapsed strip that
-/// dropped it would stop reading as tabs. The space below is the same sheet,
-/// so the rule is the one line on it.
-pub fn collapsed_rail(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    names: &[&str],
-    active: usize,
-    collapse: Collapse<'_>,
-    trailing: Trailing<'_>,
-    mode: Mode,
-) -> StripDrawn {
-    sheet(ui.painter(), rect, mode);
-    let (head, _) = rail_split(rect);
-    strip(ui, head, names, active, Some(collapse), trailing, mode)
 }
 
 /// The rule under a line-tab strip, in logical points: the thickness of the
@@ -852,7 +837,7 @@ pub(crate) fn line_tab_width(word: &egui::Galley) -> f32 {
     word.size().x + 2.0 * meridian_egui::TOKENS.space[4]
 }
 
-/// The selector strip itself, shared by the open and collapsed drawings.
+/// The selector strip itself.
 ///
 /// The head of a sheet: the sheet's own tone, rounded where the sheet is, with
 /// the strip's rule kept at its foot.
@@ -874,11 +859,19 @@ fn strip(
     let mut controls = Vec::with_capacity(names.len() + 2);
     let mut room = rect;
     if let Some(collapse) = collapse {
-        let square = control_square(rect);
-        toggled = collapse_control(ui, square, collapse, Ground::Sheet, mode);
-        control = Some(square);
-        controls.push(NamedControl::hovered(square, collapse.hint));
-        room.max.x = square.left();
+        if let Some(word) = collapse.word {
+            let (drawn, clicked) = collapse_word(ui, rect, word, collapse);
+            toggled = clicked;
+            control = Some(drawn);
+            controls.push(NamedControl::labelled(drawn, word));
+            room.max.x = drawn.left() - spacing::SPACE_4;
+        } else {
+            let square = control_square(rect);
+            toggled = collapse_control(ui, square, collapse, Ground::Sheet, mode);
+            control = Some(square);
+            controls.push(NamedControl::hovered(square, collapse.hint));
+            room.max.x = square.left();
+        }
     }
 
     // The keycap, against the control it opens and closes, so the key reads as
@@ -980,9 +973,9 @@ fn strip(
         drawn.push(hit);
     }
     // `line_tabs` reports a click on a closed name and does not report one on
-    // the open name, because the open one is where its caller already is. A rail's caller is
-    // not: a name picked in a collapsed rail reopens it, and the open name is
-    // the one on show there, so a click on it is a pick too.
+    // the open name, because the open one is where its caller already is. A
+    // rail reports a click on its open name as a pick too, and leaves what a
+    // pick of the pane on show does to its caller.
     let picked = tabs.clicked.or_else(|| {
         let hit = *drawn.get(active)?;
         let open = ui.interact(
@@ -1008,6 +1001,32 @@ fn strip(
         stub_dot: None,
         controls,
     }
+}
+
+/// A collapse control drawn as its word: a quiet button against the trailing
+/// end of `strip`, with the control's hint and its key on hover. Answers where
+/// it drew and whether it was clicked.
+fn collapse_word(
+    ui: &mut egui::Ui,
+    strip: egui::Rect,
+    word: &str,
+    collapse: Collapse<'_>,
+) -> (egui::Rect, bool) {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("rail-collapse-word", strip.min.x as i32, strip.min.y as i32))
+            .max_rect(strip.shrink2(egui::vec2(spacing::SPACE_4, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let drawn = meridian_egui::button(
+        &mut child,
+        meridian_egui::Button::new(word)
+            .weight(meridian_egui::Weight::Quiet)
+            .dense(),
+    );
+    let rect = drawn.response.rect;
+    let _ = meridian_egui::tooltip_for_action(drawn.response, collapse.hint, collapse.key);
+    (rect, drawn.clicked)
 }
 
 /// A [`StripAction`], drawn against the trailing end of `room` and centred on
@@ -2137,17 +2156,19 @@ fn toolbar_button_at(
 pub struct StatusDrawn {
     /// The ids drawn, in draw order.
     pub drawn: Vec<&'static str>,
-    /// The verbs the user activated by dismissing an entry.
+    /// The verbs the user activated by a click on an entry: one that
+    /// dismisses it, or the command of an entry that is a control.
     pub dismissed: Vec<Verb>,
     /// The band's rect in window space.
     pub rect: Option<egui::Rect>,
-    /// Each entry a click dismisses, by the hover text that says so and the
-    /// rect its line landed in. An entry with no dismissal is a readout and is
-    /// not here.
+    /// Each entry a click acts on, by the hover text that says what the click
+    /// does and the rect its line landed in: one a click dismisses, and one
+    /// that is a control. Any other entry is a readout and is not here.
     pub controls: Vec<NamedControl>,
-    /// Each entry drawn, by id, with the rect its text took, in draw order: a
-    /// leading entry cut short to leave room for the trailing ones ends where
-    /// its ellipsis does.
+    /// Each entry drawn, by id, with the rect its text took, in the order
+    /// they read: a leading entry cut short to leave room for the trailing
+    /// ones ends where its ellipsis does, and an entry that is a control has
+    /// the rect its click is taken in.
     pub rects: Vec<(&'static str, egui::Rect)>,
 }
 
@@ -2233,7 +2254,9 @@ fn live_status_entries<'a>(
                         false
                     }
                 }
-                HideAffordance::Verb(_) | HideAffordance::WithRail => true,
+                HideAffordance::Verb(_) | HideAffordance::WithRail | HideAffordance::Control(_) => {
+                    true
+                }
             };
             flags.push(keep);
         }
@@ -2272,9 +2295,9 @@ pub fn status_band(
     let mut left_end = rect.left();
     let mut right_start = rect.right();
 
-    // Draw trailing entries first so the right-end count and engine state keep
-    // their space even in a narrow window; append their drawn records after
-    // leading entries so `StatusDrawn::drawn` keeps leading-then-trailing order.
+    // Draw trailing entries first so the right end keeps its space even in a
+    // narrow window; append their drawn records after leading entries so
+    // `StatusDrawn::drawn` keeps leading-then-trailing order.
     let trailing: Vec<&StatusEntry> = live
         .iter()
         .copied()
@@ -2324,10 +2347,12 @@ pub fn status_band(
         }
     }
 
-    out.drawn.extend(trailing_out.drawn);
+    // The trailing entries were drawn from the right edge inward, and are
+    // recorded in the order they read, left to right.
+    out.drawn.extend(trailing_out.drawn.into_iter().rev());
     out.dismissed.extend(trailing_out.dismissed);
-    out.controls.extend(trailing_out.controls);
-    out.rects.extend(trailing_out.rects);
+    out.controls.extend(trailing_out.controls.into_iter().rev());
+    out.rects.extend(trailing_out.rects.into_iter().rev());
 
     let avail_left = if left_end > rect.left() {
         left_end + spacing::SPACE_3
@@ -2519,6 +2544,86 @@ const UNDO_VERB: &str = "undo";
 /// into the grid's `where` filter.
 const KEEP_SELECTION_AS_FILTER_VERB: &str = "keep-selection-as-filter";
 
+/// A status entry that is a control: its mark, when it has one, then its words,
+/// on the frame's hover fill under the pointer. A click runs its command, which
+/// the caller reads from [`StatusDrawn::dismissed`] beside the dismissals.
+fn draw_status_control(
+    ui: &mut egui::Ui,
+    entry: &StatusEntry,
+    control: crate::subject::StatusControl,
+    mode: Mode,
+    out: &mut StatusDrawn,
+) -> egui::Rect {
+    let sem = semantic(mode.is_dark());
+    // Reserved before the words are drawn, so the hover fill lies under them.
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let trailing = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    // The control's own padding is laid out either side of its words, so the
+    // room its hover fill takes is room no neighbour is drawn in.
+    ui.add_space(spacing::SPACE_2);
+    let drawn = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::ICON_LABEL_GAP;
+            let words = |ui: &mut egui::Ui| {
+                let text = egui::RichText::new(&entry.text)
+                    .font(ui_font())
+                    .color(tone_colour(entry.tone, mode));
+                ui.add(egui::Label::new(text).extend().selectable(false))
+                    .rect
+            };
+            let mark = |ui: &mut egui::Ui| {
+                control
+                    .mark
+                    .map(|mark| meridian_egui::step_mark(ui, mark, false).rect)
+            };
+            // The mark stands before the words at either end of the band.
+            let (mark, words) = if trailing {
+                let words = words(ui);
+                (mark(ui), words)
+            } else {
+                let mark = mark(ui);
+                (mark, words(ui))
+            };
+            mark.map_or(words, |mark| mark.union(words))
+        })
+        .inner;
+    ui.add_space(spacing::SPACE_2);
+    // Sensed over the mark and the words together, after both are drawn, so
+    // the one control answers the pointer wherever on it the pointer is.
+    let hit = egui::Rect::from_center_size(
+        drawn.center(),
+        egui::vec2(
+            drawn.width() + 2.0 * spacing::SPACE_2,
+            spacing::ROW_GRID.min(ui.max_rect().height()),
+        ),
+    );
+    out.rects.push((entry.id, hit));
+    out.controls.push(NamedControl::hovered(hit, control.hover));
+    let response = ui.interact(
+        hit,
+        ui.id().with(("status-control", entry.id)),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().set(
+            ground,
+            egui::Shape::rect_filled(hit, radius::CONTROL, colour(sem.surfaces.frame_hover)),
+        );
+    }
+    let hint = control.verb.keys().map_or_else(
+        || control.hover.to_string(),
+        |k| format!("{}  ({k})", control.hover),
+    );
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+    {
+        out.dismissed.push(control.verb);
+    }
+    hit
+}
+
 fn draw_status_entry(
     ui: &mut egui::Ui,
     entry: &StatusEntry,
@@ -2527,6 +2632,9 @@ fn draw_status_entry(
     out: &mut StatusDrawn,
 ) -> egui::Rect {
     out.drawn.push(entry.id);
+    if let HideAffordance::Control(control) = entry.hide {
+        return draw_status_control(ui, entry, control, mode, out);
+    }
     let text = egui::RichText::new(&entry.text)
         .font(ui_font())
         .color(tone_colour(entry.tone, mode));

@@ -519,81 +519,79 @@ fn a_pane_under_a_strip_is_square_at_its_head_and_rounded_at_its_foot() {
     }
 }
 
-/// A collapsed bottom rail is one sheet over the whole of the rect it was
-/// given, in the strip's own tone.
+/// A collapse control that carries a word is drawn as that word at the
+/// strip's trailing end, right of every name: it is named by the word, and a
+/// click on it is the toggle a click on the caret is.
 ///
-/// A rect taller than the strip is the case that matters: the region's frame
-/// fills it with the frame tone first, so a strip that painted only its own
-/// head would leave the rest showing the frame, a strip sitting on a slab.
-///
-/// Asserted on tessellated vertices rather than on the returned rect, because
-/// the claim is about what reached the mesh. The guards are what stop it
-/// passing vacuously: the sheet's tone differs from the frame's, the rect is
-/// taller than the strip, and the strip stopped short of the rect's bottom
-/// edge.
-///
-/// The strip keeps its rule collapsed, as it does open. It is the line-tab
-/// strip's own underline, a rule inside the sheet, and it stops at the
-/// strip's foot.
+/// The first frame draws it and the second clicks where it drew, so the click
+/// is aimed at the rect the strip reported and not at a place written here.
 #[test]
-fn a_collapsed_bottom_rail_is_one_sheet_over_the_whole_of_its_rect() {
-    let sem = meridian_design::semantic(Mode::Light.is_dark());
-    let sheet = chrome::colour(sem.surfaces.raised);
-    let ground = chrome::colour(sem.surfaces.frame);
-    let rule = chrome::colour(sem.borders.divider);
-    assert_ne!(
-        sheet, rule,
-        "the rule and the sheet are one ink, so nothing below could find the rule"
-    );
-    assert_ne!(
-        sheet, ground,
-        "the sheet and the frame are one tone, so nothing below could tell a \
-         covered rect from a bare one"
-    );
-    let height = chrome::rail_selector_height() + chrome::status_rail_height();
-    let rect = egui::Rect::from_min_max(egui::pos2(PANE.left(), PANE.bottom() - height), PANE.max);
-    assert!(
-        height > chrome::rail_selector_height(),
-        "a collapsed rect no taller than its strip has nothing under the strip"
-    );
-
-    let (drawn, primitives) = frame_pixels(|ui| {
-        chrome::collapsed_rail(
-            ui,
-            rect,
-            &["Steps", "Controls"],
-            0,
-            chrome::Collapse {
-                caret: chrome::Caret::Up,
-                hint: "Show the ledger",
+fn a_collapse_control_with_a_word_is_a_named_button_at_the_strips_end() {
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, Mode::Light);
+    let draw = |events: Vec<egui::Event>| {
+        let mut drawn = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(PANE),
+                events,
+                ..Default::default()
             },
-            chrome::Trailing::default(),
-            Mode::Light,
-        )
-    });
+            |ui| {
+                drawn = Some(chrome::rail_selector(
+                    ui,
+                    strip_rect(),
+                    &RAIL_NAMES,
+                    0,
+                    Some(chrome::Collapse {
+                        word: Some("Close"),
+                        key: Some("\u{2318}J"),
+                        ..chrome::Collapse::caret(chrome::Caret::Down, "Close the console")
+                    }),
+                    chrome::Trailing::default(),
+                    Mode::Light,
+                ));
+            },
+        );
+        drawn.expect("the frame body always runs")
+    };
+    let first = draw(Vec::new());
+    let control = first.control.expect("the strip drew its control");
+    assert!(
+        first
+            .names
+            .iter()
+            .all(|name| name.right() <= control.left()),
+        "a name reaches under the control at {control:?}: {:?}",
+        first.names
+    );
+    assert!(
+        strip_rect().contains_rect(control),
+        "the control drew at {control:?}, outside the strip {:?}",
+        strip_rect()
+    );
+    let named: Vec<&chrome::NamedControl> = first
+        .controls
+        .iter()
+        .filter(|c| c.rect == control)
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", first.controls);
+    assert_eq!(named[0].name, "Close");
+    assert_eq!(named[0].by, chrome::NamedBy::Label);
+    assert!(!first.toggled, "the control toggled with no click");
 
-    let filled =
-        painted(&primitives, sheet).expect("nothing on the frame was painted in the sheet's tone");
-    // The tessellator feathers an opaque fill: the ring of vertices carrying
-    // the colour lands half a point inside the rect it was asked for.
-    const FEATHER: f32 = 1.0;
+    let at = control.center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = draw(vec![egui::Event::PointerMoved(at)]);
+    let clicked = draw(vec![press(true), press(false)]);
     assert!(
-        filled.contains_rect(rect.shrink(FEATHER)),
-        "the sheet reached {filled:?} of the {rect:?} the collapsed rail was \
-         given: the space below the strip is left in the frame tone"
-    );
-    assert!(
-        drawn.rect.max.y < rect.max.y,
-        "the strip drew over the whole collapsed rect ({:?}), so there is \
-         nothing below it and the fill above proves nothing",
-        drawn.rect
-    );
-    let ruled = painted(&primitives, rule)
-        .expect("the collapsed strip drew no rule, so it no longer reads as tabs");
-    assert!(
-        ruled.max.y <= drawn.rect.max.y + FEATHER,
-        "the strip's rule reached {ruled:?}, below the strip's own foot at {}",
-        drawn.rect.max.y
+        clicked.toggled,
+        "a click on the word did not toggle the rail"
     );
 }
 
@@ -610,10 +608,7 @@ fn a_collapsed_side_rails_stub_stands_on_the_frame() {
         chrome::rail_stub(
             ui,
             rect,
-            chrome::Collapse {
-                caret: chrome::Caret::Left,
-                hint: "Show the inspector",
-            },
+            chrome::Collapse::caret(chrome::Caret::Left, "Show the inspector"),
             Mode::Light,
             None,
         )
@@ -1270,10 +1265,10 @@ fn strip_frame(
                 rect,
                 names,
                 active,
-                Some(chrome::Collapse {
-                    caret: chrome::Caret::Up,
-                    hint: "Show the ledger",
-                }),
+                Some(chrome::Collapse::caret(
+                    chrome::Caret::Up,
+                    "Show the ledger",
+                )),
                 chrome::Trailing {
                     summary: Some("not run"),
                     keycap: None,
@@ -1569,10 +1564,10 @@ fn a_strips_keycap_sits_between_its_summary_and_its_control() {
                 strip_rect(),
                 &RAIL_NAMES,
                 0,
-                Some(chrome::Collapse {
-                    caret: chrome::Caret::Down,
-                    hint: "Hide the console",
-                }),
+                Some(chrome::Collapse::caret(
+                    chrome::Caret::Down,
+                    "Hide the console",
+                )),
                 chrome::Trailing {
                     summary: Some("last run \u{b7} success"),
                     keycap: Some("\u{2318}J"),

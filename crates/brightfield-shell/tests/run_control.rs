@@ -29,14 +29,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::support::harness::runner;
+use crate::support::harness::{runner, ConsoleTab};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{
-    Boot, Filled, MeridianApp, ACTIVITY_CONTROL_NAME, RUN_LABEL, RUN_PROTOCOL,
+    Boot, Filled, MeridianApp, ACTIVITY_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL, RUN_PROTOCOL,
+    RUN_STATUS_ID, RUN_STATUS_RUNNING,
 };
 use brightfield_workbench::arrangement::{LEDGER_RAIL, TITLE_BAND};
 
@@ -214,8 +215,40 @@ impl Window {
             .collect()
     }
 
-    /// What the ledger strip's summary reads on the next frame.
+    /// What the status band's run status reads on the next frame.
+    fn run_status(&mut self) -> Vec<String> {
+        self.frame(Vec::new());
+        let at = self.run_status_rect();
+        self.text_in(at)
+    }
+
+    /// Where the last frame drew the status band's run status.
+    fn run_status_rect(&self) -> egui::Rect {
+        self.app
+            .rail()
+            .rects
+            .iter()
+            .find(|(id, _)| *id == RUN_STATUS_ID)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the status band drew no run status: {:?}",
+                    self.app.rail().drawn
+                )
+            })
+    }
+
+    /// What the console's strip reads at its trailing end on the next frame,
+    /// with the console opened first where it is put away: the strip is drawn
+    /// only while the console is open.
     fn strip_summary(&mut self) -> Vec<String> {
+        crate::support::harness::open_console(
+            self,
+            |w| &w.app,
+            |w, e| {
+                w.frame(e);
+            },
+        );
         self.frame(Vec::new());
         let summary = self
             .app
@@ -239,15 +272,16 @@ impl Window {
             .unwrap_or_else(|| panic!("the spine drew no step row for {STEP}"))
     }
 
-    /// Open the ledger rail on its `index`-th pane, and hand back what the rail
-    /// drew.
-    fn open_ledger_pane(&mut self, index: usize) -> Vec<String> {
-        let at = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, index)
-            .expect("the ledger strip drew that name")
-            .center();
-        self.click(at);
+    /// Open the console on `tab`, and hand back what the rail drew.
+    fn open_ledger_pane(&mut self, tab: ConsoleTab) -> Vec<String> {
+        crate::support::harness::open_console_tab(
+            self,
+            tab,
+            |w| &w.app,
+            |w, e| {
+                w.frame(e);
+            },
+        );
         self.settle();
         let rail = self
             .app
@@ -426,6 +460,11 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
     let mut win = Window::over_file(&path, Some(runner()));
 
     assert!(records(dir.path()).is_empty(), "a record before any run");
+    assert_eq!(
+        win.run_status(),
+        [NOT_RUN_YET],
+        "the status band's run status before any run"
+    );
     let before = win.strip_summary();
     assert!(
         before.iter().any(|t| t.contains("not run")),
@@ -458,6 +497,19 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
         .expect("a run id")
         .to_string();
 
+    // The status band says the run ran, inside its first minute, and how long
+    // it took: the sum of its steps' recorded times.
+    let foot = win.run_status();
+    let took = win
+        .app
+        .last_run()
+        .and_then(|last| last.duration_ms)
+        .expect("the run's record holds its steps' times");
+    assert_eq!(
+        foot,
+        [format!("Ran just now, {}", run::run_duration_words(took))],
+        "the status band's run status after the run"
+    );
     let after = win.strip_summary();
     assert!(
         after
@@ -476,8 +528,11 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
         "after the run the step row is marked {mark:?}"
     );
 
-    for (index, pane) in [(0, "Run log"), (1, "Problems")] {
-        let drawn = win.open_ledger_pane(index);
+    for (tab, pane) in [
+        (ConsoleTab::RunLog, "Run log"),
+        (ConsoleTab::Problems, "Problems"),
+    ] {
+        let drawn = win.open_ledger_pane(tab);
         assert!(
             drawn
                 .iter()
@@ -591,7 +646,7 @@ fn a_step_whose_sql_fails_reads_failed_and_the_log_says_why() {
         !after.iter().any(|t| t.contains("success")),
         "a failed run reads success: {after:?}"
     );
-    let log = win.open_ledger_pane(0).join("\n");
+    let log = win.open_ledger_pane(ConsoleTab::RunLog).join("\n");
     assert!(
         log.contains("step 'load' failed"),
         "the Log pane drew no error text for the failed step:\n{log}"
@@ -825,7 +880,7 @@ fn a_run_that_lands_after_another_file_opened_lands_on_nothing() {
         summary.iter().any(|t| t.contains("not run")),
         "the CSV's strip reads {summary:?} after another file's run landed"
     );
-    let log = win.open_ledger_pane(0);
+    let log = win.open_ledger_pane(ConsoleTab::RunLog);
     assert!(
         log.iter().any(|t| t == "Not run"),
         "the CSV's Log pane drew {log:?}, not its not-run empty state"

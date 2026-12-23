@@ -101,8 +101,8 @@ pub use persist::{
 pub use registry::{audit, window_tree, DockSide, ItemRegistry, ItemSpec, Slot};
 pub use shell::{ModalOutcome, ModalView, StatusItem, ToolbarItem, WorkspaceCtx, WorkspaceView};
 pub use subject::{
-    Action, Affordance, Crumb, Dirty, EmptyState, HideAffordance, Icon, RunState, StatusEntry,
-    StatusSide, Subject, Tone, ToolbarEntry, ToolbarLocation, Verb,
+    Action, Affordance, Crumb, Dirty, EmptyState, HideAffordance, Icon, RunState, StatusControl,
+    StatusEntry, StatusSide, Subject, Tone, ToolbarEntry, ToolbarLocation, Verb,
 };
 pub use workspace::Workspace;
 
