@@ -159,8 +159,9 @@ def changelog_section(changelog: Path, version: str) -> str:
     if start is None:
         raise Refused(
             EXIT_NO_HEADING,
-            f"{changelog.name} has no `## [{version}]` heading. Write the release's "
-            "entry, or move the [Unreleased] items under that heading, before tagging.",
+            f"{changelog.name} has no `## [{version}]` heading. Run "
+            f"`scripts/changelog.py gather {version}`, which writes that section from the files in "
+            f"{ENTRIES_REL}/, before tagging.",
         )
     end = next((j for j in range(start, len(lines)) if lines[j].startswith("## ")), len(lines))
     body = "\n".join(lines[start:end]).strip()
