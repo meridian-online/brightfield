@@ -1226,7 +1226,6 @@ fn an_open_that_takes_an_adds_place_lands_though_the_add_ends_first() {
     });
     assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&added_to));
     assert_eq!(win.app.open_overlay(), Some("adding-sources"));
-    let said = win.app.toasts().len();
     win.app.hold_worker_opens(false);
     win.run(Vec::new());
     assert_eq!(
@@ -1237,8 +1236,15 @@ fn an_open_that_takes_an_adds_place_lands_though_the_add_ends_first() {
     );
     assert_eq!(win.app.open_overlay(), None);
     win.run(Vec::new());
-    assert!(win.app.toasts().len() > said, "the add landed after it");
     assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&newer));
+    // The add landed after it: until one does, its Protocol is refused.
+    win.app
+        .open_protocol_path(&ctx, &added_to.to_string_lossy());
+    win.until("the Protocol added to opens again", 120, |w| {
+        w.app.model_pane().is_some()
+    });
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
 }
 
 /// An add to one Protocol does not hold off a Save in another.
