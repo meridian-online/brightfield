@@ -68,8 +68,8 @@ class Refused(Exception):
 def entry_paths(root: Path) -> list[Path]:
     """Everything in changelog.d/ that is not its README or a dotfile, by name."""
     folder = root / ENTRIES_REL
-    if not folder.is_dir():
-        return []
+    if not (folder / README).is_file():
+        raise Refused(f"{ENTRIES_REL}/{README} is missing; {CHANGELOG_REL} sends people there to add an entry")
     return sorted(
         (p for p in folder.iterdir() if p.name != README and not p.name.startswith(".")),
         key=lambda p: p.name,
@@ -255,6 +255,12 @@ def self_test() -> int:
         expect("gather: refuses a bullet under Unreleased", "Move each entry" in (refusal(lambda: gather(stray, "1.2.3", "2026-10-14")) or ""))
         headless = tree("headless", {"a.md": fixed}, released)
         expect("check: refuses a changelog with no Unreleased heading", "found 0" in (refusal(lambda: check(headless)) or ""))
+        gone = tree("gone", {})
+        (gone / ENTRIES_REL / README).unlink()
+        expect("check: refuses a folder with no README", "is missing" in (refusal(lambda: check(gone)) or ""))
+        (gone / ENTRIES_REL / ".DS_Store").unlink()
+        (gone / ENTRIES_REL).rmdir()
+        expect("check: refuses a tree with no changelog.d/", "is missing" in (refusal(lambda: check(gone)) or ""))
         again = tree("again", {"a.md": fixed})
         expect("gather: refuses a version already there", "already has" in (refusal(lambda: gather(again, "1.2.2", "2026-10-14")) or ""))
         expect("gather: refuses a version that is not three numbers", "three dot-separated" in (refusal(lambda: gather(again, "v1.2.3", "2026-10-14")) or ""))
