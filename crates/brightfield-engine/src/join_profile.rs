@@ -335,10 +335,12 @@ impl ProfileScope {
 pub struct KeySuggestion {
     pub target: String,
     pub score: f64,
-    /// Whether the target's words begin the unmatched key, in order, which is
-    /// what lets the workbench offer it in one click. A near spelling alone is
-    /// `false` whatever its score. At most one suggestion per key is `true`,
-    /// and it comes first.
+    /// Whether the workbench may offer the target in one click. That takes the
+    /// best word match for the unmatched key: the target's words begin it, in
+    /// order, with a word that has a letter in it the same in full. A near
+    /// spelling is `false` whatever its score, and so is a word match that
+    /// ties with a different one
+    /// (`keys_that_fit_an_abbreviation_equally_well_wait_behind_choose`).
     pub one_click: bool,
 }
 
@@ -1772,8 +1774,18 @@ struct KeyWord {
 }
 
 /// Split a key into its words. Hyphens and other punctuation separate words as
-/// a space does, and a dot after letters marks the word as an abbreviation.
+/// a space does, and a dot after letters marks the word as an abbreviation. A
+/// mark that changes what the word means stays in it: a number's sign and
+/// decimal point, and symbols such as those of "A-", "A+" and "C#"
+/// (`a_symbol_that_changes_a_key_stays_in_its_word`).
 fn key_words(text: &str) -> Vec<KeyWord> {
+    // An accent stored as its own character belongs to the letter before it.
+    let chars: Vec<char> = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|ch| !('\u{300}'..='\u{36f}').contains(ch))
+        .map(fold_latin_diacritic)
+        .collect();
     let mut words = Vec::new();
     let mut word = String::new();
     let mut end_word = |word: &mut String, dot: bool| {
@@ -1785,20 +1797,32 @@ fn key_words(text: &str) -> Vec<KeyWord> {
             });
         }
     };
-    for ch in text.chars().flat_map(char::to_lowercase) {
-        // An accent stored as its own character belongs to the letter before it.
-        if ('\u{300}'..='\u{36f}').contains(&ch) {
-            continue;
-        }
-        let folded = fold_latin_diacritic(ch);
-        if folded.is_alphanumeric() {
-            word.push(folded);
-        } else {
-            end_word(&mut word, ch == '.');
+    for (i, &ch) in chars.iter().enumerate() {
+        let next = chars.get(i + 1).copied().unwrap_or(' ');
+        match ch {
+            '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' => {
+                let sign = word.is_empty() && (next.is_numeric() || next == '.');
+                let after_word = !word.is_empty() && !next.is_alphanumeric();
+                if sign || after_word {
+                    word.push('-');
+                } else {
+                    end_word(&mut word, false);
+                }
+            }
+            '.' if next.is_numeric() && !word.ends_with(char::is_alphabetic) => word.push(ch),
+            _ if separates_words(ch) => end_word(&mut word, ch == '.'),
+            _ => word.push(ch),
         }
     }
     end_word(&mut word, false);
     words
+}
+
+/// Whether a character other than a dash ends the word before it.
+fn separates_words(ch: char) -> bool {
+    ch.is_whitespace()
+        || ".,;:!?/\\()[]{}'\"_|&\u{b7}".contains(ch)
+        || ('\u{2000}'..='\u{206f}').contains(&ch)
 }
 
 /// The right keys that begin one left key best.
@@ -1839,7 +1863,7 @@ struct WordStart {
 /// Whether `right`'s words begin `left`, in order. An abbreviated word on either
 /// side stands for a word it begins. At least one word with a letter in it must
 /// be the same in full, or the left key "S. Korea" would be offered "Sudan", and
-/// "-1" and "1.5" would be offered "1".
+/// "2024-01-02" would be offered "2024".
 fn word_start(left: &[KeyWord], right: &[KeyWord]) -> Option<WordStart> {
     if right.is_empty() || right.len() > left.len() {
         return None;
@@ -2749,6 +2773,26 @@ mod tests {
             assert_eq!(one_click(&found[number]), None, "{:?}", found[number]);
         }
         assert_eq!(one_click(&found["7-Eleven store"]), Some("7 Eleven"));
+    }
+
+    #[test]
+    fn a_symbol_that_changes_a_key_stays_in_its_word() {
+        let keys = ["A", "A+", "A-", "C", "C#", "C++", "5 kg", "1e+20"].map(String::from);
+        let left = [
+            "a-",
+            "A- group",
+            "C++ developer",
+            "-5 kg",
+            "-1e+20",
+            "B- group",
+        ];
+        let found = region_suggestions(&left, &keys);
+        assert_eq!(one_click(&found["a-"]), Some("A-"));
+        assert_eq!(one_click(&found["A- group"]), Some("A-"));
+        assert_eq!(one_click(&found["C++ developer"]), Some("C++"));
+        for key in ["-5 kg", "-1e+20", "B- group"] {
+            assert_eq!(one_click(&found[key]), None, "{:?}", found[key]);
+        }
     }
 
     #[test]
