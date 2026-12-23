@@ -14,7 +14,7 @@
 #
 # THE WAYS TO GET THIS WRONG all produce a cask that installs successfully.
 #
-#   `binary "#{appdir}/Brightfield.app/Contents/MacOS/brightfield"` links the
+#   `binary "#{appdir}/Brightfield Studio.app/Contents/MacOS/brightfield"` links the
 #   app's executable into bin. `std::env::current_exe` on macOS returns the
 #   path the process was invoked with, unresolved, so the binary reached
 #   through the link reports bin as its own directory and finds no `finetype/`
@@ -24,7 +24,7 @@
 #
 #   A shim that execs a relative path, or the bare `brightfield`, runs
 #   whatever the shell finds first, or nothing, instead of the app's binary.
-#   It must exec the absolute `{{appdir}}/Brightfield.app/Contents/MacOS/
+#   It must exec the absolute `{{appdir}}/Brightfield Studio.app/Contents/MacOS/
 #   brightfield`.
 #
 #   A cask without the formula refusal in `preflight_steps` fails an upgrade
@@ -70,8 +70,8 @@ if has '^[[:space:]]*preflight[[:space:]]+do'; then
   fail "${CASK} uses a 'preflight do' block, which Homebrew 7 deprecates. Use preflight_steps."
 fi
 
-has '^[[:space:]]*app[[:space:]]+"Brightfield\.app"[[:space:]]*$' \
-  || fail "${CASK} has no 'app \"Brightfield.app\"' stanza, so the notarised app is not installed"
+has '^[[:space:]]*app[[:space:]]+"Brightfield Studio\.app"[[:space:]]*$' \
+  || fail "${CASK} has no 'app \"Brightfield Studio.app\"' stanza, so the notarised app is not installed"
 
 has '^[[:space:]]*binary[[:space:]]+"brightfield\.wrapper\.sh",[[:space:]]*target:[[:space:]]*"brightfield"[[:space:]]*$' \
   || fail "${CASK} does not link the exec shim as bin/brightfield (binary \"brightfield.wrapper.sh\", target: \"brightfield\")"
@@ -84,9 +84,9 @@ EXECS=$(printf '%s\n' "$BODY" | grep -E '^[[:space:]]*exec[[:space:]]' || true)
   equivalent: current_exe() on macOS does not resolve one, so the binary finds no finetype/."
 # grep -v succeeds when some exec line is NOT the absolute one, and that is the refusal.
 printf '%s\n' "$EXECS" \
-  | grep -Eqv "^[[:space:]]*exec[[:space:]]+'\{\{appdir\}\}/Brightfield\.app/Contents/MacOS/brightfield'([[:space:]]|\$)" \
+  | grep -Eqv "^[[:space:]]*exec[[:space:]]+'\{\{appdir\}\}/Brightfield Studio\.app/Contents/MacOS/brightfield'([[:space:]]|\$)" \
   && fail "${CASK}'s shim execs something other than the absolute path
-  {{appdir}}/Brightfield.app/Contents/MacOS/brightfield. A relative path or a bare
+  {{appdir}}/Brightfield Studio.app/Contents/MacOS/brightfield. A relative path or a bare
   'brightfield' runs whatever the shell finds, not the app's binary."
 
 # The preflight's own lines, and only those: the refusal, the shim and its

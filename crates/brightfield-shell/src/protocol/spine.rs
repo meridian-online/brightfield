@@ -2829,7 +2829,17 @@ steps:
         // own open card already paints `StepMark::Failed`, so no redundant
         // `"1 step failed"` badge is added on that card.
         let open_badges = model.graph_warning_badges();
-        let sec_entities_id = "file.edgar_gleif.build/sec_entities.parquet";
+        let sec_entities_id = "asset.edgar_gleif.sec_entities";
+        assert_eq!(
+            model
+                .folded
+                .graph
+                .nodes
+                .get(sec_entities_id)
+                .and_then(|n| n.step.as_deref()),
+            Some("build_sec_entities"),
+            "the failed step's own card must be open on the graph"
+        );
         assert!(
             open_badges
                 .get(sec_entities_id)
