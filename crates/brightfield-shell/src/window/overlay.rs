@@ -702,8 +702,13 @@ impl MeridianApp {
                     if let Some(left) = typed.pause_left(now) {
                         ctx.request_repaint_after(left);
                     }
-                    if let Some(left) = typed.refusal_left(now).filter(|left| !left.is_zero()) {
-                        ctx.request_repaint_after(left);
+                    // Asked while the row this frame drew does not say the
+                    // refusal, though its wait may have ended since the row
+                    // was decided.
+                    if said.is_none() {
+                        if let Some(left) = typed.refusal_left(now) {
+                            ctx.request_repaint_after(left);
+                        }
                     }
                 }
                 close = false;
