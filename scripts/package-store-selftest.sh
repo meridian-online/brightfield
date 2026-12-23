@@ -207,6 +207,13 @@ check() {
   if [ "$got" = online.meridian.brightfield ]; then ok "Info.plist's CFBundleIdentifier is online.meridian.brightfield"
   else bad "Info.plist's CFBundleIdentifier is '${got}', not online.meridian.brightfield"; fi
 
+  # The full edition is Brightfield Studio; the Store's is plain Brightfield.
+  for key in CFBundleName CFBundleDisplayName; do
+    got="$(plutil -extract "$key" raw "$app/Contents/Info.plist" 2>/dev/null)"
+    if [ "$got" = Brightfield ]; then ok "Info.plist's $key is Brightfield"
+    else bad "Info.plist's $key is '${got}', not Brightfield"; fi
+  done
+
   if [ "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$app/Contents/Info.plist" 2>/dev/null)" = false ]; then
     ok "Info.plist sets ITSAppUsesNonExemptEncryption to false"
   else bad "Info.plist does not set ITSAppUsesNonExemptEncryption to false"; fi
@@ -335,6 +342,14 @@ refused="$(check "$SCRATCH/full-id.app")"
 if grep -q "^FAIL Info.plist's CFBundleIdentifier" <<<"$refused"; then
   echo "ok   refused"
 else echo "FAIL a bundle carrying the full edition's identifier passed"; status=1; fi
+
+echo "== the checks refuse a bundle carrying the full edition's name"
+cp -R "$APP" "$SCRATCH/full-name.app"
+plutil -replace CFBundleName -string "Brightfield Studio" "$SCRATCH/full-name.app/Contents/Info.plist"
+refused="$(check "$SCRATCH/full-name.app")"
+if grep -q "^FAIL Info.plist's CFBundleName" <<<"$refused"; then
+  echo "ok   refused"
+else echo "FAIL a bundle carrying the full edition's name passed"; status=1; fi
 
 echo "== the checks refuse a bundle declaring the wrong app category"
 cp -R "$APP" "$SCRATCH/wrong-category.app"

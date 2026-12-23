@@ -161,7 +161,7 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
          gesture the window actually applied"
     );
 
-    // AC1 — the hero is still placed, in the map pane, axes drawn, header
+    // The hero is still placed, in the map pane, axes drawn, header
     // unchanged, and `composed.plots` keeps its count.
     assert_eq!(
         doc.composed.plots.len(),
@@ -218,7 +218,7 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
         "a click on the emptied hero selected {selected:?}, not its column"
     );
 
-    // AC3 — a pan back over the data restores the points, with no reset.
+    // A pan back over the data restores the points, with no reset.
     let reset_before = app.chart_doc().navigated();
     let back_from = plot_data_point(&app, 0, 0.85, 0.85);
     let back_to = plot_data_point(&app, 0, 0.15, 0.15);

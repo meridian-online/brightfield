@@ -129,6 +129,10 @@ const Y_TITLE_HEADING_GAP: f64 = 4.0;
 /// vertical thinning drops colliding ticks.
 const MIN_Y_LABEL_SIZE: f32 = 7.5;
 
+/// The least distance (px) between two rows of a y axis at which both keep
+/// their labels: the height of one at the smallest size it is drawn at.
+pub const MIN_Y_LABEL_PITCH: f64 = MIN_Y_LABEL_SIZE as f64 * (1.0 + DESCENT);
+
 /// Effective wrap width for a heading inside a tile `tile_width` wide, leaving
 /// [`PLOT_TITLE_RIGHT_GUTTER`] clear on the right edge.
 #[must_use]
@@ -2090,7 +2094,7 @@ mod tests {
         );
     }
 
-    /// AC2: with no precision named, the precision follows the tick step. An
+    /// With no precision named, the precision follows the tick step. An
     /// SI axis shares the one prefix its larger end takes, so its zero reads
     /// `0.0k` and not `0`.
     #[test]
@@ -2110,7 +2114,7 @@ mod tests {
         );
     }
 
-    /// AC1: a format that names its precision prints each value as d3-format
+    /// A format that names its precision prints each value as d3-format
     /// does, whatever the step. The one exception is an SI axis, which keeps
     /// the analyst's decimals and still shares the prefix of its largest tick.
     #[test]

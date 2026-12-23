@@ -156,7 +156,7 @@ fn the_dashboard_draws_the_band_and_a_pane_holds_the_keys_to_begin_with() {
     assert_eq!(win.list_channel(), None);
 }
 
-/// **AC1.** `e`, then `x`: the band holds the keys, the x cell is the active
+/// `e`, then `x`: the band holds the keys, the x cell is the active
 /// one, x's list is open in the Outline, and the list's keys move its cursor.
 /// The axis lock is not cycled by the `x`.
 #[test]
@@ -205,7 +205,7 @@ fn e_gives_the_band_the_keys_and_x_then_opens_the_x_list_whose_keys_move_its_cur
     );
 }
 
-/// **AC1, the other half.** With the band not holding the keys `x` is the
+/// With the band not holding the keys `x` is the
 /// axis lock's, as it was; and once the keys have been handed back it is
 /// again.
 #[test]
@@ -231,7 +231,7 @@ fn with_the_band_not_holding_the_keys_x_still_cycles_the_axis_lock() {
     );
 }
 
-/// **AC2.** `Esc` steps back through the list and the band to the pane, one
+/// `Esc` steps back through the list and the band to the pane, one
 /// level a press: the query, the list with its cell, the band.
 #[test]
 fn esc_steps_back_through_the_list_and_the_band_to_the_pane_one_level_a_press() {
@@ -321,7 +321,7 @@ fn another_pane_taking_focus_gives_the_keys_back() {
     assert_eq!(win.active(), None);
 }
 
-/// **AC3.** The band is 44 high and the pane's width, directly under the
+/// The band is 44 high and the pane's width, directly under the
 /// hero's header, and the hero gives up that height. The pane's frame and
 /// header, and the grid pane, are as they are with no band.
 #[test]
@@ -456,7 +456,7 @@ fn pixels_of_in_rect(
     count
 }
 
-/// **AC4.** A headless render of the dashboard, as `brightfield-shot` makes it,
+/// A headless render of the dashboard, as `brightfield-shot` makes it,
 /// draws no band: no ground a live window gives the mark, x and y cells appears
 /// inside the shelf-band strip at the top of the map pane. A live band puts
 /// thousands of pixels of each ground in that strip; checking the strip itself

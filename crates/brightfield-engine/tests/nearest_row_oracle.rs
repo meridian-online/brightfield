@@ -154,7 +154,7 @@ fn brute_force(rows: &[Row], px: f64, py: f64, radius: f64) -> Option<&'static s
 const AIM: (f64, f64) = (102.0, 52.0);
 
 // ---------------------------------------------------------------------------
-// AC2 — the read agrees with a brute-force scan, and refuses outside the radius
+// The read agrees with a brute-force scan, and refuses outside the radius
 // ---------------------------------------------------------------------------
 
 /// The read and an independent scan name the same row, at several aims.
@@ -239,7 +239,7 @@ fn a_rest_outside_the_hit_radius_reads_no_row() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — at most one row, and only the columns asked for
+// At most one row, and only the columns asked for
 // ---------------------------------------------------------------------------
 
 /// **One row, out of a cluster of many.**
@@ -380,7 +380,7 @@ plot:
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the row is one the mark is currently drawing
+// The row is one the mark is currently drawing
 // ---------------------------------------------------------------------------
 
 /// **A committed brush narrows what a hover can find.**
@@ -435,7 +435,7 @@ fn a_committed_brush_narrows_what_a_hover_can_find() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a production, non-caching read that still counts its execute
+// A production, non-caching read that still counts its execute
 // ---------------------------------------------------------------------------
 
 /// The read raises the execute count and leaves the SQL cache where it was.

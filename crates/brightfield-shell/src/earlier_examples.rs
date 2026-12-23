@@ -234,8 +234,8 @@ impl EarlierExamples {
         self.removable.iter().map(|(_, bytes)| bytes).sum()
     }
 
-    /// The sheet's row, or `None` when there is nothing to say: no earlier
-    /// version on disk, or only the empty folders of a removal that stopped.
+    /// The sheet's row, or `None` when no earlier version is on disk, or only
+    /// the empty folders of a removal that stopped.
     #[must_use]
     pub fn row(&self) -> Option<RuntimeArtefactItem> {
         if self.bytes() == 0 && self.kept == 0 {

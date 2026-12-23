@@ -265,7 +265,7 @@ fn warning_anywhere(c: &Composed, mode: Mode) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the count at the end the rows fell past
+// The count at the end the rows fell past
 // ---------------------------------------------------------------------------
 
 /// **With `xDomain: [0, 100]`, the row at 150 is counted at the x axis's high
@@ -350,7 +350,7 @@ fn a_reversed_axis_draws_the_count_at_the_end_it_moved_to() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — a binned, raster or aggregated mark draws no count
+// A binned, raster or aggregated mark draws no count
 // ---------------------------------------------------------------------------
 
 /// **A binned, a raster and an aggregating mark draw no count over the same
@@ -472,7 +472,7 @@ fn the_register_names_which_marks_count_as_the_code_does() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a plot with no fixed ends draws as it does today
+// A plot with no fixed ends draws as it does today
 // ---------------------------------------------------------------------------
 
 /// **An axis with no title and no count reserves no band; an untitled axis with
@@ -779,7 +779,7 @@ fn margins(c: &Composed) -> (f64, f64) {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — the count follows a brush on another tile
+// The count follows a brush on another tile
 // ---------------------------------------------------------------------------
 
 /// **After a range is swept on the first tile, the second tile's count is of
@@ -930,7 +930,7 @@ fn a_zoomed_axis_counts_nothing_and_the_other_keeps_its_count() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — the baselines, in both themes
+// The baselines, in both themes
 // ---------------------------------------------------------------------------
 
 /// **The count at each of the four ends**, a different number at each, drawn in

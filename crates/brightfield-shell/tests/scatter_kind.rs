@@ -209,7 +209,7 @@ fn emitted_selection(plot: &PlotNode) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the declaration
+// The declaration
 // ---------------------------------------------------------------------------
 
 /// **Two required quantitative slots, and nothing optional beside them.**
@@ -289,7 +289,7 @@ fn a_table_with_one_measure_admits_no_scatter() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — which two columns fill the slots
+// Which two columns fill the slots
 // ---------------------------------------------------------------------------
 
 /// **The axes are the table's first two measures, in the table's own order.**
@@ -346,7 +346,7 @@ fn a_scatters_axes_are_the_tables_first_two_measures() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the block, and the picture it draws
+// The block, and the picture it draws
 // ---------------------------------------------------------------------------
 
 /// **The kind emits two `dot` layers over the two bound columns, and only the
@@ -673,7 +673,7 @@ fn a_cloud_drawn_over_one_column_twice_is_a_line() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a two-dimensional brush filters the other tiles
+// A two-dimensional brush filters the other tiles
 // ---------------------------------------------------------------------------
 
 /// A directory of this test's own, removed when the test ends.
@@ -932,7 +932,7 @@ fn a_rectangle_swept_over_the_scatter_narrows_the_tile_beside_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — nothing already shipped opens differently
+// Nothing already shipped opens differently
 // ---------------------------------------------------------------------------
 
 /// **A file with several measures opens on the same tiles it opened on.**
@@ -943,7 +943,7 @@ fn a_rectangle_swept_over_the_scatter_narrows_the_tile_beside_it() {
 /// required slot, and this one has two. So a scatter is chosen for no column,
 /// and each measure keeps the distribution it had.
 ///
-/// The registry-level half of AC5 is `adding_the_scatter_moved_no_first_look` in
+/// The registry-level half of this claim is `adding_the_scatter_moved_no_first_look` in
 /// `crates/brightfield-shell/src/chart_kinds.rs`, which compares the shipped
 /// registry against the same list with this kind removed over every field list
 /// of up to three columns. The shipped starts are a third route and the shortest

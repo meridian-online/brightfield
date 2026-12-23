@@ -159,7 +159,7 @@ fn assert_silent(x: &str, y: &str, axes: &str, key: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the ends of an axis that is not linear
+// The ends of an axis that is not linear
 // ---------------------------------------------------------------------------
 
 /// **`yNice` and `yZero` on a log, a symlog, a date or a category axis draw as
@@ -205,7 +205,7 @@ fn an_ends_instruction_on_a_linear_axis_or_set_to_false_says_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — a tick count on an axis that takes none
+// A tick count on an axis that takes none
 // ---------------------------------------------------------------------------
 
 /// **`xTicks: 4` on a band, log or symlog axis draws as it does without the
@@ -272,7 +272,7 @@ fn a_tick_count_on_an_axis_that_takes_one_says_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a reversal on a plot with a map projection
+// A reversal on a plot with a map projection
 // ---------------------------------------------------------------------------
 
 /// **`xReverse: true` and `yReverse: true` on a plot with a map projection draw
@@ -510,7 +510,7 @@ fn a_repaint_says_it_once() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — what the starts and the examples say
+// What the starts and the examples say
 // ---------------------------------------------------------------------------
 
 /// **Each shipped start that opens without a network, and each example, raises

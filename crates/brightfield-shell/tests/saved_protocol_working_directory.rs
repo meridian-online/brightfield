@@ -164,7 +164,7 @@ fn columns(app: &MeridianApp) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the open route
+// The open route
 // ---------------------------------------------------------------------------
 
 /// **Opened by a path with a directory in it, from a working directory that is
@@ -221,7 +221,7 @@ fn a_protocol_opened_from_another_directory_reads_the_file_beside_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — Save, then reopen
+// Save, then reopen
 // ---------------------------------------------------------------------------
 
 /// A window under test: one `egui::Context` for its whole life and one screen
@@ -299,13 +299,13 @@ impl Window {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -577,7 +577,9 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
         .unwrap_or_else(|e| panic!("open {spec} from {}: {e}", other.display()));
     let mut second = Window::with_layout(boot, layout);
     let found = second.app.grid_sort();
-    second.save_through_the_palette();
+    // Nothing is unsaved, so the Save command is greyed and the write is asked for directly.
+    let ctx = second.ctx.clone();
+    assert!(matches!(second.app.save_protocol(&ctx), Some(Ok(_))));
     let layout = second.app.layout().clone();
     drop(second);
 
