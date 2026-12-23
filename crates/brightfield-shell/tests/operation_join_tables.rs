@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_engine::join_profile::JoinKind;
 use brightfield_shell::data_file;
+use brightfield_shell::join_sql::CleanSide;
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::operation_ui::join_tables::{CONDITION_FIELD, PREFIX_FIELD};
 use operations::{runner, OpWindow};
@@ -635,6 +636,30 @@ fn join_tables_falls_back_without_selecting_near_zero_overlap_same_name_trap() {
     assert_eq!(draft.value("using"), None);
     assert_eq!(draft.value("condition"), None);
 
+    // A refused condition says why, and clearing it leaves neither its error
+    // nor a profile behind.
+    retype(&mut win, CONDITION_FIELD, "cities.nowhere = countries.name");
+    win.settle();
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(drawn.profile_error.is_some(), "the refusal is drawn");
+    retype(&mut win, CONDITION_FIELD, "cities.name = countries.name");
+    win.settle();
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(drawn.verification_badge.is_some() && drawn.profile_error.is_none());
+    for typed in [
+        "cities.nowhere = countries.name",
+        "cities.name = countries.name",
+    ] {
+        retype(&mut win, CONDITION_FIELD, typed);
+        retype(&mut win, CONDITION_FIELD, "");
+        win.key(egui::Key::Backspace);
+        win.settle_reads();
+        win.settle();
+        let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+        assert_eq!(drawn.profile_error, None, "after clearing {typed:?}");
+        assert_eq!(drawn.verification_badge, None, "after clearing {typed:?}");
+    }
+
     // The analyst can still type a manual condition and preview it immediately.
     retype(&mut win, CONDITION_FIELD, "cities.name = countries.name");
     win.wait_for_preview();
@@ -643,6 +668,55 @@ fn join_tables_falls_back_without_selecting_near_zero_overlap_same_name_trap() {
             .contains("ON cities.name = countries.name"),
         "{}",
         win.editor_text()
+    );
+}
+
+#[test]
+fn a_draft_changed_to_keys_that_cannot_compare_says_why_and_drops_the_old_profile() {
+    let mut win = window_with_second_csv(
+        "runways.csv",
+        "airport_ident,surface\n1NJ9,turf\nKJFK,asphalt\nYSSY,asphalt\n",
+        "airports",
+        "airports.csv",
+        "number,ident\n1,1NJ9\n2,KJFK\n3,YSSY\n",
+        None,
+    );
+    win.cursor_on("airport_ident");
+    until_picking(&mut win, |win| win.press("&"));
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.settle();
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(
+        drawn.verification_badge.is_some() && drawn.profile_error.is_none(),
+        "the matching keys draw a profile first: {:?}",
+        drawn.profile_error
+    );
+
+    let picker = drawn
+        .key_pickers
+        .iter()
+        .find(|(side, column, _)| *side == CleanSide::Right && column == "ident")
+        .map(|(_, _, rect)| *rect)
+        .unwrap_or_else(|| panic!("no picker shows airports.ident: {:?}", drawn.key_pickers));
+    win.click(picker.center());
+    win.settle();
+    win.click_text("number");
+    win.settle_reads();
+    win.settle();
+
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    let error = drawn.profile_error.as_deref().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "Cannot join these columns: `runways.airport_ident` contains text such as '1NJ9', \
+             but `airports.number` contains whole numbers."
+        ),
+        "{error}"
+    );
+    assert!(
+        drawn.verification_badge.is_none(),
+        "the profile of the earlier keys is gone"
     );
 }
 
