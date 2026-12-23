@@ -1,0 +1,351 @@
+//! **A file whose marks name `fx` or `fy` draws a grid of small charts, each
+//! holding its own rows, all on the same two scales.**
+//!
+//! The picture is read back off the raster: a mark is drawn in a colour no
+//! chrome uses, and the test asks which third of the plot its pixels are in.
+//! The expected places are worked out from the data and the plot's own margins
+//! and never from the grid under test.
+
+use std::path::PathBuf;
+
+use brightfield_render::channel::Channel;
+use brightfield_render::scale::Scale;
+use brightfield_shell::capture::capture_vello_only;
+use brightfield_shell::navigation::{pan, AxisLock, AxisRefusal};
+use brightfield_shell::pipeline::{Composed, LiveDashboard};
+
+use crate::support::harness::said;
+
+/// Three groups on the corners and quarters of one 0 to 100 square. `south`
+/// has one dot, a quarter of the way up and along, which sits in the middle of
+/// a chart that chose its own scales.
+const DOTS: &str = r"
+data:
+  pts:
+    - { g: north, a: 0,   b: 0 }
+    - { g: north, a: 100, b: 100 }
+    - { g: south, a: 25,  b: 25 }
+    - { g: west,  a: 100, b: 0 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: a
+    y: b
+    fill: red
+    r: 6
+    SPLIT
+ATTRS
+width: 660
+height: 300
+";
+
+fn compose(spec: &str) -> Composed {
+    LiveDashboard::load_str(spec, None)
+        .expect("the spec loads")
+        .present()
+        .expect("the spec composes")
+}
+
+fn dots(split: &str, attrs: &str) -> Composed {
+    compose(&DOTS.replace("SPLIT", split).replace("ATTRS", attrs))
+}
+
+/// The plot area and the raster of a one-plot composition.
+struct Picture {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    image: image::RgbaImage,
+}
+
+impl Picture {
+    fn of(composed: Composed, tag: &str) -> Self {
+        let layout = composed.plots[0].layout;
+        let dir = std::env::temp_dir().join(format!("bf-split-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let png: PathBuf = dir.join("split.png");
+        capture_vello_only(composed, 1.0, &png).expect("capture");
+        let image = image::open(&png).expect("open png").to_rgba8();
+        let _ = std::fs::remove_dir_all(&dir);
+        Self {
+            left: layout.plot_x_start(),
+            top: layout.plot_y_start(),
+            width: layout.plot_width(),
+            height: layout.plot_height(),
+            image,
+        }
+    }
+
+    /// The pure red pixels of the `at`th of `of` equal slots across the plot,
+    /// as places in that slot from 0 to 1, across and up.
+    fn red(&self, at: usize, of: usize) -> Vec<(f64, f64)> {
+        let slot = self.width / of as f64;
+        let from = self.left + slot * at as f64;
+        self.image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60)
+            .map(|(x, y, _)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .filter(|(x, _)| *x >= from && *x < from + slot)
+            .map(|(x, y)| ((x - from) / slot, 1.0 - (y - self.top) / self.height))
+            .collect()
+    }
+}
+
+/// Whether any of `pixels` is within a tenth of the chart of `(x, y)`.
+fn inked(pixels: &[(f64, f64)], x: f64, y: f64) -> bool {
+    pixels
+        .iter()
+        .any(|p| (p.0 - x).abs() < 0.1 && (p.1 - y).abs() < 0.1)
+}
+
+#[test]
+fn each_small_chart_holds_its_own_rows_on_shared_scales() {
+    let picture = Picture::of(dots("fx: g", ""), "own-rows");
+    // Sorted by name: north, south, west.
+    let [north, south, west] = [0, 1, 2].map(|i| picture.red(i, 3));
+    assert!(
+        inked(&north, 0.06, 0.06) && inked(&north, 0.88, 0.94),
+        "north draws both its corners: {north:?}"
+    );
+    assert!(!inked(&north, 0.88, 0.06), "west's dot is not in north");
+    assert!(
+        inked(&south, 0.27, 0.27) && !inked(&south, 0.47, 0.5),
+        "south's one dot stands a quarter along the scales the others share: {south:?}"
+    );
+    assert!(!inked(&south, 0.06, 0.06), "north's dot is not in south");
+    assert!(
+        inked(&west, 0.88, 0.06) && !inked(&west, 0.06, 0.06),
+        "west draws its own corner alone: {west:?}"
+    );
+}
+
+#[test]
+fn a_layer_that_names_no_split_is_drawn_whole_in_every_small_chart() {
+    let layered = DOTS
+        .replace("fill: red", "fill: blue")
+        .replace(
+            "ATTRS",
+            "  - { mark: dot, data: { from: pts }, x: a, y: b, fill: red, r: 6 }",
+        )
+        .replace("SPLIT", "fx: g");
+    let picture = Picture::of(compose(&layered), "whole-layer");
+    for i in 0..3 {
+        let red = picture.red(i, 3);
+        for (x, y) in [(0.06, 0.06), (0.88, 0.94), (0.27, 0.27), (0.88, 0.06)] {
+            assert!(inked(&red, x, y), "chart {i} lacks the dot at ({x}, {y})");
+        }
+    }
+}
+
+const BARS: &str = r"
+data:
+  loads:
+    - { site: Alder, year: 2023, load: 10 }
+    - { site: Alder, year: 2023, load: 30 }
+    - { site: Birch, year: 2023, load: 20 }
+    - { site: Alder, year: 2024, load: 80 }
+    - { site: Birch, year: 2024, load: 5 }
+    - { site: Cedar, year: 2024, load: 60 }
+plot:
+  - mark: barY
+    data: { from: loads }
+    x: site
+    y: { sum: load }
+    fx: year
+    fill: red
+    SORT
+width: 660
+height: 300
+";
+
+fn bands(composed: &Composed) -> Vec<String> {
+    match composed.plots[0].scales.get(Channel::X) {
+        Some(Scale::Band { categories, .. }) => categories.clone(),
+        other => panic!("a bar's x is a band, got {other:?}"),
+    }
+}
+
+/// Alder's total is 40 in one year and 80 in the other. Summed over the split
+/// it would be one bar of 120 in both.
+#[test]
+fn a_split_bar_totals_the_rows_of_its_own_small_chart() {
+    let picture = Picture::of(compose(&BARS.replace("SORT", "")), "bars");
+    let tallest = |at: usize| {
+        picture
+            .red(at, 2)
+            .into_iter()
+            .filter(|(x, _)| *x < 0.3)
+            .map(|(_, y)| y)
+            .fold(0.0_f64, f64::max)
+    };
+    let (first, second) = (tallest(0), tallest(1));
+    assert!(second > 0.9, "80 is the tallest bar on the scale: {second}");
+    assert!(
+        (first / second - 0.5).abs() < 0.03,
+        "Alder's 40 is half as tall as its 80: {first} and {second}"
+    );
+}
+
+/// The two largest sites by their best year are Alder (80) and Cedar (60).
+/// Four rows hold their bars, so a limit on rows would keep other bands.
+#[test]
+fn a_limit_on_a_split_bar_keeps_that_many_bands() {
+    let all = compose(&BARS.replace("SORT", ""));
+    assert_eq!(bands(&all), ["Alder", "Birch", "Cedar"]);
+    let top = compose(&BARS.replace("SORT", "sort: { x: -y, limit: 2 }"));
+    assert_eq!(bands(&top), ["Alder", "Cedar"]);
+    let red = Picture::of(top, "limit").red(0, 2);
+    assert!(
+        inked(&red, 0.2, 0.2),
+        "Alder keeps its smaller year's bar: {red:?}"
+    );
+}
+
+/// A pointer position on a split chart would invert through the first small
+/// chart's scales, so nothing that reads one is offered, and the two that say
+/// something say it.
+#[test]
+fn a_split_chart_offers_no_gesture_that_would_read_the_wrong_place() {
+    let brush = "  - { select: intervalX, as: $brush }\nparams: { brush: { select: crossfilter } }";
+    let whole = dots("", brush);
+    let plot = &whole.plots[0];
+    assert!(plot.gesture.is_some() && plot.hover.is_some());
+    assert!(pan(&plot.scales, AxisLock::Both, 5.0, 0.0)
+        .refused
+        .is_empty());
+    assert!(said(&whole).is_empty(), "{:?}", said(&whole));
+
+    let split = dots("fx: g", brush);
+    let plot = &split.plots[0];
+    assert!(plot.gesture.is_none() && plot.hover.is_none());
+    let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
+    assert_eq!(
+        refused,
+        [("x", AxisRefusal::Split), ("y", AxisRefusal::Split)]
+    );
+    let lines = said(&split);
+    assert!(
+        lines.len() == 1 && lines[0].contains("`intervalX`"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn small_charts_that_do_not_fit_are_counted_in_a_note() {
+    let rows: String = (0..60)
+        .map(|i| format!("    - {{ g: g{i:02}, a: {i}, b: {i} }}\n"))
+        .collect();
+    let spec = format!(
+        "data:\n  pts:\n{rows}plot:\n  - {{ mark: dot, data: {{ from: pts }}, x: a, y: b, fx: g }}\n\
+         width: 660\nheight: 300\n"
+    );
+    let lines = said(&compose(&spec));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("of 60 small charts fit"), "{lines:?}");
+
+    // A number legend is narrower than the room first left for it, so the plot
+    // is laid out again wider, and the count is the second layout's alone. The
+    // widths run over the 48 pixels one more small chart takes, so the two
+    // layouts fit different counts at some of them.
+    let beside = spec.replace("fx: g }", "fx: g, fill: a }\n  - { legend: color }");
+    for width in (612..660).step_by(8) {
+        let spec = beside.replace("width: 660", &format!("width: {width}"));
+        let lines = said(&compose(&spec));
+        assert_eq!(lines.len(), 1, "at {width}: {lines:?}");
+    }
+}
+
+/// Written on a mark or a plot that cannot be split, the keys are named and
+/// the chart is drawn whole.
+#[test]
+fn a_split_that_is_not_drawn_is_named() {
+    let kde = DOTS
+        .replace("mark: dot", "mark: heatmap")
+        .replace("fill: red\n    r: 6\n    SPLIT", "fx: g")
+        .replace("ATTRS", "");
+    let composed = compose(&kde);
+    assert!(!composed.plots[0].scales.is_split());
+    let lines = said(&composed);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("`fx`") && l.contains("`heatmap`")),
+        "{lines:?}"
+    );
+}
+
+/// A layer split by a column its data lacks draws nothing and is named, both
+/// beside a layer that does split and alone. Drawn whole, a misspelt name would
+/// read as a layer left out of the split.
+#[test]
+fn a_split_by_a_column_the_data_lacks_is_named() {
+    let beside = DOTS
+        .replace("fill: red", "fill: blue")
+        .replace(
+            "ATTRS",
+            "  - { mark: dot, data: { from: pts }, x: a, y: b, fill: red, r: 6, fx: nope }",
+        )
+        .replace("SPLIT", "fx: g");
+    let alone = DOTS.replace("SPLIT", "fy: nope").replace("ATTRS", "");
+    for (spec, key, tag) in [(beside, "fx", "lacks-beside"), (alone, "fy", "lacks-alone")] {
+        let composed = compose(&spec);
+        let lines = said(&composed);
+        let reason = format!("its `{key}` uses the column `nope`");
+        assert!(
+            lines.iter().any(|l| l.contains(&reason)),
+            "{tag}: {lines:?}"
+        );
+        assert!(composed.plots[0].hover.is_none(), "{tag}");
+        assert!(Picture::of(composed, tag).red(0, 1).is_empty(), "{tag}");
+    }
+}
+
+/// Over a layer that does draw, the undrawn one leaves the readout to it.
+#[test]
+fn a_layer_that_is_not_drawn_leaves_the_hover_to_one_that_is() {
+    let composed = compose(&DOTS.replace("SPLIT", "").replace(
+        "ATTRS",
+        "  - { mark: dot, data: { from: pts }, x: a, y: b, fill: blue, fx: nope }",
+    ));
+    let hover = composed.plots[0].hover.as_ref().expect("a hover layer");
+    assert_eq!(hover.mark, 0);
+}
+
+/// Twenty bars in a short plot take what the margins can spare, and the row of
+/// names above the small charts is not spare: with it squeezed, the names run
+/// off the top or over the heading.
+#[test]
+fn the_names_keep_their_row_over_a_crowded_bar_chart() {
+    let rows: String = (0..40)
+        .map(|i| format!("    - {{ g: g{}, a: {i}, b: b{:02} }}\n", i % 2, i / 2))
+        .collect();
+    let top = |split: &str, title: &str| {
+        let spec = format!(
+            "data:\n  pts:\n{rows}plot:\n  - {{ mark: barX, data: {{ from: pts }}, x: a, y: b{split} }}\n\
+             {title}width: 660\nheight: 300\n"
+        );
+        compose(&spec).plots[0].layout.margins.top
+    };
+    let names = 18.0;
+    assert!(top("", "") < names, "the plot is crowded enough to squeeze");
+    assert!(top(", fx: g", "") >= names);
+    let title = "title: Heading\n";
+    let (whole, split) = (top("", title), top(", fx: g", title));
+    assert!(split >= whole + names, "{split} against {whole}");
+}
+
+/// Both small charts hold a dot of 10, and only the second holds one of 1000:
+/// scaled a chart at a time, the first chart's 10 would be solid.
+#[test]
+fn opacity_is_scaled_over_every_small_chart_together() {
+    let split = compose(
+        "data:\n  pts:\n    - { g: a, x: 0, y: 0, load: 10 }\n    - { g: a, x: 50, y: 50, load: 10 }\n    \
+         - { g: b, x: 50, y: 50, load: 10 }\n    - { g: b, x: 100, y: 100, load: 1000 }\n\
+         plot:\n  - { mark: dot, data: { from: pts }, x: x, y: y, fx: g, fill: red, r: 6, opacity: load }\n\
+         width: 660\nheight: 300\n",
+    );
+    let picture = Picture::of(split, "opacity");
+    assert!(picture.red(0, 2).is_empty(), "a load of 10 is faint");
+    assert!(!picture.red(1, 2).is_empty(), "a load of 1000 is solid");
+}

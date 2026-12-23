@@ -183,8 +183,9 @@ make a spec render differently here than in Mosaic, which is the one
 thing `Fixed` exists to prevent.
 
 The remaining unread positions are scoped by what the renderer can act
-on rather than by what the parser accepts: facets are not rendered, so
-`fxDomain` / `fyDomain` name axes that do not exist here. `plotDefaults`
+on rather than by what the parser accepts: a split plot draws a panel
+for each value its rows hold and nothing yet holds a panel whose rows
+have gone, so `fxDomain` / `fyDomain` are named (DEV-0021). `plotDefaults`
 no longer belongs on this list — it reaches a plot's attributes as a
 whole, key-agnostic bag rather than a chosen few, so `Fixed` written
 there is read exactly like a value the plot set itself, not one key
@@ -610,6 +611,25 @@ is left for a change of its own.
 
 **Rationale.** A rounded label names a value its tick is not at, and a repeated one leaves an explorer unable to tell two gridlines apart.
 
+
+**Conformance layers suppressed:** 3
+
+## DEV-0021 — small multiples — a plot split by `fx` and `fy` on its marks
+
+**Mosaic behaviour.** Mosaic hands `fx` and `fy` to Observable Plot on any mark. Plot draws a panel for each value, shares x and y between them, draws a mark that names neither in every panel, and labels the split with the column's name. Brushes, highlights and tips work in each panel. `fxDomain: Fixed` and `fyDomain: Fixed` keep the panels while a filter empties some of them, and `facetGrid`, `facetLabel` and the other `fx` and `fy` attributes style the split.
+
+
+**Brightfield behaviour.** Dot, line, area, bar, cell, rect, rule and text marks are split. Panels share x and y, and a mark that names neither column, or sets `facet: null`, is drawn whole in every panel. A mark of another kind is drawn whole in every panel and its `fx` or `fy` is named as not supported yet, as are both on a plot with a map projection or a `geo`, `hexbin` or `hexgrid` mark, which is not split.
+
+Panels run in ascending order of the value. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows, and the column's own name is not drawn. Panels too small to read are left out and a note counts them. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
+
+Brushes and clicks, pan and zoom, the hover readout and named regions are off on a split plot. A brush or click is named in a note, and a pan or zoom says why it did not move. A filter from another plot does narrow a split one, and a panel it empties is dropped, since `fxDomain: Fixed` and `fyDomain: Fixed` are named rather than read, as the other `fx`, `fy` and `facet` attributes are.
+
+
+**Rationale.** A split chart is read by comparing panels on one pair of scales, and that part is drawn as Mosaic draws it. What reads a pointer back into data needs to know which panel it is over, so it is refused until it does, because a brush that filtered by the wrong panel's rows would look like it had worked.
+
+
+**Affected specs:** facet-interval.yaml
 
 **Conformance layers suppressed:** 3
 
