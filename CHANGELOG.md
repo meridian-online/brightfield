@@ -54,6 +54,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Preferences takes a folder that holds the current Protocols folder, so a subfolder chosen by mistake can be set back to its parent. The Protocols already inside it stay where they are.
 - In a short window, a dashboard's tiles keep their column names whole instead of cutting them in half. A tile too short for its name leaves it out.
 - With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
+- Closing Brightfield removes the temporary folder it wrote generated charts to. Before, each run left one behind.
 - The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
 - A table opens on its rows when none of its columns can be charted. Before, opening one showed an error in place of the rows, so pressing "6 failed rows" could lead to nothing.
 - A table is drawn as a map only when FineType labels a longitude and a latitude column, or two columns are named as them. Two ordinary measures whose values happened to fit degrees, such as a rating from 0 to 1 beside a duration of 60 to 180 minutes, used to draw one.
