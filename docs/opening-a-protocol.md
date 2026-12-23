@@ -51,9 +51,9 @@ The system releases the lock when its process ends, so a crash leaves no folder 
 In a Protocol of the analyst's own files, two writes of the database do not take the lock, so either can fail beside another process's run:
 
 - **Reload data** runs the load steps in a temporary folder and then changes arc's record (`own_files::reload_one_source`).
-- **Dropping the tables a model leaves out** opens the database before the run that follows it (`own_files::drop_unmade_silver`).
+- **Dropping the tables a model leaves out** opens the database before the run that follows it (`own_files::drop_unmade_silver`). An open of a Protocol of several tables does this first, whether or not there is a table to drop, so that open can fail while another process runs the Protocol.
 
-Why: the Model view makes both on the window's thread, where waiting for another process's run would stop the window for as long as that run lasts. A run the Model view makes does wait there, so its window does not respond until the other run ends. A shipped start does neither write.
+Both are made on the window's thread by some callers: Reload data, adding a file, and the Model view's saves and runs. Waiting there for another process's run would stop the window for as long as that run lasts. The open is made on a worker, where it could wait, but does not yet. A run the Model view makes does wait on the window's thread, so its window does not respond until the other run ends. A shipped start does neither write.
 
 ## A step that writes a file
 
