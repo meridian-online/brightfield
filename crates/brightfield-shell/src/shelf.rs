@@ -147,7 +147,7 @@ use meridian_egui::{icons, key_chip};
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::shelf_edit::{
-    column_of, marks_of, primary_mark, reads_selection, shelf_layers, summary_word,
+    column_of, marks_of, positioned_mark, primary_mark, reads_selection, shelf_layers, summary_word,
 };
 pub use crate::shelf_edit::{
     default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
@@ -268,8 +268,9 @@ impl ShelfChannels {
     /// through a selection, of the first that binds either when none does, or of
     /// the first mark when no mark binds one, so neither a map's countries nor
     /// the ghost drawn behind its selected rows names the map's mark. x and y
-    /// are read from the first mark that binds them, as
-    /// [`crate::shelf_edit::put_column`] moves each mark that binds the channel. Colour is read where
+    /// are read from that mark, which is the one a summary is written on, or
+    /// from the first mark that binds the axis where that one does not.
+    /// Colour is read where
     /// [`crate::shelf_edit::put_colour`] writes it: the first mark that reads
     /// through a selection, or the first mark when no mark does, so the map's
     /// ghost layer, which takes a literal ink and no column, is not the layer
@@ -292,6 +293,11 @@ impl ShelfChannels {
                 .find(|m| m.options.contains_key(channel))
                 .map_or(Binding::Unset, |m| binding(m, channel))
         };
+        let axis = |channel: &str, among: &[&Mark]| {
+            positioned_mark(among)
+                .filter(|m| m.options.contains_key(channel))
+                .map_or_else(|| bound(channel, among), |m| binding(m, channel))
+        };
         if layers.len() <= 1 && layer_index == 0 {
             let highlighted: Vec<&Mark> = marks
                 .iter()
@@ -306,8 +312,8 @@ impl ShelfChannels {
             let positioned = primary_mark(plot).unwrap_or(first);
             return Some(Self {
                 mark: positioned.kind.wire_name().to_string(),
-                x: bound("x", &marks),
-                y: bound("y", &marks),
+                x: axis("x", &marks),
+                y: axis("y", &marks),
                 colour: bound(COLOUR_KEY, painted),
             });
         }
@@ -332,8 +338,8 @@ impl ShelfChannels {
         };
         Some(Self {
             mark: layer.kind.wire_name().to_string(),
-            x: bound("x", &layer_marks),
-            y: bound("y", &layer_marks),
+            x: axis("x", &layer_marks),
+            y: axis("y", &layer_marks),
             colour: bound(COLOUR_KEY, painted),
         })
     }
@@ -1132,13 +1138,23 @@ fn paint_words(
     let room = (cell.right() - PAD - text_left).max(0.0);
     let value_top = block_top + label_h + LINE_GAP;
     let (name, summary) = words.value.split_at(words.value.len() - words.tail);
-    let summary = (!summary.is_empty())
-        .then(|| text_ink::fit(painter, summary, value_font.clone(), room, value_ink));
-    let kept = summary.as_ref().map_or(0.0, |g| g.size().x);
-    let name = text_ink::fit(painter, name, value_font, (room - kept).max(0.0), value_ink);
+    let fit = |said: &str, room: f32| {
+        text_ink::fit(painter, said, value_font.clone(), room.max(0.0), value_ink)
+    };
+    let mut summary = (!summary.is_empty()).then(|| (summary, fit(summary, room)));
+    let kept = summary.as_ref().map_or(0.0, |(_, g)| g.size().x);
+    let mut name = fit(name, room - kept);
+    // Where even the name's ellipsis would push the summary off the cell, the
+    // summary stands alone, without the comma that joined them.
+    if let Some((said, galley)) = &mut summary {
+        if name.size().x + kept > room {
+            name = fit("", room);
+            *galley = fit(said.trim_start_matches(", "), room);
+        }
+    }
     let summary_left = text_left + name.size().x;
     painter.galley(egui::pos2(text_left, value_top), name, value_ink);
-    if let Some(summary) = summary {
+    if let Some((_, summary)) = summary {
         painter.galley(egui::pos2(summary_left, value_top), summary, value_ink);
     }
     warning
@@ -1366,5 +1382,43 @@ mod paint_words_tests {
             left + width <= cell.right(),
             "the summary runs off the cell"
         );
+    }
+
+    /// However narrow the cell, neither the name nor the summary leaves it, and
+    /// the summary is there.
+    #[test]
+    fn a_summary_stays_inside_a_cell_too_narrow_for_the_name() {
+        for width in (100..240).step_by(4) {
+            let ctx = egui::Context::default();
+            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0));
+            let summary = ", average";
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let painter = ui.painter().clone();
+                let words = CellWords {
+                    word: "y",
+                    value: format!("wind{summary}"),
+                    tail: summary.len(),
+                    previewed: false,
+                    empty: false,
+                    set: false,
+                    warns: false,
+                    scale: None,
+                };
+                let _ = paint_words(ui, &painter, cell, ShelfChannel::Y, &words, Mode::Dark);
+            });
+            let mut said = String::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    let right = text.pos.x + text.galley.size().x;
+                    assert!(
+                        right <= cell.right() - PAD + 0.5 || text.galley.text().is_empty(),
+                        "{:?} runs to {right} in a cell {width} wide",
+                        text.galley.text()
+                    );
+                    said.push_str(text.galley.text());
+                }
+            }
+            assert!(said.contains("average"), "{width}: {said}");
+        }
     }
 }

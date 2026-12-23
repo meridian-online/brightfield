@@ -2415,8 +2415,8 @@ impl ChartDoc {
 
     /// The words that add a range put back to auto to an edit's, from the spec
     /// `before` it: empty where `edits` take no range out. The range is the
-    /// edited axis's own, or the other's where the edit changed whether or how
-    /// that axis is summarised, which the words then name.
+    /// edited axis's own, or that of an axis the edit summarised or stopped
+    /// summarising, which the words then name.
     fn range_note(
         &self,
         plot: usize,
@@ -2430,10 +2430,12 @@ impl ChartDoc {
         };
         // Only an axis has a range: a column put on colour takes the old
         // column's domain out, which is no range.
-        let (other, other_name) = match channel {
-            ShelfChannel::X => (ShelfChannel::Y, "y"),
-            ShelfChannel::Y => (ShelfChannel::X, "x"),
-            ShelfChannel::Mark | ShelfChannel::Colour => return String::new(),
+        let (x, y) = (ShelfChannel::X, ShelfChannel::Y);
+        let axes = match channel {
+            ShelfChannel::X => [(x, "its"), (y, "the y")],
+            ShelfChannel::Y => [(y, "its"), (x, "the x")],
+            ShelfChannel::Mark => [(x, "the x"), (y, "the y")],
+            ShelfChannel::Colour => return String::new(),
         };
         let path = ComponentPath(handle.path.clone());
         let mut after = before.clone();
@@ -2443,14 +2445,13 @@ impl ChartDoc {
             }
         }
         let mut note = String::new();
-        for (axis, whose) in [(channel, "its"), (other, other_name)] {
+        for (axis, whose) in axes {
             let range =
                 |spec| self.setting_text(plot, 0, spec, &path, axis, crate::shelf::RANGE_ROW);
             // Read with no scales drawn, a range that is not set has no words.
             let ends = range(before);
             if !ends.is_empty() && range(&after).is_empty() {
-                let the = if axis == channel { "" } else { "the " };
-                note.push_str(&format!(", and {the}{whose} range {ends} \u{2192} auto"));
+                note.push_str(&format!(", and {whose} range {ends} \u{2192} auto"));
             }
         }
         note

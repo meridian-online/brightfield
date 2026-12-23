@@ -1317,7 +1317,7 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
 /// as the earthquake start does with grey dots under a hexbin. The layer drawn
 /// over the ghost carries the encoding, so it names the mark, as it already
 /// names the colour.
-fn positioned_mark<'a>(marks: &[&'a Mark]) -> Option<&'a Mark> {
+pub(crate) fn positioned_mark<'a>(marks: &[&'a Mark]) -> Option<&'a Mark> {
     let positioned = || {
         marks
             .iter()
