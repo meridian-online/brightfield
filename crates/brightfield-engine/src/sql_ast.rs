@@ -154,6 +154,21 @@ pub struct SqlCompletionItem {
     pub detail: Option<String>,
 }
 
+impl SqlCompletionItem {
+    /// The text accepting this item puts in the statement: [`Self::label`],
+    /// with the name of a table, CTE or column quoted when it is a keyword or
+    /// holds a character a bare name cannot.
+    #[must_use]
+    pub fn insert_text(&self) -> String {
+        match self.kind {
+            CompletionKind::Table | CompletionKind::Cte | CompletionKind::Column => {
+                quote_ident_if_needed(&self.label)
+            }
+            CompletionKind::Function | CompletionKind::Keyword => self.label.clone(),
+        }
+    }
+}
+
 /// Leading `CREATE ... TABLE|VIEW` header metadata extracted from tokens.
 struct CreateHeader {
     target_table: String,

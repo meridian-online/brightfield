@@ -17,6 +17,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 - A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
+- SQL typed in the palette completes names as you type: the Protocol's tables after `FROM` or `JOIN`, and the columns of the tables the statement reads everywhere else. `Enter` or `Tab` takes a name, `Esc` closes the list, and `Ctrl+Space` lists the names before a letter is typed.
 
 ### Changed
 

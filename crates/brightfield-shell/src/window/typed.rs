@@ -937,6 +937,25 @@ impl MeridianApp {
         }
     }
 
+    /// The names listed at the statement form's caret on the last frame, each
+    /// with where its row was drawn — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names(&self) -> Vec<(String, egui::Rect)> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Statement(card)) => card.names_listed(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether what those names are worked out from is being read — a test
+    /// hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names_pending(&self) -> bool {
+        self.typed.as_ref().is_some_and(TypedReads::names_pending)
+    }
+
     /// How many reads of the statement form's text were stopped because the
     /// text moved past them, while the form is open — a test hook.
     #[doc(hidden)]

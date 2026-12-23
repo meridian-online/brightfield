@@ -171,7 +171,7 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 
 Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor`, and scoped completion context for live step preview.
 
-Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups.
+Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups. `crates/brightfield-shell/src/typed_sql/names.rs`, a child of `typed_sql.rs`, works out the names offered on the palette's statement form from the same `analyse_cursor` reading: tables and columns only, scoped to the tables the statement reads, with a step's columns read on the form's shared preview connection. `typed_card.rs` lists them at the caret.
 
 ## The spec crate's layout and parse modules
 
