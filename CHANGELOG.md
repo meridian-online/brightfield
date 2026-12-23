@@ -18,6 +18,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 - A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
+- A step recorded with arc's new `write-file`, `write-delimited`, `write-json` or `write-columnar` operation previews the rows it will write. Only Run writes the file.
 
 ### Changed
 
@@ -26,6 +27,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 - The downloaded and Homebrew app is now `Brightfield Studio.app`, so it reads apart from the Mac App Store's `Brightfield.app` in Spotlight, Launchpad, the Dock and Open With when both are installed. The `brightfield` command, `brew install meridian-online/tap/brightfield` and your settings are unchanged. Homebrew replaces the old app when it upgrades. If you installed from the disk image, delete the old `Brightfield.app` after you drag the new one in, unless it came from the App Store. A Dock icon kept from the old app needs adding again.
 - Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
+- Typed SQL is answered sooner after each pause: Brightfield works out whether a statement is a filter itself, instead of starting a separate process each time.
 - The rows of a SQL statement typed in the palette follow the typing sooner: it is read once the text rests for 100 ms, down from 300 ms. DuckDB's reason for refusing a statement still waits for 300 ms, so it does not flicker while you type.
 
 ### Fixed
