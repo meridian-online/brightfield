@@ -735,6 +735,7 @@ impl Engine {
             sample: None,
             nav_extents: HashMap::new(),
             facts_cache: HashMap::new(),
+            bar_sums: std::cell::RefCell::default(),
             type_source,
             type_source_error,
             given_labels: options.given_labels.clone(),
