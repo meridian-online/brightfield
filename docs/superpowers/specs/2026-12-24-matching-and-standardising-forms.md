@@ -73,7 +73,7 @@ A test holds both against arc's built-in catalogue, with an empty assets folder 
 | `parse-address` | key, header menu and palette; live preview with the address parts; Save; reopen | The saved Protocol runs through arc and the table holds `address_city` |
 | `standardise_contact` | palette by "E.164"; defaults pass arc's check | Real run; names and phone numbers hold arc's known answers |
 | `reconcile` | palette by "Wikidata"; the note names the column and host | Real run against a reconciliation service the test serves on `127.0.0.1` |
-| `parse_international_address` | palette by "libpostal"; the note | Save shows the band with the pack's name and size; Run raises the sheet with both sizes; Cancel leaves it unrun. Running with the real model is a test marked `#[ignore]` that the nightly's network script runs against the machine's own store, fetching the pack the first time |
+| `parse_international_address` | palette by "libpostal"; the note | Save shows the band with the pack's name and size; Run raises the sheet with both sizes; Cancel leaves it unrun. Running with the real model is a test marked `#[ignore]` that the nightly's network script runs against a store of the gate's own that outlives a run, fetching the pack the first time |
 | `splink` | palette by "record linkage" or its title; inputs, model and threshold filled; both thresholds refused | Real run through `uv`, which fetches Splink from the network: a network test the nightly's network script lists |
 
 Unit tests hold each slot's defaults to `check_operator_with`, and `operation_registry.rs` and `operation_availability.rs` cover the new operation as they do the others.
@@ -95,4 +95,4 @@ Each is reversible.
 3. **`reconcile` has no default service or threshold.** A default service would send a column's values to a third party on one Enter.
 4. **`splink` starts from the Protocol, not from a table.** Its inputs are Parquet files; a start that guessed `build/<table>.parquet` would name files that do not exist.
 5. **The download's size is said by the band after Save and the sheet at Run**, not by a figure in the form, so one place states it and it cannot drift from arc's catalogue.
-6. **Running libpostal with its real model belongs to the nightly's network script, not the gate.** The gate downloads nothing. The script fetches the 763 MB pack into the machine's store the first time and reuses it after, and its status is an alarm that does not make `main` red.
+6. **Running libpostal with its real model belongs to the nightly's network script, not the gate.** The gate downloads nothing. The nightly runs with a scratch home folder, so the script keeps the pack in a folder of the gate's own (`~/.cache/meridian/gate/assets`, 1.9 GB) that outlives a run: it fetches the 763 MB pack there the first time and reuses it after, and its status is an alarm that does not make `main` red.
