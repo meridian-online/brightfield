@@ -409,9 +409,18 @@ pub(super) fn bracketed_queries_around(text: &str, caret: usize) -> Vec<Range<us
                 continue;
             };
             let inside = tokens[from].span.end..token.span.start;
-            let holds_a_query = ["select", "from", "with"]
-                .iter()
-                .any(|word| is(&tokens[from + 1], word));
+            // The first word past any comment opens the query.
+            let first = tokens[from + 1..].iter().find(|t| {
+                !matches!(
+                    t.kind,
+                    SqlTokenKind::LineComment | SqlTokenKind::BlockComment
+                )
+            });
+            let holds_a_query = first.is_some_and(|first| {
+                ["select", "from", "with", "values"]
+                    .iter()
+                    .any(|word| is(first, word))
+            });
             if holds_a_query && inside.start <= caret && caret <= inside.end {
                 around.push(inside);
             }

@@ -218,3 +218,99 @@ fn a_derived_table_is_named_by_its_alias() {
     );
     assert_eq!(win.page().0, ["house_age", "n"]);
 }
+
+#[test]
+fn a_filter_whose_subquery_cannot_be_read_alone_says_why_over_its_rows() {
+    let mut win = Window::open();
+    win.state(&[
+        "select * from california_housing where house_age = (",
+        "select max(house_age) from california_housing b where b.population = california_housing.population)",
+    ]);
+    win.key(egui::Key::ArrowLeft);
+    win.read();
+    assert!(
+        win.app
+            .typed_said()
+            .is_some_and(|said| said.starts_with("filter-rows on california_housing")),
+        "the whole statement is still a filter: {:?}",
+        win.app.typed_said()
+    );
+    let line = win.app.typed_part_line().expect("a line above the grid");
+    assert!(
+        line.starts_with("Cannot preview the subquery on its own"),
+        "{line}"
+    );
+}
+
+/// A part's profile stopped by an edit is read again when the text comes
+/// back to it, rather than left saying it was stopped.
+#[test]
+fn a_parts_profile_stopped_by_an_edit_is_read_again_on_coming_back() {
+    use brightfield_engine::FileReader;
+    use brightfield_shell::run::Runner;
+    use brightfield_shell::typed_sql::{
+        PartView, TypedProfile, TypedReads, TypedSource, TYPED_PAUSE,
+    };
+    use std::time::Instant;
+
+    use_own_preview_gate_on_this_thread();
+    let source = TypedSource {
+        data: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing.parquet"),
+        reader: FileReader::Parquet,
+        root_table: "california_housing".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
+    };
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    let until = Instant::now() + PATIENCE;
+    let mut wait = |r: &mut TypedReads, done: &dyn Fn(&TypedReads) -> bool| {
+        while !done(r) {
+            assert!(Instant::now() < until, "no answer in time");
+            r.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let text = "with old as (select * from california_housing where house_age >= 52) \
+                select count(*) from old";
+    let caret = text.find(">= 52").expect("the CTE's condition");
+    r.edit(text, Instant::now());
+    // The parser opens on a worker; the part is found once it has.
+    while r.part().is_none() {
+        assert!(Instant::now() < until, "the part was never found");
+        r.caret_at(text, caret);
+        r.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.hold_profiles(true);
+    r.ask_part();
+    wait(&mut r, &|r| {
+        matches!(r.part_view(), Some(PartView::Rows(_)))
+    });
+    let profile = |r: &TypedReads| match r.part_view() {
+        Some(PartView::Rows(part)) => part.profile.clone(),
+        _ => panic!("the part's rows are shown"),
+    };
+    assert_eq!(
+        profile(&r),
+        TypedProfile::Reading,
+        "held before it profiles"
+    );
+    r.edit("select 1", Instant::now());
+    r.edit(text, Instant::now());
+    assert_eq!(profile(&r), TypedProfile::Stopped, "the edit stopped it");
+    r.hold_profiles(false);
+    r.ask_part();
+    wait(&mut r, &|r| r.part_answered());
+    assert!(
+        matches!(profile(&r), TypedProfile::Read(..)),
+        "read again: {:?}",
+        profile(&r)
+    );
+}

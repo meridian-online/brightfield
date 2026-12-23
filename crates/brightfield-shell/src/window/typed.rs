@@ -312,9 +312,15 @@ impl MeridianApp {
             return Some(step);
         }
         let answer = self.typed.as_ref()?.shown()?;
+        // A part at the caret that cannot be read on its own is said over the
+        // whole statement's rows, which a filter's own grid has no line for.
+        let part_refused = matches!(
+            self.typed.as_ref().and_then(TypedReads::part_view),
+            Some(PartView::Refused(..))
+        );
         // A filter the `where` field can take is previewed on the loaded
         // table's own grid, with the page and count the read found.
-        if let Some(condition) = self.typed_where(answer) {
+        if let Some(condition) = self.typed_where(answer).filter(|_| !part_refused) {
             if self.typed_where_in_grid.as_deref() != Some(answer.text.as_str()) {
                 let (text, condition, rows, profile) = (
                     answer.text.clone(),

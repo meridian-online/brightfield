@@ -10,9 +10,13 @@
 //! **What reads a part's rows** ([`focus_at`]). A CTE of the statement's own
 //! `WITH` is read as [`brightfield_engine::analyse_cursor`] previews it for
 //! the step editor: the CTEs up to and including it, then `SELECT *` from it,
-//! so a recursive CTE reads as the statement would make it. Any other part is
-//! read as its own text after the CTEs in reach at the cursor, those of every
-//! query around it, so a subquery that names a CTE reads it. A subquery that
+//! so a recursive CTE reads as the statement would make it. A CTE of a
+//! subquery's `WITH` is read the same way, after the CTEs in reach before it.
+//! Any other part is read as its own text after the CTEs in reach at the
+//! cursor, those of every query around it, so a subquery that names a CTE
+//! reads it; inside brackets when it opens with a `WITH` of its own, and
+//! under `WITH RECURSIVE` when a `WITH` it borrows from is recursive. A
+//! subquery that
 //! reads a column of the query around it cannot be read on its own; DuckDB's
 //! reason is then said above the grid, and the grid shows the whole statement.
 //!
@@ -236,8 +240,8 @@ impl TypedReads {
         }
     }
 
-    /// Whether the part at the cursor has neither rows nor a refusal, and is
-    /// not being read.
+    /// Whether the part at the cursor has neither rows nor a refusal, or has
+    /// rows whose profile an edit stopped, and is not being read.
     pub(super) fn wants_part_read(&self) -> bool {
         let Some(at) = self.part() else {
             return false;
@@ -247,7 +251,11 @@ impl TypedReads {
             .parts
             .shown
             .as_ref()
-            .is_some_and(|a| a.text == self.text && a.part.sql == at.sql)
+            // A profile an edit stopped is read again with its page, as
+            // the statement's is when the text comes back to it.
+            .is_some_and(|a| {
+                a.text == self.text && a.part.sql == at.sql && a.profile != TypedProfile::Stopped
+            })
             || self.parts.refused.as_ref().is_some_and(|(key, _)| is(key));
         let being_read = self.parts.in_flight.as_ref().is_some_and(|r| is(&r.key));
         !(answered || being_read)
@@ -488,44 +496,92 @@ fn part_at(
         }
     }
     // The CTEs in reach at the cursor, from the statement's query outwards
-    // in, each from the text of its own query; and the CTE whose body the
-    // innermost query is, when it is one.
+    // in, each from the text of its own query, and whether any of those
+    // `WITH`s is recursive; and the CTE whose body the innermost query is,
+    // when it is one.
     let mut in_reach: Vec<Range<usize>> = ctes_before_caret(analysis)
         .into_iter()
         .map(|cte| cte.span)
         .collect();
-    let mut named_cte = analysis
-        .ctes
-        .iter()
-        .find(|cte| cte.body_span == innermost)
-        .map(|cte| cte.name.clone());
+    let mut recursive = opens_with_recursive(text);
+    let mut named_cte: Option<(String, Range<usize>)> = None;
     for query in &brackets[..brackets.len() - 1] {
         let level = analyse_cursor(parser, &text[query.clone()], caret - query.start);
         let at = |span: &Range<usize>| query.start + span.start..query.start + span.end;
         in_reach.extend(ctes_before_caret(&level).iter().map(|cte| at(&cte.span)));
+        recursive |= opens_with_recursive(&text[query.clone()]);
         if let Some(cte) = level
             .ctes
             .iter()
             .find(|cte| at(&cte.body_span) == innermost)
         {
-            named_cte = Some(cte.name.clone());
+            named_cte = Some((cte.name.clone(), at(&cte.span)));
         }
     }
     let body = &text[innermost.clone()];
+    // A CTE of a subquery's `WITH` is read as the statement's own are: with
+    // itself among the CTEs, then `SELECT *` from it, so a recursive one
+    // names itself. A query of its own `WITH` is read from inside brackets,
+    // since one `WITH` cannot follow another; on a line of its own, past a
+    // comment the body may end in.
+    let tail = match &named_cte {
+        Some((name, span)) => {
+            in_reach.push(span.clone());
+            format!("SELECT * FROM {}", quoted(name))
+        }
+        None if !in_reach.is_empty() && opens_with_with(body) => {
+            format!("SELECT * FROM (\n{body}\n)")
+        }
+        None => body.to_string(),
+    };
     let sql = if in_reach.is_empty() {
-        body.to_string()
+        tail
     } else {
         let ctes: Vec<&str> = in_reach.iter().map(|span| &text[span.clone()]).collect();
-        format!("WITH {}\n{body}", ctes.join(",\n"))
+        let with = if recursive { "WITH RECURSIVE" } else { "WITH" };
+        format!("{with} {}\n{tail}", ctes.join(",\n"))
     };
     let cte = named_cte.is_some();
-    let name = named_cte.or_else(|| alias_after(text, brackets.last()?.end));
+    let name = match named_cte {
+        Some((name, _)) => Some(name),
+        None => alias_after(text, brackets.last()?.end),
+    };
     Some(StatementPart {
         name,
         cte,
         sql,
         span: innermost,
     })
+}
+
+/// The first two words of `query`'s code, past its comments.
+fn first_words(query: &str) -> Vec<String> {
+    lex_sql(query)
+        .into_iter()
+        .filter(|t| {
+            !matches!(
+                t.kind,
+                SqlTokenKind::LineComment | SqlTokenKind::BlockComment
+            )
+        })
+        .take(2)
+        .map(|t| query[t.span].to_ascii_lowercase())
+        .collect()
+}
+
+/// Whether `query` opens with a `WITH`.
+fn opens_with_with(query: &str) -> bool {
+    first_words(query).first().is_some_and(|w| w == "with")
+}
+
+/// Whether `query` opens with `WITH RECURSIVE`.
+fn opens_with_recursive(query: &str) -> bool {
+    first_words(query) == ["with", "recursive"]
+}
+
+/// `name` as a quoted identifier.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// `range` of `text` without the whitespace at either end.
@@ -547,14 +603,28 @@ fn alias_after(text: &str, close: usize) -> Option<String> {
             )
     });
     let mut next = after.next()?;
-    if text[next.span.clone()].eq_ignore_ascii_case("as") {
+    let said_as = text[next.span.clone()].eq_ignore_ascii_case("as");
+    if said_as {
         next = after.next()?;
     }
+    let word = &text[next.span];
     match next.kind {
-        SqlTokenKind::Identifier => Some(text[next.span].to_string()),
+        SqlTokenKind::Identifier => Some(word.to_string()),
+        // After `AS`, a word DuckDB also reads as a keyword, such as `first`,
+        // names the subquery; without it, a keyword is the next clause's.
+        SqlTokenKind::Keyword if said_as => Some(word.to_string()),
         SqlTokenKind::QuotedIdentifier => {
-            let quoted = &text[next.span];
-            Some(quoted[1..quoted.len() - 1].replace("\"\"", "\""))
+            // An alias still being typed has no closing quote yet.
+            let inner = word
+                .strip_prefix('"')
+                .and_then(|w| w.strip_suffix('"'))
+                .map(|w| w.replace("\"\"", "\""))
+                .or_else(|| {
+                    word.strip_prefix('`')
+                        .and_then(|w| w.strip_suffix('`'))
+                        .map(str::to_string)
+                });
+            inner.filter(|w| !w.is_empty())
         }
         _ => None,
     }
@@ -642,7 +712,10 @@ mod tests {
         .expect("a part");
         assert_eq!(part.name.as_deref(), Some("inner_q"));
         assert!(part.cte);
-        assert_eq!(part.sql, "WITH a as (select 1 as x)\nselect x from a");
+        assert_eq!(
+            part.sql,
+            "WITH a as (select 1 as x),\ninner_q as (select x from a)\nSELECT * FROM \"inner_q\""
+        );
     }
 
     #[test]
@@ -654,6 +727,11 @@ mod tests {
             "with a as (select x from t where x > 6|), b as (select count(*) from a) select * from b",
             "with a as (select x from t) select * from (select x from a where x < 3|) s",
             "select * from t where g in (select g from t where x = 4|)",
+            "with a as (select x from t) select * from (with b as (select x from a) select * from b|) s",
+            "with recursive r as (select 1 as x union all select x + 1 from r where x < 5) \
+             select * from (select x from r|) s",
+            "select * from (with recursive q as \
+             (select 1 as x union all select x + 1 from q where x < 3|) select * from q) s",
         ] {
             let part = at(marked).part.expect("a part");
             let rows: i64 = conn
@@ -663,6 +741,92 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{marked}: {} does not read: {e}", part.sql));
             assert!(rows > 0, "{marked}");
         }
+    }
+
+    #[test]
+    fn a_subquery_with_its_own_with_reads_inside_brackets_after_the_outer_ctes() {
+        let part = at("with a as (select 1 as x) \
+             select * from (with b as (select x from a) select * from b|) t")
+        .part
+        .expect("a part");
+        assert_eq!(part.name.as_deref(), Some("t"));
+        assert_eq!(
+            part.sql,
+            "WITH a as (select 1 as x)\nSELECT * FROM (\nwith b as (select x from a) select * from b\n)"
+        );
+    }
+
+    #[test]
+    fn a_recursive_with_stays_recursive() {
+        let part = at(
+            "with recursive r as (select 1 as x union all select x + 1 from r where x < 5) \
+             select * from (select x from r|) s",
+        )
+        .part
+        .expect("a part");
+        assert!(
+            part.sql.starts_with("WITH RECURSIVE r as ("),
+            "{}",
+            part.sql
+        );
+
+        let nested = at("select * from (with recursive q as \
+             (select 1 as x union all select x + 1 from q where x < 3|) select * from q) t")
+        .part
+        .expect("a part");
+        assert_eq!(nested.name.as_deref(), Some("q"));
+        assert!(
+            nested.sql.starts_with("WITH RECURSIVE q as ("),
+            "{}",
+            nested.sql
+        );
+        assert!(
+            nested.sql.ends_with("SELECT * FROM \"q\""),
+            "{}",
+            nested.sql
+        );
+    }
+
+    #[test]
+    fn a_part_opening_with_a_comment_or_values_is_found() {
+        let line = at("with a as (\n-- clean rows\nselect x from t|) select count(*) from a")
+            .part
+            .expect("a part after a line comment");
+        assert_eq!(line.name.as_deref(), Some("a"));
+        let block = at("select * from (/* the old ones */ select x from t|) old")
+            .part
+            .expect("a part after a block comment");
+        assert_eq!(block.name.as_deref(), Some("old"));
+        let values = at("select * from (values (1), (2|)) v(x)")
+            .part
+            .expect("values");
+        assert_eq!(values.name.as_deref(), Some("v"));
+        assert_eq!(
+            at("select count(x|) from t").part,
+            None,
+            "a call is no part"
+        );
+        assert_eq!(
+            at("select * from t where x in (1, 2|)").part,
+            None,
+            "nor a list"
+        );
+    }
+
+    #[test]
+    fn an_alias_is_read_as_written_and_an_unfinished_one_is_none() {
+        let name = |marked: &str| at(marked).part.expect("a part").name;
+        assert_eq!(
+            name(r#"select * from (select 1|) as "by age""#).as_deref(),
+            Some("by age")
+        );
+        assert_eq!(
+            name("select * from (select 1|) as first").as_deref(),
+            Some("first")
+        );
+        assert_eq!(name("select * from (select 1|) order by 1"), None);
+        assert_eq!(name(r#"select * from (select 1|) ""#), None);
+        assert_eq!(name("select * from (select 1|) \"\u{e9}"), None);
     }
 
     #[test]
