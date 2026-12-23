@@ -867,6 +867,98 @@ pub fn put_colour_layer(
     paint_marks(spec, plot, &painted, column, table)
 }
 
+/// The edits that take out of the plot's colour scale what was set for the column
+/// its colour held, as `column` takes its place.
+///
+/// A domain and a pivot belong to the column they were set against: a new column
+/// takes a set domain out and a diverging scale's pivot is read afresh.
+fn scale_leaves_column(
+    spec: &Spec,
+    plot: &ComponentPath,
+    target: &PlotNode,
+    column: &str,
+    table: &[ColumnProfile],
+) -> Vec<ChartEdit> {
+    let ramp = is_ramp_column(column, table);
+    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let mut edits = Vec::new();
+    // A domain the domain row writes goes, `Fixed` or two ends, as
+    // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
+    // shelf does not offer is the file's own.
+    if matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::Array(_))
+    ) || matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::String(word)) if word == "Fixed"
+    ) {
+        edits.push(ChartEdit::RemovePlotAttribute {
+            plot: plot.clone(),
+            key: "colorDomain".to_string(),
+        });
+    }
+    if !ramp {
+        // A column of names paints by category, so the scale brightfield
+        // wrote for a ramp goes with it: its kind where it is the literal
+        // word the scale row writes, the pivot and count written as numbers
+        // beside it, and its own pair. A `$param`, a scale the shelf does not
+        // write, and an analyst's own range stay.
+        let shelfs_scale = matches!(
+            target.attributes.get("colorScale"),
+            Some(SpecValue::String(word)) if matches!(
+                word.as_str(),
+                "diverging" | "quantize" | "quantile" | "log"
+            )
+        );
+        let written_number = |key: &str| {
+            matches!(
+                target.attributes.get(key),
+                Some(SpecValue::Integer(_) | SpecValue::Float(_))
+            )
+        };
+        let keys = ["colorScale", "colorPivot", "colorN"]
+            .into_iter()
+            .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
+        for key in keys {
+            edits.push(ChartEdit::RemovePlotAttribute {
+                plot: plot.clone(),
+                key: key.to_string(),
+            });
+        }
+        if holds_own_pair(target.attributes.get("colorRange")) {
+            edits.push(ChartEdit::RemovePlotAttribute {
+                plot: plot.clone(),
+                key: "colorRange".to_string(),
+            });
+        }
+    } else if diverging {
+        let moments = table
+            .iter()
+            .find(|c| c.name == column)
+            .and_then(|c| c.moments.as_ref());
+        edits.push(match moments {
+            Some(moments) => ChartEdit::SetPlotAttribute {
+                plot: plot.clone(),
+                key: "colorPivot".to_string(),
+                value: number_value(auto_pivot(moments)),
+            },
+            None => ChartEdit::RemovePlotAttribute {
+                plot: plot.clone(),
+                key: "colorPivot".to_string(),
+            },
+        });
+    }
+    edits
+}
+
+/// Whether `table` holds `column` as one the colour paints along a ramp.
+fn is_ramp_column(column: &str, table: &[ColumnProfile]) -> bool {
+    table
+        .iter()
+        .find(|c| c.name == column)
+        .is_some_and(|c| is_ramp_type(&c.type_name))
+}
+
 /// Put `column` on the colour of the plot's marks `painted`, with what follows
 /// from it on the plot: its scheme, domain, scale and legend, as [`put_colour`]
 /// says.
@@ -892,10 +984,7 @@ fn paint_marks(
         })
         .collect();
 
-    let ramp = table
-        .iter()
-        .find(|c| c.name == column)
-        .is_some_and(|c| is_ramp_type(&c.type_name));
+    let ramp = is_ramp_column(column, table);
     let diverging = resolve_colour_scale_diverging(target, &spec.params);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
@@ -913,75 +1002,8 @@ fn paint_marks(
         });
     }
 
-    // A domain and a pivot belong to the column they were set against: a new
-    // column takes a set domain out and a diverging scale's pivot is read afresh.
     if !edits.is_empty() {
-        // A domain the domain row writes goes, `Fixed` or two ends, as
-        // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
-        // shelf does not offer is the file's own.
-        if matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::Array(_))
-        ) || matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::String(word)) if word == "Fixed"
-        ) {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: "colorDomain".to_string(),
-            });
-        }
-        if !ramp {
-            // A column of names paints by category, so the scale brightfield
-            // wrote for a ramp goes with it: its kind where it is the literal
-            // word the scale row writes, the pivot and count written as numbers
-            // beside it, and its own pair. A `$param`, a scale the shelf does not
-            // write, and an analyst's own range stay.
-            let shelfs_scale = matches!(
-                target.attributes.get("colorScale"),
-                Some(SpecValue::String(word)) if matches!(
-                    word.as_str(),
-                    "diverging" | "quantize" | "quantile" | "log"
-                )
-            );
-            let written_number = |key: &str| {
-                matches!(
-                    target.attributes.get(key),
-                    Some(SpecValue::Integer(_) | SpecValue::Float(_))
-                )
-            };
-            let keys = ["colorScale", "colorPivot", "colorN"]
-                .into_iter()
-                .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
-            for key in keys {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: key.to_string(),
-                });
-            }
-            if holds_own_pair(target.attributes.get("colorRange")) {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorRange".to_string(),
-                });
-            }
-        } else if diverging {
-            let moments = table
-                .iter()
-                .find(|c| c.name == column)
-                .and_then(|c| c.moments.as_ref());
-            edits.push(match moments {
-                Some(moments) => ChartEdit::SetPlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                    value: number_value(auto_pivot(moments)),
-                },
-                None => ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                },
-            });
-        }
+        edits.extend(scale_leaves_column(spec, plot, target, column, table));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec

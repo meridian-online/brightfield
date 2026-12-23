@@ -14,14 +14,18 @@ use arrow::array::{Float64Array, StringArray};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use brightfield_protocol::chart_text::write_chart_edit;
+use brightfield_protocol::layout::Flow;
 use brightfield_render::scale::ScaleSet;
+use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ListTab, RowEdit, SettingRowDrawn, SettingValue, ShelfChannels,
-    RANGE_ROW, SUMMARY_ROW,
+    RANGE_ROW, SCALE_ROW, SUMMARY_ROW,
 };
 use brightfield_shell::shelf_edit::{
     put_column_layer, put_mark, put_summary, RuleWritten, ShelfRefusal,
 };
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{AggregateFunc, PlotNode, Spec};
 use brightfield_spec::edit::{plot_at_path, ChartEdit};
@@ -557,6 +561,31 @@ fn a_colour_scale_stays_when_the_groups_change_to_the_column_it_is_of() {
 }
 
 #[test]
+fn a_stroke_that_names_the_groups_takes_their_colour_scale_with_it() {
+    let text = chart(
+        "colorDomain: [rain, sun]\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  stroke: weather\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "month",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    assert!(saved.contains("stroke: month"), "{saved}");
+    assert!(!saved.contains("fill:"), "a fill was written:\n{saved}");
+    assert!(
+        !saved.contains("colorDomain"),
+        "the months are held to the kinds of weather:\n{saved}"
+    );
+}
+
+#[test]
 fn a_plain_grey_mark_behind_the_groups_does_not_hold_their_colour_scale() {
     let text = chart(
         "colorDomain: [rain, sun]\n",
@@ -738,4 +767,47 @@ fn a_line_draws_a_summary_on_y_and_a_line_x_on_x() {
     assert!(drawn("line", PlotAxis::Y) && !drawn("line", PlotAxis::X));
     assert!(drawn("lineX", PlotAxis::X) && !drawn("lineX", PlotAxis::Y));
     assert!(drawn("dot", PlotAxis::X) && drawn("dot", PlotAxis::Y));
+}
+
+#[test]
+fn a_range_the_plot_defaults_set_is_named_when_a_row_puts_it_back_to_auto() {
+    let spec = "\
+plotDefaults: { yDomain: [1, 50] }
+data:
+  t:
+    - { cat: A, val: 15 }
+    - { cat: B, val: 25 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: cat
+    y: val
+";
+    for (row, word) in [(SCALE_ROW, "log"), (SUMMARY_ROW, "average")] {
+        let dir = std::env::temp_dir().join(format!("bf-sumdefaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the chart");
+        let path = dir.join("chart.yaml");
+        std::fs::write(&path, spec).expect("the chart is written");
+        let boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+            .expect("the chart opens");
+        let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+        let _ = std::fs::remove_dir_all(&dir);
+        let doc = app.chart_doc_mut();
+        let edit = |row, value| RowEdit {
+            channel: ShelfChannel::Y,
+            row,
+            value,
+        };
+        assert!(doc.set_axis_row(0, &edit(row, SettingValue::Word(word.to_string()))));
+        let said = doc.last_shelf_edit().expect("an edit was kept");
+        assert!(
+            said.ends_with(", and its range 1 \u{2013} 50 \u{2192} auto"),
+            "the {row} edit said {said}"
+        );
+
+        // With the range at auto already, the next edit has none to name.
+        assert!(doc.set_axis_row(0, &edit(row, SettingValue::Auto)));
+        let said = doc.last_shelf_edit().expect("an edit was kept");
+        assert!(!said.contains("range"), "the {row} edit said {said}");
+    }
 }

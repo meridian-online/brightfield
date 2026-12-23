@@ -1942,24 +1942,27 @@ impl ChartDoc {
         let was = self.setting_text(plot, layer, &before, path, edit.channel, edit.row);
         let now = self.setting_text(plot, layer, &spec, &current_path, edit.channel, edit.row);
         // Only an axis has a range, which a scale or a summary changed there
-        // takes out; colour's domain is no range.
+        // puts back to auto; colour's domain is no range. The row is read before
+        // and after, since a range from `plotDefaults:` goes by a null written on
+        // the plot and not by a key taken out.
         let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
-        let takes_range_out = applied.iter().any(|e| {
-            matches!(
-                e,
-                ChartEdit::RemovePlotAttribute { key, .. } if key.ends_with("Domain")
-            )
-        });
-        let range_note = if axis && edit.row != crate::shelf::RANGE_ROW && takes_range_out {
-            let ends = self.setting_text(
+        let range = |spec, path| {
+            self.setting_text(
                 plot,
                 layer,
-                &before,
+                spec,
                 path,
                 edit.channel,
                 crate::shelf::RANGE_ROW,
-            );
-            format!(", and its range {ends} \u{2192} auto")
+            )
+        };
+        let range_note = if axis && edit.row != crate::shelf::RANGE_ROW {
+            let ends = range(&before, path);
+            if !ends.is_empty() && range(&spec, &current_path).is_empty() {
+                format!(", and its range {ends} \u{2192} auto")
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
