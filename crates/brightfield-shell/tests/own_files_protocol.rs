@@ -803,19 +803,104 @@ fn a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run() {
         ],
         "",
     );
-    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
-    assert_eq!(
-        rows("total"),
-        ["2"],
-        "the preview left the new steps to Run"
-    );
-    assert_eq!(
-        rows("own"),
-        ["2"],
-        "the preview ran the step with its own table"
-    );
+    // Twice, since the second finds `own` has run.
+    for _ in 0..2 {
+        own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+        assert_eq!(
+            rows("total"),
+            ["2"],
+            "the preview left the new steps to Run"
+        );
+        assert_eq!(
+            rows("own"),
+            ["2"],
+            "the preview ran the step with its own table"
+        );
+    }
     run();
     assert_eq!(rows("total"), ["6"], "Run added each step's rows once");
+}
+
+/// A new step that adds rows is left to Run wherever Run would repeat it: after a step that has run
+/// and reads an exported file, after a table another new step adds the file's rows to, and where it
+/// makes its table only if there is none.
+#[test]
+fn a_new_step_that_follows_from_an_export_adds_its_rows_once() {
+    let p = own_files::create(&csv_folder("exporting-then-after").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let add = |steps: &[(&str, &str)], op: &str| {
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        for (step, sql) in steps {
+            std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+            text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+        }
+        text.push_str(op);
+        std::fs::write(&manifest, text).unwrap();
+    };
+    let run = || {
+        let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+        assert!(run.succeeded, "{}", run.log);
+    };
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let rows = |table: &str| query_strings(&db, &format!("SELECT count(*)::VARCHAR FROM {table}"));
+
+    add(
+        &[
+            (
+                "total",
+                "CREATE OR REPLACE TABLE total AS SELECT id FROM raw_orders;\n",
+            ),
+            (
+                "sums",
+                "CREATE OR REPLACE TABLE sums AS SELECT id FROM raw_orders;\n",
+            ),
+            (
+                "log",
+                "CREATE OR REPLACE TABLE log AS SELECT id FROM raw_orders;\n",
+            ),
+        ],
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n",
+    );
+    add(
+        &[(
+            "back",
+            "CREATE OR REPLACE TABLE back AS FROM read_parquet('out/orders.parquet');\n",
+        )],
+        "",
+    );
+    run();
+    add(
+        &[
+            ("after", "INSERT INTO total SELECT id FROM back;\n"),
+            (
+                "more",
+                "INSERT INTO sums SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            ("keep", "INSERT INTO log SELECT id FROM sums;\n"),
+            (
+                "mine",
+                "CREATE TABLE IF NOT EXISTS mine (id INTEGER);\n\
+                 INSERT INTO mine SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            (
+                "copied",
+                "CREATE OR REPLACE TABLE copied AS SELECT id FROM back;\n",
+            ),
+        ],
+        "",
+    );
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert_eq!(rows("copied"), ["2"], "its own table is previewed");
+    let all = || [rows("total"), rows("sums"), rows("log")].concat();
+    assert_eq!(
+        all(),
+        ["2", "2", "2"],
+        "the preview left the new steps to Run"
+    );
+    run();
+    assert_eq!(all(), ["4", "4", "6"], "Run added each step's rows once");
+    assert_eq!(rows("mine"), ["2"], "and to a table made only if missing");
 }
 
 #[test]

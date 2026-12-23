@@ -24,9 +24,9 @@
 //! - a step that reads a file one of those would write and that is not on disk
 //!   yet, and each step that reads or changes what such a step makes, since the
 //!   run would stop at it;
-//! - a step that adds to or changes another step's table with what comes of
-//!   such a file, when a step reading the file has not run before, since the
-//!   next Run would do so again;
+//! - a step that changes a table in place, such as by adding rows, and reads
+//!   such a file or follows from a step that does, since the next Run would do
+//!   so again;
 //! - a step that reads such a file and has run before, whether or not the file
 //!   is there, with each step that has run and reads, makes or changes the same
 //!   tables, which stand as they are until the next Run.
@@ -373,36 +373,13 @@ impl Without {
                     .map(|step| name_of(step).to_string())
                     .collect()
             };
-            let (mut waiting, mut stand) = (reading(&unwritten), reading(&written));
-            if !waiting.is_empty() || !stand.is_empty() {
+            let (missing, there) = (reading(&unwritten), reading(&written));
+            if !missing.is_empty() || !there.is_empty() {
                 let ran = crate::own_files::recorded_steps(&db)?;
                 let protocol = reading_of(dir)?;
-                // arc judges a reader by the file in a preview, where no step
-                // makes it, and not in a Run, so the next Run runs again one
-                // that a preview ran, and what follows from it. That does no
-                // harm where their tables are made afresh, and adds rows a
-                // second time to any other
-                // (`a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run`).
-                let new = stand.difference(&ran).cloned().collect();
-                let (again, remade) = with_what_reads_them(&protocol, new);
-                waiting.extend(
-                    protocol
-                        .steps
-                        .iter()
-                        .filter(|step| again.contains(&step.name))
-                        .filter(|step| step.changes.iter().any(|t| !remade.contains(t)))
-                        .map(|step| step.name.clone()),
-                );
-                let out;
-                (out, unmade) = with_what_reads_them(&protocol, waiting);
-                stand.extend(out.iter().cloned());
-                left_out.extend(out);
-                // For the same reason a match or a model over the file, which
-                // can take hours, would run again at each open. One that has
-                // run keeps what it made until the next Run, whether its file
-                // is there or not.
-                stand.retain(|name| ran.contains(name));
-                left_out.extend(with_what_shares_their_tables(&protocol, stand, &ran));
+                let held;
+                (held, unmade) = held_for_run(&protocol, missing, &there, &ran);
+                left_out.extend(held);
             }
             steps.retain(|step| !left_out.contains(name_of(step)));
         }
@@ -474,6 +451,83 @@ fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
         duckdb: crate::run::reading_duckdb(),
     };
     arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())
+}
+
+/// The steps of the Protocol `reading` is of that a preview leaves to Run on
+/// account of the files its exports write, and the tables that are not there
+/// for want of them. The steps `missing` read such a file that is not on disk,
+/// those `there` one that is, and those `ran` have run before.
+///
+/// arc judges a reader by the file in a preview, where no step makes it, and not
+/// in a Run. So the next Run repeats each reader and what follows from it,
+/// whether a preview ran it or not, and:
+///
+/// - one that has run stands as it is, or a match or a model over the file,
+///   which can take hours, would run again at each open;
+/// - one that changes a table in place is left out, or its rows would be added
+///   twice (`a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run`).
+///   Whether the step also makes that table afresh is not asked;
+/// - any other only makes tables of its own, and is previewed.
+fn held_for_run(
+    reading: &arc::spec::ProtocolReading,
+    missing: BTreeSet<String>,
+    there: &BTreeSet<String>,
+    ran: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut waiting = missing;
+    let mut stand: BTreeSet<String> = there.intersection(ran).cloned().collect();
+    loop {
+        let before = (waiting.len(), stand.len());
+        let (out, unmade) = with_what_reads_them(reading, waiting.clone());
+        stand.extend(out.intersection(ran).cloned());
+        stand = with_what_shares_their_tables(reading, stand, ran);
+        let again = repeated_with(reading, there.iter().chain(&stand).chain(&out).cloned());
+        for step in &reading.steps {
+            if again.contains(&step.name) && !step.changes.is_empty() {
+                // The tables of one that has run are there to be read.
+                let held = if ran.contains(&step.name) {
+                    &mut stand
+                } else {
+                    &mut waiting
+                };
+                held.insert(step.name.clone());
+            }
+        }
+        if (waiting.len(), stand.len()) == before {
+            stand.extend(out);
+            return (stand, unmade);
+        }
+    }
+}
+
+/// The steps `again` of the Protocol `reading` is of, with each step arc runs
+/// again after one of them: one that reads a table it makes or changes, or that
+/// changes a table it makes.
+fn repeated_with(
+    reading: &arc::spec::ProtocolReading,
+    again: impl Iterator<Item = String>,
+) -> BTreeSet<String> {
+    let mut again: BTreeSet<String> = again.collect();
+    loop {
+        let before = again.len();
+        let of = || reading.steps.iter().filter(|s| again.contains(&s.name));
+        let made: BTreeSet<&String> = of().flat_map(|step| &step.creates).collect();
+        let changed: BTreeSet<&String> = of().flat_map(|step| &step.changes).collect();
+        let follows: Vec<String> = reading
+            .steps
+            .iter()
+            .filter(|step| {
+                let mut reads = step.reads.iter();
+                reads.any(|table| made.contains(table) || changed.contains(table))
+                    || step.changes.iter().any(|table| made.contains(table))
+            })
+            .map(|step| step.name.clone())
+            .collect();
+        again.extend(follows);
+        if again.len() == before {
+            return again;
+        }
+    }
 }
 
 /// The steps `stand` of the Protocol `reading` is of, with each step of `ran` that
