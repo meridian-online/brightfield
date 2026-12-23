@@ -26,7 +26,9 @@
 //!   run would stop at it;
 //! - a step that reads such a file once it is there and has run before, with
 //!   each step that has run and reads, makes or changes the same tables, which
-//!   stand as they are until the next Run.
+//!   stand as they are until the next Run;
+//! - a step that makes a table and writes a file, when it or a step after it that
+//!   uses its tables cannot be repeated (`Without::run_once`).
 //!
 //! A hook is left out for the same reasons.
 //!
@@ -38,7 +40,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use brightfield_protocol::sql_assets::{file_writes, mentions, string_literals};
+use brightfield_protocol::sql_assets::{can_repeat, file_writes, mentions, string_literals};
 use serde_yaml::Value;
 
 use crate::run::{Finished, Run, Runner};
@@ -114,7 +116,9 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // arc judges the step by its own SQL and file, which a preview that makes
     // its tables afresh does not change, and would skip it on the next Run.
     if !changed_nothing(&finished) {
-        if let Err(e) = crate::own_files::forget_steps(&without.db, &without.left_out) {
+        let again = without.to_run_again(dir, &finished);
+        if let Err(e) = again.and_then(|names| crate::own_files::forget_steps(&without.db, &names))
+        {
             finished.succeeded = false;
             finished.log = format!("Brightfield could not finish the preview: {e}");
         }
@@ -123,17 +127,22 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     finished
 }
 
+/// The steps the run `finished` has a record of and did not skip; `None` when it
+/// has no record.
+fn not_skipped(finished: &Finished) -> Option<BTreeSet<String>> {
+    let view = brightfield_protocol::load_contract(finished.record.as_deref()?).ok()?;
+    Some(
+        view.steps
+            .iter()
+            .filter(|(_, step)| step.state != brightfield_protocol::contract::StepState::Skipped)
+            .map(|(name, _)| name.clone())
+            .collect(),
+    )
+}
+
 /// Whether the run `finished` has a record that says it skipped each step.
 fn changed_nothing(finished: &Finished) -> bool {
-    finished
-        .record
-        .as_deref()
-        .and_then(|record| brightfield_protocol::load_contract(record).ok())
-        .is_some_and(|view| {
-            view.steps
-                .values()
-                .all(|step| step.state == brightfield_protocol::contract::StepState::Skipped)
-        })
+    not_skipped(finished).is_some_and(|ran| ran.is_empty())
 }
 
 /// A preview not run because it could write a file; `why` goes to the console.
@@ -152,6 +161,8 @@ struct Without {
     manifest: String,
     /// The steps left out of it.
     left_out: BTreeSet<String>,
+    /// Those of them that only write or publish a file.
+    only_write: BTreeSet<String>,
     /// The SQL files it names in place of the Protocol's own, with their text:
     /// steps that write a file and also make a table.
     files: Vec<(String, String)>,
@@ -230,6 +241,15 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// What is left of a step without its writing.
+enum Left {
+    /// The step as it stands: it writes no file.
+    Whole,
+    /// The step's other statements.
+    Cut,
+    Nothing,
+}
+
 impl Without {
     /// The manifest of the Protocol in `dir` without its writing, or `None`
     /// when no step or hook writes a file, or when arc would refuse to load it.
@@ -243,14 +263,16 @@ impl Without {
         let mut manifest: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
         let mut left_out = BTreeSet::new();
         let mut files = Vec::new();
+        // The steps that also do more than write.
+        let mut cut = BTreeSet::new();
         // Where the statements left out write, when that is known.
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
 
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
-        // The step `step` without its writing; whether any of it is left.
-        let mut strip = |step: &mut Value| -> Result<bool, String> {
+        // Take the writing out of the step `step`.
+        let mut strip = |step: &mut Value| -> Result<Left, String> {
             let op = step.get("op").and_then(Value::as_str);
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
@@ -261,24 +283,24 @@ impl Without {
                 // A lake may be on a server, whatever its catalogue is named.
                 let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
                 if a_copy && !lake && to.iter().all(|to| stays(to)) {
-                    return Ok(true);
+                    return Ok(Left::Whole);
                 }
                 writes_a_file = true;
                 unwritten.extend(to.into_iter().map(str::to_string));
-                return Ok(false);
+                return Ok(Left::Nothing);
             }
             let Some(rel) = step.get("sql").and_then(Value::as_str) else {
-                return Ok(true);
+                return Ok(Left::Whole);
             };
             // arc says what is wrong with a file it cannot read.
             let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
-                return Ok(true);
+                return Ok(Left::Whole);
             };
             let found = file_writes(&sql).ok_or_else(|| format!("{rel} could not be read"));
             let mut found = match found {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
-                Err(_) if !may_write(&sql) => return Ok(true),
+                Err(_) if !may_write(&sql) => return Ok(Left::Whole),
                 Err(why) => return Err(why),
             };
             let all = found.writes.len();
@@ -286,23 +308,23 @@ impl Without {
             // A statement that stays is work the step still does.
             found.makes_more |= found.writes.len() < all;
             if found.writes.is_empty() {
-                return Ok(true);
+                return Ok(Left::Whole);
             }
             writes_a_file = true;
             unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
             if !found.makes_more {
-                return Ok(false);
+                return Ok(Left::Nothing);
             }
             let file = format!(".preview-{}.sql", files.len());
             files.push((file.clone(), found.cut_from(&sql)));
             step["sql"] = file.into();
-            Ok(true)
+            Ok(Left::Cut)
         };
 
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
                 if let Some(step) = hooks.get_mut(hook) {
-                    if !strip(step)? {
+                    if matches!(strip(step)?, Left::Nothing) {
                         hooks.remove(hook);
                     }
                 }
@@ -311,17 +333,24 @@ impl Without {
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let mut kept = Vec::with_capacity(steps.len());
             for mut step in std::mem::take(steps) {
-                if strip(&mut step)? {
-                    kept.push(step);
-                } else {
-                    left_out.insert(name_of(&step).to_string());
+                match strip(&mut step)? {
+                    Left::Whole => {}
+                    Left::Cut => {
+                        cut.insert(name_of(&step).to_string());
+                    }
+                    Left::Nothing => {
+                        left_out.insert(name_of(&step).to_string());
+                        continue;
+                    }
                 }
+                kept.push(step);
             }
             *steps = kept;
         }
         if !writes_a_file {
             return Ok(None);
         }
+        let only_write = left_out.clone();
 
         // An address cannot be looked for, so it counts as not there.
         let (written, unwritten): (Vec<String>, Vec<String>) = unwritten
@@ -351,16 +380,30 @@ impl Without {
                 .any(|read| files.iter().any(|to| names(read, to)))
         };
         let waits = |step: &Value| reads_one_of(step, &unwritten);
+        // A copy has a database of its own, where each step runs this once.
+        let once = if a_copy {
+            BTreeSet::new()
+        } else {
+            Self::run_once(dir, &manifest, &cut, &sql_of)?
+        };
+        let ran = if written.is_empty() && once.is_empty() {
+            BTreeSet::new()
+        } else {
+            crate::own_files::recorded_steps(&db)?
+        };
         let mut unmade = BTreeSet::new();
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let waiting: BTreeSet<String> = steps
                 .iter()
-                .filter(|step| waits(step))
-                .map(|step| name_of(step).to_string())
+                .map(|step| (step, name_of(step)))
+                .filter(|(step, name)| {
+                    waits(step) || (once.contains(*name) && !ran.contains(*name))
+                })
+                .map(|(_, name)| name.to_string())
                 .collect();
             if !waiting.is_empty() {
                 let out;
-                (out, unmade) = with_what_reads_them(dir, waiting)?;
+                (out, unmade) = with_what_reads_them(dir, waiting, &once)?;
                 left_out.extend(out);
                 steps.retain(|step| !left_out.contains(name_of(step)));
             }
@@ -368,14 +411,16 @@ impl Without {
         // arc counts a file no step makes among what the step reading it is
         // judged by, so without the export that step would run again at each
         // open, and a match or a model can take hours. One that has run keeps
-        // what it made until the next Run.
-        if !written.is_empty() {
-            let ran = crate::own_files::recorded_steps(&db)?;
+        // what it made until the next Run, and so does one that cannot be repeated.
+        if !ran.is_empty() {
             if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
                 let stand: BTreeSet<String> = steps
                     .iter()
                     .map(|step| (step, name_of(step)))
-                    .filter(|(step, name)| ran.contains(*name) && reads_one_of(step, &written))
+                    .filter(|(step, name)| {
+                        ran.contains(*name)
+                            && (once.contains(*name) || reads_one_of(step, &written))
+                    })
                     .map(|(_, name)| name.to_string())
                     .collect();
                 if !stand.is_empty() {
@@ -434,9 +479,69 @@ impl Without {
         Ok(Some(Self {
             manifest: serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?,
             left_out,
+            only_write,
             files,
             db,
         }))
+    }
+
+    /// The steps of `cut`, which make a table and write a file, that a preview
+    /// must not run without their writing. arc knows a step by its SQL, so one
+    /// run without its writing runs again at the next Run, and so does each step
+    /// that uses its tables. That would fail on a plain `CREATE TABLE` and add
+    /// the rows of an `INSERT INTO` twice
+    /// (`a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs`).
+    fn run_once(
+        dir: &Path,
+        manifest: &Value,
+        cut: &BTreeSet<String>,
+        sql_of: &dyn Fn(&Value) -> String,
+    ) -> Result<BTreeSet<String>, String> {
+        if cut.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let cannot: BTreeSet<&str> = manifest
+            .get("steps")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter(|step| step.get("sql").is_some() && !can_repeat(&sql_of(step)))
+            .map(name_of)
+            .collect();
+        if cannot.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let reading = reading_of(dir)?;
+        Ok(cut
+            .iter()
+            .filter(|name| {
+                with_what_follows(&reading, BTreeSet::from([(*name).clone()]))
+                    .iter()
+                    .any(|step| cannot.contains(step.as_str()))
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// The steps left out that arc must run again at the next Run, now that the
+    /// preview `finished` has run: each that only writes a file, and each that
+    /// uses a table the preview made. arc would skip them, since it did not see
+    /// that change. Any other is as current as it was, and running it again could
+    /// fail or add its rows twice.
+    fn to_run_again(&self, dir: &Path, finished: &Finished) -> Result<BTreeSet<String>, String> {
+        if self.left_out == self.only_write {
+            return Ok(self.left_out.clone());
+        }
+        let Some(ran) = not_skipped(finished) else {
+            return Ok(self.left_out.clone());
+        };
+        let follow = with_what_follows(&reading_of(dir)?, ran);
+        Ok(self
+            .left_out
+            .iter()
+            .filter(|name| self.only_write.contains(*name) || follow.contains(*name))
+            .cloned()
+            .collect())
     }
 }
 
@@ -452,6 +557,36 @@ fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
         duckdb: crate::run::reading_duckdb(),
     };
     arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())
+}
+
+/// The steps `from` with each step arc runs again once they have run: one that
+/// reads what one of them makes or changes, or that comes later and changes what
+/// one of them makes, and so on from those.
+fn with_what_follows(
+    reading: &arc::spec::ProtocolReading,
+    mut from: BTreeSet<String>,
+) -> BTreeSet<String> {
+    loop {
+        let before = from.len();
+        let mut touched: BTreeSet<&String> = BTreeSet::new();
+        for step in reading.steps.iter().filter(|s| from.contains(&s.name)) {
+            touched.extend(step.creates.iter().chain(&step.changes));
+        }
+        let mut made: BTreeSet<&String> = BTreeSet::new();
+        for step in &reading.steps {
+            if step.reads.iter().any(|table| touched.contains(table))
+                || step.changes.iter().any(|table| made.contains(table))
+            {
+                from.insert(step.name.clone());
+            }
+            if from.contains(&step.name) {
+                made.extend(&step.creates);
+            }
+        }
+        if from.len() == before {
+            return from;
+        }
+    }
 }
 
 /// The steps `stand` of the Protocol in `dir`, with each step of `ran` that
@@ -490,10 +625,12 @@ fn with_what_shares_their_tables(
 
 /// The steps `out` of the Protocol in `dir`, with each step that reads or
 /// changes what one of them makes, as arc reads the Protocol; and what those
-/// steps make.
+/// steps make. A table that a step of `once` only adds to counts as made by it,
+/// since what reads the table would run again after that step does.
 fn with_what_reads_them(
     dir: &Path,
     mut out: BTreeSet<String>,
+    once: &BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let reading = reading_of(dir)?;
     let mut unmade = BTreeSet::new();
@@ -503,6 +640,9 @@ fn with_what_reads_them(
         if out.contains(&step.name) || needs.any(|name| unmade.contains(name)) {
             out.insert(step.name.clone());
             unmade.extend(step.creates.iter().cloned());
+            if once.contains(&step.name) {
+                unmade.extend(step.changes.iter().cloned());
+            }
         }
     }
     Ok((out, unmade))
@@ -633,13 +773,38 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_cannot_be_repeated_is_left_out_with_what_reads_it() {
+        let models = |b: &'static str| {
+            [
+                (
+                    "a.sql",
+                    "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';",
+                ),
+                ("b.sql", b),
+            ]
+        };
+        for (b, out) in [
+            ("CREATE OR REPLACE TABLE b AS FROM a;", vec![]),
+            ("CREATE TABLE b AS FROM a;", vec!["a", "b"]),
+            ("CREATE TABLE b AS SELECT 1 AS n;", vec![]),
+        ] {
+            let dir = protocol(TWO, &models(b));
+            let without = |a_copy| Without::of(dir.path(), a_copy).unwrap();
+            let expected: BTreeSet<String> = out.into_iter().map(String::from).collect();
+            assert_eq!(without(false).expect("it writes").left_out, expected, "{b}");
+            assert!(without(true).is_none(), "a copy runs each step once");
+        }
+    }
+
+    #[test]
     fn a_step_that_also_makes_a_table_keeps_the_table() {
         let dir = protocol(
             TWO,
             &[
                 (
                     "a.sql",
-                    "CREATE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';\nCREATE TABLE c AS FROM a;",
+                    "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';\n\
+                     CREATE OR REPLACE TABLE c AS FROM a;",
                 ),
                 ("b.sql", "COPY a TO 'b.csv';"),
             ],
@@ -651,7 +816,7 @@ mod tests {
         assert_eq!(without.files.len(), 1);
         assert_eq!(
             without.files[0].1,
-            "CREATE TABLE a AS SELECT 1 AS n;\n\nCREATE TABLE c AS FROM a;"
+            "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\n\nCREATE OR REPLACE TABLE c AS FROM a;"
         );
     }
 
@@ -789,7 +954,7 @@ mod tests {
             "steps:\n  - name: a\n    sql: models/a.sql\n",
             &[(
                 "a.sql",
-                "CREATE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';",
+                "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';",
             )],
         );
         let theirs = dir.path().join(".preview-0.sql");

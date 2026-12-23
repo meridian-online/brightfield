@@ -31,6 +31,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
 - Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps, nor its `parquet_export`, `datapackage_describe`, `ducklake_write`, `ducklake_publish` and `lake_descriptor` steps. Only Run writes or publishes their files.
+- A step that makes a table and writes a file runs once, in Run, when it cannot be repeated. Opening the Protocol ran it too, so a plain `CREATE TABLE` failed on the table already there and an `INSERT INTO` added its rows again.
 - Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
 - The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
 - The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
