@@ -325,8 +325,8 @@ drawn is never written anywhere.
 | `show-model-file` | `3` | 2 / 3 / 3 | `3` = the third of the three views; the file is the model as written |
 
 The model pane's reshape verbs change the model itself: keep or drop a join, add one or change its
-keys, give a table another role, fold or unfold it, leave it out or bring it back, and retype a column.
-Each writes the Ossie file, so all ten are **Data**-tier spec edits, and each acts on what is selected,
+keys, give a table another role, fold or unfold it, split a combined one, leave it out or bring it back, and retype a column.
+Each writes the Ossie file, so all eleven are **Data**-tier spec edits, and each acts on what is selected,
 addressed by its name in the model (`relationship.<name>`, `dataset.<name>`) rather than by where it is
 drawn. They apply at the model altitude only. Their keys keep off `h j k l`, `v` and the digits, and off
 the bare letters the chart already binds in the same context (`a`, `c`, `d`, `x`), whose shifted forms
@@ -347,6 +347,7 @@ it takes the shifted form of the role key beside it.
 | `set-role` | `r` | 3 / 5 / 2 | `r` = role; reload keeps `cmd-r` |
 | `fold-table` | `z` | 2 / 3 / 4 | `z` = fold (vim's `z` fold family) |
 | `unfold-table` | `shift-z` | 2 / 3 / 3 | `shift-z` = the undoing sibling of `z` |
+| `split-combined-table` | `shift-s` | 1 / 4 / 2 | `shift-s` = split; the shift makes taking a table apart deliberate, as it does for leave out |
 | `leave-out-table` | `shift-x` | 2 / 4 / 3 | `shift-x` = cut it out (vim `X`); bare `x` is the chart's axis lock |
 | `include-table` | `i` | 1 / 4 / 2 | `i` = include (vim's insert) |
 | `retype-column` | `shift-t` | 2 / 4 / 2 | `shift-t` = type; bare `t` stays with the deferred point-select verb |

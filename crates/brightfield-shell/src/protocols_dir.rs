@@ -310,12 +310,20 @@ pub const PROPOSED_NAME: &str = "Protocols";
 
 /// The folder the first launch's panel opens on: the analyst's own Documents folder.
 ///
-/// Under App Sandbox the home directory the app is given is its container,
-/// `~/Library/Containers/<bundle id>/Data`, whose Documents folder is not the analyst's own, so the
-/// home directory the container sits in is used instead ([`home_outside_container`]).
+/// Under App Sandbox the Documents folder of the home directory the app is given is not the
+/// analyst's own, so it is the one in [`home`].
 #[must_use]
 pub fn documents() -> PathBuf {
-    home_outside_container(&std::env::home_dir().unwrap_or_default()).join("Documents")
+    home().join("Documents")
+}
+
+/// The analyst's own home folder, which is what `~` means in a path they type or read. Under App
+/// Sandbox the home directory the app is given is its container,
+/// `~/Library/Containers/<bundle id>/Data`, so this is the home directory the container sits in
+/// ([`home_outside_container`]). Empty when there is no home directory.
+#[must_use]
+pub fn home() -> PathBuf {
+    home_outside_container(&std::env::home_dir().unwrap_or_default())
 }
 
 /// The home directory `home` is, or the one its App Sandbox container sits in when `home` is a
@@ -810,6 +818,27 @@ fn classify(error: &std::io::Error, parent: &Path) -> ClaimError {
     } else {
         ClaimError::Io(format!("{}: {error}", parent.display()))
     }
+}
+
+/// Run `f` with `HOME` set to `home`, one caller at a time, and put `HOME` back after it.
+#[cfg(test)]
+pub(crate) fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+    static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct PutBack(Option<std::ffi::OsString>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+    let _held = HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _put_back = PutBack(std::env::var_os("HOME"));
+    std::env::set_var("HOME", home);
+    f()
 }
 
 #[cfg(test)]

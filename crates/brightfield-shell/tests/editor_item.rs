@@ -125,7 +125,7 @@ fn the_editor_is_empty_without_a_file_and_not_with_one() {
     let empty = pane
         .empty_state(&doc)
         .expect("no file open → a real empty state");
-    assert_eq!(empty.headline, "No spec open");
+    assert_eq!(empty.headline, "No chart file open");
     assert!(!empty.body.is_empty());
 
     let path = temp_spec("empty-state", "plot: {}\n");

@@ -1,0 +1,25 @@
+- layer: 3
+  at: plot 1, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column
+- layer: 3
+  at: plot 2, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column
+- layer: 3
+  at: plot 3, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (lineY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: undeclared-selections
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 3 mark 1 (lineY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: undeclared-selections

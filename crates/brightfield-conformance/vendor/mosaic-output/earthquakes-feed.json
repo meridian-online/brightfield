@@ -1,0 +1,50 @@
+{
+  "example": "earthquakes-feed",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "fill": {"value":"currentColor"},
+            "fillOpacity": {"value":0.2},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 1,
+            "columns": {"geometry":{"type":"value","values":["box -180.0000 -85.6090 180.0000 83.6451"]}}
+          }
+        },
+        {"type":"sphere","class":"Mark","channels":{"strokeWidth":{"value":0.5}}},
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "r": {"column":"r","expression":"POW(10, mag)"},
+            "stroke": {"value":"red"},
+            "fill": {"value":"red"},
+            "fillOpacity": {"value":0.2},
+            "title": {"column":"title","expression":"\"title\""},
+            "href": {"column":"url","expression":"\"url\""},
+            "target": {"value":"_blank"},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 352,
+            "summary": {
+              "geometry": {"type":"value","nulls":0,"distinct":352,"common":{"box -100.4285 17.2996 -100.4285 17.2996":1,"box -100.6440 32.7550 -100.6440 32.7550":1,"box -100.7894 -36.0424 -100.7894 -36.0424":1,"box -102.0139 32.4509 -102.0139 32.4509":1,"box -103.0716 31.3209 -103.0716 31.3209":1}},
+              "r": {"type":"value","nulls":0,"min":281.8382931,"max":10000000,"sum":30534452.91},
+              "title": {"type":"value","nulls":0,"distinct":346,"common":{"M 2.8 - 7 km SW of Volcano, Hawaii":2,"M 4.2 - 121 km WNW of Aykol, China":2,"M 4.3 - 127 km WNW of Aykol, China":2,"M 4.4 - 118 km WNW of Aykol, China":2,"M 4.4 - 121 km WNW of Aykol, China":2}},
+              "url": {"type":"value","nulls":0,"distinct":352,"common":{"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410h1tlw":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410mid1x":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovazu":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovpsb":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410p5dky":1}}
+            }
+          }
+        }
+      ],
+      "scales": {"r":{"type":"pow","time":false,"domain":[0,10000000]},"projection":{"type":"equirectangular"}}
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}
