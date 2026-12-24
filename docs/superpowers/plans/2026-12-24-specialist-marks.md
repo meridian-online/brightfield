@@ -11,9 +11,10 @@ The common marks work changes the shared paint code while this runs. Before task
 - `hexagon`, `rasterTile` and `spike` are known names. A name becomes Implemented in the task that draws it.
 - `ChannelMap` carries one `SpecialistOptions`, each `$param` read through its value.
 - The shelf leaves these kinds out of what it offers.
+- Tests that use `voronoi` or `denseLine` as the mark that is not drawn move to `rule`, a name the vocabulary holds and Mosaic's published format does not, so the "cannot draw this" paths stay covered: `vocab.rs`, `mark.rs`, `lower.rs`, the engine's `execute.rs` and `reactive.rs`, the conformance crate, and the shell's `load_diagnostics`.
 - The Observable Plot script and its reference files.
 
-Check: `cargo nextest run -p brightfield-spec -p brightfield-render`.
+Check: `cargo nextest run -p brightfield-spec -p brightfield-render -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, and `cargo nextest run -p brightfield-shell --test shell load_diagnostics:: shelf_mark_list::`.
 
 ## Task 2: the Delaunay family
 
@@ -37,13 +38,15 @@ Check: `cargo nextest run -p brightfield-sql -p brightfield-engine line_density 
 
 ## Task 6: `sphere` and `graticule`
 
+- A plot that holds a `graticule` mark strokes the 10 degree lines alone; one that does not keeps its automatic grid.
+
 Check: `cargo nextest run -p brightfield-render sphere graticule`, under each projection drawn.
 
 ## Task 7: images
 
 - `mark/image.rs`; the shell's worker, limits, trust rule and note.
 
-Check: `cargo nextest run -p brightfield-render image` and an end-to-end test in `brightfield-shell` against a local server, including a slow, an oversized and a missing picture.
+Check: `cargo nextest run -p brightfield-render image` and an end-to-end test in `brightfield-shell` against a local server, including a slow picture that arrives, an oversized one, a missing one, and a server that accepts and then sends nothing: the export finishes and counts that picture as left out.
 
 ## Task 8: examples, docs and the gate
 

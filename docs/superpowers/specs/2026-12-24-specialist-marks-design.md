@@ -29,13 +29,13 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0) for what each
 | `image` | `mark/image.rs` places, scales, crops, turns and clips a decoded picture. Decoding and fetching are the shell's. |
 | `denseLine` | Mosaic's own line-density SQL as a lowerer, one row per occupied cell, drawn by the raster renderer. |
 | `rasterTile` | The raster query with its cells anchored at `origin`. |
-| `sphere`, `graticule` | The outline of the projection and a 10 degree grid, sampled through `Projection`, with Plot's stroke defaults. Neither runs a query over data. |
+| `sphere`, `graticule` | The outline of the projection and a 10 degree grid, sampled through `Projection`, with Plot's stroke defaults. Neither runs a query over data. A `graticule` mark takes the place of the grid Brightfield draws behind a projected plot by itself, with that grid's edge labels, so a plot never shows two grids. A projected plot without the mark keeps its own grid. |
 
 **`rasterTile` draws one picture, not tiles.** Mosaic cuts the view into tiles so that a browser can fetch the next ones ahead of a pan. The tiles add up to one grid of cells anchored at `origin`, and that grid is what a person sees. Brightfield queries it whole. A test holds the cells equal to those Mosaic's tile queries give.
 
 **Images.** `src` is a path beside the file, a `data:` address, or an `http(s)` address, as a constant or a column. Pictures load on a worker, so the window keeps drawing; each is drawn when it arrives. A headless export waits for them. PNG, JPEG, GIF (first frame), WebP and SVG are read. A picture that cannot be read is left out, as a browser leaves it out, and a note says how many.
 
-Limits: 10 MB for each picture, 2,000 distinct addresses for each mark, 15 seconds to connect. A Protocol the person has not trusted fetches none, the same as its steps. A relative path cannot leave the folder the file sits in.
+Limits for one picture: 10 MB, 40 million pixels, 15 seconds to connect, 10 seconds with no bytes arriving, and 30 seconds in all. Limits for one mark: 2,000 distinct addresses, 200 MB fetched, 200 million pixels decoded, and 60 seconds in all, after which what has arrived is drawn. A picture past a limit is left out and counted in the note, so an export always finishes. A slow picture that arrives in time is drawn. A Protocol the person has not trusted fetches none, the same as its steps. A relative path cannot leave the folder the file sits in.
 
 **The reference check.** `tests/data/plot_reference_specialist/` holds geometry made by running Plot 0.6.17 in Node, with the script beside it. Tests hold Brightfield's paths to it within a hundredth of a pixel. The two density queries are held to the rows Mosaic's own SQL returns over one DuckDB table.
 
