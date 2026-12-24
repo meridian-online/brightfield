@@ -326,6 +326,100 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
     Some(out)
 }
 
+/// Whether `sql` rebuilds what it makes from scratch, so that a second run
+/// leaves the database as the first did: its statements other than those that
+/// write a file or leave nothing behind are each a `CREATE OR REPLACE`, over a
+/// name the SQL has not mentioned before.
+///
+/// Blunt on purpose. A wrong yes adds rows twice with no error, and a wrong no
+/// only leaves a step to the analyst's Run, so SQL that is safe for a subtler
+/// reason, such as an `INSERT INTO` a table it has just replaced, is a no.
+#[must_use]
+pub fn rebuilds(sql: &str) -> bool {
+    let dialect = DuckDbDialect {};
+    if Tokenizer::new(&dialect, sql).tokenize().is_err() {
+        return false;
+    }
+    let mut mentioned: Vec<String> = Vec::new();
+    // An `EXPORT DATABASE` reads each table and names none.
+    let mut exported = false;
+    for fragment in split_statements(sql) {
+        let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
+            .tokenize()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|token| !matches!(token, Token::Whitespace(_)))
+            .collect();
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        // Each reads a table named in a string.
+        if tokens
+            .iter()
+            .any(|token| is_word(token, "query") || is_word(token, "query_table"))
+        {
+            return false;
+        }
+        let writes = file_write_target(&tokens).is_some();
+        exported |= writes && tokens.iter().any(|token| is_word(token, "export"));
+        if writes || SESSION_WORDS.iter().any(|word| is_word(first, word)) {
+            mentioned.extend(dotted_names(&tokens));
+            continue;
+        }
+        let replaces = is_word(first, "create")
+            && tokens.get(1).is_some_and(|token| is_word(token, "or"))
+            && tokens.get(2).is_some_and(|token| is_word(token, "replace"));
+        if !replaces || exported {
+            return false;
+        }
+        // `[TEMP] TABLE`, `[RECURSIVE] VIEW`, `MACRO` and so on, then the name.
+        let kind = 3 + tokens[3..]
+            .iter()
+            .take_while(|token| {
+                ["temp", "temporary", "recursive"]
+                    .iter()
+                    .any(|word| is_word(token, word))
+            })
+            .count();
+        let mut names = dotted_names(tokens.get(kind + 1..).unwrap_or_default()).into_iter();
+        let Some(made) = names.next() else {
+            return false;
+        };
+        mentioned.extend(names);
+        // `t` and `main.t` may be one table; `raw.t` and `clean.t` are two.
+        let same = |name: &String| {
+            *name == made
+                || name.ends_with(&format!(".{made}"))
+                || made.ends_with(&format!(".{name}"))
+        };
+        if mentioned.iter().any(same) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The words of `tokens`, lowercased, those joined by dots as one name.
+fn dotted_names(tokens: &[Token]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut joined = false;
+    for token in tokens {
+        match token {
+            Token::Word(w) => {
+                let word = w.value.to_lowercase();
+                match names.last_mut() {
+                    Some(name) if joined => *name = format!("{name}.{word}"),
+                    _ => names.push(word),
+                }
+                joined = false;
+            }
+            Token::Period => joined = true,
+            _ => joined = false,
+        }
+    }
+    names
+}
+
 /// The string literals of `sql`, in order, comments left out. Empty when it
 /// does not tokenise.
 #[must_use]
@@ -1000,6 +1094,65 @@ mod tests {
         assert_eq!(&sql[start..end], "COPY a TO 'a.csv'");
         let alone = file_writes("LOAD httpfs; SET VARIABLE x = 1; COPY a TO 'a.csv';").unwrap();
         assert!(!alone.makes_more);
+    }
+
+    #[test]
+    fn sql_rebuilds_its_tables_only_when_it_replaces_each_unread() {
+        for (sql, expected) in [
+            ("CREATE OR REPLACE TABLE a AS FROM b", true),
+            ("create or replace temp table \"A\" as from b", true),
+            (
+                "LOAD httpfs; CREATE OR REPLACE TABLE a AS FROM b; COPY a TO 'a.csv'; \
+                 CREATE OR REPLACE VIEW c AS SELECT a.n FROM a;",
+                true,
+            ),
+            ("CREATE OR REPLACE TABLE clean.a AS FROM raw.a", true),
+            ("CREATE TABLE a AS SELECT 1", false),
+            ("CREATE TABLE IF NOT EXISTS a (n INT)", false),
+            ("INSERT INTO a VALUES (1)", false),
+            ("-- why\nUPDATE a SET n = n + 1", false),
+            ("COPY a FROM 'a.csv'", false),
+            (
+                "CREATE OR REPLACE TABLE a (n INT); INSERT INTO a FROM b",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE a AS FROM a UNION ALL FROM b",
+                false,
+            ),
+            ("CREATE OR REPLACE TABLE main.a AS PIVOT a ON n", false),
+            (
+                "CREATE OR REPLACE TEMP TABLE m AS FROM a UNION ALL FROM b; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TEMP TABLE m AS WITH a AS (FROM a) FROM a UNION ALL FROM b; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            ("CREATE OR REPLACE TABLE a AS FROM query_table('a')", false),
+            ("CREATE OR REPLACE TABLE b AS FROM a; TRUNCATE a", false),
+            (
+                "CREATE OR REPLACE TABLE a AS (WITH a AS (FROM a) FROM a UNION ALL FROM b)",
+                false,
+            ),
+            // `raw` may be the database's own name, so this may be one table.
+            ("CREATE OR REPLACE TABLE a AS FROM raw.a", false),
+            (
+                "CREATE OR REPLACE TABLE a AS SELECT 1; EXPORT DATABASE 'all'",
+                true,
+            ),
+            (
+                "EXPORT DATABASE 'all'; CREATE OR REPLACE TABLE a AS SELECT 1",
+                false,
+            ),
+            ("CREATE OR REPLACE", false),
+            ("CREATE OR REPLACE TABLE", false),
+            ("SELECT 'unended", false),
+        ] {
+            assert_eq!(rebuilds(sql), expected, "{sql}");
+        }
     }
 
     #[test]

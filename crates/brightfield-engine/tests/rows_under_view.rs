@@ -479,3 +479,122 @@ fn an_order_naming_a_missing_column_is_refused_by_the_count() {
         ALL_ROWS
     );
 }
+
+/// The `id` column of the pages of `view`, read `limit` rows at a time.
+fn ids(session: &Session, view: &RowsView, limit: u64) -> Vec<f64> {
+    doubles(&pages(session, view, limit), "id")
+}
+
+#[test]
+fn a_session_in_stored_order_pages_the_rows_as_the_file_holds_them() {
+    // `id` counts the rows in the order the file holds them, and `a`, the
+    // first column, sorts them another way. Every value of `b` repeats.
+    let path = parquet_of(
+        "stored_order",
+        "SELECT ((i * 7919) % 10007)::DOUBLE AS a, i::DOUBLE AS id, (i % 5)::DOUBLE AS b \
+         FROM range(10000) r(i) ORDER BY i",
+    );
+    let stored: Vec<f64> = (0..10_000).map(f64::from).collect();
+    let mut session = session_over(path.to_str().unwrap(), "a", "b");
+    let all = view(None, None);
+    assert_ne!(
+        ids(&session, &all, 700),
+        stored,
+        "ORDER BY ALL sorts by `a`"
+    );
+
+    session.set_stored_row_order(true);
+    assert_eq!(ids(&session, &all, 700), stored, "read from the file");
+    session.materialise_source("t", 64 * 1024 * 1024).unwrap();
+    assert_eq!(ids(&session, &all, 700), stored, "read from the copy");
+
+    // The unviewed read is the same window, and shows no column of its own.
+    let page = session
+        .execute_step_rows_window(0, 4_000, 10, RowsAudience::Reader)
+        .unwrap();
+    assert_eq!(doubles(&page, "id"), stored[4_000..4_010]);
+    assert_eq!(page[0].num_columns(), 3);
+
+    // A condition keeps the order, one that DuckDB answers with a join
+    // included.
+    let kept: Vec<f64> = stored.iter().copied().filter(|i| i % 5.0 == 3.0).collect();
+    for condition in ["b = 3", "b IN (SELECT max(b) - 1 FROM t)"] {
+        assert_eq!(
+            ids(&session, &view(Some(condition), None), 300),
+            kept,
+            "{condition}"
+        );
+    }
+    // A star in a condition reads the table's own columns and no other, so the
+    // pages hold the rows the count found.
+    for (condition, rows) in [
+        ("COLUMNS(*) >= 3", None),
+        ("(a, id, b) IN (SELECT * FROM t WHERE id < 50)", Some(50)),
+        ("(a, id, b) IN (FROM t WHERE id < 50)", Some(50)),
+    ] {
+        let starred = view(Some(condition), None);
+        let count = session
+            .step_rows_count_view(0, RowsAudience::Reader, &starred)
+            .unwrap();
+        assert_eq!(ids(&session, &starred, 3_000).len() as u64, count);
+        assert!(rows.is_none_or(|rows| rows == count), "{condition}");
+    }
+    // A product and `count(*)` hold no such star.
+    for condition in ["b * 2 = 6", "b = 3 AND (SELECT count(*) FROM t) > 0"] {
+        assert_eq!(
+            ids(&session, &view(Some(condition), None), 300),
+            kept,
+            "{condition}"
+        );
+    }
+    // The cell under the cursor is read from the row the page shows there.
+    assert_eq!(
+        session
+            .cell_literal(0, RowsAudience::Reader, &view(Some("b = 3"), None), 2, "id")
+            .unwrap(),
+        CellLiteral::Value("13".into())
+    );
+    // An order the reader gives still leads.
+    let by_a = ids(&session, &view(None, Some("a")), 700);
+    session.set_stored_row_order(false);
+    assert_eq!(by_a, ids(&session, &all, 700));
+    let _ = std::fs::remove_file(path);
+}
+
+/// A table with no column to chart is written as a page with no mark on it,
+/// whose rows are read at index 0. They keep their stored order too.
+#[test]
+fn a_page_with_no_charts_pages_its_rows_in_stored_order() {
+    let path = parquet_of(
+        "stored_order_no_charts",
+        "SELECT i::DOUBLE AS id, (i % 5)::DOUBLE AS b FROM range(1000) r(i) ORDER BY i DESC",
+    );
+    let spec = format!(
+        "data:\n  t: {{ file: \"{}\" }}\nvconcat: []\n",
+        path.display()
+    );
+    let parsed = parse_spec(&spec, Format::Yaml).expect("the spec parses");
+    let analysis = analyse_spec(&parsed.spec).expect("the spec analyses");
+    let mut session = Engine::new()
+        .load_spec(parsed.spec, analysis, None)
+        .expect("the spec loads")
+        .session;
+    let all = view(None, None);
+    let stored: Vec<f64> = (0..1000).rev().map(f64::from).collect();
+    let by_id: Vec<f64> = (0..1000).map(f64::from).collect();
+    assert_eq!(
+        ids(&session, &all, 300),
+        by_id,
+        "ORDER BY ALL sorts by `id`"
+    );
+
+    session.set_stored_row_order(true);
+    assert_eq!(ids(&session, &all, 300), stored);
+    let page = session
+        .execute_step_rows_window(0, 400, 10, RowsAudience::Reader)
+        .unwrap();
+    assert_eq!(doubles(&page, "id"), stored[400..410]);
+    let kept: Vec<f64> = stored.iter().copied().filter(|i| i % 5.0 == 3.0).collect();
+    assert_eq!(ids(&session, &view(Some("b = 3"), None), 70), kept);
+    let _ = std::fs::remove_file(path);
+}

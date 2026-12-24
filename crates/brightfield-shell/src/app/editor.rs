@@ -227,6 +227,27 @@ impl ChartDoc {
         self.making_operator.take()
     }
 
+    /// The step settings form currently open, if any.
+    #[must_use]
+    pub const fn making_settings(&self) -> Option<&crate::step_settings::MakingSettings> {
+        self.making_settings.as_ref()
+    }
+
+    /// Mutable access to the open step settings form.
+    pub fn making_settings_mut(&mut self) -> Option<&mut crate::step_settings::MakingSettings> {
+        self.making_settings.as_mut()
+    }
+
+    /// Open a step settings form on the document.
+    pub(crate) fn set_making_settings(&mut self, making: crate::step_settings::MakingSettings) {
+        self.making_settings = Some(making);
+    }
+
+    /// Close the open step settings form and return it.
+    pub(crate) fn take_making_settings(&mut self) -> Option<crate::step_settings::MakingSettings> {
+        self.making_settings.take()
+    }
+
     /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
     /// (`2024-01-05T10:00:00Z`) to match DuckDB's `CAST(col AS VARCHAR)`
     /// (`2024-01-05 10:00:00+00`) so synthesized rules match preview output.
