@@ -2868,8 +2868,8 @@ plot:
         assert!(emitted.sql.contains("a > 1"));
     }
 
-    /// Only the mark asked for loses its selection, counted across plots as
-    /// [`collect_marks`] counts.
+    /// The mark asked for loses its selection and the others keep theirs,
+    /// counted across plots as [`collect_marks`] counts.
     #[test]
     fn without_filter_by_takes_the_selection_off_one_mark() {
         let spec = brightfield_spec::parse_spec(

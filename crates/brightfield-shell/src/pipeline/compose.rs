@@ -275,9 +275,9 @@ pub(super) struct ComposeInputs<'a> {
 }
 
 /// For each mark, the rows it draws without its selection, where that
-/// selection is what left every data mark of its plot with no rows. `None` for
-/// every other mark: its plot has rows, was refused or is not composed, or its
-/// source has no rows either.
+/// selection is what left its plot's data marks with no rows. `None` where the
+/// plot has rows, was refused or is not composed, or its source has no rows
+/// either.
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -588,8 +588,8 @@ pub(super) fn compose_from_results(
             // order, and a `ChartData` is exactly as long-lived as the `&Scene`
             // built from it needs).
             let mut synthetic_batches: Vec<RecordBatch> = Vec::new();
-            // Stands in for each layer of `chart_data` whose rows are only there
-            // to settle the frame, once it is settled.
+            // Stands in for a layer of `chart_data` whose rows are there to settle
+            // the frame, once it is settled.
             let mut frame_only: Vec<Option<RecordBatch>> = Vec::new();
             let mut chart_data: Vec<ChartData<'_>> = Vec::new();
             // Set by the empty-under-navigation fallback below, and there alone,
