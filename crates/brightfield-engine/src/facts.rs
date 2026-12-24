@@ -69,7 +69,7 @@ pub struct NumberExtent {
     /// The largest value.
     pub max: f64,
     /// The smallest value above zero, where a logarithmic ramp starts. `None`
-    /// for a column with none.
+    /// when the largest value is zero or below.
     pub least_positive: Option<f64>,
 }
 
@@ -212,8 +212,8 @@ pub(crate) fn number_extent_sql(col: &str, unsampled: &str) -> String {
 }
 
 /// Run [`number_extent_sql`]'s statement. `None` when the column has no number
-/// in it, a date column's answer too, or an infinite one, between which and
-/// anything else there is no ramp.
+/// in it, a date column's answer too, or when an end is infinite, since a ramp
+/// cannot run to it.
 pub(crate) fn read_number_extent(
     conn: &Connection,
     sql: &str,

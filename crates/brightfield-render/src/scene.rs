@@ -595,7 +595,7 @@ fn restored_band_categories(
 }
 
 /// The ramp a colour channel's scale should run once the sample is accounted
-/// for, or `None` when there is nothing to put back.
+/// for, or `None` for a scale that is not a ramp or has no measured ends.
 ///
 /// WIDENED over what the scale carries, as a positional axis is: the drawn
 /// domain also holds what the plot's other marks gave it, a hexbin's counts or
@@ -1416,7 +1416,7 @@ impl Unrestorable {
 ///   mark feeds, such as the counts of a hexbin beside the sampled dots, is
 ///   over rows the sample never touched and is not refused.
 /// - [`Scale::Quantile`] — refused when a sampled mark feeds it, because its
-///   cuts need every value.
+///   cuts are taken from the values between the ends as well as the ends.
 /// - [`Scale::Diverging`] — neither restored nor refused: a sampled plot draws
 ///   it about the pivot and reach of the drawn rows.
 ///
