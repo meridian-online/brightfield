@@ -50,7 +50,7 @@ The shelf stays as it is: the direct way to put a column on a channel. A click o
 
 The chart carries no message about data it did not receive. The way to the answer is the spine:
 
-- **A step that lost something shows it on its row**: `507 rows, 105 left out` for a filter, `612 rows, 105 values not converted` for a conversion.
+- **A step that lost something shows it on its row**: `507 rows, 105 left out` for a filter, `612 rows, 105 values not converted` for a source typed as it loads.
 - **Clicking the step** focuses its table, as now, and the Step section says what came in, what went out and what was lost. "Show the rows left out" or "Show the values not converted" opens them in the grid.
 - **From a chart**, the Inspector's Reads line names the table and is a link to the step that made it.
 
@@ -59,11 +59,12 @@ Each step says only what is true of it:
 | The step | What it shows |
 |---|---|
 | Filters rows | Rows in, rows out, rows left out, and the rows themselves |
-| Converts a column's type | Rows, which do not change, and how many values did not convert, with those values. The row stays and its value is missing |
+| Types a source as it loads | Rows, which do not change, and how many values did not convert, with those values. The row stays and its value is missing |
+| Changes a column's type, as an operation the analyst added | Rows only. It converts every value or the step fails, and then the section shows the failure's reason |
 | Summarises, joins, unpivots or removes duplicates | Rows in and rows out, with no "left out" |
 | SQL that Brightfield cannot read as one of these | Rows out only |
 
-The prototype's cleaning step dropped the rows it could not read. Brightfield's own conversions keep them, so the missing month is found in the same place and in truer words. A SQL step that drops them reads as a filter does.
+The prototype's cleaning step dropped the rows it could not read. When Brightfield types a source as it loads, it keeps them, so the missing month is found in the same place and in truer words. A SQL step that drops them reads as a filter does.
 
 Where a known repair fits, such as amounts written with a pound sign, the Step section offers it as an edit of that step, previewed like any other.
 
@@ -127,9 +128,9 @@ What follows from it:
 
 **One move, one undo entry.** The draft chart already records what a country map wrote, so that it can be taken back. A move now holds its chart edits and the step it added. Until Save, that step's rows come from its preview, and nothing in the Protocol's folder is touched.
 
-**The country map is the one exception.** It needs several steps, a relationship and two copied files, and its outlines are read from the folder. So it goes on writing when it is picked, and taking back what it wrote if it is not saved, as it does now: the steps, the relationship and the copied files. It joins the undo rule above, so one Step back does the same. Two things stay behind, as they do today: the run's output under `build/`, and the Protocol itself when picking the map had to save a plain data file as one first. The outcome says before it is picked that it will save the file as a Protocol.
+**The country map is the one exception.** It needs several steps, a relationship and two copied files, and its outlines are read from the folder. So it goes on writing when it is picked, and taking back what it wrote if it is not saved, as it does now: the steps, the relationship and the copied files. It joins the undo rule above, so one Step back does the same. Three things stay behind, as they do today: the run's output under `build/`, copies of rows under `.grid/`, and the Protocol itself when picking the map had to save a plain data file as one first. The outcome says before it is picked that it will save the file as a Protocol.
 
-**Lost data reuses what is already recorded.** A conversion already writes one row to a `<table>__failed` table for each value that did not convert, with a badge and a pill in the grid's header. The step's row and the Step section read that same table and count values, never rows: a row that fails in two columns is two values. Only the host table's own failures are counted, not those of datasets folded into it. For a filter, rows in and out are the two tables' counts from the last run. The rows left out are those for which the condition is false or missing, read by a query when they are asked for. Where the step has not run, or something above it has changed since, the counts are not shown and the section says to run it. When the step sits in a closed drawer on the spine, the drawer's row carries the count, as it carries the failed-rows badge now.
+**Lost data reuses what is already recorded.** Typing a source already writes one row to a `<table>__failed` table for each value that did not convert, with a badge and a pill in the grid's header. The step's row and the Step section read that same table and count values, never rows: a row that fails in two columns is two values. A dataset folded into the table is included and named: `105 values not converted, 5 of them from <dataset>`. The badge, the pill, the step's row and the rows opened all give that one total in those words. For a filter, rows in and out are the two tables' counts from the last run. The rows left out are those for which the condition is false or missing, read by a query when they are asked for. Where the step has not run, or something above it has changed since, the counts are not shown and the section says to run it. When the step sits in a closed drawer on the spine, the drawer's row carries the count, as it carries the failed-rows badge now.
 
 **Refusals stay where they are.** On an untrusted or read-only Protocol, outcomes that only change the chart still preview. Those that add a step are greyed with the existing reason.
 
@@ -160,7 +161,7 @@ Each is a pull request of its own and is usable when it lands.
 - **Nine tasks, end to end.** The prototype's tasks become window tests, driven by pointer and by keyboard: count by group, compare several columns over time, show which is biggest, match a picture, fix crowded labels, show a target, show two measures, explain closed days, find a missing month.
 - **Nothing cut off.** One test takes every mark, every option of each mark, every plot setting and every legend option in the schema. It fails if any cannot be reached both from a part and from the search.
 - **Nothing written early.** Keeping an outcome that adds a step, and then not saving, leaves the Protocol's folder byte for byte as it was. For the country map, taking it back leaves the manifest, the step files, the model file and `data/boundaries/` as they were after any first save.
-- **Lost data is counted truly.** A source with one row that fails in two columns shows the same rows in and out and two values not converted. A filter whose condition is missing for a row counts that row as left out.
+- **Lost data is counted truly.** A source with one row that fails in two columns shows the same rows in and out and two values not converted. A folded dataset's failures are in every surface's total, and named. A filter whose condition is missing for a row counts that row as left out.
 - **Every outcome holds.** Each is applied to each kind of chart it claims to fit. The result must draw, save, reopen the same, and step back to exactly where it began.
 - **The chart file is portable.** Files written by the two-measure and note outcomes are drawn by Mosaic itself, at the release Brightfield vendors, in the side-by-side comparison now being built. Those outcomes do not ship until that check covers them, and it fails when Mosaic cannot run.
 - **It keeps up.** Over a table of a million rows, the Change section opens in one frame and a preview never blocks the window.
@@ -184,7 +185,7 @@ Hugh, 24 December 2026:
 
 1. **The options open in the right rail**, as in the prototype, and not in a card over the chart. A click on an axis therefore opens the rail where it now opens the shelf's list.
 2. **A setting Brightfield cannot draw yet is listed and greyed**, not hidden and not writable.
-3. **"Left out" is said only for steps that filter.** A conversion keeps every row and counts values instead. A summary that turns 612 rows into 8 has not dropped 604.
+3. **"Left out" is said only for steps that filter.** Typing a source keeps every row and counts values instead. A summary that turns 612 rows into 8 has not dropped 604.
 4. **Clicking a step from a chart still opens that step's table.** The counts and the way to the left-out rows are beside it, in the rail.
 5. **Agent proposals wait.** Hugh first described the flow as including them. The prototype did not, so they are left for a later design.
 6. **A saved chart may hold two stacked plots.** Without it, the third way to show two measures would have to be a dashboard.
