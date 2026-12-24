@@ -28,8 +28,11 @@
 //!   (`count(*) AS …`), or the plan is a scalar aggregate with no grouping keys
 //!   at all. There is no such column below the `GROUP BY` to filter on, and
 //!   filtering above would drop finished bins by their own height, which is not
-//!   what "show me this range" means. The axis is dropped: nothing is emitted
-//!   for it, the mark still draws, and the scale override crops it visually.
+//!   what "show me this range" means. A mark whose channel holds a window over
+//!   the grouped rows, a running total or a rank, is declined too: over the
+//!   groups in view alone it has other values. The axis is dropped: nothing is
+//!   emitted for it, the mark still draws, and the scale override crops it
+//!   visually.
 //!
 //! Declining is a BAIL, not an error. A navigation gesture must never take a
 //! chart down.
@@ -53,7 +56,7 @@
 //! in and the reason this paragraph exists.
 
 use crate::cube::find_top_level_as;
-use crate::ir::{Predicate, QueryPlan, ScalarValue};
+use crate::ir::{AggregateExpr, Predicate, QueryPlan, ScalarValue};
 use crate::lower::quoted_name;
 use crate::passes::Pass;
 
@@ -118,8 +121,13 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Filter { input, .. } => axis_pushdown(input, column),
         QueryPlan::Aggregation {
-            input, group_by, ..
+            input,
+            group_by,
+            aggregates,
         } => {
+            if aggregates.iter().any(runs_over_groups) {
+                return Pushdown::Decline;
+            }
             // A computed channel's column is not one of the source's, so a key
             // worked out in the grouping itself leaves nothing beneath it for
             // a predicate to name.
@@ -140,6 +148,21 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
     }
+}
+
+/// Whether an output is a channel's own window over the grouped rows, a running
+/// total or a rank: over fewer groups it has other values, so a pan would
+/// change it. The edges of a stack are windows too, each within one bar, and
+/// are worked out again over the rows in view.
+fn runs_over_groups(output: &AggregateExpr) -> bool {
+    let AggregateExpr::Raw(text) = output else {
+        return false;
+    };
+    find_top_level_as(text).is_some_and(|at| {
+        let column = text[at + 4..].trim().trim_matches('"');
+        brightfield_spec::transform::is_computed_column(column)
+            && brightfield_spec::transform::text_has_window(&text[..at])
+    })
 }
 
 /// Whether the rows of `plan` have a computed channel's `column`.
@@ -490,7 +513,7 @@ mod tests {
     // Aggregating plans — the placement that makes zoom and brush agree
     // -----------------------------------------------------------------------
 
-    use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, SortDir};
+    use crate::ir::{AggregateCall, AggregateFunction, SortDir};
 
     /// The shape every binning lowerer emits: `ORDER BY` over a `GROUP BY`
     /// whose key is a computed bin centre aliased BACK to the channel column,

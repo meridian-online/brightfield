@@ -1057,7 +1057,8 @@ fn text_aggregates(text: &str) -> bool {
 }
 
 /// Whether SQL text holds a function over a window, outside any subquery.
-fn text_has_window(text: &str) -> bool {
+#[must_use]
+pub fn text_has_window(text: &str) -> bool {
     calls(text).iter().any(|call| call.windowed)
 }
 

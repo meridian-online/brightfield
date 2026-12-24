@@ -970,6 +970,32 @@ fn a_pan_over_dates_reads_the_days_in_view() {
     }
 }
 
+/// A running total over grouped days keeps its values as the reader pans, and
+/// the page says the mark is of all the days. A plain total beside it is worked
+/// out again over the days in view.
+#[test]
+fn a_pan_leaves_a_running_total_as_it_was() {
+    let (lo, hi) = TEN_DAYS;
+    let drawn = |y: &str| {
+        let mut session = days(&format!(
+            "  - {{ mark: lineY, data: {{ from: $chosen }}, x: d, y: {y} }}\n"
+        ));
+        let whole = numbers(&session.execute_mark(0).expect("the line"), "__bf_ch_y");
+        let extent = NavigationExtent {
+            x: Some(AxisExtent::new("d", lo, hi).over_time(true)),
+            y: None,
+        };
+        let (_, panned) = session.navigate("root", extent).remove(0);
+        let panned = numbers(&panned.expect("the panned line"), "__bf_ch_y");
+        (whole, panned, session.declined_navigation("root").len())
+    };
+    let (whole, panned, declined) = drawn("{ sum: { sum: v }, orderby: d }");
+    assert_eq!(whole.last(), Some(&1770.0));
+    assert_eq!((panned, declined), (whole, 1));
+    let (whole, panned, declined) = drawn("{ median: v }");
+    assert_eq!((whole.len(), panned.len(), declined), (60, 10, 0));
+}
+
 /// A brush over dates binned as numbers compares the numbers, so the chart it
 /// filters keeps the days under it.
 #[test]

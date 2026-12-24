@@ -218,8 +218,8 @@ pub struct AxisHit {
 
 impl PlotHandle {
     /// The range `lo` to `hi` in view on `channel`'s axis, as the engine
-    /// filters by it. `None` for an axis that names no column: a bound with
-    /// nothing to bind to is no filter.
+    /// filters by it. `None` for an axis with no column of its own, whose bound
+    /// would have no column to compare.
     #[must_use]
     pub fn axis_extent(
         &self,
