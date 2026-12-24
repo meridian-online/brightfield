@@ -682,7 +682,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: EPOCH_AI_MODELS,
-            revision: 6,
+            revision: 7,
             files: EPOCH_AI_MODELS_FILES,
         }),
     },

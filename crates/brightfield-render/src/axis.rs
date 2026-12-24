@@ -3810,7 +3810,7 @@ mod tests {
 
     #[test]
     fn plot_title_box_leaves_trailing_gutter_between_adjacent_tiles() {
-        let left_title = "Notable models published per year, compute recorded or not";
+        let left_title = "Notable models published, in five-year bars, compute recorded or not";
         let tile_width = 280.0;
         let box_ = plot_title_box(left_title, tile_width);
         assert!(

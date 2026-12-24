@@ -209,6 +209,7 @@ pub fn menu_bar() -> Vec<Menu> {
                     asks("set-role"),
                     asks("fold-table"),
                     acts("unfold-table"),
+                    acts("split-combined-table"),
                     acts("leave-out-table"),
                     acts("include-table"),
                     asks("retype-column"),
