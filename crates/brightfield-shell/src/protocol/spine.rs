@@ -3328,9 +3328,9 @@ steps:
         assert_lit_from_customers(&mut model, &["Shape"], &["Acquire", "Shape", "orders"]);
     }
 
-    /// With `Warnings` on, the stages in `closed` collapsed and a lineage focus
-    /// on `customers`, the rows in `downstream` are lit downstream and none are
-    /// upstream.
+    /// Turn `Warnings` on, collapse the stages in `closed` and focus the lineage
+    /// on `customers`. Upstream, expect no lit row or card; downstream, expect
+    /// the lit rows to be `downstream`.
     fn assert_lit_from_customers(model: &mut ProtocolModel, closed: &[&str], downstream: &[&str]) {
         use brightfield_protocol::filter::LineageDirection;
 
