@@ -735,7 +735,8 @@ impl MakingOperator {
 
     /// `name`, or `name_2`, `name_3` and so on when the Protocol already has a
     /// table or a step called `name` in any case, so a followed table name
-    /// never replaces a table another step makes.
+    /// does not replace a table another step makes
+    /// (`a_followed_output_steps_past_a_table_the_protocol_has`).
     fn free_table_name(&self, name: &str) -> String {
         let taken: Vec<String> = self
             .tables
@@ -755,7 +756,7 @@ impl MakingOperator {
 
     /// Run the slot's [`OperatorUi::follow`] hook after a change: its key takes
     /// the new value while it still holds the last one given, and stops
-    /// following once it holds anything else.
+    /// following once it holds another.
     pub fn apply_follow(&mut self) {
         let Some(last) = self.followed.clone() else {
             return;

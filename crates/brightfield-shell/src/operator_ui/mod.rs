@@ -185,13 +185,14 @@ pub struct OperatorUi {
     /// is left alone. The value is a string, which the form's text fields read
     /// from the draft on every frame. The key names a table the step makes:
     /// the form adds `_2`, `_3` and so on to a value the Protocol already has
-    /// as a table or a step, so the step replaces no table of another's, and
-    /// it follows nothing while a kept step is corrected or a saved one edited.
+    /// as a table or a step, so the step does not replace another's table,
+    /// and following is off while a kept step is corrected or a saved one
+    /// edited.
     pub follow: Option<Follow>,
 }
 
 /// An [`OperatorUi::follow`] hook: the `with:` key that follows the rest of the
-/// draft and the value it should hold now, or `None` when nothing follows.
+/// draft and the value it should hold now, or `None` when no key follows.
 pub type Follow = fn(&OperatorDraft) -> Option<(&'static str, String)>;
 
 impl std::fmt::Debug for OperatorUi {
@@ -395,7 +396,7 @@ pub fn file_stem_slug(path: &str) -> Option<String> {
 }
 
 /// The table a file reader's `output` follows: the slugged stem of the file
-/// the draft's `path_key` names, or `default` while it names none.
+/// the draft's `path_key` names, or `default` while it names no file.
 #[must_use]
 pub fn output_from_file(draft: &OperatorDraft, path_key: &str, default: &str) -> String {
     draft
