@@ -665,8 +665,7 @@ pub(super) fn draw_model_navigator_rail(
                             },
                             muted: &|_| false,
                             folds: true,
-                            edits_step: &|_| false,
-                            edit_refusal: None,
+                            step_menu: &|_| None,
                         };
                         let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
                         protocol_doc.spine_drawn = listed.rows;
@@ -981,21 +980,35 @@ impl MeridianApp {
     ) -> bool {
         self.restricted = None;
         let dir = protocol.dir.clone();
-        let discoverer = crate::discovery::Dovetail::new(&runner);
-        let doc = match crate::model_pane::ModelPane::open(protocol, runner) {
-            Ok(mut doc) => {
-                doc.set_before_run(self.join_workbench.worker.drain_handle());
-                // The open wrote the sample pass's model; the full pass lands while it shows.
-                if full_pass {
-                    doc.start_full_pass(discoverer);
-                }
-                doc
+        match crate::model_pane::ModelPane::open(protocol, runner) {
+            Ok(doc) => {
+                self.adopt_model_pane(ctx, doc, full_pass, record_open);
+                true
             }
             Err(e) => {
                 self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
-                return false;
+                false
             }
-        };
+        }
+    }
+
+    /// Take the model pane `doc`, read on whichever thread, into the window in place of what it
+    /// held: the half of [`Self::open_model_pane_with`] after the read.
+    pub(super) fn adopt_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        mut doc: crate::model_pane::ModelPane,
+        full_pass: bool,
+        record_open: bool,
+    ) {
+        self.restricted = None;
+        let dir = doc.protocol.dir.clone();
+        doc.set_before_run(self.join_workbench.worker.drain_handle());
+        // The open wrote the sample pass's model; the full pass lands while it shows.
+        if full_pass {
+            let discoverer = crate::discovery::Dovetail::new(doc.runner());
+            doc.start_full_pass(discoverer);
+        }
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         let prev_staged = self.staged_protocol_dir();
@@ -1074,7 +1087,6 @@ impl MeridianApp {
             ),
         ));
         ctx.request_repaint();
-        true
     }
 
     /// Reload the open multi-table own-files Protocol's source files from disk,

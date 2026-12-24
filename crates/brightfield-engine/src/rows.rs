@@ -2,7 +2,7 @@
 
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::vocab::MarkKind;
-use brightfield_sql::emit::{collect_marks, emit_rows_query, RowsAudience};
+use brightfield_sql::emit::{collect_marks, emit_rows_query, rows_source, RowsAudience};
 use brightfield_sql::ir::SelectionPredicate;
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
@@ -11,8 +11,8 @@ use crate::error::{self, EngineError};
 use crate::nearest;
 
 use super::{
-    collect_column_refs, escape_ident, gate_condition, gate_order, ordered_window_sql,
-    serialized_sql, unordered_window_sql, Session,
+    collect_column_refs, condition_has_star, escape_ident, gate_condition, gate_order,
+    ordered_window_sql, serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
 };
 
 /// The ordered distinct values of a source column, resolved for a
@@ -614,6 +614,10 @@ impl Session {
     /// under that order, which is harmless here: any permutation of
     /// identical rows yields byte-identical windows.
     ///
+    /// A session told its rows have an order of their own
+    /// ([`Self::set_stored_row_order`]) pages by each row's place in the source
+    /// instead, which is as total an order.
+    ///
     /// The order makes a deep offset cost an ordered scan of the prefix on
     /// every read. That cost is carried on the same terms as this read being
     /// synchronous at all (the posture the [`coordinator`] module note
@@ -717,7 +721,12 @@ impl Session {
         }
         let rows_sql = self.step_rows_sql_view(index, audience, view)?;
         let Some(order) = &view.order else {
-            return Ok(unordered_window_sql(&rows_sql, offset, limit));
+            // The stored order numbers the rows beneath the condition, where a
+            // star would read the number as one more column.
+            if self.stored_row_order && view.condition.as_deref().is_some_and(condition_has_star) {
+                return Ok(unordered_window_sql(&rows_sql, offset, limit));
+            }
+            return Ok(self.own_order_window_sql(index, &rows_sql, offset, limit));
         };
         // DuckDB rejects `ALL` after an order list, so the tie-break lists
         // the step's columns by position instead, giving the same total order
@@ -891,11 +900,49 @@ impl Session {
         Ok(CellLiteral::Value(literal.unwrap_or_else(|| quote(&text))))
     }
 
-    /// `ORDER BY ALL LIMIT limit OFFSET offset` over `rows_sql`, for the mark
-    /// at `index` — the read of a window with no order of its own. A window
-    /// under a [`RowsView`] with an order builds its SQL in
-    /// [`Self::window_view_sql`], which shares [`unordered_window_sql`] for the
-    /// case without one.
+    /// Read windows with no order of their own in the order the rows are
+    /// stored in, rather than in `ORDER BY ALL`. For a session over a table a
+    /// run made: a sort step's order is the order its rows are stored in, and
+    /// nothing else says what it was.
+    ///
+    /// **The caller vouches for the source it reads.** Turn this on only while
+    /// reading a mark whose source hands its rows back in the same order when
+    /// read again: a file, the session's copy of one, or a projection of
+    /// either. A source that groups or joins can hand them back in another
+    /// order, and its pages would then repeat and lose rows.
+    pub fn set_stored_row_order(&mut self, stored: bool) {
+        self.stored_row_order = stored;
+    }
+
+    /// Whether [`Self::set_stored_row_order`] is on.
+    #[must_use]
+    pub const fn stored_row_order(&self) -> bool {
+        self.stored_row_order
+    }
+
+    /// The SQL of a window over `rows_sql`, the rows of the mark at `index`,
+    /// when the view gives no order: in stored order where
+    /// [`Self::set_stored_row_order`] asks for it, and in `ORDER BY ALL`
+    /// otherwise.
+    fn own_order_window_sql(
+        &self,
+        index: usize,
+        rows_sql: &str,
+        offset: u64,
+        limit: u64,
+    ) -> String {
+        if self.stored_row_order {
+            if let Some(source) = rows_source(&self.spec, index) {
+                return stored_order_window_sql(rows_sql, source, offset, limit);
+            }
+        }
+        unordered_window_sql(rows_sql, offset, limit)
+    }
+
+    /// The window of `rows_sql` at `offset`, for the mark at `index`: the read
+    /// of a window with no order given. A window under a [`RowsView`] builds
+    /// its SQL in [`Self::window_view_sql`], which shares
+    /// [`Self::own_order_window_sql`] for the case without an order.
     fn window_rows(
         &self,
         index: usize,
@@ -903,7 +950,7 @@ impl Session {
         offset: u64,
         limit: u64,
     ) -> Result<Vec<RecordBatch>, EngineError> {
-        let sql = unordered_window_sql(rows_sql, offset, limit);
+        let sql = self.own_order_window_sql(index, rows_sql, offset, limit);
         self.query_arrow_raw(&sql).map_err(|e| {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })
