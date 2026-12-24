@@ -1,0 +1,66 @@
+{
+  "example": "density-groups",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "Density1DMark",
+          "channels": {
+            "x": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "fillOpacity": {"value":0.4},
+            "offset": {"value":null}
+          },
+          "data": {
+            "rows": 3072,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":53145.6},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":1024,"Chinstrap":1024,"Gentoo":1024}},
+              "y": {"type":"value","nulls":0,"min":0,"max":52.8507506,"sum":41328.57177}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "y": {"type":"linear","time":false,"domain":[0,52.8507506]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    }
+  ],
+  "inputs": [
+    {"kind":"menu","as":"normalize","options":["none","sum","max"]},
+    {"kind":"menu","as":"stack","options":[false,true]},
+    {"kind":"menu","as":"offset","options":[null,"normalize","center"]}
+  ],
+  "actions": [
+    {
+      "input": 0,
+      "action": "choose",
+      "selections": [{"name":"normalize","value":"sum"}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 3072,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":53145.6},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":1024,"Chinstrap":1024,"Gentoo":1024}},
+              "y": {"type":"value","nulls":0,"min":0,"max":0.003052921219,"sum":2.980059424}
+            }
+          }
+        }
+      ]
+    },
+    {"input":1,"action":"choose","selections":[{"name":"stack","value":true}],"changed":[]},
+    {
+      "input": 2,
+      "action": "choose",
+      "selections": [{"name":"offset","value":"normalize"}],
+      "changed": [{"plot":0,"mark":0,"channels":{"offset":{"value":"normalize"}}}]
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+- layer: 3
+  at: plot 1, color scale
+  mosaic: 'ordinal, foo first, doh last, 5 values, 5 different: bar x1, baz x1, bop x1 (#1050c933)'
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 2, symbol scale
+  mosaic: 'ordinal, foo first, doh last, 5 values, 5 different: bar x1, baz x1, bop x1 (#1050c933)'
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 3, opacity scale
+  mosaic: linear 0 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 4, opacity scale
+  mosaic: linear 0 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 5, color scale
+  mosaic: linear 0 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 6, color scale
+  mosaic: linear 0 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 7, color scale
+  mosaic: log 1 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 8, color scale
+  mosaic: diverging -100 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 9, color scale
+  mosaic: diverging-symlog -100 to 100
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 10, color scale
+  mosaic: threshold, 20 first, 80 last, 4 values, 20 to 80, sum 200 (#83aeb6e2)
+  brightfield: none
+  cause: legends
+- layer: 3
+  at: plot 11, color scale
+  mosaic: threshold, 0 first, 80 last, 5 values, 0 to 80, sum 150 (#f62fecdf)
+  brightfield: none
+  cause: legends
+- layer: 4
+  at: example
+  mosaic: 14 actions
+  brightfield: not drawn
+  cause: legends

@@ -1,0 +1,138 @@
+{
+  "example": "density1d",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "Density1DMark",
+          "channels": {
+            "x": {"column":"delay","expression":"\"delay\""},
+            "fill": {"value":"#888"},
+            "fillOpacity": {"value":0.5}
+          },
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":-58,"max":180,"sum":62464},
+              "y": {"type":"value","nulls":0,"min":0.513311151,"max":6487.281567,"sum":992236.0314}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[-58,180]},
+        "y": {"type":"linear","time":false,"domain":[0,6487.281567]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "Density1DMark",
+          "channels": {
+            "x": {"column":"distance","expression":"\"distance\""},
+            "fill": {"value":"#888"},
+            "fillOpacity": {"value":0.5}
+          },
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "distance": {"type":"value","nulls":0,"min":108,"max":2298,"sum":1231872},
+              "y": {"type":"value","nulls":0,"min":3.734993444,"max":285.359288,"sum":107595.3643}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"log","time":false,"domain":[108,2298]},
+        "y": {"type":"linear","time":false,"domain":[0,285.359288]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"slider","as":"bandwidth","min":0.1,"max":100,"step":0.1}],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [1.29122807,120.2912281],
+          "predicate": "(\"delay\" BETWEEN 1.2912280701754426 AND 120.29122807017544)",
+          "rows": 104643
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "distance": {"type":"value","nulls":0,"min":108,"max":2298,"sum":1231872},
+              "y": {"type":"value","nulls":0,"min":0.9098704643,"max":136.5853541,"sum":48778.46444}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [231.3345368,1067.096289],
+          "predicate": "(\"distance\" BETWEEN 231.33453681978028 AND 1067.0962888843446)",
+          "rows": 181566
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":-58,"max":180,"sum":62464},
+              "y": {"type":"value","nulls":0,"min":0,"max":5132.656449,"sum":779606.2558}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 0,
+      "action": "move to",
+      "selections": [{"name":"bandwidth","value":50.1}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":-58,"max":180,"sum":62464},
+              "y": {"type":"value","nulls":0,"min":18.1812605,"max":3562.629087,"sum":987287.5275}
+            }
+          }
+        },
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 1024,
+            "summary": {
+              "distance": {"type":"value","nulls":0,"min":108,"max":2298,"sum":1231872},
+              "y": {"type":"value","nulls":0,"min":9.582202783,"max":222.3928006,"sum":106733.9656}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

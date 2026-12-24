@@ -1,0 +1,20 @@
+- layer: 3
+  at: plot 1, mark 1 (raster), x cells
+  mosaic: 0.00338678 wide
+  brightfield: 0.0196433 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (raster), y cells
+  mosaic: 0.00261583 wide
+  brightfield: 0.0091554 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, color scale
+  mosaic: diverging -414 to 414
+  brightfield: linear 0 to 5
+  cause: grid-colours
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $interp is none
+  brightfield: no control drawn
+  cause: inputs
