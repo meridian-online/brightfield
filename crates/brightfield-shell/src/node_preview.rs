@@ -126,7 +126,7 @@ impl Upstream {
 }
 
 /// A step of a manifest that a run would read over the network for: one whose
-/// file is not on disk, or one arc runs every time ([`READS_EVERY_RUN`]).
+/// file is not on disk, or one arc runs on each run ([`READS_EVERY_RUN`]).
 struct NetworkStep {
     /// Its index among the manifest's steps.
     at: usize,
@@ -177,7 +177,7 @@ pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String>
 
 /// The steps of `manifest`, run in `dir`, that the node standing on `needs`
 /// needs and that a run would read over the network for: each whose file is
-/// not on disk, and each arc runs every time ([`READS_EVERY_RUN`]).
+/// not on disk, and each arc runs on each run ([`READS_EVERY_RUN`]).
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
     manifest
         .steps
@@ -215,7 +215,7 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// **How to run the Protocol in `dir`, whose manifest is `manifest`, to show
 /// a node no run has reached that stands on `needs`**: decided from the steps
 /// it needs that a run would read over the network for, a file not on disk
-/// or a step arc runs every time. An
+/// or a step arc runs on each run. An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one
