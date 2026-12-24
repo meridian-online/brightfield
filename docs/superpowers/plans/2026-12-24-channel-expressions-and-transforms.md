@@ -21,7 +21,7 @@ Check: `cargo nextest run -p brightfield-spec` passes. Seconds after the first b
 - Computed channels ahead of each lowerer, the grouped query, and any aggregate on bars and binned rects.
 - `interpolate_params` skips quoted identifiers and comments; column params are identifiers.
 - `tests/data/mosaic_transforms.json`, its generator, and `tests/mosaic_transform_oracle.rs` in `brightfield-engine`. It holds the `normalize.yaml` expression and `sum(v) OVER (ORDER BY d)`, each giving a row for each source row, and a grouped mark and a filter over text that says `source.`.
-- The oracle lists the cases a later task owns (`bin` for Task 3; `centroid*`, `geojson` and the sketches for Task 6). It runs those too, and fails when one passes while still listed, so the list cannot outlive its task.
+- The oracle lists the cases that need a DuckDB extension (`centroid*`, `geojson` and the sketches) and leaves them out of the offline run. Task 6 runs them in tests of their own, with the extension installed, and they must pass there.
 
 Check: `cargo nextest run -p brightfield-sql` and `cargo nextest run -p brightfield-engine --test mosaic_transform_oracle` pass; the golden SQL corpus is unchanged for charts that drew before. About a minute.
 
