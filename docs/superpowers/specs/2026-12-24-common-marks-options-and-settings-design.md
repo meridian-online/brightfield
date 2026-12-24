@@ -60,7 +60,7 @@ Two tests hold it. A census fails when a schema name has no status. A probe draw
 
 `crates/brightfield-render/tests/data/plot_reference/` holds geometry made by running Observable Plot itself in Node: curves, markers, symbols, arrows, links, error bars, ticks, insets, axis placement and scale outputs. The script that makes it is checked in beside it with the versions it ran. Tests compare Brightfield's paths with it to a hundredth of a pixel.
 
-## Proposed exceptions, for Hugh to confirm
+## Exceptions, confirmed by Hugh
 
 Each has an entry in `deviations.yaml`. A file that sets one opens and draws, with a note that names it.
 
@@ -78,7 +78,8 @@ Each has an entry in `deviations.yaml`. A file that sets one opens and draws, wi
 1. **Size.** The work was suggested as a small change and is run as a project, because the parent issue asks for a spec and a plan and the list is over 100 settings long.
 2. **Schema 0.36.0 replaces 0.24.2** here, because the names in scope are the current release's. The example specs are left for the comparison work that refreshes them.
 3. **Brightfield's defaults stay** where a file says nothing, as an earlier ruling has it.
-4. **The exceptions above** are proposed, not settled. Each can be undone by drawing the option.
+4. **The exceptions above** were proposed here and Hugh has since confirmed all of them. Each can be undone by drawing the option.
+5. **Delivery.** Hugh ruled that the work goes out in several pull requests. The first covers tasks 1 and 2 and the curves, markers and areas of task 3.
 
 ## Testing
 

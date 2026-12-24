@@ -12,7 +12,7 @@ Dependencies: 1 before all; 2 before 3 to 6; 7 before 8 and 9; 10 stands on 1; 1
 - `deviations.yaml` entries, `DEVIATIONS.md` and the exception note.
 - The Observable Plot script and its first reference files.
 
-Check: `cargo nextest run -p brightfield-spec -p brightfield-conformance` and `-p brightfield-render --test option_probe`. About a minute after the first build.
+Check: `cargo nextest run -p brightfield-spec -p brightfield-conformance` and `-p brightfield-render --test option_probe`, about a minute after the first build. Then the window's probe, `cargo nextest run -p brightfield-shell --test shell option_probe::`, which adds the shell's own build.
 
 ## Task 2: paint
 
