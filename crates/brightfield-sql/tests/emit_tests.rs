@@ -694,3 +694,99 @@ fn dfsql_ducklake_relative_uri_resolves_inner_path() {
         output.statements[0].sql
     );
 }
+
+// ── A file's `select:` and `where:` ─────────────────────────────────
+
+/// The DDL for the one source `d` a YAML `data:` entry declares.
+fn ddl_for(entry: &str) -> Result<brightfield_sql::emit::EmitOutput, EmitError> {
+    let text = format!("data:\n  d: {entry}\nplot: []\n");
+    let parsed = brightfield_spec::parse::parse_spec(&text, brightfield_spec::parse::Format::Yaml)
+        .expect("the spec parses");
+    emit_sources(&parsed.spec, None)
+}
+
+#[test]
+fn dfsql_every_file_reader_applies_select_and_where() {
+    for (file, read) in [
+        ("file: d.parquet", "read_parquet('d.parquet')"),
+        ("file: d.csv", "read_csv('d.csv', auto_detect=true)"),
+        ("file: d.tsv", "read_csv('d.tsv', auto_detect=true)"),
+        ("file: d.json", "read_json_auto('d.json', format='auto')"),
+        (
+            "file: d.ndjson",
+            "read_json_auto('d.ndjson', format='auto')",
+        ),
+        (
+            "file: d.gpkg, type: spatial, layer: l",
+            "ST_Read('d.gpkg', layer='l')",
+        ),
+    ] {
+        let output = ddl_for(&format!(
+            "{{ {file}, select: [a, 'b + 1 AS c'], where: \"a = 'x' OR b > 2\" }}"
+        ))
+        .expect("emits");
+        assert_eq!(
+            output.statements[0].sql,
+            format!(
+                "CREATE OR REPLACE VIEW \"d\" AS SELECT a, b + 1 AS c FROM {read} \
+                 WHERE a = 'x' OR b > 2"
+            )
+        );
+        assert!(output.warnings.is_empty(), "{file}: {:?}", output.warnings);
+    }
+}
+
+/// The published format reads a `where:` that is empty or null as no filter,
+/// and leaves a `$` inside the text for DuckDB rather than for a param.
+#[test]
+fn dfsql_where_text_is_passed_as_written() {
+    let sql = |entry: &str| ddl_for(entry).expect("emits").statements[0].sql.clone();
+    for entry in [
+        "{ file: d.parquet, where: '' }",
+        "{ file: d.parquet, where: null }",
+        "{ file: d.parquet, where: [] }",
+    ] {
+        assert!(!sql(entry).contains("WHERE"), "{entry}");
+    }
+    assert!(
+        sql("{ file: d.parquet, where: \"regexp_matches(a, '^x$') AND b = $$y$$\" }")
+            .ends_with(" WHERE regexp_matches(a, '^x$') AND b = $$y$$")
+    );
+}
+
+/// The published format also takes a list of conditions. A row meets them all,
+/// whatever an `OR` inside one of them says.
+#[test]
+fn dfsql_a_list_of_where_conditions_is_met_in_full() {
+    let sql = |entry: &str| ddl_for(entry).expect("emits").statements[0].sql.clone();
+    assert!(sql("{ file: d.parquet, where: ['a > 1'] }").ends_with(" WHERE a > 1"));
+    assert!(
+        sql("{ file: d.parquet, where: ['a > 1 OR b > 1', 'c > 1'] }")
+            .ends_with(" WHERE (a > 1 OR b > 1) AND (c > 1)")
+    );
+}
+
+#[test]
+fn dfsql_a_select_or_where_of_the_wrong_shape_is_refused() {
+    for (entry, key) in [
+        ("{ file: d.parquet, select: a }", "select"),
+        ("{ file: d.parquet, select: [] }", "select"),
+        ("{ file: d.parquet, select: [{ a: b }] }", "select"),
+        ("{ file: d.parquet, where: { a: b } }", "where"),
+    ] {
+        let error = ddl_for(entry).expect_err(entry).to_string();
+        assert!(error.contains(&format!("`{key}`")), "{entry}: {error}");
+        assert!(error.contains("'d'"), "{entry}: {error}");
+    }
+}
+
+/// An attached database is not one table, so neither option has rows to act
+/// on. It says so rather than dropping them.
+#[test]
+fn dfsql_an_attached_database_warns_that_select_and_where_are_unused() {
+    for file in ["d.duckdb", "d.ducklake"] {
+        let output =
+            ddl_for(&format!("{{ file: {file}, select: [a], where: a > 1 }}")).expect("emits");
+        assert_eq!(output.warnings.len(), 2, "{file}: {:?}", output.warnings);
+    }
+}

@@ -35,9 +35,9 @@ pub(crate) fn emit_file(
     }
 
     match ext.as_str() {
-        "parquet" => Ok(emit_parquet(name, &resolved)),
-        "csv" | "tsv" => Ok(emit_csv(name, &resolved, extras)),
-        "json" | "ndjson" => Ok(emit_json(name, &resolved)),
+        "parquet" => emit_parquet(name, &resolved, extras),
+        "csv" | "tsv" => emit_csv(name, &resolved, extras),
+        "json" | "ndjson" => emit_json(name, &resolved, extras),
         "geojson" => Err(EmitError::UnknownFormat {
             path: file_value.to_string(),
             extension: ext,
@@ -66,47 +66,126 @@ pub(crate) fn emit_file_typed(
     emit_file(name, file_value, extras, base_dir)
 }
 
-fn emit_parquet(name: &str, resolved_path: &str) -> SourceDdl {
-    SourceDdl {
+/// The view over one file reader call, with the source's `select:` and `where:`
+/// applied: the statement every file type that reads as one table emits.
+///
+/// Both options are SQL the author wrote and are passed as written, as the
+/// published format defines them.
+fn file_view(
+    name: &str,
+    resolved_path: &str,
+    read: &str,
+    source_kind: SourceKindTag,
+    extras: &IndexMap<String, SpecValue>,
+) -> Result<SourceDdl, EmitError> {
+    let select = select_list(name, extras)?;
+    let filter = where_text(name, extras)?
+        .map(|condition| format!(" WHERE {condition}"))
+        .unwrap_or_default();
+    Ok(SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_parquet('{}')",
-            quoted_name(name),
-            emit::sql_path_literal(resolved_path)
+            "CREATE OR REPLACE VIEW {} AS SELECT {select} FROM {read}{filter}",
+            quoted_name(name)
         ),
-        source_kind: SourceKindTag::Parquet,
+        source_kind,
         remote_location: emit::remote_location(resolved_path),
+    })
+}
+
+/// The select list a source's `select:` gives, `*` when it has none. Each item
+/// is a column name or a SQL expression.
+fn select_list(name: &str, extras: &IndexMap<String, SpecValue>) -> Result<String, EmitError> {
+    let items = match extras.get("select") {
+        None => return Ok("*".to_string()),
+        Some(SpecValue::Array(items)) if !items.is_empty() => {
+            items.iter().map(sql_text).collect::<Option<Vec<_>>>()
+        }
+        Some(_) => None,
+    };
+    items
+        .map(|items| items.join(", "))
+        .ok_or_else(|| EmitError::InvalidSourceOption {
+            source_name: name.to_string(),
+            key: "select",
+            expected: "a list of columns or SQL expressions",
+        })
+}
+
+/// The condition a source's `where:` gives: one condition, or a list of them
+/// that a row must all meet. An empty or null one is no filter.
+fn where_text(
+    name: &str,
+    extras: &IndexMap<String, SpecValue>,
+) -> Result<Option<String>, EmitError> {
+    let conditions = match extras.get("where") {
+        None | Some(SpecValue::Null) => return Ok(None),
+        Some(SpecValue::Array(items)) => items.iter().map(sql_text).collect::<Option<Vec<_>>>(),
+        Some(value) => sql_text(value).map(|text| vec![text]),
+    };
+    let mut conditions = conditions.ok_or_else(|| EmitError::InvalidSourceOption {
+        source_name: name.to_string(),
+        key: "where",
+        expected: "a SQL condition or a list of them",
+    })?;
+    conditions.retain(|text| !text.trim().is_empty());
+    Ok(match conditions.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => Some(
+            many.iter()
+                .map(|text| format!("({text})"))
+                .collect::<Vec<_>>()
+                .join(" AND "),
+        ),
+    })
+}
+
+/// The SQL a spec wrote as text, exactly as written, a `$name` in it included.
+fn sql_text(value: &SpecValue) -> Option<String> {
+    match value {
+        SpecValue::String(text) => Some(text.clone()),
+        SpecValue::Param(_) | SpecValue::Expression(_) => {
+            Some(emit::spec_value_to_sql_literal(value))
+        }
+        _ => None,
     }
 }
 
-fn emit_csv(name: &str, resolved_path: &str, extras: &IndexMap<String, SpecValue>) -> SourceDdl {
+fn emit_parquet(
+    name: &str,
+    resolved_path: &str,
+    extras: &IndexMap<String, SpecValue>,
+) -> Result<SourceDdl, EmitError> {
+    let read = format!("read_parquet('{}')", emit::sql_path_literal(resolved_path));
+    file_view(name, resolved_path, &read, SourceKindTag::Parquet, extras)
+}
+
+fn emit_csv(
+    name: &str,
+    resolved_path: &str,
+    extras: &IndexMap<String, SpecValue>,
+) -> Result<SourceDdl, EmitError> {
     let mut kwargs = vec!["auto_detect=true".to_string()];
     kwargs.extend(emit::format_kwargs(extras, emit::CSV_ALLOW_LIST));
-
-    SourceDdl {
-        view_name: name.to_string(),
-        sql: format!(
-            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_csv('{}', {})",
-            quoted_name(name),
-            emit::sql_path_literal(resolved_path),
-            kwargs.join(", ")
-        ),
-        source_kind: SourceKindTag::Csv,
-        remote_location: emit::remote_location(resolved_path),
-    }
+    let read = format!(
+        "read_csv('{}', {})",
+        emit::sql_path_literal(resolved_path),
+        kwargs.join(", ")
+    );
+    file_view(name, resolved_path, &read, SourceKindTag::Csv, extras)
 }
 
-fn emit_json(name: &str, resolved_path: &str) -> SourceDdl {
-    SourceDdl {
-        view_name: name.to_string(),
-        sql: format!(
-            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_json_auto('{}', format='auto')",
-            quoted_name(name),
-            emit::sql_path_literal(resolved_path)
-        ),
-        source_kind: SourceKindTag::Json,
-        remote_location: emit::remote_location(resolved_path),
-    }
+fn emit_json(
+    name: &str,
+    resolved_path: &str,
+    extras: &IndexMap<String, SpecValue>,
+) -> Result<SourceDdl, EmitError> {
+    let read = format!(
+        "read_json_auto('{}', format='auto')",
+        emit::sql_path_literal(resolved_path)
+    );
+    file_view(name, resolved_path, &read, SourceKindTag::Json, extras)
 }
 
 fn emit_spatial(
@@ -122,18 +201,11 @@ fn emit_spatial(
     } else {
         String::new()
     };
-
-    Ok(SourceDdl {
-        view_name: name.to_string(),
-        sql: format!(
-            "CREATE OR REPLACE VIEW {} AS SELECT * FROM ST_Read('{}'{})",
-            quoted_name(name),
-            emit::sql_path_literal(&resolved),
-            layer_kwarg
-        ),
-        source_kind: SourceKindTag::Spatial,
-        remote_location: emit::remote_location(&resolved),
-    })
+    let read = format!(
+        "ST_Read('{}'{layer_kwarg})",
+        emit::sql_path_literal(&resolved)
+    );
+    file_view(name, &resolved, &read, SourceKindTag::Spatial, extras)
 }
 
 fn emit_duckdb_attach(name: &str, resolved_path: &str) -> SourceDdl {

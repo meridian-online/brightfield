@@ -159,6 +159,21 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
                 });
             }
         };
+        // An attached database is not one table, so there is nothing for
+        // either option to select from.
+        if matches!(
+            ddl.source_kind,
+            SourceKindTag::DuckDb | SourceKindTag::DuckLake
+        ) {
+            for key in ["select", "where"] {
+                if data_source.extras.contains_key(key) {
+                    warnings.push(ParseWarning::UnknownOption {
+                        path: format!("data.{name}"),
+                        key: key.to_string(),
+                    });
+                }
+            }
+        }
         results.push(ddl);
     }
 
