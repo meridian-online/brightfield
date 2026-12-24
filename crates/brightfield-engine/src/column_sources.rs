@@ -5,11 +5,11 @@
 //! A column is carried only where DuckDB's parse tree shows it taken as it is:
 //! a column reference, under its own name or another, or a `*` over relations
 //! whose columns are carried. It is read through `WITH`, subqueries, joins,
-//! set operations and the steps before it in the chain. Anything computed, and
-//! anything this reading does not follow (a table function, `PIVOT`,
-//! `COLUMNS(…)`, a column alias list), carries nothing: a column that loses
-//! its format shows the stored value, while one that keeps a format it should
-//! not shows a wrong one.
+//! set operations and the steps before it in the chain. A computed column, and
+//! a column out of a form this reading does not follow (a table function,
+//! `PIVOT`, `COLUMNS(…)`, a column alias list), is not carried: a column that
+//! loses its format shows the stored value, while one that keeps a format it
+//! should not shows a wrong one.
 
 use std::collections::BTreeMap;
 

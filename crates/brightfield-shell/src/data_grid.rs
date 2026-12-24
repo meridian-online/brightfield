@@ -3765,9 +3765,8 @@ fn read_preview(
 }
 
 /// The formats of `shown`, which are the columns of `table`, for the columns of `batches`,
-/// the result of `chain` read from `root`: each result column takes the format of the column
-/// it is taken from, under whatever name, and a computed one takes none, though it shares a
-/// name with a source column ([`brightfield_engine::columns_by_source`]).
+/// the result of `chain` read from `root`, keyed by the column each result column is taken
+/// from rather than by its name ([`brightfield_engine::columns_by_source`]).
 pub(crate) fn shown_by_source(
     shown: &Shown,
     table: &str,
