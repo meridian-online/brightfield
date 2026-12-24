@@ -551,6 +551,11 @@ const COLOUR_REVERSE_SAYS: &str =
 const SCHEME_NAMES: &str =
     "A column of names gets one colour for each name, so there is no scheme to choose";
 
+/// Why the scheme row takes no scheme on a colour that paints names in colours
+/// the file writes as `colorRange`: the chart draws them, one to a name.
+const SCHEME_NAMES_THE_FILES: &str =
+    "The chart's file sets the colours of these names, and the chart shelf leaves them as written";
+
 /// Why the legend row does not apply to a plot with nothing on colour.
 const LEGEND_UNBOUND: &str = "Nothing is on colour, so there is no legend to place";
 
@@ -577,7 +582,8 @@ const DOMAIN_THE_FILES: &str =
 /// muted, and warns where the chart cannot draw the file's word
 /// ([`SettingRow::warns`]), as
 /// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
-const LEFT_AS_WRITTEN: [&str; 6] = [
+const LEFT_AS_WRITTEN: [&str; 7] = [
+    SCHEME_NAMES_THE_FILES,
     SUMMARY_COUNTS_ROWS,
     SUMMARY_NO_NUMBERS,
     SCALE_THE_FILES,
@@ -2011,7 +2017,7 @@ fn colour_rows(
                 CUSTOM_RANGE.to_string(),
                 true,
                 SCHEME_CUSTOM_SAYS,
-                names.then(|| SCHEME_NAMES.to_string()),
+                names.then(|| SCHEME_NAMES_THE_FILES.to_string()),
             )
         }
     } else if diverging {

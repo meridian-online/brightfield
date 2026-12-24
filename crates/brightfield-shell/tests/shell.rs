@@ -119,6 +119,7 @@ mod grid_foot;
 mod grid_spot;
 mod grid_widen;
 mod hand_written_fixtures;
+mod hand_written_shelf;
 mod hero_only_compose;
 mod hero_pane_bound;
 mod hero_time_axis;
