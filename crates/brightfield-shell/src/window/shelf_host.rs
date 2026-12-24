@@ -524,24 +524,14 @@ impl MeridianApp {
 
     /// Whether a layer whose mark reads `table` has the held table's columns: it
     /// reads the held table, or the join of it to the countries a map draws,
-    /// which keeps every column, or a name that is no other table of the
-    /// Protocol, such as one the chart's file makes for itself.
+    /// which keeps every column.
     fn holds_held_columns(&self, table: Option<&str>) -> bool {
-        if self.reads_held_table(table) {
-            return true;
-        }
-        table.is_some_and(|t| {
-            let joined = |of: &str| t.eq_ignore_ascii_case(&crate::boundaries::join_step(of));
-            self.held_label().is_some_and(joined)
-                || joined(crate::data_file::SOURCE)
-                || !self
-                    .protocol
-                    .doc
-                    .model
-                    .tables()
-                    .iter()
-                    .any(|(_, label, _)| label.eq_ignore_ascii_case(t))
-        })
+        let joined = |held: &str| {
+            table.is_some_and(|t| t.eq_ignore_ascii_case(&crate::boundaries::join_step(held)))
+        };
+        self.reads_held_table(table)
+            || joined(crate::data_file::SOURCE)
+            || self.held_label().is_some_and(joined)
     }
 
     /// The name the hero plot's marks read the table `label` by, or `None` where
