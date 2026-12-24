@@ -1570,9 +1570,11 @@ impl ChannelSettings {
         self
     }
 
-    /// These rows with a file's count of a column that `table`, the layer's
-    /// profile, says holds no numbers left as it is: there is no average of a
-    /// station's name for the summary row to step to.
+    /// These rows with the summary row judged by the type `table`, the layer's
+    /// profile, gives each axis's column. A plain column that holds no numbers
+    /// has no summary row, whether or not the axis has a scale drawn to say so.
+    /// A file's count of one is left as it is, with the reason: there is no
+    /// average of a station's name for the row to step to.
     #[must_use]
     pub fn with_columns_counted(
         mut self,
@@ -1581,10 +1583,15 @@ impl ChannelSettings {
         table: &[ColumnProfile],
     ) -> Self {
         for (rows, axis) in [(&mut self.x, PlotAxis::X), (&mut self.y, PlotAxis::Y)] {
-            let names = axis_summary(plot, layer, axis)
-                .and_then(|held| held.column)
-                .is_some_and(|column| holds_no_numbers(&column, table));
-            if let Some(row) = rows.iter_mut().find(|row| names && row.name == SUMMARY_ROW) {
+            let Some(held) = axis_summary(plot, layer, axis) else {
+                continue;
+            };
+            if !held.column.is_some_and(|c| holds_no_numbers(&c, table)) {
+                continue;
+            }
+            if held.func.is_none() {
+                rows.retain(|row| row.name != SUMMARY_ROW);
+            } else if let Some(row) = rows.iter_mut().find(|row| row.name == SUMMARY_ROW) {
                 row.reason = Some(SUMMARY_NO_NUMBERS.to_string());
                 row.set = false;
             }

@@ -495,6 +495,46 @@ fn a_count_gives_way_to_a_column_of_names_and_a_files_own_does_not_step() {
     assert!(!of_names.set, "nor an average for reset to go back to");
 }
 
+/// A chart filtered to no rows draws no scales, so only the column's type says
+/// that the axis holds names.
+#[test]
+fn an_undrawn_axis_of_names_has_no_summary_row_and_a_files_count_keeps_its_own() {
+    let summary = |rows: &ChannelSettings, axis| {
+        rows.rows(axis)
+            .iter()
+            .find(|r| r.name == SUMMARY_ROW)
+            .cloned()
+    };
+    let row = |x: &str, y: &str, axis: ShelfChannel| {
+        let spec = parsed(&chart(
+            "",
+            &format!("- mark: dot\n  data: {{ from: days }}\n  x: {x}\n  y: {y}\n"),
+        ));
+        let plot = plot_of(&spec);
+        let channels = ShelfChannels::of_plot(plot).expect("channels");
+        let undrawn = ChannelSettings::of_plot(&spec, plot, "root", &channels).with_mark_layer(
+            plot,
+            0,
+            &ScaleSet::new(),
+        );
+        assert!(
+            summary(&undrawn, axis).is_some(),
+            "with no scale drawn, only the column's type can take the row away"
+        );
+        summary(&undrawn.with_columns_counted(plot, 0, &columns()), axis)
+    };
+    assert_eq!(row("weather", "wind", ShelfChannel::X), None);
+    let numbers = row("weather", "wind", ShelfChannel::Y).expect("wind can be summarised");
+    assert!(numbers.steps(), "{:?}", numbers.reason);
+    // A column the profile does not hold may be numbers, so its row stays.
+    assert!(row("weather", "unprofiled", ShelfChannel::Y).is_some());
+    let counted = row("weather", "{ count: month }", ShelfChannel::Y).expect("the file's count");
+    assert_eq!(counted.value, "count");
+    assert!(counted
+        .reason
+        .is_some_and(|why| why.contains("can only be counted")));
+}
+
 #[test]
 fn bars_put_the_range_set_for_a_dots_rows_back_to_auto() {
     let marks = "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n";
