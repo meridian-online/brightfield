@@ -1,6 +1,6 @@
 //! CTE lineage: the joins INSIDE a SQL step, in graph form — no pixels.
 //!
-//! Seven claims, one per test:
+//! Seven claims:
 //!
 //! 1. the two CTEs of the vendored `sec_entities.sql` become nodes under the
 //!    same ids whichever input path built the graph — the offline manifest, or
@@ -22,7 +22,9 @@
 //!    invisible until something is selected;
 //! 6. when two degraded statements produce the same relation the FIRST reason
 //!    is the one that sticks, and each statement still carries its own chip;
-//! 7. a statement that produces no relation is never promoted out of its chip.
+//! 7. a statement with no relation to draw is never promoted out of its chip,
+//!    while an `INSERT` keeps the table it fills, badged and chipped as in 4
+//!    and 5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -467,14 +469,14 @@ fn the_first_degrade_reason_wins_and_neither_statement_loses_its_chip() {
     }
 }
 
-/// A statement that produces no relation is NEVER promoted out of its chip.
+/// A statement that names no relation to draw is NEVER promoted out of its chip.
 /// `build_graph` draws no node for a targetless statement, so promoting one
 /// would delete it from the picture — no node, no chip, no badge. It stays an
 /// issue-badged chip in the FOLDED graph, wired like any other degrade.
 #[test]
 fn a_targetless_statement_with_a_bad_cte_body_still_chips() {
     for sql in [
-        "INSERT INTO sink WITH bad AS (SELEC every FORM here IS unparseable) SELECT * FROM bad;",
+        "WITH bad AS (SELEC every FORM here IS unparseable) UPDATE sink SET n = 1;",
         "WITH bad AS () SELECT 1;",
     ] {
         let graph = folded_from_sql("targetless", sql);
@@ -492,5 +494,34 @@ fn a_targetless_statement_with_a_bad_cte_body_still_chips() {
             chip.issue.as_ref().is_some_and(|i| !i.is_empty()),
             "the chip carries its parse error — {sql}"
         );
+    }
+}
+
+/// An `INSERT` with a malformed CTE body still draws the table it fills, badged
+/// and fed by the chip that carries the parse error, with the reads that did
+/// parse wired in.
+#[test]
+fn an_insert_with_a_bad_cte_body_keeps_its_table_badged() {
+    for sql in [
+        "INSERT INTO sink WITH good AS (SELECT * FROM src), \
+         bad AS (SELEC every FORM here IS unparseable) SELECT * FROM good, bad;",
+        "WITH good AS (SELECT * FROM src), \
+         bad AS (SELEC every FORM here IS unparseable) INSERT INTO sink SELECT * FROM good, bad;",
+    ] {
+        let graph = folded_from_sql("filled", sql);
+        let sink = graph
+            .nodes
+            .get("asset.filled.sink")
+            .unwrap_or_else(|| panic!("{sql}: {:?}", graph.nodes.keys().collect::<Vec<_>>()));
+        assert!(sink.issue.is_some(), "the table is badged - {sql}");
+        let chip = "stmt.filled.shape#0!partial";
+        assert_eq!(graph.nodes[chip].kind, AssetKind::Opaque, "{sql}");
+        for from in [chip, "asset.filled.src"] {
+            assert!(
+                has_edge(&graph, from, "asset.filled.sink"),
+                "{from} feeds the table - {sql}: {:?}",
+                graph.edges
+            );
+        }
     }
 }
