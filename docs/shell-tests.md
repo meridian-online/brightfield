@@ -306,10 +306,10 @@ Things the audit saw and left alone:
 | `protocol_cte_dark` | `surfaces.rs::protocol_cte_dark_surface` | keep | The same fold in dark. |
 | `protocol_cte_light` | `surfaces.rs::protocol_cte_light_surface` | keep | The DAG with the CTE fold open on `sec_entities` (extra `ck`/`tk` nodes, re-laid edges), which only pixels can see. |
 | `protocol_dark` | `surfaces.rs::protocol_dark_surface` | keep | The same in dark, the DAG raster's ink included (the white-sheet regression it was drawn for). |
-| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: spine rail, DAG raster (nodes, edges, selection), inspector, console. |
+| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: the title band with its stage tabs, the spine rail, the graph (nodes, edges, selection) and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band with the graph's key line. |
 | `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | keep | The Protocol window after shift-S: the Steps sheet rendered on the canvas with its "Steps" head, six columns, row wash on the cursor row, and the sheet's status lead and key hints. |
 | `shell_dark` | `surfaces.rs::shell_dark_surface` | keep | The same window in dark, including the chart raster composed in dark. |
-| `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: title band, ribbon, three rails, console, and the Vello chart raster. |
+| `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: the title band with its stage tabs, the navigator, the canvas with the Vello chart raster and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band. |
 | `shell_palette_open_dark` | `surfaces.rs::shell_palette_open_dark_surface` | keep | The same overlay in dark. |
 | `shell_palette_open_light` | `surfaces.rs::shell_palette_open_light_surface` | keep | The command palette open over the chart: scrim, card, greyed rows with their reasons, key chips, foot. |
 | `typed_formats_dark` | `typed_formats_baseline.rs::light_and_dark_pngs_match` | keep | The same composed in dark. |
