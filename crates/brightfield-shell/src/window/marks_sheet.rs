@@ -45,39 +45,50 @@ impl MeridianApp {
     }
 
     /// The table whose rows the grid draws, by the name its marks are kept
-    /// under: the table in front, or the one the chart on the canvas reads,
-    /// whose rows a split draws beside it.
+    /// under.
+    ///
+    /// It is read off the source the rows come from, since a chart may read
+    /// several tables and a split draws one of them. A session over a copy of
+    /// one table's rows names no table, and the canvas says which it is.
     fn marked_table(&self) -> Option<String> {
         let front = self.operation_context().in_front?;
         if !front.loaded {
             return None;
         }
         let model = &self.protocol.doc.model;
-        let label = match self.canvas_holds() {
-            CanvasHolds::Dashboard { table, .. } | CanvasHolds::Draft { table } => {
-                model.label_of(table)
-            }
+        let read = self
+            .charts
+            .doc
+            .live_dashboard()
+            .and_then(|live| {
+                Some(crate::flat_cast::own_source(
+                    live.spec(),
+                    live.rows_source()?,
+                ))
+            })
+            .and_then(|source| model.node_of_step_table(&source));
+        let on_canvas = match self.canvas_holds() {
+            CanvasHolds::Dashboard { table, .. } | CanvasHolds::Draft { table } => Some(table),
             _ => None,
         };
-        // The opened table goes by the name in front, which is its own.
-        let opened = model.source().map(|source| source.name.to_lowercase());
-        let table = match label {
-            Some(label) if opened != Some(label.to_lowercase()) => model
-                .generated()
-                .and_then(|made| {
-                    crate::generated::find_step_for_label(
-                        &made.steps,
-                        &label.to_lowercase(),
-                        |step| model.is_typed(&step.name),
-                    )
-                })
-                .map_or_else(
-                    || Some(label.to_owned()),
-                    crate::generated::step_display_table,
-                )?,
-            _ => front.table,
+        let Some(label) = read.or(on_canvas).and_then(|node| model.label_of(node)) else {
+            return (!front.table.is_empty()).then_some(front.table);
         };
-        (!table.is_empty()).then_some(table)
+        let folded = label.to_lowercase();
+        // The opened table goes by its own name, and a step's by the one its
+        // grid does.
+        if let Some(opened) = model.source().filter(|s| s.name.to_lowercase() == folded) {
+            return Some(opened.name.clone());
+        }
+        let step = model.generated().and_then(|made| {
+            crate::generated::find_step_for_label(&made.steps, &folded, |step| {
+                model.is_typed(&step.name)
+            })
+        });
+        match step {
+            Some(step) => crate::generated::step_display_table(step),
+            None => Some(label.to_owned()),
+        }
     }
 
     /// **Carry out `verb`**, one of [`crate::row_marks::MARK_VERBS`]: mark the

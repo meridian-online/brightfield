@@ -178,6 +178,38 @@ fn every_row_a_filter_shows_is_marked_then_shown_alone() {
     assert_eq!(rows(&win), all);
 }
 
+#[test]
+fn no_marks_clears_the_rows_shown_and_leaves_the_ones_a_filter_hides() {
+    let mut win = grid();
+    win.press("2");
+    win.press("j");
+    win.press("2");
+    win.settle();
+    counted(&mut win);
+    assert_eq!(count(&win, Mark::Flagged), 2);
+    let first = {
+        win.press("k");
+        under_the_cursor(&win)
+    };
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some(format!("house_age = {first}")),
+        order: None,
+    });
+    win.settle();
+    let said = win.app.chart_doc_mut().mark_rows_shown(None);
+    assert_eq!(
+        said.expect("one row is cleared"),
+        "Took the marks off 1 row"
+    );
+    let again = win.app.chart_doc_mut().mark_rows_shown(None);
+    assert_eq!(
+        again.expect_err("nothing is left to clear"),
+        "The rows shown carry no marks."
+    );
+    counted(&mut win);
+    assert_eq!(count(&win, Mark::Flagged), 1);
+}
+
 /// The value in the cell the cursor is on, as the grid holds it.
 fn under_the_cursor(win: &scenes::Window) -> String {
     let drawn = win.app.chart_doc().grid_drawn().expect("the grid");

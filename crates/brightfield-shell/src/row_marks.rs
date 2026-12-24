@@ -608,9 +608,18 @@ fn rows_words(rows: u64) -> String {
     format!("{} row{s}", crate::column_header::thousands(rows))
 }
 
-/// The keys `sql`'s rows have by `row_key`, read on the session's second connection.
-fn keys_of(session: &Session, sql: &str, row_key: &str) -> Result<Vec<u64>, String> {
-    let sql = format!("SELECT {row_key} AS {KEY_COLUMN} FROM ({sql})");
+/// The keys `sql`'s rows have by `row_key`, or those of them in the list
+/// `among`, read on the session's second connection.
+fn keys_of(
+    session: &Session,
+    sql: &str,
+    row_key: &str,
+    among: Option<&str>,
+) -> Result<Vec<u64>, String> {
+    let mut sql = format!("SELECT {row_key} AS {KEY_COLUMN} FROM ({sql})");
+    if let Some(among) = among {
+        sql = format!("SELECT * FROM ({sql}) WHERE {KEY_COLUMN} IN ({among})");
+    }
     let batches = session
         .region_reader()
         .map_err(|e| e.to_string())?
@@ -655,8 +664,9 @@ impl ChartDoc {
         &self.row_marks
     }
 
-    /// The keys of `limit` of the rows the grid shows, from row `from`.
-    fn shown_keys(&mut self, from: u64, limit: u64) -> Result<Vec<u64>, String> {
+    /// The keys of `limit` of the rows the grid shows, from row `from`, or with
+    /// `marked` those of them that carry a mark.
+    fn shown_keys(&mut self, from: u64, limit: u64, marked: bool) -> Result<Vec<u64>, String> {
         const NO_ROWS: &str = "Open a table in the grid first.";
         if self.grid_preview().is_some() || self.typed_where_page().is_some() {
             return Err(
@@ -667,11 +677,15 @@ impl ChartDoc {
         let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
         let view: RowsView = self.grid_shown_view();
         let row_key = self.row_marks.key_or_why()?;
+        let among = marked.then(|| {
+            let keys: Vec<String> = self.row_marks.here.keys().map(u64::to_string).collect();
+            keys.join(", ")
+        });
         let session = self.live_coordinator().ok_or(NO_ROWS)?.session();
         let sql = session
             .step_rows_window_view_sql(mark, from, limit, RowsAudience::Reader, &view)
             .map_err(|e| e.to_string())?;
-        keys_of(session, &sql, &row_key)
+        keys_of(session, &sql, &row_key, among.as_deref())
     }
 
     /// **Mark the row under the cursor**, or take the mark off when it carries
@@ -683,7 +697,7 @@ impl ChartDoc {
     pub fn mark_cursor_row(&mut self, mark: Mark) -> Result<String, String> {
         let at = self.grid_cursor.ok_or("Select a cell in the grid first.")?;
         let key = *self
-            .shown_keys(at.row, 1)?
+            .shown_keys(at.row, 1, false)?
             .first()
             .ok_or("Select a cell in the grid first.")?;
         let on = !self
@@ -710,15 +724,28 @@ impl ChartDoc {
         if shown == 0 {
             return Err("The grid shows no rows to mark.".to_owned());
         }
+        let Some(mark) = mark else {
+            // The limit is on marks put on, so any number of rows can be cleared.
+            const NONE: &str = "The rows shown carry no marks.";
+            if self.row_marks.here.is_empty() {
+                return Err(NONE.to_owned());
+            }
+            let keys = self.shown_keys(0, shown, true)?;
+            if keys.is_empty() {
+                return Err(NONE.to_owned());
+            }
+            self.row_marks.change(&keys, None, true)?;
+            return Ok(format!(
+                "Took the marks off {}",
+                rows_words(keys.len() as u64)
+            ));
+        };
         if shown > MOST_MARKED as u64 {
             return Err(too_many());
         }
-        let keys = self.shown_keys(0, shown)?;
-        self.row_marks.change(&keys, mark, true)?;
-        Ok(match mark {
-            Some(mark) => format!("Marked {} {}", rows_words(shown), mark.word()),
-            None => format!("Took the marks off {}", rows_words(shown)),
-        })
+        let keys = self.shown_keys(0, shown, false)?;
+        self.row_marks.change(&keys, Some(mark), true)?;
+        Ok(format!("Marked {} {}", rows_words(shown), mark.word()))
     }
 
     /// Show the rows `showing` names alone, or with `None` the unmarked beside them, with the cursor off

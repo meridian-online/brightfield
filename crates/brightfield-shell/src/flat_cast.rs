@@ -304,12 +304,21 @@ pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
             .strip_prefix("SELECT *")
             .and_then(|rest| rest.rsplit_once(" FROM "))
             .filter(|(added, _)| {
-                (added.is_empty() || added.starts_with(',') || added.starts_with(" REPLACE ("))
-                    && !added.contains(" WHERE ")
+                added.is_empty() || added.starts_with(',') || added.starts_with(" REPLACE (")
             })
-            .and_then(|(_, from)| quoted_ident(from))
-            .filter(|(_, after)| after.trim_matches([')', ';', ' ', '\n']).is_empty());
-        let Some((read, _)) = read else {
+            .and_then(|(added, from)| {
+                let (read, after) = quoted_ident(from)?;
+                // The columns a chart derives over the ones a cast makes, or
+                // either alone. A closing bracket of any other query's is a
+                // subquery's, whose table is not the one the rows come from.
+                let whole = match after {
+                    "" => true,
+                    ")" => added.contains(" FROM (SELECT * REPLACE ("),
+                    _ => false,
+                };
+                whole.then_some(read)
+            });
+        let Some(read) = read else {
             break;
         };
         at = read;
@@ -597,6 +606,7 @@ mod tests {
             r#"SELECT * EXCLUDE ("notes") FROM "orders""#,
             r#"SELECT * FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
             r#"SELECT *, 1 AS one FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS one FROM "orders" where a IN (SELECT a FROM "targets")"#,
         ] {
             assert_eq!(own(&format!("data:\n  {SOURCE}: '{query}'\n")), SOURCE);
         }
