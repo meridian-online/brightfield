@@ -1641,7 +1641,7 @@ impl ChartDoc {
     /// palette ([`Self::typed_steps`]), or a step removed from the spine
     /// ([`Self::removing_steps`]), or text the YAML editor saved into the
     /// generated file of the chart a draft took the place of
-    /// ([`Self::text_saved_behind_draft`]). The one definition every reader of
+    /// (`text_saved_behind_draft`). The one definition every reader of
     /// *unsaved* shares.
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {

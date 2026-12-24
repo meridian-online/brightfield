@@ -625,6 +625,39 @@ impl Window {
         assert_eq!(self.dashboard(), None, "Save file wrote the Protocol");
     }
 
+    /// A window that left by `to` and answered Save, over a picked new chart and text its Save
+    /// cannot write because the dashboard on disk is one it never read. Asserts that the new chart
+    /// was saved and that the window says the text was not.
+    fn saved_on_the_way_out_with_text_it_cannot_write(
+        name: &str,
+        to: brightfield_shell::window::Leaving,
+    ) -> Self {
+        let mut win = Self::with_a_new_chart_over_the_editor(name);
+        let store = brightfield_protocol::HistoryStore::At(scratch().join(name));
+        win.app.set_history(Some(store));
+        win.save_only_the_file();
+        win.pick_the_first_chart();
+        let file = win.dir().join("dashboards").join(format!("{name}.yaml"));
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+        std::fs::write(&file, "# written by someone else\n").expect("the dashboard writes");
+
+        let ctx = win.ctx.clone();
+        win.app.leave(&ctx, to);
+        win.settle();
+        assert!(!win.closed, "the way out asks first");
+        win.app
+            .answer_close_question(&ctx, brightfield_shell::overlays::CloseAnswer::SaveAndClose);
+        win.settle();
+        assert_eq!(win.charts().len(), 1, "the new chart was saved");
+        assert!(
+            win.said()
+                .contains("Your YAML edits were not saved to the dashboard"),
+            "{}",
+            win.said()
+        );
+        win
+    }
+
     /// Put the four-square's first chart on the draft.
     fn pick_the_first_chart(&mut self) {
         let ctx = self.ctx.clone();
@@ -751,35 +784,27 @@ fn saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version() {
 /// stays to say so, and the next quit goes through.
 #[test]
 fn quitting_with_a_save_that_only_kept_the_text_stays_to_say_so() {
-    use brightfield_shell::{overlays::CloseAnswer, window::Leaving};
-    let mut win = Window::with_a_new_chart_over_the_editor("behind_quit");
-    let store = brightfield_protocol::HistoryStore::At(scratch().join("behind_quit"));
-    win.app.set_history(Some(store));
-    win.save_only_the_file();
-    win.pick_the_first_chart();
-    let file = win.dir().join("dashboards").join("behind_quit.yaml");
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
-    std::fs::write(&file, "# written by someone else\n").expect("the dashboard writes");
+    use brightfield_shell::window::Leaving;
+    let mut win =
+        Window::saved_on_the_way_out_with_text_it_cannot_write("behind_quit", Leaving::Quit);
+    assert!(!win.closed, "the window closed over the banner");
 
     let ctx = win.ctx.clone();
     win.app.leave(&ctx, Leaving::Quit);
     win.settle();
-    assert!(!win.closed, "the quit asks first");
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
-    win.settle();
-    assert_eq!(win.charts().len(), 1, "the new chart was saved");
-    assert!(!win.closed, "the window closed over the banner");
-    assert!(
-        win.said()
-            .contains("Your YAML edits were not saved to the dashboard"),
-        "{}",
-        win.said()
-    );
-
-    win.app.leave(&ctx, Leaving::Quit);
-    win.settle();
     assert!(win.closed, "nothing is unsaved now: {}", win.said());
+}
+
+/// Any other way out of the same Save goes ahead, since the window is still there to show the
+/// banner.
+#[test]
+fn going_home_with_a_save_that_only_kept_the_text_goes_and_says_so() {
+    let win = Window::saved_on_the_way_out_with_text_it_cannot_write(
+        "behind_home",
+        brightfield_shell::window::Leaving::Home,
+    );
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    assert!(!win.said().contains("could not be saved"), "{}", win.said());
 }
 
 #[test]

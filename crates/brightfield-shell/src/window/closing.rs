@@ -1271,7 +1271,17 @@ impl MeridianApp {
         } else {
             PromoteReopen::Sync
         };
+        // A Save that could only keep YAML text in Versions says so in a banner, which nobody
+        // would read once a quit closed the window: that quit waits, and the next one goes
+        // through (`quitting_with_a_save_that_only_kept_the_text_stays_to_say_so`). Any other way
+        // out goes ahead with the banner up. An earlier Save's banner is taken down first, so it
+        // holds nothing up.
+        let text_kept = NotificationId::new(super::draft_save::TEXT_KEPT_BANNER);
+        self.notifications.dismiss(text_kept);
         if self.save_for_close_with_reopen(ctx, reopen_promoted) {
+            if matches!(to, Leaving::Quit) && self.notifications.iter().any(|n| n.id == text_kept) {
+                return;
+            }
             self.go(ctx, to);
         } else {
             // The save failed, so the way out is dropped, as Keep editing drops it.
@@ -1311,16 +1321,8 @@ impl MeridianApp {
         if !self.has_unsaved_work() && self.staged_protocol_dir().is_none() {
             return true;
         }
-        // A Save that could only keep YAML text in Versions says so in a banner, which nobody
-        // would read in a window that then went: it stays, and the next way out goes through
-        // (`quitting_with_a_save_that_only_kept_the_text_stays_to_say_so`). An earlier Save's
-        // banner is taken down first, so it holds nothing up.
-        let text_kept = NotificationId::new(super::draft_save::TEXT_KEPT_BANNER);
-        self.notifications.dismiss(text_kept);
         match self.save_protocol_with_reopen(ctx, reopen_promoted) {
-            Some(Ok(_)) => {
-                !self.has_unsaved_work() && !self.notifications.iter().any(|n| n.id == text_kept)
-            }
+            Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {
                 // A held Protocol's failure goes up under the banner its next
