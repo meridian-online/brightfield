@@ -371,6 +371,16 @@ fn typed_answer(
     name: &str,
     statement: impl Fn(&str) -> String,
 ) -> (OpenedFile, brightfield_shell::typed_sql::TypedAnswer) {
+    let (opened, reads, _) = typed_reads(name, statement);
+    let answer = reads.current().expect("an answer").clone();
+    (opened, answer)
+}
+
+/// The reader [`typed_answer`] asks, once it has answered, and the statement it was asked.
+fn typed_reads(
+    name: &str,
+    statement: impl Fn(&str) -> String,
+) -> (OpenedFile, brightfield_shell::typed_sql::TypedReads, String) {
     use brightfield_engine::FileReader;
     use brightfield_shell::run::Runner;
     use brightfield_shell::typed_sql::{TypedReads, TypedSource, TYPED_PAUSE};
@@ -398,7 +408,8 @@ fn typed_answer(
         extensions: Default::default(),
     };
     let mut reads = TypedReads::new(source, TYPED_PAUSE, || {});
-    reads.edit(&statement(&opened.protocol.name), Instant::now());
+    let text = statement(&opened.protocol.name);
+    reads.edit(&text, Instant::now());
     reads.read_now();
     let until = Instant::now() + Duration::from_secs(60);
     while reads.current().is_none() && reads.refusal().is_none() {
@@ -406,11 +417,8 @@ fn typed_answer(
         reads.poll();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let answer = reads
-        .current()
-        .unwrap_or_else(|| panic!("refused: {:?}", reads.refusal()))
-        .clone();
-    (opened, answer)
+    assert!(reads.current().is_some(), "refused: {:?}", reads.refusal());
+    (opened, reads, text)
 }
 
 /// The headers of `page`'s columns.
@@ -492,4 +500,52 @@ fn a_file_named_as_the_raw_rows_still_previews() {
         "share is read as the cast fraction and shown as a percentage: {:?}",
         answer.page.rows[0][share]
     );
+}
+
+/// A computed column takes no format from the source column it shares a name with, and a column
+/// taken as it is keeps its source's under a new name.
+#[test]
+fn a_typed_statement_formats_a_column_by_its_source() {
+    let (_, answer) = typed_answer("typed_source.csv", |table| {
+        format!("select share * 100 as share, share as part from {table} order by year")
+    });
+    assert_eq!(headers(&answer.page), ["share", "part · %"]);
+    assert_eq!(answer.page.rows[0][0].text, "12");
+    assert_eq!(answer.page.rows[0][1].text, "12%");
+}
+
+/// The preview of the part at the cursor follows its columns to their sources as the whole
+/// statement's preview does.
+#[test]
+fn the_part_at_the_cursor_formats_a_column_by_its_source() {
+    use brightfield_shell::typed_sql::PartView;
+    use std::time::{Duration, Instant};
+
+    let (_, mut reads, text) = typed_reads("typed_part_source.csv", |table| {
+        format!(
+            "with c as (select share * 100 as share, share as part from {table} order by year) \
+             select * from c"
+        )
+    });
+    let caret = text.find("share *").expect("in the CTE");
+    let until = Instant::now() + Duration::from_secs(60);
+    // The parser opens on a worker; the part is found once it has.
+    while reads.part().is_none() {
+        assert!(Instant::now() < until, "no part found");
+        reads.caret_at(&text, caret);
+        reads.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reads.ask_part();
+    while !reads.part_answered() {
+        assert!(Instant::now() < until, "no answer");
+        reads.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Some(PartView::Rows(part)) = reads.part_view() else {
+        panic!("the CTE was not previewed: {:?}", reads.part_view());
+    };
+    assert_eq!(headers(&part.page), ["share", "part · %"]);
+    assert_eq!(part.page.rows[0][0].text, "12");
+    assert_eq!(part.page.rows[0][1].text, "12%");
 }

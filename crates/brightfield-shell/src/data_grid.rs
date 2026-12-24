@@ -3744,9 +3744,16 @@ fn read_preview(
         },
     ) {
         crate::extensions_ensure::GatedEnsure::Done(batches) => {
-            crate::extensions_ensure::GatedEnsure::Done(
-                batches.map(|batches| page_of(&batches, &request.shown)),
-            )
+            crate::extensions_ensure::GatedEnsure::Done(batches.map(|batches| {
+                let shown = shown_by_source(
+                    &request.shown,
+                    &request.root_table,
+                    &request.root_table,
+                    &request.chain,
+                    &batches,
+                );
+                page_of(&batches, &shown)
+            }))
         }
         crate::extensions_ensure::GatedEnsure::Stopped => {
             crate::extensions_ensure::GatedEnsure::Stopped
@@ -3755,6 +3762,37 @@ fn read_preview(
             crate::extensions_ensure::GatedEnsure::Detached
         }
     }
+}
+
+/// The formats of `shown`, which are the columns of `table`, for the columns of `batches`,
+/// the result of `chain` read from `root`: each result column takes the format of the column
+/// it is taken from, under whatever name, and a computed one takes none, though it shares a
+/// name with a source column ([`brightfield_engine::columns_by_source`]).
+pub(crate) fn shown_by_source(
+    shown: &Shown,
+    table: &str,
+    root: &str,
+    chain: &[(String, brightfield_engine::PreviewOp)],
+    batches: &[RecordBatch],
+) -> Shown {
+    let formatted: Shown = shown
+        .iter()
+        .filter(|(_, rep)| **rep != Representation::default())
+        .map(|(name, rep)| (name.clone(), rep.clone()))
+        .collect();
+    let carried = brightfield_engine::columns_by_source(table, &formatted, root, chain);
+    let Some(first) = batches.first() else {
+        return Shown::new();
+    };
+    first
+        .schema()
+        .fields()
+        .iter()
+        .filter_map(|field| {
+            let rep = carried.get(&field.name().to_lowercase())?;
+            Some((field.name().clone(), rep.clone()))
+        })
+        .collect()
 }
 
 /// The first page of a preview, tabulated from the batches its read returned.

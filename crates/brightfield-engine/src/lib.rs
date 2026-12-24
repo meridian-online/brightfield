@@ -21,6 +21,7 @@ pub mod semantic;
 pub mod sources;
 pub mod sql_ast;
 
+mod column_sources;
 mod execute;
 mod load;
 mod materialise;
@@ -51,6 +52,7 @@ pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use column_sources::columns_by_source;
 pub use extensions::Extensions;
 pub use join_profile::{
     compute_join_profile_in_db, compute_join_profile_on_conn,

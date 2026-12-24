@@ -554,7 +554,7 @@ fn read_part_page(
     ) {
         Ok(batches) => Some(Ok(crate::data_grid::page_of_hiding(
             &batches,
-            &source.shown,
+            &source.shown_for(&of.chain, &batches),
             &source.raw_columns(),
         ))),
         Err(PreviewRefusal::Superseded) => None,

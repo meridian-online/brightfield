@@ -524,6 +524,24 @@ impl TypedSource {
         )
     }
 
+    /// The formats of [`Self::shown`] for the columns of `batches`, the result of `chain`, each
+    /// by the column it is taken from. [`Self::read_over`] puts the casts ahead of a chain: the
+    /// step they make is the table the formats are of, so the columns are followed from after it.
+    fn shown_for(
+        &self,
+        chain: &[(String, PreviewOp)],
+        batches: &[brightfield_engine::RecordBatch],
+    ) -> crate::data_grid::Shown {
+        let made = usize::from(!self.casts.is_empty());
+        crate::data_grid::shown_by_source(
+            &self.shown,
+            &self.root_table,
+            &self.root_table,
+            &chain[made..],
+            batches,
+        )
+    }
+
     /// Context passed to [`crate::extensions_ensure::ExtensionEnsureCoordinator`]
     /// when a preview encounters missing DuckDB extensions.
     #[must_use]
@@ -1631,7 +1649,8 @@ fn read_typed(
         |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
     ) {
         Ok(batches) => {
-            crate::data_grid::page_of_hiding(&batches, &source.shown, &source.raw_columns())
+            let shown = source.shown_for(&of.chain, &batches);
+            crate::data_grid::page_of_hiding(&batches, &shown, &source.raw_columns())
         }
         Err(PreviewRefusal::Superseded) => return None,
         Err(refusal) => return Some((Err((text.to_string(), refusal.to_string())), None)),
