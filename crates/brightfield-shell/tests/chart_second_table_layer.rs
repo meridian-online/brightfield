@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use brightfield_protocol::Flow;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::OUTLINE;
 use brightfield_shell::shelf::Binding;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -489,6 +490,60 @@ fn editing_a_saved_chart_to_add_a_second_table_layer_updates_graph_edges_on_save
         tables_after.contains(&&stores_id) && tables_after.contains(&&benchmarks_id),
         "saved chart node must gain edge from benchmarks after Save, got: {tables_after:?}"
     );
+}
+
+/// A column put on a channel from the Outline is the held table's, so it goes on
+/// a layer that reads that table, whichever layer the shelf is on, and is
+/// refused where the only layer left reads another.
+#[test]
+fn a_column_from_the_outline_goes_only_on_a_layer_that_reads_its_table() {
+    let fx = MultiTableFixture::create("outline_put", false, false);
+    let mut win = Window::open_data(&fx.csv);
+    let stores_id = win.table_id("stores");
+    let benchmarks_id = win.table_id("benchmarks");
+    assert!(win.app.open_draft(&win.ctx, &stores_id));
+    win.settle();
+    let chart_cell = win
+        .app
+        .four_square_specs()
+        .expect("four square")
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|y| !y.contains("vconcat:")))
+        .expect("chart suggestion");
+    assert!(win.app.pick_suggestion(&win.ctx, chart_cell));
+    win.settle();
+    assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
+    win.settle();
+    assert_eq!(win.app.shelf_active_layer(), 1);
+
+    let x = |win: &Window| win.app.shelf_band().expect("a band").channels().x.clone();
+    let put_x = |win: &mut Window, column: &str| {
+        win.app.chart_doc_mut().select_column(column);
+        win.settle();
+        assert_eq!(win.app.protocol_model().outline_column(), Some(column));
+        assert!(win.app.focus_pane(PaneKey::new(OUTLINE)));
+        win.settle();
+        win.press(egui::Key::Z);
+        win.press(egui::Key::X);
+    };
+
+    // With the shelf on `benchmarks`, the column goes on the layer of `stores`.
+    let benchmarks_x = x(&win);
+    put_x(&mut win, "store_name");
+    assert_eq!(x(&win), benchmarks_x, "the layer of benchmarks moved");
+    win.app.select_shelf_layer(0);
+    win.settle();
+    assert_eq!(x(&win), Binding::Column("store_name".to_string()));
+
+    // With the layer of `stores` gone, there is none for it to go on.
+    assert!(win.app.remove_shelf_layer(&win.ctx, 0));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 1);
+    let left = x(&win);
+    put_x(&mut win, "revenue");
+    assert_eq!(x(&win), left, "a column of stores went on benchmarks");
+    let fault = win.app.chart_doc().chart_fault().expect("a refusal");
+    assert!(fault.detail.contains("No layer of this chart"), "{fault:?}");
 }
 
 #[test]

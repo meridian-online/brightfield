@@ -672,6 +672,15 @@ impl ChartDoc {
         true
     }
 
+    /// Say that `column` went nowhere, because no layer of the chart reads the
+    /// table it is in.
+    pub(crate) fn refuse_column_of_no_layer(&mut self, column: &str) {
+        self.interaction_fault = Some(ChartFault::new(
+            SHELF_REFUSED,
+            format!("No layer of this chart reads the table that holds {column}."),
+        ));
+    }
+
     /// Whether the kept page's plot at `plot` comes from a `chart:` entry,
     /// checked against the true kept ("now") page without disturbing any
     /// in-flight worker load. Raises [`NAMED_CHARTS_REFUSAL`] on refusal.

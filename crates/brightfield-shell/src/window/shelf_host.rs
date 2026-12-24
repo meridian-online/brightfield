@@ -512,6 +512,16 @@ impl MeridianApp {
         model.table().and_then(|id| model.label_of(id))
     }
 
+    /// Whether a layer whose mark reads `table` reads the held table: by its
+    /// label, by a name the page gives it ([`names_held_table`]), or by naming
+    /// no table.
+    fn reads_held_table(&self, table: Option<&str>) -> bool {
+        table.is_none_or(|t| {
+            self.held_label()
+                .is_some_and(|h| t.eq_ignore_ascii_case(h) || names_held_table(t, h))
+        })
+    }
+
     /// The name the hero plot's marks read the table `label` by, or `None` where
     /// no layer reads it. It is `label` itself, or for the held table the name
     /// the page gives it ([`names_held_table`]).
@@ -537,11 +547,7 @@ impl MeridianApp {
             .active_layer
             .min(layers.len().saturating_sub(1));
         let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
-        let is_held = layer_table.is_none()
-            || self.held_label().is_some_and(|h| {
-                layer_table.is_some_and(|t| t.eq_ignore_ascii_case(h) || names_held_table(t, h))
-            });
-        if is_held {
+        if self.reads_held_table(layer_table) {
             let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
             return (held.to_vec(), true);
         }
@@ -1241,7 +1247,8 @@ impl MeridianApp {
     /// the window unsaved. One route for the list's keep and this one, so the
     /// two leave the same spec for the same column. The Outline's columns are the
     /// held table's, so the column goes on the layer the shelf is on where that
-    /// reads the held table, and on the first otherwise.
+    /// reads the held table, on the first layer that reads it otherwise, and on
+    /// none, with the reason said, where no layer does.
     ///
     /// Only while the hero is drawn with its band, which is the dashboard on
     /// the canvas: a column put while the graph holds it is dropped, because a
@@ -1254,11 +1261,19 @@ impl MeridianApp {
         if graph_on_canvas || self.charts.shelf.drawn.is_none() {
             return;
         }
-        let (_, on_held) = self.active_layer_profiles();
-        let layer = if on_held {
-            self.charts.shelf.active_layer
-        } else {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        let reads_held = |layer: &ShelfLayer| self.reads_held_table(layer.table.as_deref());
+        let active = self.charts.shelf.active_layer;
+        let layer = if layers.get(active).is_some_and(reads_held) {
+            active
+        } else if let Some(first) = layers.iter().position(reads_held) {
+            first
+        } else if layers.is_empty() || self.held_label().is_none() {
+            // The edit itself says why such a plot takes none.
             0
+        } else {
+            self.charts.doc.refuse_column_of_no_layer(&column);
+            return;
         };
         let table: &[brightfield_engine::ColumnProfile] =
             node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
