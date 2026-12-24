@@ -1719,8 +1719,9 @@ pub fn put_mark_setting(
 /// - otherwise an unbound `dot` mark ready for the shelf's column pickers.
 ///
 /// Over a table the plot draws already, the mark reads through the selection the
-/// last mark on that table does (`filterBy:`) and is split into the same small
-/// charts (`fx`, `fy`), so both draw the same rows.
+/// last mark on that table does (`filterBy:`), keeps the rows its `filter:`
+/// keeps, and is split into the same small charts (`fx`, `fy`), so both draw the
+/// same rows.
 ///
 /// # Errors
 ///
@@ -1737,16 +1738,22 @@ pub fn add_layer(
     let beside = marks_of(target).into_iter().rev().find(|m| {
         !is_backdrop(m) && mark_source_table(m).is_some_and(|t| t.eq_ignore_ascii_case(table_name))
     });
+    let (filter_by, filter) = match beside.and_then(|m| m.data.as_ref()) {
+        Some(MarkData::From {
+            filter_by, extras, ..
+        }) => (filter_by.clone(), extras.get("filter").cloned()),
+        _ => (None, None),
+    };
     let mut mark = Mark {
         kind: MarkKind::Dot,
         status: MarkKind::Dot.status(),
         data: Some(MarkData::From {
             source: table_name.to_string(),
-            filter_by: beside.and_then(|m| match &m.data {
-                Some(MarkData::From { filter_by, .. }) => filter_by.clone(),
-                _ => None,
-            }),
-            extras: Default::default(),
+            filter_by,
+            extras: filter
+                .map(|f| ("filter".to_string(), f))
+                .into_iter()
+                .collect(),
         }),
         options: Default::default(),
     };
@@ -2700,6 +2707,42 @@ mod layer_tests {
         assert!(reads_selection(&mark), "a brush narrows the bars alone");
         assert_eq!(column_of(&mark, "fx"), Some("month"));
         assert_eq!(layers, [vec![0, 1], vec![2]]);
+    }
+
+    /// A `filter:` is part of which rows a mark draws, so a layer over the same
+    /// table takes it, with its param, and Save writes it. A table new to the
+    /// plot has other columns, and starts unfiltered.
+    #[test]
+    fn a_layer_over_a_filtered_table_keeps_the_filter_and_another_table_does_not() {
+        let data_of = |spec: &Spec, at: usize| {
+            marks_of(plot_at_path(spec, "root").expect("plot"))[at]
+                .data
+                .clone()
+        };
+        let plot = ComponentPath("root".to_string());
+        let columns = [col("weather", "VARCHAR"), col("wind", "DOUBLE")];
+        for filter in ["wind > $threshold", "wind > 3"] {
+            let text = format!(
+                "params:\n  threshold: 3\nplot:\n  - mark: barY\n    data: {{ from: days, filter: \"{filter}\" }}\n    x: weather\n    y: {{ avg: wind }}\n"
+            );
+            let first = parse_spec(&text, Format::Yaml).expect("parses").spec;
+
+            let mut same = first.clone();
+            let (edits, _) = add_layer(&mut same, &plot, "days", &columns).expect("add");
+            assert_eq!(data_of(&same, 1), data_of(&first, 0), "{filter}");
+
+            let saved =
+                brightfield_protocol::chart_text::write_chart_edit(&text, &edits[0]).expect("save");
+            let reopened = parse_spec(&saved, Format::Yaml).expect("reads back").spec;
+            assert_eq!(data_of(&reopened, 1), data_of(&first, 0), "{saved}");
+
+            let mut other = first.clone();
+            add_layer(&mut other, &plot, "targets", &columns).expect("add");
+            let Some(MarkData::From { extras, .. }) = data_of(&other, 1) else {
+                panic!("the layer reads a table");
+            };
+            assert!(extras.is_empty(), "{extras:?}");
+        }
     }
 
     #[test]
