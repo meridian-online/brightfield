@@ -4,6 +4,8 @@ Spec: `docs/superpowers/specs/2026-12-24-chart-creation-flow-design.md`. Seven t
 
 Order: 1, 3, 4, 5, 2, 6, 7, one at a time. Task 1 comes before all. Task 5's pictures that add a step need 3. Task 2 needs the record of which settings are read, the first task of the common marks work. Task 6 needs SQL on any channel, anchored text marks, and the comparison with Mosaic's own output. Task 7 needs the same text marks and comparison, and `rectX`.
 
+The spec and this plan stay on the branch `make-every-mosaic-chart-by-pointing-and-clicking`, which is not merged. Each task is built on a branch of its own from `main`, and folds the part of the spec it builds into `docs/`.
+
 Every task: the failing test first; `cargo xtask ci --step fmt` and `--step clippy` before each commit, `--step comment-citations` after; the end-to-end files the change touches before a push; then `cargo xtask gate <pr>` and a closed branch review. Each updates the doc it changes and adds a `changelog.d/` entry. A new test file is declared in `tests/shell.rs`, or in `tests/gpu.rs` when it opens a GPU device.
 
 ## Task 1: click a part, see what it could become
@@ -69,6 +71,6 @@ Checks: the show-both task passes three ways. The comparison with Mosaic draws e
 
 - Outcomes that write literal rows for `text`, `rectX` and `ruleX` marks, at the value clicked. A note is a part of its own.
 - Shading is offered where a line has a run of zero or missing values.
-- The spec and this plan are folded into `docs/` and deleted.
+- What is left of the spec, its rulings and their reasons, goes into `docs/`.
 
 Checks: a note keeps its place when the chart is resized, sorted and filtered. The closed-days task passes with a gap and shading together. The comparison with Mosaic draws each file.
