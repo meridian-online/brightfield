@@ -26,7 +26,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::as_bound_selection_default;
+use brightfield_sql::emit::selection_node;
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -1715,9 +1715,8 @@ impl LiveDashboard {
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
-    /// [`as_bound_selection_default`], the same fallback the highlight emit
-    /// path takes. Skipping those names would go silent on exactly the specs
-    /// whose selection is born from the gesture rather than declared ahead of
+    /// [`selection_node`], as the emit path does. Skipping those names would
+    /// go silent on exactly the specs whose selection is born from the gesture rather than declared ahead of
     /// it. A declared VALUE param of the same name is not a selection and is
     /// skipped, as it is at emit.
     #[must_use]
@@ -1783,12 +1782,7 @@ impl LiveDashboard {
     /// when it is written `empty: true`, so it is answered here and is absent
     /// from [`Self::selection_clauses`].
     fn clause_apart_from(&self, name: &str, skip: &[&str]) -> Option<Predicate> {
-        let as_bound = as_bound_selection_default();
-        let node = match self.spec.params.get(name) {
-            Some(ParamNode::Selection(node)) => node,
-            Some(ParamNode::Value(_)) => return None,
-            None => &as_bound,
-        };
+        let node = selection_node(&self.spec, name)?;
         let live = self.coordinator.session().current_selections();
         let contributors = live.get(name).map_or(&[][..], |held| held.as_slice());
         let by_source: Vec<(String, Predicate)> = contributors
@@ -1799,7 +1793,7 @@ impl LiveDashboard {
         if by_source.is_empty() && !contributors.is_empty() {
             return None;
         }
-        let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
+        let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
         (clause != Predicate::True).then_some(clause)
     }
 

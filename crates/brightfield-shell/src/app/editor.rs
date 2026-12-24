@@ -412,6 +412,38 @@ impl ChartDoc {
         self.stepped_back = None;
     }
 
+    /// Record that the editor saved its text into `path`, when that is the
+    /// generated file of the chart a draft took the place of: the text is that
+    /// chart's unsaved work while the draft is in view.
+    pub(crate) fn note_text_saved_behind_draft(&mut self, path: &std::path::Path) {
+        if let Some(behind) = self.behind_draft.as_mut().filter(|b| b.path == path) {
+            behind.text_saved = true;
+        }
+    }
+
+    /// Whether the editor saved text into the generated file of the chart a
+    /// draft took the place of, and no Save has written it to the Protocol.
+    pub(crate) fn text_saved_behind_draft(&self) -> bool {
+        self.behind_draft.as_ref().is_some_and(|b| b.text_saved)
+    }
+
+    /// The spec file of the chart a draft took the place of, which an editor
+    /// already open stays on.
+    pub(crate) fn behind_draft_path(&self) -> Option<&std::path::Path> {
+        self.behind_draft.as_ref().map(|b| b.path.as_path())
+    }
+
+    /// Take the record of the chart behind the draft, to put on the draft's
+    /// next page with [`Self::put_behind_draft`]: opening a page clears it.
+    pub(crate) fn take_behind_draft(&mut self) -> Option<super::BehindDraft> {
+        self.behind_draft.take()
+    }
+
+    /// Put back what [`Self::take_behind_draft`] took.
+    pub(crate) fn put_behind_draft(&mut self, behind: Option<super::BehindDraft>) {
+        self.behind_draft = behind;
+    }
+
     /// Whether text the editor saved is only in a generated file, for the close
     /// question to name.
     pub(crate) const fn generated_text_saved(&self) -> bool {
@@ -836,10 +868,11 @@ impl ChartDoc {
     }
 
     /// Hand the applied grid condition to the charts: for each conjunctive
-    /// selection the document declares (`select: crossfilter` or `select:
-    /// intersect`), publish it as a clause under [`GRID_CONTRIBUTOR`], or
-    /// retract it when the grid has no condition. A document that declares no
-    /// such selection keeps the grid's view to the grid alone.
+    /// selection the document has (one declared `select: crossfilter` or
+    /// `select: intersect`, or one it filters by and does not declare), publish
+    /// it as a clause under [`GRID_CONTRIBUTOR`], or retract it when the grid
+    /// has no condition. A document with no such selection keeps the grid's
+    /// view to the grid alone.
     ///
     /// The grid is not a plot, so no chart's own-clause exclusion matches its
     /// path: its clause narrows every chart, and only the grid retracts it.

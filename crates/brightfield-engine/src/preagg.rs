@@ -35,11 +35,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use brightfield_spec::analysis::{plot_node_path, ComponentPath};
-use brightfield_spec::ast::ParamNode;
 use brightfield_sql::cube;
 use brightfield_sql::emit::{
     emit_query_keyed, interpolate_sql, lower_mark_plan_keyed, mark_selection_name,
-    plan_for_mark_keyed,
+    plan_for_mark_keyed, selection_node,
 };
 use brightfield_sql::ir::{Predicate, SelectionPredicate, SelectionResolution};
 
@@ -217,13 +216,11 @@ impl Session {
         if cube::active_clauses(&active).is_none() {
             return;
         }
-        let (resolution, leaves_out_own) = match self.spec.params.get(name) {
-            Some(ParamNode::Selection(sel)) => (
-                SelectionResolution::from(sel.select),
-                sel.leaves_out_own_clause(),
-            ),
-            _ => return,
+        let Some(node) = selection_node(&self.spec, name) else {
+            return;
         };
+        let resolution = SelectionResolution::from(node.select);
+        let leaves_out_own = node.leaves_out_own_clause();
 
         for idx in target_marks {
             if let Some(serve) = self.preagg_prepare_one(

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::ast::{
     AggregateFunc, BinOperand, Component, DataSource, DataSourceKind, Input, Interactor, Mark,
@@ -765,16 +765,17 @@ fn check_type_mismatches_in(
 // ---------------------------------------------------------------------------
 
 /// Collect all param/selection names that are created by `as:` bindings
-/// on interactors and input widgets (implicit param creation in Mosaic).
-fn collect_as_bound_names(spec: &Spec) -> HashSet<String> {
-    let mut names = HashSet::new();
+/// on interactors and input widgets (implicit param creation in Mosaic), in
+/// the order the file binds them.
+fn collect_as_bound_names(spec: &Spec) -> IndexSet<String> {
+    let mut names = IndexSet::new();
     if let Some(root) = &spec.root {
         collect_as_names(root, &mut names);
     }
     names
 }
 
-fn collect_as_names(component: &Component, names: &mut HashSet<String>) {
+fn collect_as_names(component: &Component, names: &mut IndexSet<String>) {
     match component {
         Component::Interactor(i) => {
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
@@ -798,6 +799,23 @@ fn collect_as_names(component: &Component, names: &mut HashSet<String>) {
         }
         _ => {}
     }
+}
+
+/// The selections an `as:` makes without a `params:` entry and that a mark or
+/// an input filters by, in the order the file binds them. One a highlight
+/// alone reads is left out: it dims rows and filters none.
+#[must_use]
+pub fn undeclared_filter_selections(spec: &Spec) -> Vec<String> {
+    let bound = collect_as_bound_names(spec);
+    let known: HashSet<String> = bound.iter().cloned().collect();
+    let mut filtered = SelectionSubscriberGraph::new();
+    if let Some(root) = &spec.root {
+        collect_selection_subscribers(root, "root", &known, &mut filtered);
+    }
+    bound
+        .into_iter()
+        .filter(|name| !spec.params.contains_key(name) && filtered.contains_key(name))
+        .collect()
 }
 
 /// Validate that every `filterBy` reference in the component tree points to
@@ -1334,12 +1352,43 @@ pub struct InteractorBinding {
 
 /// Validate interactor `as:` bindings and collect warnings for missing or
 /// non-selection targets.
+///
+/// An undeclared target is a selection the interactor makes, as it is in
+/// Mosaic, so it is missing only when no mark or input filters by it and no
+/// highlight reads it: then the name is most likely misspelt.
 pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
     let mut warnings = Vec::new();
     if let Some(root) = &spec.root {
         validate_interactor_bindings_in(root, &spec.params, "root", &mut warnings);
     }
+    let subscribers = build_selection_subscriber_graph(spec);
+    warnings.retain(|warning| match warning {
+        ParseWarning::InteractorBindingMissing { name } => {
+            subscribers.get(name).is_none_or(Vec::is_empty)
+                && !spec
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| highlight_names(root, name))
+        }
+        _ => true,
+    });
     warnings
+}
+
+/// Whether a plot's `highlight` names `selection`, whether or not the plot has
+/// a mark that can dim for it. A name a highlight reads is not misspelt, which
+/// is what this answers. Whether the highlight can act is a separate check, and
+/// one that warns of aggregating marks and not of a plain line.
+fn highlight_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Plot(p) => {
+            plot_highlight_by(&p.items).is_some_and(|by| by.0 == selection)
+                || p.items.iter().any(|c| highlight_names(c, selection))
+        }
+        Component::HConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        Component::VConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        _ => false,
+    }
 }
 
 fn validate_interactor_bindings_in(
@@ -3828,6 +3877,40 @@ plot:
                 w, ParseWarning::InteractorBindingMissing { name } if name == "ghost"
             )),
             "should warn about missing interactor binding target"
+        );
+    }
+
+    /// An undeclared selection a mark filters by or highlights on is a working
+    /// one, so nothing is said about it.
+    #[test]
+    fn an_undeclared_selection_something_reads_raises_nothing() {
+        for reader in [
+            "  - mark: dot\n    data: { from: t, filterBy: $brush }\n    x: delay\n",
+            "  - mark: dot\n    data: { from: t }\n    x: delay\n  - select: highlight\n    by: $brush\n",
+        ] {
+            let yaml = format!("plot:\n{reader}  - select: intervalX\n    as: $brush\n");
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+            assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+        }
+    }
+
+    #[test]
+    fn an_undeclared_selection_a_heatmap_highlight_reads_is_not_missing() {
+        let yaml = "plot:\n  - mark: heatmap\n    data: { from: t }\n    x: delay\n    y: dist\n  - select: intervalX\n    as: $brush\n  - select: highlight\n    by: $brush\n";
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let warnings = analyse_spec(&out.spec).expect("analysis succeeds").warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorBindingMissing { .. })),
+            "{warnings:?}"
         );
     }
 
