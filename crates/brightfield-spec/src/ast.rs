@@ -343,7 +343,7 @@ pub enum MarkData {
     From {
         /// The data source name.
         ///
-        /// `from: $param` is held as written, `$` and all: [`table_named`]
+        /// `from: $param` is held as written, with its `$`: [`table_named`]
         /// says which table that is.
         source: String,
         /// `filterBy:` reference, lifted from `$param` at parse time.
