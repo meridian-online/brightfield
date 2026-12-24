@@ -685,6 +685,26 @@ pub fn is_computed_column(column: &str) -> bool {
     column.starts_with(COMPUTED_PREFIX)
 }
 
+/// The column a raster's `fill: { avg: v }` is returned in when `v` is also
+/// what one of its axes is cut over: the axis already returns the centre of
+/// each cell under that name. `None` for any other mark or fill, which keep the
+/// measured column's own name.
+#[must_use]
+pub fn measured_apart(mark: &Mark) -> Option<String> {
+    let Some(ValueOrParamRef::Value(SpecValue::Aggregate {
+        column: Some(measured),
+        ..
+    })) = mark.options.get("fill")
+    else {
+        return None;
+    };
+    let on_an_axis = ["x", "y"].iter().any(|axis| {
+        matches!(mark.options.get(*axis),
+            Some(ValueOrParamRef::Value(SpecValue::String(column))) if column == measured)
+    });
+    (mark.kind == MarkKind::Raster && on_an_axis).then(|| computed_column("fill"))
+}
+
 /// The column `channel` of `mark` is read from, for a channel that names a
 /// column or computes one. `None` for a constant, a param and a channel the
 /// mark does not write; a colour name is a string like any other here, so a

@@ -33,23 +33,23 @@ An option is counted once for each mark that takes it, and those not supported a
 
 | Cause | Examples | Differences | What it is |
 | --- | ---: | ---: | --- |
-| `mark-options` | 25 | 80 | An option written on the mark is not read, such as an opacity, a curve, a tip, a link, a `filter` or the `y1` and `y2` of an area. |
+| `mark-options` | 27 | 83 | An option written on the mark is not read, such as an opacity, a curve, a tip, a link, a `filter` or the `y1` and `y2` of an area. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
-| `cell-size` | 7 | 22 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
-| `grid-colours` | 6 | 13 | The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for. |
+| `cell-size` | 9 | 27 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
+| `grid-colours` | 8 | 15 | The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for. |
 | `data-file-options` | 5 | 17 | A data file's `where` and `select` are not read, so every row and column loads. |
-| `grouping-column` | 5 | 9 | The column `z` that splits a line or a stack, or `null` to keep it whole, is not read. |
-| `failing-queries` | 4 | 17 | The mark's query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time. |
+| `grouping-column` | 5 | 11 | The column `z` that splits a line or a stack, or `null` to keep it whole, is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
+| `gesture-columns` | 3 | 18 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
+| `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
-| `gesture-columns` | 2 | 17 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
-| `legends` | 2 | 13 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `scale-types` | 2 | 6 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
+| `DEV-0005` | 1 | 1 | Deliberate: see `DEVIATIONS.md` |
 | `category-order` | 1 | 1 | A colour scale holds the categories drawn, where Mosaic's holds every category. |
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
@@ -90,17 +90,17 @@ An option is counted once for each mark that takes it, and those not supported a
 | line-density | 1 | 1 |
 | line-multi-series | 10 | 1 |
 | linear-regression | 1 | 0 |
-| linear-regression-10m | 1 | 1 |
-| mark-types | 19 | no interaction |
+| linear-regression-10m | 5 | 0 |
+| mark-types | 18 | no interaction |
 | moving-average | 2 | 1 |
 | normalize | 3 | 1 |
 | nyc-taxi-rides | 1 | 1 |
-| observable-latency | 3 | 2 |
+| observable-latency | 8 | 2 |
 | overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
-| protein-design | 18 | 18 |
+| protein-design | 18 | 9 |
 | region-tests | 15 | 3 |
 | seattle-temp | 6 | no interaction |
 | seattle-weather-pivot | 1 | no interaction |

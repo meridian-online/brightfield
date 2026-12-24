@@ -759,7 +759,7 @@ impl Engine {
             transform_extensions: BTreeMap::new(),
         };
         session.load_transform_extensions();
-        session.read_dates();
+        session.read_source_facts();
 
         Ok(LoadResult {
             session,

@@ -16,6 +16,8 @@
 //! (`sum(sum(v)) OVER (ORDER BY month(d))`), and that binds only against a key
 //! written in place.
 
+use std::collections::BTreeSet;
+
 use brightfield_spec::ast::{
     DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
@@ -127,6 +129,9 @@ fn row_by_row(
     let mut columns = Vec::new();
     let mut scheme = Vec::new();
     let mut windowed = false;
+    // The computed columns that may be dates or times: the SQL whose type says
+    // so, or a bin by a unit of time, which always is.
+    let mut timed: Vec<(String, String, bool)> = Vec::new();
     for (key, channel) in computed {
         if channel.expr.aggregates() {
             continue;
@@ -136,6 +141,11 @@ fn row_by_row(
             let value = operand_sql(key, operand)?;
             let raw = quoted_name(&format!("__bf_bin_value_{key}"));
             let cut = cut(mark, ctx, key, &value, &raw, options);
+            let interval = options.interval.as_deref();
+            if interval != Some("number") {
+                let by_unit = !matches!(interval, None | Some("date"));
+                timed.push((quoted_name(&name), value.clone(), by_unit));
+            }
             scheme.push(format!("{value} AS {raw}"));
             scheme.extend(cut.scheme);
             columns.push(format!("{} AS {}", cut.low, quoted_name(&name)));
@@ -147,11 +157,9 @@ fn row_by_row(
                 ));
             }
         } else {
-            columns.push(format!(
-                "{} AS {}",
-                sql_of(key, channel)?,
-                quoted_name(&name)
-            ));
+            let value = sql_of(key, channel)?;
+            columns.push(format!("{value} AS {}", quoted_name(&name)));
+            timed.push((quoted_name(&name), value, false));
         }
         windowed |= channel.expr.has_window();
         rewritten.options.insert(
@@ -218,6 +226,29 @@ fn row_by_row(
         .map(|key| (COMPUTED_SOURCE.to_string(), key.clone()))
         .into_iter()
         .collect();
+    let of_table = |known: &BTreeSet<(String, String)>| -> BTreeSet<(String, String)> {
+        let has = |value: &str| known.contains(&(table.clone(), value.to_string()));
+        known
+            .iter()
+            .filter(|(held, _)| held == table)
+            .map(|(_, value)| value.clone())
+            .chain(
+                timed
+                    .iter()
+                    .filter(|(_, value, _)| has(value))
+                    .map(|(column, ..)| column.clone()),
+            )
+            .map(|value| (COMPUTED_SOURCE.to_string(), value))
+            .collect()
+    };
+    let mut dates = of_table(ctx.dates);
+    dates.extend(
+        timed
+            .iter()
+            .filter(|(.., by_unit)| *by_unit)
+            .map(|(column, ..)| (COMPUTED_SOURCE.to_string(), column.clone())),
+    );
+    let zoned = of_table(ctx.zoned);
     let ctx = LowerCtx {
         data_sources: &sources,
         params: ctx.params,
@@ -226,7 +257,8 @@ fn row_by_row(
         stack_offset: ctx.stack_offset,
         facets: ctx.facets.clone(),
         geometry_keys: &geometry_keys,
-        dates: ctx.dates,
+        dates: &dates,
+        zoned: &zoned,
     };
     let plan = lowerer.lower(&rewritten, &ctx)?;
     Ok(give_source(plan, &relation))

@@ -155,7 +155,7 @@ fn check(conn: &Connection, case: &Value) -> Result<(), String> {
         &[],
         None,
         &SourceFacts {
-            dates: binned_operands(&parsed.spec)
+            dates: binned_operands(&parsed.spec, &SourceFacts::default())
                 .into_iter()
                 .filter(|(_, value)| value != "\"v\"")
                 .collect(),

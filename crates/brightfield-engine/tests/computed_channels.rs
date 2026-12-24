@@ -873,6 +873,101 @@ plot:
     assert_eq!(lengths, numbers(&drawn, "__bf_ch_y").iter().sum::<f64>());
 }
 
+/// Two tables of days a param chooses between, under `plot`.
+fn days(plot: &str) -> Session {
+    let spec = parse_spec(
+        &format!(
+            "
+params:
+  chosen: early
+data:
+  early:
+    query: SELECT DATE '2024-01-01' + INTERVAL (i) DAY AS d, i AS v FROM range(60) r(i)
+  late:
+    query: SELECT DATE '2025-01-01' + INTERVAL (i) DAY AS d, i AS v FROM range(90) r(i)
+plot:
+{plot}"
+        ),
+        Format::Yaml,
+    )
+    .expect("parses")
+    .spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("loads")
+        .session
+}
+
+/// DuckDB cannot divide one span of time by another, so a grid over a
+/// calculated date has to be cut as one over a column of dates is.
+#[test]
+fn a_grid_over_calculated_dates_is_cut_in_time() {
+    for (x, fill) in [
+        ("{ sql: \"d + INTERVAL 1 DAY\" }", "{ avg: v }"),
+        ("{ dateMonth: d }", "{ count: }"),
+        ("{ bin: d, interval: day }", "{ count: }"),
+        ("{ bin: d, interval: date }", "{ count: }"),
+    ] {
+        let drawn = days(&format!(
+            "  - {{ mark: raster, data: {{ from: $chosen }}, x: {x}, y: v, fill: {fill} }}\n"
+        ))
+        .execute_mark(0)
+        .unwrap_or_else(|e| panic!("{x}: {e}"));
+        let field = drawn[0].schema().field_with_name("__bf_ch_x").cloned();
+        assert!(
+            matches!(field.expect(x).data_type(), DataType::Timestamp(..)),
+            "{x} loses its time axis"
+        );
+    }
+    // The date is a column here, and another channel is calculated beside it.
+    let drawn = days("  - { mark: raster, data: { from: early }, x: d, y: { sql: v * 2 } }\n")
+        .execute_mark(0)
+        .expect("a plain date beside a calculated value");
+    assert!(matches!(
+        drawn[0].column_by_name("d").expect("d").data_type(),
+        DataType::Timestamp(..)
+    ));
+}
+
+/// A raster coloured by a measure of the column on one of its axes returns the
+/// measure apart from the centre of the cell, under the name its fill reads.
+#[test]
+fn a_raster_measures_the_column_on_its_own_axis() {
+    let mut session = session(
+        "
+plot:
+  - { mark: raster, data: { from: t }, x: v, y: v, bins: 2, fill: { max: v } }
+",
+    );
+    let drawn = session.execute_mark(0).expect("the raster draws");
+    // `v` runs from 1 to 6, so its two cells centre on 2.25 and 4.75.
+    assert_eq!(numbers(&drawn, "v").first(), Some(&2.25));
+    assert_eq!(numbers(&drawn, "__bf_ch_fill"), [3.0, 6.0]);
+}
+
+/// A histogram of dates over the table a param names is cut by the dates of
+/// that table, and reads its bars back from it.
+#[test]
+fn a_histogram_of_dates_follows_the_table_a_param_names() {
+    let mut session = days(
+        "  - mark: rectY
+    data: { from: $chosen }
+    x: { bin: d }
+    y: { count: }
+",
+    );
+    let first = |drawn: &[RecordBatch]| texts(drawn, "d").into_iter().min().expect("a bar");
+    let early = first(&session.execute_mark(0).expect("the early days"));
+    assert!(early.starts_with("2024-01-01"), "{early}");
+    session.set_param_state(
+        "chosen",
+        brightfield_spec::ast::SpecValue::String("late".to_string()),
+    );
+    let late = first(&session.execute_mark(0).expect("the late days"));
+    assert!(late.starts_with("2025-01-01"), "{late}");
+}
+
 /// A stack split into panels by a bin, or by an expression beside a window, is
 /// stacked within each panel: the segments of a bar add up to its topmost end.
 #[test]

@@ -923,7 +923,10 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
-                                Some(c) => c.clone(),
+                                Some(c) => (*ch == Channel::Fill)
+                                    .then(|| brightfield_spec::transform::measured_apart(mark))
+                                    .flatten()
+                                    .unwrap_or_else(|| c.clone()),
                                 None => continue,
                             },
                         };
@@ -1580,6 +1583,44 @@ mod tests {
             "literal y captured as 0.0"
         );
         assert_eq!(cm.literal(Channel::X), None, "x has no literal");
+    }
+
+    /// A raster's fill reads its measure apart from the axis cut over the same
+    /// column, and any other measure by the measured column's own name.
+    #[test]
+    fn a_raster_fill_reads_the_measure_of_its_own_axis_apart() {
+        use brightfield_spec::ast::{AggregateFunc, Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::{ImplStatus, MarkKind};
+
+        let bound = |kind, measured: &str| {
+            let column = |name: &str| ValueOrParamRef::Value(SpecValue::String(name.to_string()));
+            let mut mark = Mark {
+                kind,
+                status: ImplStatus::Implemented,
+                data: None,
+                options: Default::default(),
+            };
+            mark.options.insert("x".to_string(), column("v"));
+            mark.options.insert("y".to_string(), column("w"));
+            mark.options.insert(
+                "fill".to_string(),
+                ValueOrParamRef::Value(SpecValue::Aggregate {
+                    func: AggregateFunc::Avg,
+                    column: Some(measured.to_string()),
+                }),
+            );
+            ChannelMap::from_mark(&mark)
+                .get(Channel::Fill)
+                .map(str::to_string)
+        };
+        for own_axis in ["v", "w"] {
+            assert_eq!(
+                bound(MarkKind::Raster, own_axis).as_deref(),
+                Some("__bf_ch_fill")
+            );
+        }
+        assert_eq!(bound(MarkKind::Raster, "u").as_deref(), Some("u"));
+        assert_eq!(bound(MarkKind::Hexbin, "v").as_deref(), Some("v"));
     }
 
     /// A positional bin binds THREE channels off one key, and the columns it

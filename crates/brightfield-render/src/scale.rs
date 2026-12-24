@@ -24,12 +24,11 @@ pub use colour::{
 };
 #[cfg(test)]
 pub(crate) use infer::decimal_twin_batch;
-pub(crate) use infer::merge_edges;
 pub use infer::{
     as_scale_type, infer_scales, infer_scales_in, infer_scales_multi, infer_scales_multi_in,
     merge_linear_scale, positional_axis_class, AxisClass,
 };
-pub(crate) use infer::{decimal128_as_f64, decimal_column_as_f64};
+pub(crate) use infer::{decimal128_as_f64, decimal_column_as_f64, merge_cell_extent};
 pub use pin::{
     apply_colour_override, apply_colour_pin, apply_pinned_domains, log_ends_refused,
     written_domain_applies, written_ends_apply, ColourOverride, ColourPin, PinnedDomain,

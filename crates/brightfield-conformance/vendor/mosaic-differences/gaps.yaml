@@ -15,8 +15,6 @@
   missing: 'Labels listed in the spec itself, as `text: [''2019'']`, are not drawn.'
 - id: data-file-options
   missing: A data file's `where` and `select` are not read, so every row and column loads.
-- id: failing-queries
-  missing: 'The mark''s query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time.'
 - id: inputs
   missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
 - id: interactions
@@ -26,7 +24,7 @@
 - id: gesture-columns
   missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
 - id: legends
-  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing.
+  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
   missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
 - id: hexagons

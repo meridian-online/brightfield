@@ -14,7 +14,9 @@ use brightfield_spec::ast::{BinOperand, Mark, MarkData, Spec, SpecValue, ValueOr
 use brightfield_spec::layout::ScaleType;
 use brightfield_spec::transform::BinOptions;
 
-use crate::lower::{bin_edge, bin_spec_field, bin_step_layers, quoted_name, BinSpecField};
+use crate::lower::{
+    bin_edge, bin_spec_field, bin_step_layers, quoted_name, BinSpecField, SourceFacts,
+};
 
 /// Mosaic's `steps` hint for numbers and for dates.
 const NUMBER_STEPS: f64 = 25.0;
@@ -208,7 +210,7 @@ fn date_step(table: &str, value: &str, steps: f64) -> String {
 /// from and its SQL. The engine asks DuckDB which are dates and hands the
 /// answer back as [`crate::lower::SourceFacts::dates`].
 #[must_use]
-pub fn binned_operands(spec: &Spec) -> Vec<(String, String)> {
+pub fn binned_operands(spec: &Spec, facts: &SourceFacts) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for mark in crate::emit::collect_marks(spec) {
         let Some(MarkData::From { source, .. }) = &mark.data else {
@@ -226,7 +228,7 @@ pub fn binned_operands(spec: &Spec) -> Vec<(String, String)> {
                 _ => None,
             };
             if let Some(sql) = sql {
-                let operand = (source.clone(), sql);
+                let operand = (facts.table(source, &spec.params).to_string(), sql);
                 if !found.contains(&operand) {
                     found.push(operand);
                 }

@@ -388,7 +388,9 @@ pub struct Session {
     /// [`Session::materialise_source`] and cleared by
     /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
     materialised_plain: BTreeSet<String>,
-    /// See [`Session::set_geometry_keys`].
+    /// What the spec's tables hold that its text does not say: the keys
+    /// [`Session::set_geometry_keys`] names, and what
+    /// [`Session::read_source_facts`] reads.
     source_facts: SourceFacts,
     /// Accumulated per-mark query durations (ms) recorded across chart mark
     /// queries (`execute_mark` and reactive re-queries), excluding row-table
@@ -657,7 +659,7 @@ impl Session {
         // old spec's plans (a cube never survives the state it came from).
         self.invalidate_derived_state();
         self.load_transform_extensions();
-        self.read_dates();
+        self.read_source_facts();
     }
 
     /// Drop every artifact derived from the current (spec, data) pair: the
@@ -892,30 +894,59 @@ impl Session {
         Ok(())
     }
 
-    /// Ask DuckDB which of the spec's binned values are dates, which decides
-    /// how each is cut ([`SourceFacts::dates`]). A value DuckDB cannot describe
-    /// is left out, and its mark's own query then says why.
-    pub(crate) fn read_dates(&mut self) {
-        let params = self.param_state.clone();
-        let dates = brightfield_sql::bins::binned_operands(&self.spec)
-            .into_iter()
-            .filter(|(table, value)| {
-                let value = brightfield_sql::emit::interpolate_params(value, &params);
-                let described = self.conn.query_row(
-                    &format!(
-                        "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\" AS source)",
-                        table.replace('"', "\"\"")
-                    ),
-                    [],
-                    |row| row.get::<_, String>(0),
-                );
-                described.is_ok_and(|kind| kind == "DATE" || kind.starts_with("TIMESTAMP"))
-            })
-            .collect();
-        if self.source_facts.dates != dates {
-            self.invalidate_derived_state();
-            self.source_facts.dates = dates;
+    /// Read the table each `from: $param` names now, and ask DuckDB which
+    /// values a bin or a grid is cut over are dates, which decides how each is
+    /// cut ([`SourceFacts`]). A value DuckDB cannot describe is left out, and its
+    /// mark's own query then says why. Everything derived from the old answer
+    /// is dropped when the answer changes.
+    pub(crate) fn read_source_facts(&mut self) {
+        let mut facts = SourceFacts {
+            geometry_keys: self.source_facts.geometry_keys.clone(),
+            ..SourceFacts::default()
+        };
+        for mark in collect_marks(&self.spec) {
+            let Some(MarkData::From { source, .. }) = &mark.data else {
+                continue;
+            };
+            let Some(name) = brightfield_spec::ast::table_param(source) else {
+                continue;
+            };
+            if let Some(SpecValue::String(table)) = self.param_state.get(name) {
+                facts.tables.insert(name.to_string(), table.clone());
+            }
         }
+        let binned = brightfield_sql::bins::binned_operands(&self.spec, &facts);
+        let gridded = brightfield_sql::lower::grid_operands(&self.spec, &facts);
+        for operand in binned.into_iter().chain(gridded).collect::<BTreeSet<_>>() {
+            let (table, value) = &operand;
+            let value = brightfield_sql::emit::interpolate_params(value, &self.param_state);
+            let kind = self.conn.query_row(
+                &format!(
+                    "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\" AS source)",
+                    table.replace('"', "\"\"")
+                ),
+                [],
+                |row| row.get::<_, String>(0),
+            );
+            let Ok(kind) = kind else { continue };
+            if kind == "DATE" || kind.starts_with("TIMESTAMP") {
+                if kind.contains("TIME ZONE") || kind.starts_with("TIMESTAMPTZ") {
+                    facts.zoned.insert(operand.clone());
+                }
+                facts.dates.insert(operand);
+            }
+        }
+        if self.source_facts != facts {
+            self.source_facts = facts;
+            self.invalidate_derived_state();
+        }
+    }
+
+    /// The table a mark's `from` reads now: the one its parameter names, or
+    /// `from` itself.
+    #[must_use]
+    pub fn table_read<'a>(&'a self, from: &'a str) -> &'a str {
+        self.source_facts.table(from, &self.spec.params)
     }
 
     /// The tables [`Session::set_geometry_keys`] named.
@@ -1109,8 +1140,8 @@ impl Session {
         if let Some(MarkData::From { source, .. }) = &mark.data {
             return self
                 .remote_sources
-                .get(source)
-                .map(|loc| (source.clone(), loc.clone()));
+                .get(self.table_read(source))
+                .map(|loc| (self.table_read(source).to_string(), loc.clone()));
         }
         None
     }

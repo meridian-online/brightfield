@@ -70,6 +70,7 @@ fn lowered(mark: &Mark, keys: &IndexMap<String, GeometryKey>) -> String {
         facets: brightfield_spec::layout::MarkFacets::default(),
         geometry_keys: keys,
         dates: &dates,
+        zoned: &dates,
     };
     let plan = GeoLowerer.lower(mark, &ctx).expect("lowers");
     brightfield_sql::render::render_query(&plan, &mut Vec::new())

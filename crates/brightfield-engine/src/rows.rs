@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use brightfield_spec::ast::SpecValue;
+use brightfield_spec::ast::{MarkData, SpecValue};
 use brightfield_sql::emit::{collect_marks, emit_rows_query, rows_source, RowsAudience};
 use brightfield_sql::ir::SelectionPredicate;
 use duckdb::arrow::record_batch::RecordBatch;
@@ -198,23 +198,21 @@ struct BinnedRect {
     is_date: bool,
 }
 
-/// The bars of `mark`, for a rect that counts the rows in each bin of one axis.
+/// The bars of `mark` over `table`, for a rect that counts the rows in each bin of one axis.
 /// `None` for any other mark, and for a rect that measures something else,
 /// which has no count to report.
 fn binned_rect(
     mark: &brightfield_spec::ast::Mark,
+    table: &str,
     dates: &BTreeSet<(String, String)>,
 ) -> Option<BinnedRect> {
-    use brightfield_spec::ast::{AggregateFunc, MarkData, ValueOrParamRef};
+    use brightfield_spec::ast::{AggregateFunc, ValueOrParamRef};
     use brightfield_spec::transform::{
         channel_output, computed_column, ChannelExpr, TransformName,
     };
     if !mark.kind.bins_positionally() {
         return None;
     }
-    let Some(MarkData::From { source, .. }) = &mark.data else {
-        return None;
-    };
     let value = |key: &str| match mark.options.get(key) {
         Some(ValueOrParamRef::Value(value)) => Some(value),
         _ => None,
@@ -226,7 +224,7 @@ fn binned_rect(
                 axis,
                 operand.name().to_string(),
                 nearest::bin_source_column(operand),
-                dates.contains(&(source.clone(), operand.sql())),
+                dates.contains(&(table.to_string(), operand.sql())),
             )),
             SpecValue::Transform(t) => {
                 let (operand, options) = t.as_bin()?;
@@ -234,7 +232,7 @@ fn binned_rect(
                     Some("number") => false,
                     None => operand
                         .to_sql()
-                        .is_some_and(|sql| dates.contains(&(source.clone(), sql))),
+                        .is_some_and(|sql| dates.contains(&(table.to_string(), sql))),
                     Some(_) => true,
                 };
                 Some((axis, computed_column(key), operand.label(), is_date))
@@ -985,7 +983,7 @@ impl Session {
         limit: u64,
     ) -> String {
         if self.stored_row_order {
-            if let Some(source) = rows_source(&self.spec, index) {
+            if let Some(source) = rows_source(&self.spec, index, Some(&self.param_state)) {
                 return stored_order_window_sql(rows_sql, source, offset, limit);
             }
         }
@@ -1123,10 +1121,12 @@ impl Session {
         index: usize,
         probe: &nearest::BinProbe,
     ) -> Result<Option<nearest::BinRead>, EngineError> {
-        let Some(bars) = collect_marks(&self.spec)
-            .get(index)
-            .and_then(|mark| binned_rect(mark, &self.source_facts.dates))
-        else {
+        let Some(bars) = collect_marks(&self.spec).get(index).and_then(|mark| {
+            let Some(MarkData::From { source, .. }) = &mark.data else {
+                return None;
+            };
+            binned_rect(mark, self.table_read(source), &self.source_facts.dates)
+        }) else {
             return Ok(None);
         };
         let bins_sql = self.emitted_sql_for_mark(index)?;

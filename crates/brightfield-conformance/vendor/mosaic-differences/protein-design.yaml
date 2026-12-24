@@ -94,65 +94,20 @@
   brightfield: the gesture has no column to filter by
   cause: gesture-columns
 - layer: 4
-  at: plot 2, legend 1, click, rows selected
-  mosaic: '19200'
-  brightfield: 'Binder Error: Referenced column "#ccc" not found in FROM clause!'
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x1
-  mosaic: 53 values, 68 to 94, sum 4293
-  brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x2
-  mosaic: 53 values, 68.5 to 94.5, sum 4319.5
-  brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), y
-  mosaic: 53 values, 1 to 1406, sum 19200
-  brightfield: not read
-  cause: failing-queries
-- layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), z
   mosaic: '53 values, 1 different: v1 x53'
   brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), fill
-  mosaic: '53 values, 1 different: v1 x53'
-  brightfield: not read
-  cause: failing-queries
+  cause: grouping-column
 - layer: 4
   at: plot 2, legend 1, click, plot 2 mark 2 (raster)
   mosaic: changed
   brightfield: as it opened
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), x
-  mosaic: 46 values, 1 to 3847, sum 19200
-  brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y1
-  mosaic: 46 values, 5.5 to 28, sum 770.5
-  brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y2
-  mosaic: 46 values, 6 to 28.5, sum 793.5
-  brightfield: not read
-  cause: failing-queries
+  cause: legends
 - layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), z
   mosaic: '46 values, 1 different: v1 x46'
   brightfield: not read
-  cause: failing-queries
-- layer: 4
-  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), fill
-  mosaic: '46 values, 1 different: v1 x46'
-  brightfield: not read
-  cause: failing-queries
+  cause: grouping-column
 - layer: 4
   at: input 1 (menu), choose
   mosaic: $query is 10

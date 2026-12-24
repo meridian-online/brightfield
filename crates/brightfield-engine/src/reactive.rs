@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::{selections_holding, SpecValue};
+use brightfield_spec::ast::{selections_holding, MarkData, SpecValue};
 use brightfield_sql::binding::ParamValues;
+use brightfield_sql::emit::collect_marks;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
 use super::{DispatchResult, Session};
@@ -254,18 +255,30 @@ impl Session {
     /// Update `param_state[name]` without executing subscribers.
     pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
         self.param_state.insert(name.to_string(), value);
-        self.reread_dates_for_params();
+        if self.facts_follow(name) {
+            self.read_source_facts();
+        }
     }
 
-    /// Ask again which binned values are dates when one is written with a
-    /// param, which may now name another column.
-    fn reread_dates_for_params(&mut self) {
-        let reads_a_param = brightfield_sql::bins::binned_operands(&self.spec)
-            .iter()
-            .any(|(_, value)| value.contains('$'));
-        if reads_a_param {
-            self.read_dates();
-        }
+    /// Whether what the session has read about its tables may change with the
+    /// param `name`: a mark reads the table it names, or a bin or a grid is cut
+    /// over an expression that holds a param, which may now name another column.
+    fn facts_follow(&self, name: &str) -> bool {
+        let names_a_table = collect_marks(&self.spec).iter().any(|mark| {
+            matches!(&mark.data, Some(MarkData::From { source, .. })
+                if brightfield_spec::ast::table_param(source) == Some(name))
+        });
+        let cut_by_a_param =
+            |cut: Vec<(String, String)>| cut.iter().any(|(_, value)| value.contains('$'));
+        names_a_table
+            || cut_by_a_param(brightfield_sql::bins::binned_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
+            || cut_by_a_param(brightfield_sql::lower::grid_operands(
+                &self.spec,
+                &self.source_facts,
+            ))
     }
 
     /// Re-execute all marks subscribing to the named parameter.

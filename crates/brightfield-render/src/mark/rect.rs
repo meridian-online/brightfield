@@ -6,7 +6,7 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{merge_edges, ScaleSet};
+use crate::scale::{merge_cell_extent, ScaleSet};
 
 use super::{
     apply_highlight, column_as_f64, inset_rect, remainder_ink, selected_counts,
@@ -304,7 +304,7 @@ impl MarkRenderer for RectRenderer {
         {
             if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
                 if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
-                    merge_edges(scales, Channel::X, min, max, x_range);
+                    merge_cell_extent(scales, Channel::X, min, max, x_range);
                 }
             }
         }
@@ -312,7 +312,7 @@ impl MarkRenderer for RectRenderer {
         {
             if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
                 if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
-                    merge_edges(scales, Channel::Y, min, max, y_range);
+                    merge_cell_extent(scales, Channel::Y, min, max, y_range);
                 }
             }
         }
