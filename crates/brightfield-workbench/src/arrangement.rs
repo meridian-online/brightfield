@@ -631,9 +631,11 @@ static SPINE_LEFT: Arrangement = Arrangement {
             extent: Extent::Band(RIBBON_BAND_HEIGHT),
             occupant: Occupant::Chrome("the selected tab's commands"),
             collapse: Collapse::Away,
-            // The command row draws its own band, rule and insets, so the
-            // region adds no margin of its own: a band margin would push the
-            // row past the height declared here.
+            // The command row draws its own band, rule and insets over the
+            // whole of the height declared here. A rail's frame carries the
+            // margin a rail leaves round its sheet, so the shell takes that
+            // margin off where it draws this band: with it the row would be
+            // pushed past the band's foot.
             frame: RegionFrame::Rail,
         },
         Region {

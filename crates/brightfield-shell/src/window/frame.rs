@@ -873,7 +873,12 @@ impl MeridianApp {
                 .resizable(false)
                 .exact_size(band_extent(ribbon_band))
                 .show_separator_line(false)
-                .frame(chrome::region_frame(ribbon_band.frame, mode))
+                // The row fills the band's whole height and width with its own fill and
+                // rule, so the region's frame gives it the frame tone and none of the margin
+                // a rail leaves round its sheet, which would push the row past the band.
+                .frame(
+                    chrome::region_frame(ribbon_band.frame, mode).inner_margin(egui::Margin::ZERO),
+                )
                 .show(ui, |ui| row = ribbon_row_ui(ui, &views, self.key_tips));
             self.regions.push((ribbon_band.id, drawn.response.rect));
             for (longname, label, rect, live) in &row.commands {

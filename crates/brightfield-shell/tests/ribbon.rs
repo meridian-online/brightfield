@@ -103,6 +103,14 @@ fn the_command_row_draws_under_the_title_band_at_its_declared_height() {
             row.contains_rect(*rect),
             "{longname} at {rect:?} left {row:?}"
         );
+        // The row is the band's whole height, so a command stands at the band's middle. A
+        // margin round the row would lower every command by it.
+        assert!(
+            (rect.center().y - row.center().y).abs() < 1.0,
+            "{longname} stands at {} in a band whose middle is {}",
+            rect.center().y,
+            row.center().y
+        );
     }
 }
 
