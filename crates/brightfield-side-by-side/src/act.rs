@@ -5,7 +5,7 @@ use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{AxisExtent, NavigationExtent, SqlPredicate};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
-use brightfield_shell::pick::{as_value, Pick, Tuple};
+use brightfield_shell::pick::{as_value, Pick};
 use brightfield_shell::pipeline::{Composed, GestureBinding, LiveDashboard, PlotHandle};
 use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
 use brightfield_spec::ast::{MarkData, SpecValue};
@@ -355,14 +355,22 @@ fn picked(binding: &GestureBinding, pick: &Pick, value: &Value) -> Doing {
         Some(values) => values.iter().collect(),
         None => vec![row],
     };
-    let same = |tuple: &Tuple| {
-        tuple.len() == wanted.len()
-            && tuple
-                .iter()
-                .zip(&wanted)
-                .all(|(ours, theirs)| same_value(&held(ours.as_ref()), theirs))
+    // Read from the mark's own columns, which hold a date as the capture does,
+    // where the picked value is the text DuckDB compares with one.
+    let columns: Option<Vec<Vec<Value>>> = pick.mark.as_ref().and_then(|mark| {
+        let column = |name: &str| mark.rows.column_by_name(name).map(encode::values);
+        let fields = pick.source.fields.iter();
+        fields.map(|field| column(&field.column)).collect()
+    });
+    let Some(columns) = columns.filter(|c| c.len() == wanted.len()) else {
+        return Doing::Unable("its mark drew no such column".to_string());
     };
-    let Some(tuple) = pick.rows().find(same) else {
+    let rows = columns.first().map_or(0, Vec::len);
+    let same = |row: &usize| {
+        let ours = columns.iter().map(|column| &column[*row]);
+        ours.zip(&wanted).all(|(a, b)| same_value(a, b))
+    };
+    let Some(tuple) = (0..rows).find(same).and_then(|row| pick.row(row)) else {
         return Doing::Unable("no row its mark drew holds the value".to_string());
     };
     if pick.source.to_value {
@@ -377,21 +385,6 @@ fn picked(binding: &GestureBinding, pick: &Pick, value: &Value) -> Doing {
         &binding.contributor,
         pick.clause(vec![tuple]),
     )
-}
-
-/// A picked value as the capture writes one: an instant in whole milliseconds
-/// and any other number with a fraction.
-fn held(value: Option<&ScalarValue>) -> Value {
-    match value {
-        None => Value::Null,
-        Some(ScalarValue::Text(s)) => Value::from(s.as_str()),
-        Some(ScalarValue::Bool(b)) => Value::from(*b),
-        Some(ScalarValue::Float(n)) => Value::from(*n),
-        Some(ScalarValue::Int(n)) => Value::from(*n as f64),
-        Some(ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us)) => {
-            Value::from(us.div_euclid(1000))
-        }
-    }
 }
 
 fn select(name: &str, contributor: &ComponentPath, predicate: SqlPredicate) -> Doing {
