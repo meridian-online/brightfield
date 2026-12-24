@@ -24,9 +24,9 @@ pub const AGGREGATE_CHANNEL_FIELDS: &[&str] = &["fill", "r"];
 pub(super) const CHANNEL_TRANSFORM_KEYS: &[&str] = &["sql"];
 
 /// The mark channels a renderer maps to ink. A single-key map on one of these
-/// is a request to *compute* the channel — `x: {bin: t}`, `y: {count:}` — and
-/// no lowerer computes any of them, so each one is a hole in the drawing
-/// rather than an ignored knob.
+/// is a request to *compute* the channel (`x: {bin: t}`, `y: {count:}`), so
+/// one that cannot be read leaves a hole in the drawing and is not an ignored
+/// knob.
 ///
 /// Deliberately narrower than [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`],
 /// which also carries scalars (`bins`, `binWidth`, `thresholds`, `geometry`,
@@ -46,8 +46,8 @@ pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip"];
 const BIN_COUNT_AXES: [(&str, &str); 2] = [("x", "y"), ("y", "x")];
 
 /// The modifier keys a `{bin: col, …}` map may carry and still be lifted.
-/// Anything else means the author asked for something the lowerer does not do,
-/// and the pair is left uncomputed rather than half-honoured.
+/// Anything else means the author asked for something the histogram's lowerer
+/// does not do, and the pair is read as two transforms of its own.
 const BIN_MODIFIER_KEYS: &[&str] = &["steps"];
 
 /// The channels that, bound to a COLUMN, split a binned rect into groups. `z`
@@ -105,15 +105,16 @@ pub(super) struct BandedAggregate {
 }
 
 /// Resolve a mark's positional `bin` + `count` pair, or `None` when the mark
-/// is not the histogram idiom brightfield computes.
+/// is not the plain histogram its lowerer draws.
 ///
-/// Every condition below is a refusal that keeps a spec's uncomputed-transform
-/// diagnostic rather than drawing something wrong:
+/// A pair refused here is still drawn: each channel is read as a transform of
+/// its own ([`crate::transform`]). The conditions keep the plain histogram to
+/// what its lowerer can carry:
 ///
 /// - **The mark kind** must bin positionally ([`MarkKind::bins_positionally`]).
 /// - **Both halves** must be present, on opposite positional axes. A lone
 ///   `x: {bin: t}` has nothing to aggregate and a lone `y: {count:}` has
-///   nothing to group by; either alone keeps warning.
+///   nothing to group by.
 /// - **The `bin` map's keys** must be `bin`, `steps`, or a
 ///   [`BIN_MODIFIER_KEYS`] entry. An unrecognised modifier refuses the lift
 ///   rather than dropping it: honouring the `bin` and ignoring the modifier
@@ -153,8 +154,8 @@ pub(super) fn binned_histogram(
 /// `y: {avg: wind}` with `x: month` on a `lineY` — which lowers to one
 /// `GROUP BY` on the plain column and one aggregate call.
 ///
-/// Like [`binned_histogram`], every condition below is a refusal that keeps a
-/// spec's uncomputed-transform diagnostic rather than drawing something wrong:
+/// As in [`binned_histogram`], a mark refused here is still drawn, from
+/// transforms read a channel at a time. The conditions:
 ///
 /// - **The mark kind** must draw a summary on that axis
 ///   ([`MarkKind::summary_axes`]). An aggregate on a bar's band axis is a
@@ -166,10 +167,9 @@ pub(super) fn binned_histogram(
 ///   `x1`/`x2` already has both ends written; aggregating over it would throw
 ///   one of them away.
 /// - **No grouping channel beyond the band itself**
-///   ([`mark_is_grouped_beyond`]). Mosaic STACKS a bar split by a second
-///   column and brightfield does not, so lifting one would collapse the
-///   stacks into a single bar — the right TOTAL with the composition silently
-///   gone, which is the same failure the binned rect refuses.
+///   ([`mark_is_grouped_beyond`]). This form holds one group column, so a bar
+///   split by a second would collapse into one bar: the right TOTAL with the
+///   composition silently gone. Read as transforms, both columns are groups.
 /// - **A column-taking aggregate must name its column.** A bare `{sum:}` has
 ///   nothing to sum; degrading it to a count would answer a question nobody
 ///   asked.
@@ -782,9 +782,8 @@ mod tests {
         );
     }
 
-    /// Every refusal, in one place. Each leaves the channels as plain objects,
-    /// which is what keeps the uncomputed-transform diagnostic firing. The
-    /// one grouping channel the lowerer CAN carry — a column-valued `fill` —
+    /// Every refusal, in one place. Each leaves the channels to be read as
+    /// transforms of their own. The one grouping channel the lowerer CAN carry — a column-valued `fill` —
     /// is pinned separately, as a LIFT rather than a refusal, in
     /// [`a_column_valued_fill_still_lifts_the_bin_as_a_stack`].
     #[test]

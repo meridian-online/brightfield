@@ -41,6 +41,13 @@
 #       - pre-lock DuckDB extension loading over real core, community, and
 #         Query.Farm extensions installed into a fresh HOME.
 #
+#   crates/brightfield-engine/tests/mosaic_transform_oracle.rs
+#     centroids_and_outlines_give_mosaics_rows
+#     sketches_give_mosaics_rows
+#       - the transforms that need an extension give the rows Mosaic's SQL
+#         gives, and opening a chart with a sketch installs `datasketches` from
+#         Query.Farm.
+#
 # PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
 # above did, so a network failure never hides them):
 #
@@ -136,6 +143,7 @@ case "$mode" in
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
       "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
+      "engine_mosaic_transforms|-p brightfield-engine --test mosaic_transform_oracle||2"
     )
     ;;
   drift)

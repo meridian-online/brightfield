@@ -245,19 +245,23 @@ pub(crate) fn lifted_date_bin<'a>(
     let Some(MarkData::From { source, .. }) = &mark.data else {
         return None;
     };
+    lifted_bin(mark, channel)
+        .filter(|(operand, _)| dates.contains(&(source.clone(), operand.sql())))
+}
+
+/// The bin the parser lifted on `channel`, over numbers or dates.
+pub(crate) fn lifted_bin<'a>(
+    mark: &'a Mark,
+    channel: &str,
+) -> Option<(&'a BinOperand, BinOptions)> {
     match mark.options.get(channel)? {
-        ValueOrParamRef::Value(SpecValue::Bin { operand, steps }) => {
-            dates.contains(&(source.clone(), operand.sql())).then(|| {
-                let steps = steps.filter(|n| *n > 0).map(|n| n as f64);
-                (
-                    operand,
-                    BinOptions {
-                        steps,
-                        ..BinOptions::default()
-                    },
-                )
-            })
-        }
+        ValueOrParamRef::Value(SpecValue::Bin { operand, steps }) => Some((
+            operand,
+            BinOptions {
+                steps: steps.filter(|n| *n > 0).map(|n| n as f64),
+                ..BinOptions::default()
+            },
+        )),
         _ => None,
     }
 }

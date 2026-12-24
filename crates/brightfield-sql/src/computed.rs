@@ -24,7 +24,7 @@ use brightfield_spec::transform::{
 };
 use brightfield_spec::vocab::is_colour_literal;
 
-use crate::bins::{bin, lifted_date_bin, Bin, Binned};
+use crate::bins::{bin, lifted_bin, lifted_date_bin, Bin, Binned};
 use crate::error::EmitError;
 use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SortDir};
 use crate::lower::{
@@ -38,7 +38,8 @@ use crate::lower::{
 const COMPUTED_SOURCE: &str = "__bf_computed_source";
 
 /// The options that hold a column when they hold a string, in the order the
-/// grouped rows are sorted by.
+/// grouped rows are sorted by. `symbol` is left out while no renderer draws it:
+/// most hold a shape's name, which is no column to group by.
 const FIELD_CHANNELS: &[&str] = &[
     "x",
     "x1",
@@ -51,7 +52,6 @@ const FIELD_CHANNELS: &[&str] = &[
     "z",
     "fill",
     "stroke",
-    "symbol",
     "r",
     "size",
     "text",
@@ -290,7 +290,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 )),
                 None => None,
             },
-            _ => lifted_date_bin(mark, key, ctx.dates)
+            _ => lifted_bin(mark, key)
                 .map(|(operand, options)| (operand.sql(), quoted_name(operand.name()), options)),
         };
         if let Some((value, column, options)) = bin {

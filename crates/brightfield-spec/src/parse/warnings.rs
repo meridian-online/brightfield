@@ -667,10 +667,10 @@ pub enum ParseWarning {
         missing: Vec<String>,
     },
 
-    /// A channel the renderer maps carried a single-key **transform** map —
-    /// `x: {bin: t}`, `y: {count:}` — that no lowerer computes. The channel is
-    /// held in the AST as a plain object, the renderer's channel extraction
-    /// finds no column in it, and the mark draws nothing at all.
+    /// A channel the renderer maps carried a map that nothing computes: one
+    /// whose key is no transform, or an aggregate on a mark that takes none
+    /// ([`crate::transform::takes_aggregate`]). The renderer finds no column in
+    /// it, and the mark draws nothing at all.
     ///
     /// Distinct from [`ParseWarning::UnconsumedMarkOption`], which is about a
     /// *key* nothing reads. Here the key is one the renderer very much reads;

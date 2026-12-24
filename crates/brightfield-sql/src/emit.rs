@@ -1749,7 +1749,7 @@ fn emit_rows_plan(
 /// is interpolated. A param with no value, or one whose value cannot take the
 /// form asked for, keeps its placeholder, so the query fails naming it.
 ///
-/// Values route through [`spec_value_to_sql_literal`] or [`quoted_name`],
+/// Values route through `spec_value_to_sql_literal` or `quoted_name`,
 /// which escape them, so interpolation is injection-safe for typed
 /// `SpecValue`s.
 pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {

@@ -565,3 +565,50 @@ plot:
     assert_eq!(numbers(&drawn, "__bf_ch_x"), [1.0, 2.0, 3.0]);
     assert_eq!(numbers(&drawn, "__bf_ch_y"), [3.0, 10.0, 21.0]);
 }
+
+/// A histogram keeps its bins when another channel measures them too. Its
+/// edges are the ones it has alone.
+#[test]
+fn a_histogram_keeps_its_bins_beside_another_measure() {
+    let drawn = |more: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: v, steps: 3 }}
+    y: {{ count: }}
+{more}"
+        ));
+        session.execute_mark(0).expect("the histogram draws")
+    };
+    let plain = drawn("");
+    for more in [
+        "    opacity: { avg: v }\n",
+        "    opacity: { sql: 'max(v) / 6' }\n",
+    ] {
+        let measured = drawn(more);
+        for edge in ["v", "__bf_bin_x2"] {
+            assert_eq!(numbers(&measured, edge), numbers(&plain, edge), "{more}");
+        }
+        assert_eq!(rows(&measured), rows(&plain), "{more}");
+    }
+    assert!(rows(&plain) > 1, "one bin would not show a lost key");
+}
+
+/// A shape's name is not a column, so a grouped mark that writes one draws.
+#[test]
+fn a_shapes_name_is_not_a_group() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: kind
+    y: { median: v }
+    symbol: star
+",
+    );
+    let drawn = session.execute_mark(0).expect("the dots draw");
+    assert_eq!(numbers(&drawn, "__bf_ch_y"), [1.5, 3.5, 5.5]);
+}

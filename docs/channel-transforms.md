@@ -58,7 +58,7 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 
 ## Tests
 
-`crates/brightfield-engine/tests/mosaic_transform_oracle.rs` runs the SQL Mosaic's own packages write and Brightfield's over one table and compares the rows. `tests/data/make_mosaic_transforms.mjs` says how to write the fixture again, and a transform with no case fails the test. The `centroid*`, `geojson` and sketch cases need an extension from the network, so they are in tests of their own, ignored by default and run with `--run-ignored only`. `tests/computed_channels.rs` covers selections, brushing, hover, bars over dates and small multiples.
+`crates/brightfield-engine/tests/mosaic_transform_oracle.rs` runs the SQL Mosaic's own packages write and Brightfield's over one table and compares the rows. `tests/data/make_mosaic_transforms.mjs` says how to write the fixture again, and a transform with no case fails the test. The `centroid*`, `geojson` and sketch cases need an extension from the network, so they are in tests of their own, ignored by default and run by the nightly's network step. `tests/computed_channels.rs` covers selections, brushing, hover, bars over dates and small multiples.
 
 ## Rulings
 

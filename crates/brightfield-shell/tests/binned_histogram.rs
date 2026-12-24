@@ -253,44 +253,21 @@ fn the_transposed_histogram_draws_the_same_shape_lying_down() {
     );
 }
 
-/// **Out of scope has to be loud.** A DATE-typed column bound to
-/// `x: {bin: col}` is not a histogram brightfield computes: Mosaic routes a
-/// temporal field to `binDate` (`vgplot/plot/src/transforms/bin.js` —
-/// `isDate ? binDate(…) : binHistogram(…)`), and only `binHistogram` is
-/// transliterated here. The bin arithmetic emitted instead divides a DATE by a
-/// step, which DuckDB refuses to bind.
-///
-/// **It is not gated at the lift, and the reason is structural.** Mosaic gets
-/// `isDate` from `mark.channelField(channel).type`, filled in by `prepare()`'s
-/// `queryFieldInfo` round-trip — it ASKS the database. Brightfield's parse →
-/// emit path never does: the parser sees the document, `LowerCtx` carries data
-/// SOURCES and params, and neither carries a column type. The only `DESCRIBE`
-/// in the tree is `Session::profile_sources`, which runs after the views exist,
-/// serves the sidebar, and is not consulted by emit. So the refusal cannot
-/// happen where a grouping fill's does, and the diagnostic a refusal would keep
-/// is a `ParseWarning` that only exists if the lift is declined at parse time.
-///
-/// What this pins meanwhile is the property that is not negotiable: the
-/// failure is LOUD and names the mark. A change that made it quiet — a
-/// swallowed error, an empty batch, a blank frame and a zero exit — would be
-/// strictly worse than an ugly error, and is what this test fails on. It
-/// deliberately does not assert DuckDB's wording.
+/// A histogram over a DATE column draws its counts too. Four bins over the 120
+/// days from 1 January cut them into months, which hold 1, 2, 3 and 6 rows.
 #[test]
-fn a_date_typed_bin_fails_loudly_and_names_the_mark() {
-    let spec = "data:\n  days:\n    query: \"SELECT DATE '2020-01-01' + CAST(i AS INTEGER) AS \
-                day FROM range(40) t(i)\"\nplot:\n  - mark: rectY\n    data: { from: days }\n    \
-                x: { bin: day }\n    y: { count: }\n    fill: steelblue\nwidth: 640\n\
+fn a_histogram_over_dates_draws_a_bar_a_month() {
+    let spec = "data:\n  days:\n    query: \"SELECT unnest([DATE '2020-01-01', '2020-02-10', \
+                '2020-02-11', '2020-03-10', '2020-03-11', '2020-03-12', '2020-04-26', \
+                '2020-04-27', '2020-04-28', '2020-04-29', '2020-04-30', '2020-04-30']) AS \
+                day\"\nplot:\n  - mark: rectY\n    data: { from: days }\n    \
+                x: { bin: day, steps: 4 }\n    y: { count: }\n    fill: steelblue\nwidth: 640\n\
                 height: 400\n";
-    let err = match brightfield_shell::pipeline::compose_spec_str(spec, None) {
-        Err(e) => e,
-        Ok(_) => panic!("a date-typed bin cannot draw, so composing it must not succeed"),
-    };
-    assert!(
-        err.contains("mark 0"),
-        "the failure must name which mark it was: {err}"
-    );
-    assert!(
-        err.contains("rectY"),
-        "…and what kind, so a six-mark dashboard is readable: {err}"
-    );
+    let composed = brightfield_shell::pipeline::compose_spec_str(spec, None)
+        .expect("a histogram over dates composes");
+    let dir = std::env::temp_dir().join(format!("bf-binned-histogram-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let png = dir.join("dates.png");
+    capture_vello_only(composed, 1.0, &png).expect("export");
+    assert_eq!(bar_heights_in_units(&png, STEELBLUE), vec![1, 2, 3, 6]);
 }

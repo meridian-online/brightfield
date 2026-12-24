@@ -951,9 +951,9 @@ impl Walker {
         }
 
         // Resolved BEFORE the per-key loop, because it is a property of the
-        // PAIR: a `bin` is only computable when the opposite positional channel
-        // counts, and vice versa. Deciding it per key would let `x` lift while
-        // `y` warned. The shadow check sits outside [`binned_histogram`]
+        // PAIR: a `bin` is lifted as a histogram's only when the opposite
+        // positional channel counts, and vice versa. A half on its own is read
+        // by [`Self::lift_transform`] as any other transform. The shadow check sits outside [`binned_histogram`]
         // because it only reports and never changes the lift.
         let histogram = binned_histogram(kind, parent);
         if histogram.is_some() {
@@ -1075,42 +1075,16 @@ impl Walker {
         })
     }
 
-    /// Name a transform sitting on a channel the renderer maps but no lowerer
-    /// computes, so an author who wrote `x: {bin: t}` and got a blank frame is
-    /// told which channel and which transform emptied it.
+    /// Name a map on a drawn channel that nothing computes, so an author looking
+    /// at a blank layer is told which channel and which key emptied it.
     ///
-    /// Fires for a map on a [`RENDERED_CHANNEL_FIELDS`] channel whose leading
-    /// key is neither a lift (`{param: …}` / `{selection: …}`) nor a recognised
-    /// channel transform ([`CHANNEL_TRANSFORM_KEYS`]).
+    /// The caller tries the lifts first ([`binned_histogram`],
+    /// [`banded_aggregate`], [`Self::maybe_aggregate_channel`]) and then
+    /// [`Self::lift_transform`], so what reaches here names no transform that
+    /// can be read, or is an aggregate on a mark that takes none
+    /// ([`crate::transform::takes_aggregate`]).
     ///
-    /// **Multi-key maps count.** A transform can carry modifiers beside it —
-    /// `x: {bin: plddt_total, steps: 60}`, `y: {avg: cases, orderby: day, rows:
-    /// $frame}` — and the corpus vendored in this crate holds five such maps
-    /// across `protein-design`, `moving-average` and `window-frame`. Skipping
-    /// them was worse than saying nothing: `protein-design` binds `bin` on `x`
-    /// and `count` on `y` of the *same* mark, so a single-key-only check named
-    /// the `count`, stayed silent on the `bin`, and left an author who fixed the
-    /// named half still looking at a blank frame with nothing to explain it. A
-    /// partial diagnostic on a two-part failure is a wrong diagnostic.
-    ///
-    /// The transform is the **leading** key in all five, so that is what gets
-    /// named. If a spec ever put the modifier first the line would name the
-    /// modifier — still pointing at the right channel, and still true that the
-    /// channel is uncomputed, so it degrades honestly rather than silently.
-    ///
-    /// Aggregate-capable channels reach here only when multi-key. The caller
-    /// tries [`Self::maybe_aggregate_channel`] first, and for a **single**-key
-    /// non-lift non-`sql` map on `fill`/`r` that always returns `Some` —
-    /// consuming a recognised aggregate, or warning
-    /// [`ParseWarning::UnknownAggregate`] for an unrecognised one. Those never
-    /// arrive.
-    ///
-    /// A multi-key one does, because `maybe_aggregate_channel` bails on
-    /// `m.len() != 1`. `fill: {avg: c, orderby: t}` is therefore reported here
-    /// as an uncomputed `avg` on `fill`, which is the accurate line: brightfield
-    /// computes no windowed average on any channel. It is still exactly ONE
-    /// line — the aggregate path returned before its own warn — so there is no
-    /// guard for them here and no double report.
+    /// The leading key is the one named: a map's options follow its transform.
     fn warn_unconsumed_channel_transform(&mut self, field: &str, v: &serde_yaml::Value) {
         if !RENDERED_CHANNEL_FIELDS.contains(&field) && !AGGREGATE_CHANNEL_FIELDS.contains(&field) {
             return;
