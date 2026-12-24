@@ -167,7 +167,13 @@ fn a_part_a_split_never_held_stands_alone_beside_the_ones_it_did() {
     m.datasets.retain(|d| d.name != "suppliers_south");
     let merged = merge_discovery(&m, &model());
     assert!(merged.datasets.iter().all(|d| d.name != "suppliers"));
-    assert!(dataset(&merged, "suppliers_south").has_own_table());
+    let south = dataset(&merged, "suppliers_south");
+    assert!(south.has_own_table());
+    // The pass copied the combined table's scores and evidence onto it; they are not its own.
+    let proposed = model();
+    let copied = &dataset(&proposed, "suppliers_south").meta;
+    assert!(copied.role_scores.is_some() && !copied.role_evidence.is_empty());
+    assert!(south.meta.role_scores.is_none() && south.meta.role_evidence.is_empty());
 }
 
 #[test]

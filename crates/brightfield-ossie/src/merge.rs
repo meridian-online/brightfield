@@ -16,7 +16,7 @@ pub(crate) fn same_join(a: &Relationship, b: &Relationship) -> bool {
 /// analyst dropped is not proposed back. What `current` holds as Dovetail's takes
 /// `proposed`'s value; a Dovetail join `proposed` no longer finds is removed. A
 /// dataset the analyst decided is kept whole, fields included. A combination of tables the analyst
-/// keeps apart is not proposed back either ([`without_split_combinations`]). A dataset `proposed` doesn't mention stays: discovery never deletes the analyst's tables.
+/// keeps apart is not proposed back either (`without_split_combinations`). A dataset `proposed` doesn't mention stays: discovery never deletes the analyst's tables.
 pub fn merge_discovery(current: &Model, proposed: &Model) -> Model {
     let proposed = &without_split_combinations(current, proposed);
     let mut out = current.clone();
@@ -121,6 +121,9 @@ fn without_split_combinations(current: &Model, proposed: &Model) -> Model {
     for d in &mut out.datasets {
         if gone(&d.meta.combined_into) {
             d.meta.combined_into = None;
+            // Copied from the combination, and measured on its rows rather than this part's.
+            d.meta.role_scores = None;
+            d.meta.role_evidence.clear();
         }
         if gone(&d.meta.folded_into) {
             d.meta.folded_into = None;

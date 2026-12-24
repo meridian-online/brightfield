@@ -65,7 +65,7 @@ impl Dataset {
         !self.meta.excluded && self.meta.folded_into.is_none() && self.meta.combined_into.is_none()
     }
 
-    /// Whether discovery called the dataset's role by little: one more [`ROLE_MARGIN`] of evidence
+    /// Whether discovery called the dataset's role by little: one more `ROLE_MARGIN` of evidence
     /// against it would have left the role unclear. An unclear role says so itself, and a dataset
     /// the analyst decided is settled, so neither is marginal; nor is one with no scores, nor a part
     /// of a combined table, whose scores are copied from the combined table.
