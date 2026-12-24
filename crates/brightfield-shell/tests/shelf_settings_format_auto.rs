@@ -120,6 +120,7 @@ fn channels() -> ShelfChannels {
         x: Binding::Column("a".to_string()),
         y: Binding::Column("a".to_string()),
         colour: Binding::Unset,
+        own: None,
     }
 }
 

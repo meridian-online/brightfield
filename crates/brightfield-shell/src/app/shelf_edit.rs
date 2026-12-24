@@ -883,7 +883,9 @@ impl ChartDoc {
     /// the kept spec already has on the channel puts the kept page back, which
     /// is how a cursor moved back to the channel's own column draws the chart
     /// as it was. x and y are put by [`crate::shelf_edit::put_column`] and
-    /// colour by [`crate::shelf_edit::put_colour`], against `table`, the
+    /// colour by [`crate::shelf_edit::put_colour`], a label and a size by
+    /// [`crate::shelf_edit::put_label_layer`] and
+    /// [`crate::shelf_edit::put_size_layer`], against `table`, the
     /// profile of the table the chart reads; the mark's cell takes no column.
     ///
     /// Returns whether the page drawn changed. A refusal — a column the table
@@ -957,6 +959,12 @@ impl ChartDoc {
             }
             ShelfChannel::Colour => {
                 crate::shelf_edit::put_colour_layer(&mut spec, &path, layer, column, table)
+            }
+            ShelfChannel::Label => {
+                crate::shelf_edit::put_label_layer(&mut spec, &path, layer, column, table)
+            }
+            ShelfChannel::Size => {
+                crate::shelf_edit::put_size_layer(&mut spec, &path, layer, column, table)
             }
             ShelfChannel::Mark => return false,
         };
@@ -2189,7 +2197,7 @@ impl ChartDoc {
             let axis = match edit.channel {
                 ShelfChannel::X => PlotAxis::X,
                 ShelfChannel::Y => PlotAxis::Y,
-                ShelfChannel::Mark | ShelfChannel::Colour => return Ok(None),
+                _ => return Ok(None),
             };
             let func = match &edit.value {
                 SettingValue::Auto => edit::plot_at_path(before, &path.0)
@@ -2416,7 +2424,7 @@ impl ChartDoc {
             let axis = match edit.channel {
                 ShelfChannel::X => PlotAxis::X,
                 ShelfChannel::Y => PlotAxis::Y,
-                ShelfChannel::Mark | ShelfChannel::Colour => return Ok(None),
+                _ => return Ok(None),
             };
             let edits = crate::shelf_edit::put_range_to_auto(&mut spec, path, axis)?;
             return Ok((!edits.is_empty()).then_some((spec, edits)));
@@ -2431,7 +2439,7 @@ impl ChartDoc {
             let axis = match edit.channel {
                 ShelfChannel::X => Some(PlotAxis::X),
                 ShelfChannel::Y => Some(PlotAxis::Y),
-                ShelfChannel::Mark | ShelfChannel::Colour => None,
+                _ => None,
             };
             if let Some(axis) = axis {
                 edits.extend(crate::shelf_edit::put_range_to_auto(&mut spec, path, axis)?);
@@ -2462,7 +2470,9 @@ impl ChartDoc {
             ShelfChannel::X => [(ShelfChannel::X, "its"), (ShelfChannel::Y, "the y")],
             ShelfChannel::Y => [(ShelfChannel::Y, "its"), (ShelfChannel::X, "the x")],
             ShelfChannel::Mark => [(ShelfChannel::X, "the x"), (ShelfChannel::Y, "the y")],
-            ShelfChannel::Colour => return String::new(),
+            ShelfChannel::Colour | ShelfChannel::Label | ShelfChannel::Size => {
+                return String::new();
+            }
         };
         let path = ComponentPath(handle.path.clone());
         let mut after = before.clone();
@@ -2496,7 +2506,7 @@ impl ChartDoc {
         let held = match channel {
             ShelfChannel::X => channels.x,
             ShelfChannel::Y => channels.y,
-            ShelfChannel::Colour | ShelfChannel::Mark => return None,
+            _ => return None,
         };
         held.derived_title().map(str::to_string)
     }
@@ -2632,9 +2642,7 @@ impl ChartDoc {
         let axis = match edit.channel {
             ShelfChannel::X => PlotAxis::X,
             ShelfChannel::Y => PlotAxis::Y,
-            ShelfChannel::Mark | ShelfChannel::Colour => {
-                return crate::shelf_edit::RuleWritten::default()
-            }
+            _ => return crate::shelf_edit::RuleWritten::default(),
         };
         if edit.row == crate::shelf::SUMMARY_ROW {
             // No profiles: an axis with a summary row holds no bins, so its

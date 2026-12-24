@@ -263,6 +263,8 @@ fn channel_word(key: &str) -> String {
         "x" => ShelfChannel::X.word().to_string(),
         "y" => ShelfChannel::Y.word().to_string(),
         "fill" | "stroke" => ShelfChannel::Colour.word().to_string(),
+        "text" => ShelfChannel::Label.word().to_string(),
+        "r" => ShelfChannel::Size.word().to_string(),
         other => other.to_string(),
     }
 }

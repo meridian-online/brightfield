@@ -9,6 +9,11 @@
 //! `the_band_reads_the_same_over_the_map_and_over_the_dot_plot_it_becomes`
 //! holds both.
 //!
+//! **A label and a size have a cell only while the mark can use one**: a `text`
+//! mark's band ends in a label cell and a `dot`'s in a size cell
+//! ([`ShelfChannels::cells`]), and their keys, `t` and `s`, answer while the
+//! cell is drawn. A preview of another mark leaves the cells as they are.
+//!
 //! **This module draws the band and answers it; it does not place it.** A
 //! caller hands [`ShelfBand::show`] a `Ui` the band's width and gets back the
 //! rectangles it drew and whether a cell was clicked. The window carves the
@@ -23,7 +28,10 @@
 //! the word while the column or mark is a preview, and a channel with no column reads
 //! *add a column*. A column's name longer than the room it has ends in an ellipsis,
 //! and the cell keeps its width, which [`channel::cell_widths`] takes from the
-//! band's width alone.
+//! band's width and how many cells it has. A label or a size cell with nothing
+//! on it and its list closed is a small one, its key and its word alone, so the
+//! columns on the other cells keep the room; it takes a full share as its list
+//! opens, and keeps it once a column is chosen.
 //!
 //! **A cell marks what is set on its channel.** A dot follows the word while any
 //! one of the channel's settings rows is the analyst's, and the scale's name
@@ -44,8 +52,9 @@
 //! # Keys
 //!
 //! The keys are the registry's, in its Shelf context: `m` `x` `y` `c` go to a
-//! cell, `h` `l` (and the arrows) move to the cell beside and stop at the
-//! mark's cell on the left and at colour on the right, `Tab` turns a cell's
+//! cell, as `t` and `s` do where the mark has a label or a size cell, `h` `l`
+//! (and the arrows) move to the cell beside and stop at the mark's cell on the
+//! left and at the last cell on the right, `Tab` turns a cell's
 //! list between its columns or marks, its settings and what is set on the chart,
 //! as a click on one of those words does, and `Esc` leaves the open cell.
 //! The keycap a cell prints is read from the registry's binding for
@@ -79,7 +88,8 @@
 //! written as the mark's `r`, and is muted with its reason on any other mark;
 //! opacity is written as the mark's `opacity`. Both are options of the marks the
 //! cell stands for, so on a chart of several layers they are the open layer's,
-//! and a ghost layer takes them with the layer highlighted over it. A size or
+//! and a ghost layer takes them with the layer highlighted over it. A size of one
+//! column is the size cell's, and the row says so. Any other size or
 //! opacity the file binds to a column or a `$param` reads as the file's own and
 //! is left as written.
 //!
@@ -138,7 +148,7 @@ use brightfield_keys::dispatch::{resolution_table, DispatchContext, ResolutionTa
 use brightfield_keys::registry::{keymap_bindings, registry, BindingContext};
 use brightfield_spec::ast::{AggregateFunc, Mark, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::ScaleType;
-use brightfield_spec::vocab::is_colour_literal;
+use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 use brightfield_workbench::channel::{self, ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::chrome;
 use meridian_design::{control, semantic, spacing, typography};
@@ -147,7 +157,8 @@ use meridian_egui::{icons, key_chip};
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::shelf_edit::{
-    column_of, marks_of, positioned_mark, primary_mark, reads_selection, shelf_layers, summary_word,
+    column_of, mark_cell_marks, marks_of, positioned_mark, primary_mark, reads_selection,
+    shelf_layers, summary_word, LABEL_KEY, SIZE_KEY,
 };
 pub use crate::shelf_edit::{
     default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
@@ -259,6 +270,9 @@ pub struct ShelfChannels {
     pub y: Binding,
     /// What colour, written `fill`, is bound to.
     pub colour: Binding,
+    /// The channel the mark's kind has to itself, and what it is bound to: a
+    /// `text` mark's label, a `dot`'s size, and none on any other kind.
+    pub own: Option<(ShelfChannel, Binding)>,
 }
 
 impl ShelfChannels {
@@ -315,6 +329,7 @@ impl ShelfChannels {
                 x: axis("x", &marks),
                 y: axis("y", &marks),
                 colour: bound(COLOUR_KEY, painted),
+                own: own_channel(plot, layer_index),
             });
         }
         let layer = layers.get(layer_index).or_else(|| layers.first())?;
@@ -341,7 +356,19 @@ impl ShelfChannels {
             x: axis("x", &layer_marks),
             y: axis("y", &layer_marks),
             colour: bound(COLOUR_KEY, painted),
+            own: own_channel(plot, layer_index),
         })
+    }
+
+    /// The channels the band has a cell for, in the order it draws them: the
+    /// four every mark has, and the one this mark has to itself. The one list
+    /// the band's cells, its keys and the open list's keys are read from.
+    #[must_use]
+    pub fn cells(&self) -> Vec<ShelfChannel> {
+        ShelfChannel::STANDING
+            .into_iter()
+            .chain(self.own.as_ref().map(|(channel, _)| *channel))
+            .collect()
     }
 
     /// What `channel`'s cell names, as the band words it with no preview up:
@@ -351,6 +378,7 @@ impl ShelfChannels {
     #[must_use]
     pub fn says(&self, channel: ShelfChannel) -> (String, bool) {
         match self.binding(channel) {
+            None if channel != ShelfChannel::Mark => (ADD_A_COLUMN.to_string(), true),
             None => (self.mark.clone(), false),
             Some(Binding::Column(name)) => (name.clone(), false),
             Some(Binding::Summary { func, column }) => (
@@ -374,8 +402,42 @@ impl ShelfChannels {
             ShelfChannel::X => Some(&self.x),
             ShelfChannel::Y => Some(&self.y),
             ShelfChannel::Colour => Some(&self.colour),
+            ShelfChannel::Label | ShelfChannel::Size => self
+                .own
+                .as_ref()
+                .filter(|(own, _)| *own == channel)
+                .map(|(_, binding)| binding),
         }
     }
+}
+
+/// The channel the mark of `layer_index` on `plot` has to itself, and what it is
+/// bound to, read from the mark highlighted over a ghost where there is one. A
+/// size of one number is the mark's setting and not a column, so the cell reads
+/// as empty.
+fn own_channel(plot: &PlotNode, layer_index: usize) -> Option<(ShelfChannel, Binding)> {
+    let (kind, ordinals) = mark_cell_marks(plot, layer_index)?;
+    let (channel, key) = match kind {
+        MarkKind::Text => (ShelfChannel::Label, LABEL_KEY),
+        MarkKind::Dot => (ShelfChannel::Size, SIZE_KEY),
+        _ => return None,
+    };
+    let marks = marks_of(plot);
+    let mut of_kind = ordinals
+        .iter()
+        .map(|&i| marks[i])
+        .filter(|m| m.kind == kind);
+    let first = of_kind.next()?;
+    let mark = std::iter::once(first)
+        .chain(of_kind)
+        .find(|m| reads_selection(m))
+        .unwrap_or(first);
+    let bound = if channel == ShelfChannel::Size && !mark_option_is_the_files(mark, key) {
+        Binding::Unset
+    } else {
+        binding(mark, key)
+    };
+    Some((channel, bound))
 }
 
 /// How `mark` binds `channel`: a plain column name, or something else.
@@ -644,13 +706,16 @@ pub fn draw_layer_strip(
 pub struct BandDrawn {
     /// The whole band.
     pub rect: egui::Rect,
-    /// Each cell, in [`ShelfChannel::ALL`] order.
-    pub cells: [egui::Rect; 4],
+    /// The channel of each cell, in the order drawn ([`ShelfChannels::cells`]).
+    pub channels: Vec<ShelfChannel>,
+    /// Each cell, in the order of `channels`, which is by
+    /// [`ShelfChannel::index`].
+    pub cells: Vec<egui::Rect>,
     /// The cell a click landed on this frame, which is also the cell now open.
     pub clicked: Option<ShelfChannel>,
-    /// Where each cell drew the warning triangle, in [`ShelfChannel::ALL`]
-    /// order: on a cell one of whose rows warns, where its word leaves the room.
-    pub warnings: [Option<egui::Rect>; 4],
+    /// Where each cell drew the warning triangle, in the order of `channels`:
+    /// on a cell one of whose rows warns, where its word leaves the room.
+    pub warnings: Vec<Option<egui::Rect>>,
 }
 
 /// The band's state: what the plot's mark takes, which cell is open and which
@@ -696,9 +761,16 @@ impl ShelfBand {
     }
 
     /// Replace what the plot's mark takes, as the plot's spec changes, and keep
-    /// the open cell and the preview where they are.
+    /// the open cell and the preview where they are. A cell the mark no longer
+    /// has cannot stay open, so the mark's opens in its place.
     pub fn set_channels(&mut self, channels: ShelfChannels) {
         self.channels = channels;
+        if self
+            .active
+            .is_some_and(|open| !self.channels.cells().contains(&open))
+        {
+            self.activate(ShelfChannel::Mark);
+        }
     }
 
     /// The open cell, if any.
@@ -742,9 +814,10 @@ impl ShelfBand {
     /// Answer the registry's Shelf-context verb `verb`, and say whether the band
     /// answers it.
     ///
-    /// The four `go-to-…-cell` verbs open a cell. `move-shelf-left` and
+    /// The `go-to-…-cell` verbs open a cell the band draws, and do nothing for
+    /// one it does not. `move-shelf-left` and
     /// `move-shelf-right` open the cell beside the open one, and stop at the
-    /// mark's cell and at colour; with no cell open they open none.
+    /// mark's cell and at the last; with no cell open they open none.
     /// `back-out-of-shelf` leaves the open cell. The list's verbs are not the
     /// band's and return `false`.
     ///
@@ -757,6 +830,8 @@ impl ShelfBand {
             "go-to-x-cell" => self.activate(ShelfChannel::X),
             "go-to-y-cell" => self.activate(ShelfChannel::Y),
             "go-to-colour-cell" => self.activate(ShelfChannel::Colour),
+            "go-to-label-cell" => return self.open(ShelfChannel::Label),
+            "go-to-size-cell" => return self.open(ShelfChannel::Size),
             "move-shelf-left" => self.step(-1),
             "move-shelf-right" => self.step(1),
             "back-out-of-shelf" => self.leave(),
@@ -765,12 +840,21 @@ impl ShelfBand {
         true
     }
 
+    /// Open `channel`'s cell where the band draws one, and say whether it does.
+    fn open(&mut self, channel: ShelfChannel) -> bool {
+        let drawn = self.channels.cells().contains(&channel);
+        if drawn {
+            self.activate(channel);
+        }
+        drawn
+    }
+
     /// Open the cell `by` places from the open one, where there is one.
     fn step(&mut self, by: isize) {
         let Some(open) = self.active else { return };
         let to = open.index().checked_add_signed(by);
-        if let Some(next) = to.and_then(|i| ShelfChannel::ALL.get(i)) {
-            self.activate(*next);
+        if let Some(next) = to.and_then(|i| self.channels.cells().get(i).copied()) {
+            self.activate(next);
         }
     }
 
@@ -900,24 +984,33 @@ impl ShelfBand {
             egui::vec2(ui.available_width(), BAND_HEIGHT),
             egui::Sense::hover(),
         );
-        let widths = channel::cell_widths(band.width());
+        let channels = self.channels.cells();
         let mut left = band.left();
-        let mut cells = [band; 4];
-        for (slot, width) in cells.iter_mut().zip(widths) {
-            *slot = egui::Rect::from_min_max(
-                egui::pos2(left, band.top()),
-                egui::pos2(left + width, band.bottom()),
-            );
-            left += width;
-        }
+        // Opened, the cell is full before its list previews a column, so the
+        // cells stand still while the list's cursor moves.
+        let last_small = self
+            .channels
+            .own
+            .as_ref()
+            .is_some_and(|(own, on)| *on == Binding::Unset && self.active != Some(*own));
+        let cells: Vec<egui::Rect> = channel::cell_widths(band.width(), channels.len(), last_small)
+            .into_iter()
+            .map(|width| {
+                let cell = egui::Rect::from_min_max(
+                    egui::pos2(left, band.top()),
+                    egui::pos2(left + width, band.bottom()),
+                );
+                left += width;
+                cell
+            })
+            .collect();
 
         let painter = ui.painter().clone();
         painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
 
         let mut clicked = None;
-        let mut warnings = [None; 4];
-        for channel in ShelfChannel::ALL {
-            let cell = cells[channel.index()];
+        let mut warnings = Vec::with_capacity(cells.len());
+        for (&channel, &cell) in channels.iter().zip(&cells) {
             let response = ui.interact(
                 cell,
                 ui.id().with(("shelf-cell", channel.index())),
@@ -951,7 +1044,12 @@ impl ShelfBand {
                     egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
                 );
             }
-            warnings[channel.index()] = paint_words(ui, &painter, cell, channel, &words, mode);
+            if last_small && channel.index() + 1 == channels.len() {
+                paint_small(ui, &painter, cell, channel, words.word, mode);
+                warnings.push(None);
+            } else {
+                warnings.push(paint_words(ui, &painter, cell, channel, &words, mode));
+            }
         }
 
         // The hairline under the band, and over it the bar of the open cell, so
@@ -966,8 +1064,10 @@ impl ShelfBand {
         if let Some(channel) = clicked {
             self.activate(channel);
         }
-        if let Some(open) = self.active {
-            let cell = cells[open.index()];
+        if let Some((open, cell)) = self
+            .active
+            .and_then(|open| Some((open, cells.get(open.index())?)))
+        {
             let bar = egui::Rect::from_min_max(
                 egui::pos2(cell.left(), cell.bottom() - control::TAB_BAR_WIDTH),
                 cell.right_bottom(),
@@ -977,6 +1077,7 @@ impl ShelfBand {
 
         BandDrawn {
             rect: band,
+            channels,
             cells,
             clicked,
             warnings,
@@ -1004,8 +1105,33 @@ struct CellWords {
     scale: Option<String>,
 }
 
+/// Paint a cell with nothing on it that gives its room to the others: its keycap
+/// and the channel's word, on the band's midline.
+fn paint_small(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    cell: egui::Rect,
+    channel: ShelfChannel,
+    word: &str,
+    mode: Mode,
+) {
+    let muted = chrome::colour(semantic(mode.is_dark()).text.muted);
+    let mut keycap = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(cell.shrink2(egui::vec2(PAD, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let left = key_chip(&mut keycap, cell_key(channel)).rect.right() + KEY_GAP;
+    let font = egui::FontId::monospace(typography::UI_SIZE - 2.5);
+    let room = (cell.right() - PAD / 2.0 - left).max(0.0);
+    let said = text_ink::fit(painter, word, font, room, muted);
+    let top = cell.center().y - said.size().y / 2.0;
+    painter.galley(egui::pos2(left, top), said, muted);
+}
+
 /// Paint one cell's contents: the keycap, the channel's word over the column's
-/// or mark's name, the chevron on the word's line and, where it fits, *preview*. The word
+/// or mark's name, the chevron on the word's line and *preview*, beside the word or in its place
+/// where only one of them fits. The word
 /// reads `x · log` while the scale is not linear, and a dot follows it while a
 /// value of the channel is set, or the warning triangle while one of its rows
 /// warns. Answers where the triangle was drawn.
@@ -1080,7 +1206,21 @@ fn paint_words(
         0.0
     };
     let room = available - reserved;
+    // *preview* takes the word's place where the cell has room for only one of
+    // them: the keycap says which cell this is, and nothing else says the column
+    // is not kept.
+    let width_of = |said: &str| {
+        painter
+            .layout_no_wrap(said.to_owned(), label_font.clone(), muted)
+            .size()
+            .x
+    };
+    let preview_width = width_of(PREVIEW);
+    let instead = words.previewed
+        && preview_width <= room
+        && width_of(words.word) + spacing::SPACE_3 + preview_width > room;
     let said = match &words.scale {
+        _ if instead => PREVIEW.to_owned(),
         Some(scale) => format!("{} \u{b7} {scale}", words.word),
         None => words.word.to_owned(),
     };
@@ -1124,7 +1264,7 @@ fn paint_words(
     }
 
     // *preview*, where the word and the dot leave the room for it.
-    if words.previewed {
+    if words.previewed && !instead {
         let preview = painter.layout_no_wrap(PREVIEW.to_owned(), label_font, muted);
         let at = label_right - preview.size().x;
         if at >= label_used + spacing::SPACE_3 {
@@ -1168,6 +1308,8 @@ pub fn cell_key(channel: ShelfChannel) -> &'static str {
         ShelfChannel::X => "go-to-x-cell",
         ShelfChannel::Y => "go-to-y-cell",
         ShelfChannel::Colour => "go-to-colour-cell",
+        ShelfChannel::Label => "go-to-label-cell",
+        ShelfChannel::Size => "go-to-size-cell",
     };
     shelf_keys()
         .rows()
@@ -1221,6 +1363,8 @@ fn key_token(key: egui::Key) -> Option<&'static str> {
         Key::X => "x",
         Key::Y => "y",
         Key::C => "c",
+        Key::S => "s",
+        Key::T => "t",
         Key::H => "h",
         Key::J => "j",
         Key::K => "k",

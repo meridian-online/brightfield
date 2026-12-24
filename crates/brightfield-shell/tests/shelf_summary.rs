@@ -56,7 +56,7 @@ pub fn put(win: &mut Window, letter: &'static str, word: &str) {
 }
 
 /// The weather file with a new chart over it, weather on x and wind on y.
-fn new_chart(stem: &str) -> Window {
+pub fn new_chart(stem: &str) -> Window {
     let mut win = scenes::data_file_of(stem, WEATHER);
     win.press("cmd-alt-n");
     let ctx = win.ctx.clone();

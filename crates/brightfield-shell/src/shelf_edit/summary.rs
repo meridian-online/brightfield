@@ -20,6 +20,7 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
+use super::own::{retyped, unlabelled, with_labels_off};
 use super::{
     channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
     reads_selection, take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
@@ -100,6 +101,7 @@ pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Opti
         .map(|&i| marks[i])
         .find(|m| reads_selection(m))
         .or_else(|| ordinals.first().map(|&i| marks[i]))?;
+    let mark = &unlabelled(mark);
     let channel = channel_key(axis);
     if !mark_could_summarise(mark, channel) {
         return None;
@@ -136,7 +138,9 @@ fn other(channel: &str) -> &'static str {
 /// A range the file set for the old figures goes back to auto in the same list,
 /// and so do the tick format and title a generated tile wrote for the column
 /// when the axis comes to count: a count of prices is not in pounds. Both are
-/// the first layer's, so a summary changed on another layer leaves them.
+/// the first layer's, so a summary changed on another layer leaves them. A text
+/// mark's label is worked out again beside the figure, and one that says
+/// neither the axis nor the group says the figure.
 ///
 /// Where the row does not apply ([`axis_summary`]), and where a count of rows
 /// names no column to summarise, there are no edits.
@@ -146,6 +150,20 @@ fn other(channel: &str) -> &'static str {
 /// [`ShelfRefusal::Edit`] when `plot` names no plot or the layer has no mark.
 /// Either way `spec` is left as it was.
 pub fn put_summary(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    func: Option<AggregateFunc>,
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    with_labels_off(spec, plot, &[], |spec| {
+        summarise(spec, plot, layer_index, axis, func, old)
+    })
+}
+
+/// [`put_summary`] on a plot whose text marks have no label.
+fn summarise(
     spec: &mut Spec,
     plot: &ComponentPath,
     layer_index: usize,
@@ -495,10 +513,7 @@ pub(super) fn undrawable(
     mark: &Mark,
     kind: MarkKind,
 ) -> Vec<ChartEdit> {
-    let retyped = Mark {
-        kind,
-        ..mark.clone()
-    };
+    let retyped = retyped(mark, kind);
     ["x", "y"]
         .into_iter()
         .filter_map(|channel| {
