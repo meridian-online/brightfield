@@ -9,10 +9,10 @@
 # scalar param instead reaches the query layer as a substituted expression
 # predicate, which decomposes into no cube at all — measuring it would measure
 # a different mechanism and call the answer "the slider path". So the drag
-# here contributes an interval to a selection. The vocabulary has no
-# slider-to-selection widget form yet, so the contributor is declared as the
-# interval interactor the vocabulary does have; the harness drives it with
-# slider-shaped steps (one handle, fixed stops), not brush-shaped ones.
+# here contributes an interval to a selection. The contributor
+# is declared as an interval interactor, though an interval slider
+# (examples/interval-slider.yaml) writes a selection too; the harness drives it
+# with slider-shaped steps (one handle, fixed stops), not brush-shaped ones.
 #
 # WHY `intersect` AND NOT `crossfilter`. A slider is not a view. It has no
 # picture of its own to spare, so it filters EVERY subscriber — including the

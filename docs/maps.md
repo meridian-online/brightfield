@@ -46,7 +46,7 @@ Brightfield bundles Natural Earth's 1:110m `admin_0_countries` dataset as two Pa
 
 `dashboard::country_column` finds a country column in two passes, matching the pattern `coordinate_pair` uses for point maps:
 
-1. **FineType label:** `geography.location.country_code` yields `CountryForm::Alpha2`; `geography.location.country` yields `CountryForm::Name`. (Three-letter ISO code typing is tracked in FineType; until it lands, three-letter columns are detected by name or value length.)
+1. **FineType label:** `geography.location.country_code` yields `CountryForm::Alpha2`; `geography.location.country` yields `CountryForm::Name`. (FineType types three-letter codes as `geography.location.country_code_alpha3`. `country_column` does not read that label yet, so three-letter columns are detected by name or value length.)
 2. **Column name (case-insensitive):** `iso2`, `iso_a2` and `country_code` yield `Alpha2`; `iso3`, `iso_a3` and `country_iso3` yield `Alpha3`; `country`, `country_name` and `nation` yield `Name`. When a `country_code` column is chosen, `boundaries::values_are_three_long` checks its non-blank trimmed values and switches to `Alpha3` if every value has length 3.
 
 ### Offer, choice and undo
@@ -122,8 +122,8 @@ The chart shelf's colour scale row offers both after `linear`, `diverging` and `
 
 ## Shipped starts
 
-- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`, revision 7): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
-- **Online Retail II** (`examples/starts/online-retail-ii`, revision 3): includes `countries`, `country_names`, the `retail_orders_countries` join step, `model.ossie.yaml`, and a log-scaled choropleth of orders by country beside its "Orders, by country (top eight)" bar, both wired to `$sel`. A log scale is used because the United Kingdom holds roughly nine orders in ten, so a linear scale leaves every other country near the bottom of the ramp. Aliases match `EIRE`, `RSA` and `USA`; unmatched values (such as `Unspecified`, `European Community` and small territories outside 1:110m) appear in the unmatched note.
+- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
+- **Online Retail II** (`examples/starts/online-retail-ii`): includes `countries`, `country_names`, the `retail_orders_countries` join step, `model.ossie.yaml`, and a log-scaled choropleth of orders by country beside its "Orders, by country (top eight)" bar, both wired to `$sel`. A log scale is used because the United Kingdom holds roughly nine orders in ten, so a linear scale leaves every other country near the bottom of the ramp. Aliases match `EIRE`, `RSA` and `USA`; unmatched values (such as `Unspecified`, `European Community` and small territories outside 1:110m) appear in the unmatched note.
 
 ## Design rulings (Hugh, 2026-11-26)
 
