@@ -202,7 +202,7 @@ fn runs_every_time(step: &arc::spec::Step) -> bool {
     // A step may name its operator with a version: `ducklake_write@1`.
     let op = step.op.as_deref().and_then(|op| op.split('@').next());
     match op {
-        Some("ducklake_write" | "lake_descriptor") => true,
+        Some("ducklake_write" | "lake_descriptor" | "opendal_list" | "opendal_put") => true,
         Some("run_protocol") => {
             let with = |key: &str| step.with.as_ref().and_then(|with| with.get(key));
             let gives = with("outputs")
@@ -1119,6 +1119,11 @@ steps:
         assert_eq!(lines("run_protocol@1", publishes), every);
         let registry = "{protocol: acme/child@v1.0.0, outputs: {build/x.csv: build/x.csv}}";
         assert_eq!(lines("run_protocol@1", registry), every);
+        // A listing of a store may have changed, and a file sent to one is sent again.
+        let listing = "{from: 's3://bucket/raw/', to: raw/listing.parquet}";
+        assert_eq!(lines("opendal_list@1", listing), every);
+        let sending = "{from: build/a.csv, to: 's3://bucket/a.csv'}";
+        assert_eq!(lines("opendal_put@1", sending), every);
         for (op, with) in [
             (
                 "run_protocol@1",
@@ -1128,6 +1133,11 @@ steps:
                 "http_fetch@1",
                 "{url: 'https://data.example/a.csv', out: raw/a.csv}",
             ),
+            (
+                "opendal_fetch@1",
+                "{from: 's3://bucket/a.csv', to: raw/a.csv}",
+            ),
+            ("stata_write@1", "{input: a, dest: build/a.dta}"),
         ] {
             let said = lines(op, with);
             assert!(said[0].starts_with("Skipped when"), "{op}: {said:?}");

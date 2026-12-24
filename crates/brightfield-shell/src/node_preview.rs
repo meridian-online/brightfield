@@ -42,6 +42,13 @@ pub const NETWORK_OPS: &[&str] = &[
     "reconcile",
 ];
 
+/// The operators of [`NETWORK_OPS`] that arc runs on every run, whatever is on
+/// disk (`Operator::always_runs` in arc, at the pinned revision): the file one
+/// wrote last time does not stand in for it, since a run in the folder reads
+/// over the network again
+/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`).
+const READS_EVERY_RUN: &[&str] = &["opendal_list"];
+
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
 #[must_use]
@@ -180,7 +187,9 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
             if !needs.needs(&step.name, out.as_deref()) {
                 return None;
             }
-            if out.as_deref().is_some_and(|out| dir.join(out).exists()) {
+            // arc skips a fetch whose file is there, and runs a listing all the same.
+            let reads_again = READS_EVERY_RUN.contains(&op.split_once('@').map_or(op, |(n, _)| n));
+            if !reads_again && out.as_deref().is_some_and(|out| dir.join(out).exists()) {
                 return None;
             }
             let url = step
@@ -657,6 +666,29 @@ mod tests {
                 source: "match_banks".to_string()
             }
         );
+    }
+
+    /// arc lists a store on every run, so the listing a run left on disk is no reason to run
+    /// in the folder: a node that stands on it is not sampled, and one that does not is run
+    /// apart from it.
+    #[test]
+    fn a_store_listing_whose_file_is_on_disk_is_still_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("raw")).unwrap();
+        std::fs::write(dir.path().join("raw/listing.parquet"), "").unwrap();
+        let m = manifest(
+            "name: p\nsteps:\n  - name: listing\n    op: opendal_list@1\n    with:\n      \
+             from: s3://bucket/raw/\n      to: raw/listing.parquet\n  \
+             - name: a\n    sql: models/a.sql\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "s3://bucket/raw/".to_string()
+            }
+        );
+        let needs = Upstream::new(["a".to_string()], Vec::new());
+        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Isolated);
     }
 
     #[test]
