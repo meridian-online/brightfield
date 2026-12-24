@@ -1,11 +1,9 @@
 //! Conformance layer definitions and the `LayerCheck` trait seam.
 //!
-//! Each layer is an independently-diagnostic pass/fail gate. V1 ships
-//! `AstRoundTripCheck` as the only concrete implementation; layers 2–4
-//! return `LayerOutcome::Pending` with a named missing-infrastructure
-//! reason. When a later card lands the SQL emitter / renderer / event pump,
-//! flipping the corresponding `LayerCheck` from `Pending` to `Pass`/`Fail`
-//! is all that's required — no plumbing rework.
+//! Each layer is a pass or fail of its own. This crate settles layers 1 and 2.
+//! Layers 3 and 4 run Brightfield itself, which depends on this crate, so
+//! `crates/brightfield-side-by-side` holds their checks and the `conformance`
+//! binary that runs all four.
 
 use std::convert::TryFrom;
 use std::fmt;
@@ -268,15 +266,8 @@ impl LayerCheck for SqlEquivalenceCheck {
     }
 }
 
-/// Layer 3: visual-encoding equivalence.
-///
-/// Pending for want of an **oracle**, not for want of a renderer. The
-/// renderer shipped months ago and draws every curated spec; what does not
-/// exist is the thing that would compare a rendered brightfield scene's
-/// mark/scale/channel structure against Mosaic web's for the same spec. The
-/// reason string used to say "renderer not yet available", which was false in
-/// the product's own repo and contradicted in prose by the deviation registry
-/// on the very cells it was reported for.
+/// Layer 3 as this crate leaves it. The comparison with Mosaic runs the shell,
+/// which depends on this crate, so it is in `crates/brightfield-side-by-side`.
 pub struct EncodingEquivalenceCheck;
 
 impl LayerCheck for EncodingEquivalenceCheck {
@@ -290,19 +281,12 @@ impl LayerCheck for EncodingEquivalenceCheck {
         _registry: &DeviationRegistry,
     ) -> LayerOutcome {
         LayerOutcome::Pending {
-            reason:
-                "no encoding-equivalence oracle: nothing diffs a rendered scene against Mosaic web",
+            reason: "compared with Mosaic by the conformance binary",
         }
     }
 }
 
-/// Layer 4: interaction equivalence.
-///
-/// Pending for want of an oracle, not for want of an event pump. The shipped
-/// Interaction/Coordinator seam IS a scriptable event pump — an interaction
-/// resolves to a pushed predicate and a re-query, and headless tests drive it
-/// today. What is missing is Mosaic web's selection state for the same
-/// scripted events to compare against.
+/// Layer 4 as this crate leaves it, as [`EncodingEquivalenceCheck`] does layer 3.
 pub struct InteractionEquivalenceCheck;
 
 impl LayerCheck for InteractionEquivalenceCheck {
@@ -316,7 +300,7 @@ impl LayerCheck for InteractionEquivalenceCheck {
         _registry: &DeviationRegistry,
     ) -> LayerOutcome {
         LayerOutcome::Pending {
-            reason: "no interaction-equivalence oracle: no Mosaic-web selection state to compare against",
+            reason: "compared with Mosaic by the conformance binary",
         }
     }
 }
@@ -427,44 +411,22 @@ mod tests {
         );
     }
 
+    /// This crate cannot run the shell, so it makes no claim at layers 3 and 4
+    /// and says who does.
     #[test]
-    fn dfconf_layer_3_returns_pending() {
+    fn dfconf_layers_3_and_4_are_pending_here() {
         let src = "plot:\n  - mark: line\n    data: { from: d }\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let reg = DeviationRegistry::default();
-        let outcome = EncodingEquivalenceCheck.run(&spec, &test_fixture(), &reg);
-        let LayerOutcome::Pending { reason } = outcome else {
-            panic!("layer 3 has no oracle yet: {outcome:?}");
-        };
-        assert!(
-            reason.contains("oracle"),
-            "the pending reason must name the missing ORACLE — the renderer \
-             shipped, and saying otherwise is the stale string this replaced: {reason}"
-        );
-        assert!(
-            !reason.contains("renderer not yet"),
-            "the renderer is available; {reason} is false"
-        );
-    }
-
-    #[test]
-    fn dfconf_layer_4_returns_pending() {
-        let src = "plot:\n  - mark: line\n    data: { from: d }\n";
-        let spec = parse_spec(src, Format::Yaml).unwrap().spec;
-        let reg = DeviationRegistry::default();
-        let outcome = InteractionEquivalenceCheck.run(&spec, &test_fixture(), &reg);
-        let LayerOutcome::Pending { reason } = outcome else {
-            panic!("layer 4 has no oracle yet: {outcome:?}");
-        };
-        assert!(
-            reason.contains("oracle"),
-            "the pending reason must name the missing ORACLE — the shipped \
-             Interaction/Coordinator seam IS a scriptable event pump: {reason}"
-        );
-        assert!(
-            !reason.contains("event pump not yet"),
-            "the event pump exists and is driven by headless tests; {reason} is false"
-        );
+        let checks: [&dyn LayerCheck; 2] =
+            [&EncodingEquivalenceCheck, &InteractionEquivalenceCheck];
+        for check in checks {
+            let outcome = check.run(&spec, &test_fixture(), &reg);
+            assert!(
+                matches!(outcome, LayerOutcome::Pending { reason } if reason.contains("conformance binary")),
+                "{outcome:?}"
+            );
+        }
     }
 
     #[test]

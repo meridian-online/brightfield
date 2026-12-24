@@ -35,7 +35,7 @@ vconcat:
         y: { count: }
       - select: intervalX
         as: $sel
-      title: Notable models published per year, compute recorded or not
+      title: Notable models published, in five-year bars, compute recorded or not
       xDomain: Fixed
       xLabel: year published
       xTickFormat: d

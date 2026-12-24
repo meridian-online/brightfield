@@ -196,6 +196,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         6,
         "438ee28e53ea0fbccde164b123a410e62fdc6b40456a189aebdee4026f1bd03c",
     ),
+    (
+        starts::EPOCH_AI_MODELS,
+        7,
+        "75e17c89402a2cb7720f8a917192595a328c99e99419c91304f47b01585a4c6f",
+    ),
 ];
 
 /// The SHA-256 of a folder's files: each path, a NUL, its length and its

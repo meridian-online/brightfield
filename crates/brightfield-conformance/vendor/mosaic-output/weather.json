@@ -1,0 +1,150 @@
+{
+  "example": "weather",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"make_date(2012, month(\"date\"), day(\"date\"))"},
+            "y": {"column":"temp_max","expression":"\"temp_max\""},
+            "fill": {"column":"weather","expression":"\"weather\""},
+            "r": {"column":"precipitation","expression":"\"precipitation\""},
+            "fillOpacity": {"value":0.7}
+          },
+          "data": {
+            "rows": 1461,
+            "summary": {
+              "precipitation": {"type":"value","nulls":0,"min":0,"max":55.9,"sum":4426},
+              "temp_max": {"type":"value","nulls":0,"min":-1.6,"max":35.6,"sum":24017.5},
+              "weather": {"type":"value","nulls":0,"distinct":5,"common":{"rain":641,"sun":640,"fog":101,"drizzle":53,"snow":26}},
+              "x": {"type":"time","nulls":0,"min":1325376000000,"max":1356912000000,"sum":1959443395200000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1325376000000,1356912000000]},
+        "y": {"type":"linear","time":false,"domain":[-1.6,35.6]},
+        "color": {"type":"ordinal","time":false,"domain":["sun","fog","drizzle","rain","snow"]},
+        "r": {"type":"pow","time":false,"domain":[0,55.9]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "barX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"count(*)"},
+            "y": {"column":"weather","expression":"\"weather\""},
+            "fill": {"value":"#ccc"},
+            "fillOpacity": {"value":0.2}
+          },
+          "data": {
+            "rows": 5,
+            "columns": {
+              "weather": {"type":"value","values":["drizzle","fog","rain","snow","sun"]},
+              "x": {"type":"value","values":[53,101,641,26,640]}
+            }
+          }
+        },
+        {
+          "type": "barX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"count(*)"},
+            "y": {"column":"weather","expression":"\"weather\""},
+            "fill": {"column":"weather","expression":"\"weather\""}
+          },
+          "data": {
+            "rows": 5,
+            "columns": {
+              "weather": {"type":"value","values":["drizzle","fog","rain","snow","sun"]},
+              "x": {"type":"value","values":[53,101,641,26,640]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,641]},
+        "y": {"type":"band","time":false,"domain":["sun","fog","drizzle","rain","snow"]},
+        "color": {"type":"ordinal","time":false,"domain":["sun","fog","drizzle","rain","snow"]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "range",
+          "value": [1333260000000,1349028000000],
+          "predicate": "(make_date(2012, month(\"date\"), day(\"date\")) BETWEEN epoch_ms(1333260000000) AND epoch_ms(1349028000000))",
+          "rows": 728
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 1,
+          "data": {
+            "rows": 5,
+            "summary": {
+              "weather": {"type":"value","nulls":0,"distinct":5,"common":{"drizzle":1,"fog":1,"rain":1,"snow":1,"sun":1}},
+              "x": {"type":"value","nulls":0,"min":1,"max":444,"sum":728}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 0,
+      "legend": 0,
+      "channel": "color",
+      "action": "click",
+      "selections": [{"name":"click","value":[["sun"]],"predicate":"(\"weather\" IN ('sun'))","rows":640}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 640,
+            "summary": {
+              "precipitation": {"type":"value","nulls":0,"min":0,"max":0,"sum":0},
+              "temp_max": {"type":"value","nulls":0,"min":-1.6,"max":35,"sum":12711.6},
+              "weather": {"type":"value","nulls":0,"distinct":1,"common":{"sun":640}},
+              "x": {"type":"time","nulls":0,"min":1325376000000,"max":1356912000000,"sum":858558787200000}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "click",
+      "selections": [{"name":"click","value":[["drizzle"]],"predicate":"(\"weather\" IN ('drizzle'))","rows":53}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 53,
+            "summary": {
+              "precipitation": {"type":"value","nulls":0,"min":0,"max":0,"sum":0},
+              "temp_max": {"type":"value","nulls":0,"min":1.1,"max":31.7,"sum":844.1},
+              "weather": {"type":"value","nulls":0,"distinct":1,"common":{"drizzle":53}},
+              "x": {"type":"time","nulls":0,"min":1325376000000,"max":1356912000000,"sum":71013369600000}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

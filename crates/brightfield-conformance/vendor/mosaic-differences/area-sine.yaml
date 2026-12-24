@@ -1,0 +1,10 @@
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 1 mark 1 (areaY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: undeclared-selections
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 2 mark 1 (areaY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: undeclared-selections

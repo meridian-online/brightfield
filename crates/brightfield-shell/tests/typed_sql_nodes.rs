@@ -243,10 +243,12 @@ fn a_typed_steps_row_count_shows_once_it_is_known() {
         Flow::Vertical,
     );
     model.set_typed_rows("a_sql", 52);
-    assert!(model
-        .spine()
-        .iter()
-        .any(|r| r.label == "a_sql" && r.kind == "table \u{b7} 52 rows"));
+    let spine = model.spine();
+    let row = spine.iter().find(|r| r.label == "a_sql").unwrap();
+    assert_eq!(row.kind, "table \u{b7} 52 rows");
+    assert_eq!(row.row_count, Some(52));
+    // The list draws `output`, which still says no file records the step.
+    assert_eq!(row.output.as_deref(), Some("not recorded"));
 }
 
 #[test]

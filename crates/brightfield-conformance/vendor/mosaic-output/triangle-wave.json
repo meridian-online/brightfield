@@ -1,0 +1,124 @@
+{
+  "example": "triangle-wave",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""},
+            "z": {"value":null},
+            "stroke": {"column":"time_stamp","expression":"\"time_stamp\""}
+          },
+          "data": {
+            "rows": 17281,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767312000000]},
+        "y": {"type":"linear","time":false,"domain":[0,100]},
+        "color": {"type":"utc","time":true,"domain":[1767225600000,1767312000000]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""},
+            "z": {"value":null},
+            "stroke": {"column":"time_stamp","expression":"\"time_stamp\""}
+          },
+          "data": {
+            "rows": 17281,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767312000000]},
+        "y": {"type":"linear","time":false,"domain":[0,100]},
+        "color": {"type":"utc","time":true,"domain":[1767225600000,1767312000000]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""},
+            "z": {"value":null},
+            "stroke": {"column":"time_stamp","expression":"\"time_stamp\""}
+          },
+          "data": {
+            "rows": 17281,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767312000000]},
+        "y": {"type":"linear","time":false,"domain":[0,100]},
+        "color": {"type":"utc","time":true,"domain":[1767225600000,1767312000000]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [1767247200000,1767290400000],
+          "predicate": "(\"time_stamp\" BETWEEN epoch_ms(1767247200000) AND epoch_ms(1767290400000))",
+          "rows": 8641
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 8641,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":432000},
+              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700800000}
+            }
+          }
+        },
+        {
+          "plot": 2,
+          "mark": 0,
+          "data": {
+            "rows": 8641,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":432000},
+              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700800000}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

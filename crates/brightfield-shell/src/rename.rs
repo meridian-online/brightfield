@@ -98,11 +98,12 @@ impl FolderOps<'static> {
 }
 
 /// Where a Location typed as `typed` names, read from the folder the Protocol is in now,
-/// `parent`: a leading `~` is the home folder, and a relative path is read from `parent`.
+/// `parent`: a leading `~` is the person's own home folder, not an App Sandbox container
+/// (`sources_browser::home`), and a relative path is read from `parent`.
 #[must_use]
 pub fn resolve_location(typed: &str, parent: &Path) -> PathBuf {
     let typed = typed.trim();
-    let home = || std::env::home_dir().unwrap_or_default();
+    let home = crate::sources_browser::home;
     let named = if typed == "~" {
         home()
     } else if let Some(rest) = typed.strip_prefix("~/") {
