@@ -106,6 +106,68 @@ fn a_copy_of_no_rows_is_refused_and_leaves_the_clipboard_alone() {
 }
 
 #[test]
+fn text_highlighted_in_a_label_is_what_the_copy_key_takes() {
+    let mut win = grid();
+    let at = win.app.chart_doc().grid_drawn().unwrap().cursor.clone();
+    let value = at.expect("a cursor").value.expect("a value");
+    let pane = win.app.chart_doc().grid_drawn().unwrap().row_cells[0].1;
+    let corner = pane.left_top() + egui::vec2(40.0, 60.0);
+    // A label over the grid, as a refused preview's reason is.
+    let mut time = 1_000.0;
+    let mut frame = |win: &mut scenes::Window, events: Vec<egui::Event>| {
+        time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(win.ctx.content_rect()),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut win.app;
+        let mut drawn = egui::Rect::NOTHING;
+        let out = win.ctx.run_ui(raw, |ui| {
+            app.draw(ui);
+            egui::Area::new(egui::Id::new("a-label-over-the-grid"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(corner)
+                .show(ui.ctx(), |ui| {
+                    drawn = ui.add(egui::Label::new("why").selectable(true)).rect;
+                });
+        });
+        let text = out
+            .platform_output
+            .commands
+            .into_iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            });
+        (drawn, text)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut win, Vec::new());
+    let (label, _) = frame(&mut win, Vec::new());
+    let (from, to) = (label.left_center(), label.right_center());
+    frame(&mut win, vec![egui::Event::PointerMoved(from)]);
+    frame(&mut win, vec![button(from, true)]);
+    frame(&mut win, vec![egui::Event::PointerMoved(to)]);
+    frame(&mut win, vec![button(to, false)]);
+    let (_, text) = frame(&mut win, vec![egui::Event::Copy]);
+    assert_eq!(text.as_deref(), Some("why"));
+    // With nothing highlighted the grid has the key again.
+    win.ctx
+        .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+            labels.clear_selection();
+        });
+    let (_, text) = frame(&mut win, vec![egui::Event::Copy]);
+    assert_eq!(text, Some(value));
+}
+
+#[test]
 fn a_copy_key_with_no_cell_says_what_it_needs() {
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");

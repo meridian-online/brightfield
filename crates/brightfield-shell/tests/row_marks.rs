@@ -197,7 +197,12 @@ fn no_marks_clears_the_rows_shown_and_leaves_the_ones_a_filter_hides() {
     });
     win.settle();
     let cleared = win.app.chart_doc_mut().mark_rows_shown(None);
-    assert!(cleared.is_ok(), "{cleared:?}");
+    assert_eq!(cleared.expect("a marked row"), "Took the marks off 1 row");
+    let again = win.app.chart_doc_mut().mark_rows_shown(None);
+    assert_eq!(
+        again.expect_err("nothing is left to clear"),
+        "The rows shown carry no marks."
+    );
     counted(&mut win);
     assert_eq!(count(&win, Mark::Flagged), 1);
 }
@@ -369,6 +374,7 @@ fn a_mark_stays_on_its_row_beside_a_chart_that_reads_a_cast_column_as_text() {
     shown.expect("the marked rows are told apart");
     win.settle();
     assert_eq!(rows(&win), 1, "the mark went: {}", win.said());
+    band_least(&mut win, "downloads");
 }
 
 /// A table with no column to chart opens on a page with no chart's mark, and its

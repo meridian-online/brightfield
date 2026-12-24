@@ -722,10 +722,17 @@ impl ChartDoc {
             });
         }
         let keys = self.shown_keys(0, shown)?;
+        let marked = keys
+            .iter()
+            .filter(|key| self.row_marks.here.contains_key(key))
+            .count();
+        if mark.is_none() && marked == 0 {
+            return Err("The rows shown carry no marks.".to_owned());
+        }
         self.row_marks.change(&keys, mark, true)?;
         Ok(match mark {
             Some(mark) => format!("Marked {} {}", rows_words(shown), mark.word()),
-            None => format!("Took the marks off {}", rows_words(shown)),
+            None => format!("Took the marks off {}", rows_words(marked as u64)),
         })
     }
 
@@ -763,6 +770,7 @@ impl ChartDoc {
             return;
         }
         let own = crate::flat_cast::own_source(live.spec(), source);
+        let cast = crate::flat_cast::raw_columns_declared(live.spec());
         let read = live.region_reader().and_then(|reader| {
             let held = columns_of(&reader, source)?;
             let own = columns_of(&reader, &own)?;
@@ -770,12 +778,13 @@ impl ChartDoc {
             let own_held = !own.is_empty() && own.iter().all(|name| held.contains(name));
             let own = if own_held { own } else { held.clone() };
             // A session that casts a column keeps its text beside it, and one
-            // that does not holds that text under the column's own name.
+            // that does not holds that text under the column's own name. A
+            // file's own column of such a name is an ordinary one.
             Ok(own
                 .into_iter()
                 .map(|name| {
                     let raw = crate::flat_cast::raw_name(&name);
-                    if held.contains(&raw) {
+                    if cast.contains(&raw) && held.contains(&raw) {
                         raw
                     } else {
                         name

@@ -1004,6 +1004,17 @@ impl MeridianApp {
         for (token, longname) in bindings {
             // The keys that copy, or say what they need.
             if crate::grid_copy::COPY_VERBS.contains(&longname) {
+                // Text highlighted in a label, such as why a preview was
+                // refused, is what ⌘C copies while it is highlighted.
+                if token == "cmd-c"
+                    && ctx
+                        .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                            labels.has_selection()
+                        })
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
                 if consume_token(ctx, token) && !self.refuse_key(ctx, longname) {
                     self.answered(longname);
                     self.copy_from_grid(ctx, longname);

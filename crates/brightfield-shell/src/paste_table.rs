@@ -78,15 +78,15 @@ impl Separator {
 }
 
 /// `text` as rows of values. A value may be quoted, and then may hold the
-/// separator, a line break and a doubled quote. A line with nothing on it is
-/// no row.
+/// separator, a line break and a doubled quote. A quote that no other closes at
+/// the value's end is a character of it, since a table copied from a web page
+/// quotes nothing. A line with nothing on it is no row.
 fn split(text: &str, separator: Separator) -> Vec<Vec<String>> {
     let sep = separator.char();
     let mut rows = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut value = String::new();
     let mut quoted = false;
-    let mut was_quoted = false;
     let mut chars = text
         .strip_prefix('\u{feff}')
         .unwrap_or(text)
@@ -108,25 +108,33 @@ fn split(text: &str, separator: Separator) -> Vec<Vec<String>> {
             '"' if quoted => quoted = false,
             // A quote opens a quoted value only where the value starts, so the
             // one in `6" pipe` is a character of it.
-            '"' if value.is_empty() && !was_quoted => {
-                quoted = true;
-                was_quoted = true;
-            }
+            '"' if value.is_empty() && closes(chars.clone(), sep) => quoted = true,
             c if quoted => value.push(c),
-            c if c == sep => {
-                row.push(std::mem::take(&mut value));
-                was_quoted = false;
-            }
+            c if c == sep => row.push(std::mem::take(&mut value)),
             '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' | '\r' => {
-                end_row(&mut row, &mut value);
-                was_quoted = false;
-            }
+            '\n' | '\r' => end_row(&mut row, &mut value),
             c => value.push(c),
         }
     }
     end_row(&mut row, &mut value);
     rows
+}
+
+/// Whether the quoted value `rest` goes on from its opening quote ends where a
+/// value does: at `sep`, a line's end or the text's.
+fn closes(mut rest: std::iter::Peekable<std::str::Chars<'_>>, sep: char) -> bool {
+    while let Some(c) = rest.next() {
+        if c != '"' {
+            continue;
+        }
+        match rest.peek() {
+            Some('"') => {
+                rest.next();
+            }
+            after => return after.is_none_or(|c| *c == sep || matches!(c, '\n' | '\r')),
+        }
+    }
+    false
 }
 
 fn is_number(value: &str) -> bool {
@@ -430,6 +438,17 @@ mod tests {
         again.set_separator(Separator::Comma);
         assert_eq!(again.columns(), table.columns());
         assert_eq!(again.rows(), table.rows());
+    }
+
+    #[test]
+    fn a_quote_that_closes_no_value_is_a_character_of_it() {
+        let table = read("name\tn\n\"Weird Al\" Yankovic\t1\n\"\t2\nBob\t3");
+        assert_eq!(
+            table.rows(),
+            [["\"Weird Al\" Yankovic", "1"], ["\"", "2"], ["Bob", "3"]]
+        );
+        let table = read("a\tb\n\"\"\t\"x\"\n");
+        assert_eq!(table.rows(), [["", "x"]]);
     }
 
     #[test]
