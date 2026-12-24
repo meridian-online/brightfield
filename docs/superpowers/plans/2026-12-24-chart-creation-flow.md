@@ -10,14 +10,14 @@ Every task: the failing test first; `cargo xtask ci --step fmt` and `--step clip
 
 ## Task 1: click a part, see what it could become
 
-- `crates/brightfield-shell/src/outcomes.rs`, with no window code: `Part` (marks, x, y, legend, title, space), `Outcome` (id, parts, label, search words, Mosaic's words, what it asks for), `outcomes(plot, profiles, part)`, and `edits(outcome, value)` returning `Vec<ChartEdit>`. Only outcomes the window can draw today: sort, summary, orientation, number format, start at zero, fit to the data, grid, colour by, fold the rest into Other in the scale, legend place, tick count, tick format, titles, size, opacity, mark. Where the shelf already writes an edit, the outcome calls the shelf's own function in `shelf_edit.rs`, so there is one way to write each.
+- `crates/brightfield-shell/src/outcomes.rs`, with no window code: `Part` (marks, x, y, legend, title, space), `Outcome` (id, parts, label, search words, Mosaic's words, what it asks for), `outcomes(plot, profiles, part)`, and `edits(outcome, value)` returning `Vec<ChartEdit>`. Only outcomes the window can draw today: sort, summary, orientation, number format, start at zero, fit to the data, grid, colour by, fold the rest into Other in the scale, legend place, tick count, tick format, titles, size, opacity, mark, and a target line. The target line asks for a value and writes a `ruleY` or `ruleX` over one literal row with `ChartEdit::InsertMark`; it is offered where the axis it crosses holds numbers or dates. Where the shelf already writes an edit, the outcome calls the shelf's own function in `shelf_edit.rs`, so there is one way to write each.
 - `chart_item.rs`: a press on a part asks for it. A press that a mark's own selection takes is still the selection's, and it opens the section as well. Each part takes focus, and Enter opens it.
 - `inspector.rs`: `Section::Change`, after Operation and before Column. `sections_for` gives it for a chart that takes edits. `shelf_open_axis` in `window/shelf_host.rs` opens this section where it opened the shelf's list.
 - `change_pane.rs`: the search box, the outcomes with their pictures, and a field where one asks for a value.
 - Pictures: a worker on the four-square's pattern, one request at a time with the newest winning, over the rows the page already holds.
 - Preview and keep go through one new pair on `ChartDoc`, `preview_edits` and `keep_edits`, beside the shelf's own. A keep is one entry on the shelf's undo stack, so Step back and Save need nothing new.
 
-Checks: unit tests apply every outcome to every kind of chart it says it fits, and each must draw, save, reopen equal and undo to the same text. `tests/change_part.rs` drives four prototype tasks (show which is biggest, match a picture, fix crowded labels, show a target where a rule can be drawn) by pointer and by keyboard. A bench over a million rows records the time to open the section and to draw its pictures; the frame that opens it does no query. `cargo nextest run -p brightfield-shell outcomes` takes seconds after a build; the end-to-end files take a few minutes.
+Checks: unit tests apply every outcome to every kind of chart it says it fits, and each must draw, save, reopen equal and undo to the same text. `tests/change_part.rs` drives four prototype tasks (show which is biggest, match a picture, fix crowded labels, show a target) by pointer and by keyboard. A bench over a million rows records the time to open the section and to draw its pictures; the frame that opens it does no query. `cargo nextest run -p brightfield-shell outcomes` takes seconds after a build; the end-to-end files take a few minutes.
 
 ## Task 2: every other setting
 
@@ -33,12 +33,13 @@ Check: `every_schema_name_is_reachable_from_a_part_and_from_search` fails when a
 ## Task 3: outcomes that add a step
 
 - An outcome may name an operation and its arguments. `operation_ui`'s preview gives its rows; nothing is written before Save.
-- `ChartDraft` holds the waiting step with the chart edits as one move. `pending_steps` in `app/save.rs` lists it, so the spine draws it dashed.
+- `ChartDoc` holds the waiting step with its chart edits as one exploratory move, beside the shelf's undo, so a draft and a saved chart hold it the same way. `ChartDraft::wrote` stays for the country map alone.
+- The spine's dashed row comes from `pending_spine_steps` in `window/frame.rs`, which reads the exploratory moves. `ChartDoc::pending_steps` in `app/save.rs` is a separate list, which keeps the step in Versions when the window closes without a Save; the step joins both.
 - Step back takes the move. A waiting step that no chart reads is not listed. Save writes the step, then the chart.
 - Outcomes: one line for each column (unpivot), the top five and the rest as Other, clear zeros, leave zeros out.
 - The country map's steps are drawn dashed until Save. How it writes them stays.
 
-Checks: a hash of every file in the Protocol's folder is the same before a pick and after a pick that is not saved. The two prototype tasks for comparing columns and closed days pass. `tests/choropleth_pick.rs` and `tests/non_blocking_exploration.rs` still pass.
+Checks: on a new chart and on a saved chart opened again, a picked outcome's step has a dashed row before Save, one Step back removes the row and the chart's change together, and Save writes the step and then the chart. A hash of every file in the Protocol's folder is the same before a pick and after a pick that is not saved. The two prototype tasks for comparing columns and closed days pass. `tests/choropleth_pick.rs` and `tests/non_blocking_exploration.rs` still pass.
 
 ## Task 4: what a step lost
 
