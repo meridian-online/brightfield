@@ -19,7 +19,7 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 - **It is the stored value, not the formatted one.** The grid rounds and groups for reading; a copy is for working with. A missing value is empty.
 - **The rows copied are every row the grid shows**, on screen or not, under its filter, its sort and a chart's selection. A copy stops at 100,000 rows or a million cells, and its toast says how many rows it took. With no rows shown it says so and leaves the clipboard alone.
 - **A column and the rows carry their names on the first line; a cell and a row do not**, since a row is mostly pasted under others like it.
-- **`⌘C` is the grid's only while the grid has the keys** and no text field does.
+- **`⌘C` is the grid's only while the grid has the keys** and no text field does. Text highlighted in a label, such as why a preview was refused, is copied before the cell.
 
 ## Pasting
 
