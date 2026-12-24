@@ -12,8 +12,9 @@
 //! - a step with a shell precondition, which is shell too, and so is a tool precondition that
 //!   reports its tool's version with a shell command;
 //! - an operator that starts a program from outside the app, such as `uv` for the operators that
-//!   run a pinned Python script, with one exception: FineType's CLI, which the managed edition
-//!   ships as a helper of its own, so arc's FineType operators run;
+//!   run a pinned Python script, `bun` for a JavaScript or TypeScript one and `uvr` for an R one,
+//!   with one exception: FineType's CLI, which the managed edition ships as a helper of its own,
+//!   so arc's FineType operators run;
 //! - a step that installs a DuckDB extension other than a standalone `INSTALL [AND LOAD] <name>` or
 //!   `INSTALL [AND LOAD] <name> FROM core` of an extension built into the app (which arc skips before
 //!   running the step against the managed DuckDB, leaving the Protocol file unchanged;
@@ -41,9 +42,11 @@
 //! says a newer Brightfield may run it rather than naming Brightfield Studio.
 //!
 //! Which operators start which program is read from arc's operator code at the revision this
-//! workspace pins, and kept in [`OPERATORS`]. An operator not listed there, which a newer arc may
-//! add, is taken to start a program of its own until it is listed: the managed edition opens the
-//! Protocol restricted rather than run a step nobody has looked at.
+//! workspace pins, and kept in [`OPERATORS`], which a test holds to arc's catalogue name for name
+//! (`the_operators_listed_are_the_ones_in_arcs_catalogue`), so a move of the pin that adds an
+//! operator fails until somebody has read what it starts. An operator not listed there is taken
+//! to start a program of its own: the managed edition opens the Protocol restricted rather than
+//! run a step nobody has looked at.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -154,6 +157,8 @@ pub const FINETYPE: &str = "finetype";
 
 /// Each operator in arc's catalog, by name, and the program it starts from outside the app, if
 /// any. `None` is an operator arc runs itself, or through the DuckDB the app carries.
+/// `run_protocol` is one of those: the program it starts is the app's own arc, which runs the
+/// other Protocol.
 ///
 /// A downloaded asset pack an operator reads (weights, tokenisers, reference tables) is data in
 /// the app's own container rather than a program, so an operator that needs a pack and no
@@ -164,18 +169,32 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("archive_extract", None),
     ("datapackage_describe", Some(FINETYPE)),
     ("finetype_validate", Some(FINETYPE)),
+    ("frictionless_validate", Some("uv")),
     ("splink", Some("uv")),
+    ("ydf", Some("uv")),
     ("dlt", Some("uv")),
     ("umap_project", Some("uv")),
     ("text_embed", Some("uv")),
     ("uv", Some("uv")),
+    ("bun", Some("bun")),
+    ("uvr", Some("uvr")),
     ("ducklake_publish", None),
     ("http_fetch", None),
-    ("opendal_fetch", None),
     ("html_link_discover", None),
     ("ducklake_write", None),
+    ("lake_descriptor", None),
+    ("opendal_fetch", None),
+    ("opendal_list", None),
+    ("opendal_put", None),
+    ("run_protocol", None),
     ("convert_charset", None),
     ("encrypt_column", None),
+    ("standardise_contact", None),
+    ("parse_international_address", None),
+    ("reconcile", None),
+    ("archive_create", None),
+    ("stata_write", None),
+    ("google_sheets_write", None),
 ];
 
 /// The schemes of an address DuckDB reaches through its `azure` extension, which the app does not
@@ -610,6 +629,24 @@ fn is_azure(address: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The operator arc adds to a debug build's catalogue when a test asks for it, by an
+    /// environment variable. Only a test's Protocol names it, so it is not one of [`OPERATORS`].
+    const ARCS_TEST_OPERATOR: &str = "pack_probe";
+
+    /// Every operator in arc's catalogue is listed once, and nothing else is, so an operator arc
+    /// adds, renames or drops fails here until its row says what it starts.
+    #[test]
+    fn the_operators_listed_are_the_ones_in_arcs_catalogue() {
+        let listed: BTreeSet<&str> = OPERATORS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(listed.len(), OPERATORS.len(), "an operator is listed twice");
+        let arcs: BTreeSet<&str> = arc::spec::operator_catalog_names()
+            .into_iter()
+            .filter(|name| *name != ARCS_TEST_OPERATOR)
+            .collect();
+        assert!(arcs.len() > 1, "arc's catalogue reads");
+        assert_eq!(listed, arcs);
+    }
 
     /// Neither headline, and no reason, calls the app "this Brightfield" or shortens "cannot".
     #[test]

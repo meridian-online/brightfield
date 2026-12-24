@@ -33,7 +33,14 @@ pub const NOT_SAMPLEABLE: &str =
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
 /// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
+pub const NETWORK_OPS: &[&str] = &[
+    "http_fetch",
+    "opendal_fetch",
+    "opendal_list",
+    "html_link_discover",
+    "dlt",
+    "reconcile",
+];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -622,6 +629,34 @@ mod tests {
         );
         assert!(is_network_op("dlt@1"));
         assert!(!is_network_op("parquet_export"));
+    }
+
+    /// A listing of a store names its address under `from` and a file under `to`, and a
+    /// reconciliation names neither: each reads over the network, and neither is sampled.
+    #[test]
+    fn a_store_listing_and_a_reconciliation_are_not_run_by_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(
+            "name: p\nsteps:\n  - name: listing\n    op: opendal_list@1\n    with:\n      \
+             from: s3://bucket/raw/\n      to: raw/listing.parquet\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "s3://bucket/raw/".to_string()
+            }
+        );
+        let m = manifest(
+            "name: p\nsteps:\n  - name: match_banks\n    op: reconcile@1\n    with:\n      \
+             input: banks\n      output: banks_matched\n      candidates: bank_candidates\n      \
+             column: bank_name\n      service: https://h/api\n      threshold: 90\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "match_banks".to_string()
+            }
+        );
     }
 
     #[test]

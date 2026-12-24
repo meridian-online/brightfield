@@ -174,19 +174,27 @@ struct Without {
 }
 
 /// The operators that write a file or publish one for others to read, each with
-/// the `with:` keys that say where on this machine: the operators arc stages as
-/// `publish`, less those that only check a file
+/// the `with:` keys that say where, on this machine or at an address: the
+/// operators arc stages as `publish`, less those that only check a file
 /// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 5] = [
+const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
+    ("opendal_put", &["to"]),
+    ("archive_create", &["dest"]),
+    ("stata_write", &["dest"]),
+    ("google_sheets_write", &["spreadsheet"]),
 ];
+
+/// The publishers that send to a service, wherever their keys seem to point: a
+/// spreadsheet's id reads as the name of a file in the folder, and is none.
+const SENDS_AWAY: [&str; 2] = ["opendal_put", "google_sheets_write"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
@@ -274,7 +282,8 @@ impl Without {
                     .collect();
                 // A lake may be on a server, whatever its catalogue is named.
                 let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
-                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                let away = op.is_some_and(|op| SENDS_AWAY.contains(&op_name(op)));
+                if a_copy && !lake && !away && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -932,6 +941,39 @@ mod tests {
         assert_eq!(
             without.left_out,
             BTreeSet::from(["away", "publish"].map(String::from))
+        );
+    }
+
+    /// An archive and a Stata file inside a copy are the copy's own. A file sent to a store
+    /// and a table sent to a spreadsheet leave the machine, so no copy runs them, though a
+    /// spreadsheet's id has the look of a file in the folder.
+    #[test]
+    fn a_copy_runs_no_operator_that_sends_to_a_service() {
+        let steps = "steps:\n  - name: pack\n    op: archive_create@1\n    with:\n      \
+                     files: [README.md]\n      dest: out/all.zip\n  \
+                     - name: stata\n    op: stata_write@1\n    with:\n      input: a\n      \
+                     dest: out/a.dta\n  \
+                     - name: send\n    op: opendal_put@1\n    with:\n      \
+                     from: out/all.zip\n      to: s3://bucket/all.zip\n  \
+                     - name: sheet\n    op: google_sheets_write@1\n    with:\n      input: a\n      \
+                     spreadsheet: 1AbCdEfGhIjKlMnOpQrStUvWxYz\n      sheet: Totals\n      \
+                     credentials_env: GOOGLE_SHEETS_KEY\n";
+        let dir = protocol(steps, &[]);
+        std::fs::write(dir.path().join("README.md"), "").unwrap();
+        let in_a_copy = Without::of(dir.path(), true)
+            .unwrap()
+            .expect("it sends to a service");
+        assert_eq!(
+            in_a_copy.left_out,
+            BTreeSet::from(["send", "sheet"].map(String::from))
+        );
+        // In the Protocol's own folder each of the four is the analyst's to run.
+        let in_place = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            in_place.left_out,
+            BTreeSet::from(["pack", "stata", "send", "sheet"].map(String::from))
         );
     }
 

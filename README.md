@@ -531,7 +531,7 @@ the caller's argv, so it is switched off). `brightfield-protocol` and `brightfie
 both inherit that one entry; the shell adds the `cli` feature to run a Protocol as a child
 process, and `opendal` so that process can fetch from and list remote storage. Treat every bump as potentially breaking and move deliberately.
 
-**One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
+**One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. Cargo.lock also lists sqlparser 0.60, which `polars-sql` asks for: the crates behind arc's `stata_write` name `polars-sql` as an optional dependency and nothing turns it on, so that sqlparser is never compiled. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
 
 **To bump the pin**, move two things in lockstep, in one commit:
 
