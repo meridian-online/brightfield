@@ -572,13 +572,22 @@ impl MeridianApp {
         }
     }
 
+    /// Whether this frame draws the rails round the canvas, the console among them. The front
+    /// door, the model pane and a Protocol with no sources each draw the canvas alone, in the
+    /// order the frame asks after them.
+    pub(super) fn draws_the_rails(&self) -> bool {
+        !self.front_door_is_live()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && self.empty_protocol.is_none()
+    }
+
     /// The status band's run status: how the Protocol's last run went, and the control that
     /// opens the console on the run log. Over a document with no Protocol to run it reads
     /// "Console" and opens the console on the tab it last showed. `None` where the window
-    /// draws no console (the model pane), or where the command the click runs cannot act now,
-    /// since a control the band shows must act.
+    /// draws no console ([`Self::draws_the_rails`]), or where the command the click runs
+    /// cannot act now, since a control the band shows must act.
     fn run_status_entry(&self) -> Option<StatusEntry> {
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if !self.draws_the_rails() {
             return None;
         }
         let can = |longname: &str| {

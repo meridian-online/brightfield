@@ -368,6 +368,57 @@ fn new_protocol_makes_untitled_and_opens_the_browser() {
     assert_eq!(again.dir(), Some(parent.join("Untitled-2")));
 }
 
+/// A Protocol with no sources draws its canvas alone, with no console to open, so the status
+/// band offers no control for one. With a source added the rails are drawn, and the band's run
+/// status opens the console.
+#[test]
+fn an_empty_protocol_offers_no_console_and_one_with_a_source_does() {
+    use brightfield_shell::window::RUN_STATUS_ID;
+    use brightfield_workbench::arrangement::LEDGER_RAIL;
+
+    let parent = place("no-console");
+    let mut win = Window::made_in(&parent);
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None, "the sources browser closed");
+    assert!(
+        win.app.empty_canvas_said().is_some(),
+        "the empty Protocol's canvas is drawn"
+    );
+    assert!(
+        !win.app.rail().drawn.is_empty(),
+        "the status band is drawn over an empty Protocol"
+    );
+    assert!(
+        !win.app.rail().drawn.contains(&RUN_STATUS_ID),
+        "the status band offers a console over a Protocol that draws none: {:?}",
+        win.app.rail().drawn
+    );
+
+    win.add(&csv("no-console", "earthquakes_2024.csv", QUAKES));
+    assert!(win.app.own_protocol().is_some(), "{}", win.said());
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a Protocol of one source opens with its console put away"
+    );
+    let at = win
+        .app
+        .rail()
+        .rects
+        .iter()
+        .find(|(id, _)| *id == RUN_STATUS_ID)
+        .map(|(_, rect)| rect.center())
+        .expect("with a source, the status band draws the run status");
+    win.click(at);
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the run status did not open the console"
+    );
+    assert!(
+        win.app.region_rect(LEDGER_RAIL).is_some(),
+        "the opened console drew no rect"
+    );
+}
+
 #[test]
 fn the_first_source_names_an_untitled_protocol() {
     let parent = place("naming");

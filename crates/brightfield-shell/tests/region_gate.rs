@@ -684,6 +684,7 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
     let mut canvases = 0_usize;
     let mut overlays = 0_usize;
     let mut away = 0_usize;
+    let mut door_navigators = 0_usize;
 
     for (name, boot, layout) in every_window_and_layout() {
         let (app, screen) = settled_with_layout(boot, layout);
@@ -728,6 +729,7 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
                 Extent::Rail { .. }
                     if region.id == arrangement::NAVIGATOR_RAIL && app.front_door_is_live() =>
                 {
+                    door_navigators += 1;
                     brightfield_shell::window::DOOR_NAVIGATOR_WIDTH
                 }
                 Extent::Band(size) | Extent::Rail { default: size, .. } => size,
@@ -783,6 +785,12 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
         "the sweep compared {fixed} fixed extents, {canvases} canvases, \
          {overlays} floating bands and {away} rails put away; expected at least 20 fixed, \
          6 canvases, 0 floating bands and 1 rail put away"
+    );
+    // The door's navigator is held to a width of its own, so a sweep that never drew the door
+    // with its navigator open would leave that width unchecked.
+    assert!(
+        door_navigators >= 1,
+        "the sweep held no open navigator on the front door to the door's own width"
     );
 }
 

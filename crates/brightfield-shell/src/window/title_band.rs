@@ -140,6 +140,48 @@ struct TitleRunDrawn {
     clicked: bool,
 }
 
+/// The button `command` is drawn as in `state`: quiet on the frame, or solid with its key as the
+/// window's filled button, and greyed where it cannot act.
+fn title_command_button<'a>(
+    command: &TitleCommand<'a>,
+    state: &'a TitleRun,
+) -> meridian_egui::Button<'a> {
+    let mut button = meridian_egui::Button::new(command.label).icon(command.icon);
+    button = if state.filled {
+        button.weight(meridian_egui::Weight::Primary)
+    } else {
+        button.weight(meridian_egui::Weight::Quiet).on_frame()
+    };
+    if let (true, Some(key)) = (state.filled, state.key.as_deref()) {
+        button = button.keystroke(key);
+    }
+    if let Some(reason) = state.reason.as_deref() {
+        button = button.unavailable(reason);
+    }
+    button
+}
+
+/// The width `button` takes, from a pass that paints and senses nothing.
+fn button_width(
+    ui: &mut egui::Ui,
+    at: egui::Rect,
+    salt: &'static str,
+    button: meridian_egui::Button<'_>,
+) -> f32 {
+    let mut sizing = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(at)
+            .sizing_pass()
+            .invisible()
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    meridian_egui::button(&mut sizing, button)
+        .response
+        .rect
+        .width()
+}
+
 /// Draw `command` at the right end of `at`. At rest it is quiet on the frame and shows no key:
 /// its hover names the key. As the window's filled button it is solid with its key beside it.
 /// Where it cannot act it is greyed, and its reason is shown under it while the pointer is on it.
@@ -154,19 +196,7 @@ fn title_command_ui(
             .max_rect(at)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    let mut button = meridian_egui::Button::new(command.label).icon(command.icon);
-    button = if state.filled {
-        button.weight(meridian_egui::Weight::Primary)
-    } else {
-        button.weight(meridian_egui::Weight::Quiet).on_frame()
-    };
-    if let (true, Some(key)) = (state.filled, state.key.as_deref()) {
-        button = button.keystroke(key);
-    }
-    if let Some(reason) = state.reason.as_deref() {
-        button = button.unavailable(reason);
-    }
-    let drawn = meridian_egui::button(&mut child, button);
+    let drawn = meridian_egui::button(&mut child, title_command_button(command, state));
     match (drawn.pointed_unavailable, state.reason.as_deref()) {
         (Some(anchor), Some(reason)) => {
             let _ = meridian_egui::Popover::show_reason(
@@ -478,6 +508,57 @@ fn run_count_words(done: usize, total: usize) -> String {
     format!("{done} of {total}")
 }
 
+/// How much of itself the progress readout draws, by the room the band has for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readout {
+    /// The cue, the step's name or the download's label, the count or share, and Cancel.
+    Full,
+    /// The cue, the count or share, and Cancel.
+    Short,
+    /// The cue alone.
+    Cue,
+}
+
+/// The widths the readout takes drawn in full, short, and as its cue alone.
+#[derive(Clone, Copy, Debug)]
+struct ReadoutWidths {
+    full: f32,
+    short: f32,
+    cue: f32,
+}
+
+/// The most of the readout that fits. It is drawn in full where the stage tabs keep their room
+/// beside it (`beside_tabs`). Short of that it gives up its words before the tabs are cut
+/// further, and it never takes room from the name or from Share (`least` is what those two
+/// leave): it is drawn short, then as its cue, then not at all.
+fn readout_that_fits(widths: ReadoutWidths, beside_tabs: f32, least: f32) -> Option<Readout> {
+    if widths.full <= beside_tabs {
+        Some(Readout::Full)
+    } else if widths.short <= least {
+        Some(Readout::Short)
+    } else if widths.cue <= least {
+        Some(Readout::Cue)
+    } else {
+        None
+    }
+}
+
+/// The Cancel button the readout draws beside a download.
+fn cancel_download_button() -> meridian_egui::Button<'static> {
+    meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
+        .weight(meridian_egui::Weight::Quiet)
+        .on_frame()
+        .dense()
+}
+
+/// The room the band has for the progress readout: `beside_tabs` with the stage tabs whole, and
+/// `least` with only the name and Share kept.
+#[derive(Clone, Copy, Debug)]
+struct ReadoutRoom {
+    beside_tabs: f32,
+    least: f32,
+}
+
 /// Draw the progress readout at the right end of `at`, where Run stands at rest: the loading
 /// cue, then for a run the step's name, when the stream gives one, and how many steps are done
 /// of how many; for a download its label, how much has arrived, and Cancel. `hover` is what a
@@ -486,70 +567,102 @@ fn run_count_words(done: usize, total: usize) -> String {
 /// It is laid out from `at`'s right edge, so its right end is where Run's is and its left edge
 /// moves as its words change. A download's words are given the width they take at 100%, so the
 /// readout does not move as the download goes on.
+///
+/// On a narrow window it gives way ([`readout_that_fits`]): first to the cue and the count or
+/// share, then to the cue, and where even that has no room it is not drawn, so it never covers
+/// the name or Share.
 fn title_progress_ui(
     ui: &mut egui::Ui,
     at: egui::Rect,
     activity: &TitleActivity,
     hover: &'static str,
+    room: ReadoutRoom,
     sem: &meridian_design::semantic::Semantic,
-) -> ProgressDrawn {
+) -> Option<ProgressDrawn> {
+    let gap = spacing::SPACE_3;
+    let cue_width = meridian_design::control::ICON_MD;
+    let width_of = |ui: &egui::Ui, text: &str| text_width(ui, text, ui_font());
+    // What each form says, and the width its words are given.
+    let (cue_label, full, short, cancel_width) = match activity {
+        TitleActivity::Downloading { label, percent } => {
+            let cancel = button_width(ui, at, "title-cancel-sizing", cancel_download_button());
+            let full = (
+                match percent {
+                    Some(pct) => format!("{label} \u{b7} {pct}%"),
+                    None => label.clone(),
+                },
+                width_of(ui, &format!("{label} \u{b7} 100%")),
+            );
+            let short = percent.map(|pct| (format!("{pct}%"), width_of(ui, "100%")));
+            (label.as_str(), vec![full], short, Some(cancel))
+        }
+        TitleActivity::Running { step, done, total } => {
+            let count = run_count_words(*done, *total);
+            let count = (count.clone(), width_of(ui, &count));
+            // Laid out from the right, so the count is added before the step's name.
+            let mut full = vec![count.clone()];
+            if let Some(step) = step {
+                full.push((step.clone(), width_of(ui, step)));
+            }
+            (RUNNING_CUE_LABEL, full, Some(count), None)
+        }
+    };
+    let trailing = cancel_width.map_or(0.0, |w| w + gap);
+    let said_width = |parts: &[(String, f32)]| parts.iter().map(|(_, w)| w + gap).sum::<f32>();
+    let widths = ReadoutWidths {
+        full: cue_width + said_width(&full) + trailing,
+        short: cue_width + short.as_ref().map_or(0.0, |(_, w)| w + gap) + trailing,
+        cue: cue_width,
+    };
+    let level = readout_that_fits(widths, room.beside_tabs, room.least)?;
+    let parts = match level {
+        Readout::Full => full,
+        Readout::Short => short.into_iter().collect(),
+        Readout::Cue => Vec::new(),
+    };
+
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("title-progress")
             .max_rect(at)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    child.spacing_mut().item_spacing.x = spacing::SPACE_3;
-    let words = |text: String, ink: meridian_design::Rgba| {
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(ui_font())
-                .color(chrome::colour(ink)),
-        )
-        .extend()
-        .selectable(false)
-    };
+    child.spacing_mut().item_spacing.x = gap;
     // Laid out from the right, so what stands last is added first.
-    let mut cancel = None;
-    let (cue_label, first) = match activity {
-        TitleActivity::Downloading { label, percent } => {
-            let button = meridian_egui::button(
-                &mut child,
-                meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
-                    .weight(meridian_egui::Weight::Quiet)
-                    .on_frame()
-                    .dense(),
-            );
-            cancel = Some((button.response.rect, button.clicked));
-            let said = match percent {
-                Some(pct) => format!("{label} \u{b7} {pct}%"),
-                None => label.clone(),
-            };
-            let widest = text_width(&child, &format!("{label} \u{b7} 100%"), ui_font());
-            let drawn = child
-                .allocate_ui_with_layout(
-                    egui::vec2(widest, at.height()),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_width(widest);
-                        ui.add(words(said, sem.text.secondary))
-                    },
-                )
-                .response
-                .rect;
-            (label.as_str(), drawn)
-        }
-        TitleActivity::Running { step, done, total } => {
-            let count = child
-                .add(words(run_count_words(*done, *total), sem.text.secondary))
-                .rect;
-            let drawn = match step {
-                Some(step) => count.union(child.add(words(step.clone(), sem.text.primary)).rect),
-                None => count,
-            };
-            (RUNNING_CUE_LABEL, drawn)
-        }
-    };
+    let cancel = (level != Readout::Cue && cancel_width.is_some()).then(|| {
+        let button = meridian_egui::button(&mut child, cancel_download_button());
+        (button.response.rect, button.clicked)
+    });
+    let primary = parts.len() > 1;
+    let mut said_right = None;
+    for (i, (text, width)) in parts.into_iter().enumerate() {
+        // A step's name, the second part of a run's words, is the one drawn in primary ink.
+        let ink = if primary && i == 1 {
+            sem.text.primary
+        } else {
+            sem.text.secondary
+        };
+        let drawn = child
+            .allocate_ui_with_layout(
+                egui::vec2(width, at.height()),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(width);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .font(ui_font())
+                                .color(chrome::colour(ink)),
+                        )
+                        .extend()
+                        .selectable(false),
+                    )
+                },
+            )
+            .response
+            .rect;
+        said_right.get_or_insert(drawn.right());
+    }
     let cue = meridian_egui::loading(
         &mut child,
         meridian_egui::Loading::new(cue_label)
@@ -559,7 +672,7 @@ fn title_progress_ui(
     .rect;
     let said = egui::Rect::from_min_max(
         egui::pos2(cue.left(), at.top()),
-        egui::pos2(first.right(), at.bottom()),
+        egui::pos2(said_right.unwrap_or(cue.right()), at.bottom()),
     );
     // Sensed over the cue and the words together, once both are drawn.
     let response = ui
@@ -573,12 +686,12 @@ fn title_progress_ui(
         Some((button, clicked)) => (said.union(button), clicked),
         None => (said, false),
     };
-    ProgressDrawn {
+    Some(ProgressDrawn {
         rect,
         words: said,
         clicked: response.clicked(),
         cancel: cancelled,
-    }
+    })
 }
 
 /// The width `text` lays out to in `font`, unwrapped.
@@ -702,6 +815,7 @@ impl MeridianApp {
         // The band tells of a run or a download while one is under way, where Run stands. At
         // rest it says nothing of the last run, which is the status band's to tell.
         let activity = if door { None } else { self.activity() };
+        let in_runs_place = activity.is_some() && self.progress_takes_runs_place();
         // The name opens the fields wherever F2 would: over a Protocol with a folder to rename,
         // while the command can act.
         let renames = (place.is_some()
@@ -845,33 +959,12 @@ impl MeridianApp {
                 Flow::Horizontal => ("flow: horizontal ⇄".to_string(), "vertical"),
             });
             // Run stands at the band's right end, drawn first so everything else is laid out
-            // against its left edge and none of it covers it. While a run or a download is
-            // under way the progress readout stands there in its place, and Run is not drawn
-            // until the run ends.
+            // against its left edge and none of it covers it. While its run, or a download
+            // that run waits on, is under way the progress readout stands there in its place,
+            // and Run is not drawn until the run ends. A download that holds no run back
+            // leaves Run where it is, and its readout stands left of it.
             let mut right = ui.max_rect().right();
-            if let Some(activity) = &activity {
-                let control_name = if matches!(activity, TitleActivity::Downloading { .. }) {
-                    DOWNLOAD_ACTIVITY_CONTROL_NAME
-                } else {
-                    ACTIVITY_CONTROL_NAME
-                };
-                let drawn = title_progress_ui(ui, band, activity, control_name, sem);
-                bar.activity_rect = Some(drawn.rect);
-                bar.download_cancel = drawn.cancel;
-                bar.activity = drawn.clicked && !drawn.cancel;
-                bar.controls
-                    .push(chrome::NamedControl::hovered(drawn.words, control_name));
-                if drawn.rect != drawn.words {
-                    bar.controls.push(chrome::NamedControl::labelled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(drawn.words.right(), drawn.rect.top()),
-                            drawn.rect.max,
-                        ),
-                        CANCEL_DOWNLOAD_LABEL,
-                    ));
-                }
-                right = drawn.rect.left() - spacing::SPACE_4;
-            } else if let Some(run) = &run {
+            if let Some(run) = run.as_ref().filter(|_| !in_runs_place) {
                 let command = TitleCommand {
                     label: RUN_LABEL,
                     icon: &meridian_egui::icons::PLAYER_PLAY,
@@ -884,16 +977,53 @@ impl MeridianApp {
                     .push(chrome::NamedControl::labelled(drawn.rect, RUN_LABEL));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
-            // Share stands just left of Run, laid out against Run's left edge as Run is against
-            // the band's right end.
+            let share_command = TitleCommand {
+                label: crate::share_menu::SHARE_LABEL,
+                icon: &meridian_egui::icons::UPLOAD,
+                reason_id: "title-share-reason",
+            };
+            if let Some(activity) = &activity {
+                let control_name = if matches!(activity, TitleActivity::Downloading { .. }) {
+                    DOWNLOAD_ACTIVITY_CONTROL_NAME
+                } else {
+                    ACTIVITY_CONTROL_NAME
+                };
+                let at = egui::Rect::from_min_max(band.min, egui::pos2(right, band.bottom()));
+                // The name and Share keep their room, and the readout has what they leave;
+                // it is drawn in full only where the tabs are whole beside it.
+                let share_room = share.as_ref().map_or(0.0, |share| {
+                    let button = title_command_button(&share_command, share);
+                    button_width(ui, band, "title-share-sizing", button) + spacing::SPACE_4
+                });
+                let least = right - (name.right() + spacing::SPACE_6) - share_room;
+                let room = ReadoutRoom {
+                    beside_tabs: least - tabs_width.map_or(0.0, |w| w + spacing::SPACE_4),
+                    least,
+                };
+                if let Some(drawn) = title_progress_ui(ui, at, activity, control_name, room, sem) {
+                    bar.activity_rect = Some(drawn.rect);
+                    bar.download_cancel = drawn.cancel;
+                    bar.activity = drawn.clicked && !drawn.cancel;
+                    bar.controls
+                        .push(chrome::NamedControl::hovered(drawn.words, control_name));
+                    if drawn.rect != drawn.words {
+                        bar.controls.push(chrome::NamedControl::labelled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(drawn.words.right(), drawn.rect.top()),
+                                drawn.rect.max,
+                            ),
+                            CANCEL_DOWNLOAD_LABEL,
+                        ));
+                    }
+                    right = drawn.rect.left() - spacing::SPACE_4;
+                }
+            }
+            // Share stands just left of Run, or of the readout, laid out against its left
+            // edge as Run is against the band's right end.
             if let Some(share) = &share {
                 let at = egui::Rect::from_min_max(band.min, egui::pos2(right, band.bottom()));
-                let command = TitleCommand {
-                    label: crate::share_menu::SHARE_LABEL,
-                    icon: &meridian_egui::icons::UPLOAD,
-                    reason_id: "title-share-reason",
-                };
-                let drawn = title_command_ui(ui, at, &command, share);
+                let command = &share_command;
+                let drawn = title_command_ui(ui, at, command, share);
                 bar.share_rect = Some(drawn.rect);
                 bar.share = drawn.clicked;
                 bar.controls.push(chrome::NamedControl::labelled(
@@ -1052,8 +1182,10 @@ impl MeridianApp {
         self.activity_rect
     }
 
-    /// What is under way for the Protocol: its run, or a download of the packs a run reads;
-    /// `None` at rest. The title band draws it where Run stands.
+    /// What is under way: the Protocol's run, a download of the packs a run reads, or a
+    /// download started from the Downloaded assets sheet; `None` at rest. The title band draws
+    /// the first two where Run stands ([`Self::progress_takes_runs_place`]) and the last
+    /// beside Run.
     pub(super) fn activity(&self) -> Option<TitleActivity> {
         if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {
@@ -1075,6 +1207,13 @@ impl MeridianApp {
             })
     }
 
+    /// Whether what is under way stands in Run's place: the Protocol's own run, or a download
+    /// its pending run waits on. A transfer started from the Downloaded assets sheet holds no
+    /// run back, so Run stays drawn beside its readout and can be taken.
+    fn progress_takes_runs_place(&self) -> bool {
+        self.held_protocol_asset_download().is_some() || self.run_progress().is_some()
+    }
+
     /// What the title band's name offers on hover: where the document came
     /// from. A panel open from its tile names its file; a chart composed from
     /// a spec file names that file, without its folder, so a picture of the
@@ -1091,5 +1230,40 @@ impl MeridianApp {
                     .and_then(|path| path.file_name())
                     .map(|name| name.to_string_lossy().into_owned())
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{readout_that_fits, Readout, ReadoutWidths};
+
+    const WIDTHS: ReadoutWidths = ReadoutWidths {
+        full: 300.0,
+        short: 120.0,
+        cue: 16.0,
+    };
+
+    #[test]
+    fn the_readout_is_whole_where_the_tabs_are_whole_beside_it() {
+        assert_eq!(readout_that_fits(WIDTHS, 300.0, 600.0), Some(Readout::Full));
+    }
+
+    #[test]
+    fn the_readout_gives_up_its_words_before_the_tabs_are_cut() {
+        assert_eq!(
+            readout_that_fits(WIDTHS, 299.0, 600.0),
+            Some(Readout::Short)
+        );
+    }
+
+    #[test]
+    fn the_readout_is_its_cue_where_the_name_and_share_leave_no_more() {
+        assert_eq!(readout_that_fits(WIDTHS, -80.0, 119.0), Some(Readout::Cue));
+        assert_eq!(readout_that_fits(WIDTHS, -80.0, 16.0), Some(Readout::Cue));
+    }
+
+    #[test]
+    fn the_readout_is_not_drawn_over_the_name_or_share() {
+        assert_eq!(readout_that_fits(WIDTHS, -80.0, 15.0), None);
     }
 }

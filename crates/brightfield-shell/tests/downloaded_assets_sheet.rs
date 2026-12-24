@@ -343,6 +343,8 @@ impl Fixture {
 struct Window {
     app: MeridianApp,
     ctx: egui::Context,
+    /// How wide the window is drawn.
+    width: f32,
     /// Text drawn on the most recent frame.
     frame_text: Vec<String>,
     /// Visual bounding rect + text drawn on the most recent frame.
@@ -354,6 +356,7 @@ impl Window {
         let mut win = Self {
             app: MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner())),
             ctx: egui::Context::default(),
+            width: 1440.0,
             frame_text: Vec::new(),
             frame_rects: Vec::new(),
         };
@@ -374,7 +377,7 @@ impl Window {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
+                egui::vec2(self.width, 900.0),
             )),
             events,
             ..Default::default()
@@ -886,6 +889,38 @@ fn all_entry_points_open_downloaded_assets_sheet() {
         rect.contains_rect(cancel) && (rect.right() - cancel.right()).abs() < 0.5,
         "Cancel at {cancel:?} is not the right end of the readout at {rect:?}"
     );
+    // On a narrow window the readout gives way and covers neither the name nor Share: at each
+    // width the three stand in a row, and at the narrowest the readout has shortened.
+    let wide = rect.width();
+    let mut narrowest = wide;
+    for width in [960.0, 640.0, 520.0, 440.0] {
+        win.width = width;
+        win.frame();
+        win.frame();
+        let name = win.app.title_name_rect().expect("the name");
+        let share = win.app.share_control_rect().expect("Share");
+        assert!(
+            name.right() <= share.left(),
+            "at {width}pt Share at {share:?} covers the name at {name:?}"
+        );
+        if let Some(readout) = win.app.activity_area_rect() {
+            assert!(
+                share.right() <= readout.left() && readout.right() <= width,
+                "at {width}pt the readout at {readout:?} covers Share at {share:?}"
+            );
+            narrowest = narrowest.min(readout.width());
+        } else {
+            narrowest = 0.0;
+        }
+    }
+    assert!(
+        narrowest < wide,
+        "the readout kept its {wide}pt on a window too narrow for it"
+    );
+    win.width = 1440.0;
+    win.frame();
+    win.frame();
+    let rect = win.app.activity_area_rect().expect("activity rect");
     // Click on the left/label portion of the title-band activity rect (clear of Cancel).
     win.click(egui::pos2(rect.left() + 40.0, rect.center().y));
     assert_eq!(
@@ -1172,6 +1207,28 @@ fn unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel
             .is_some_and(|d| d.pack_id == "pack-x" && d.downloaded > 0)
     });
     win.escape();
+
+    // The sheet's download holds no run back, so Run stays drawn at the band's right end, and
+    // the download's readout stands left of it with Share left of that.
+    win.until("the readout beside Run", |app| {
+        app.activity_area_rect().is_some()
+    });
+    let run = win
+        .app
+        .run_control_rect()
+        .expect("Run is drawn during a download that holds no run back");
+    let readout = win.app.activity_area_rect().expect("the readout");
+    let share = win.app.share_control_rect().expect("Share");
+    assert!(
+        share.right() <= readout.left() && readout.right() <= run.left(),
+        "Share at {share:?}, the readout at {readout:?} and Run at {run:?} are not in a row"
+    );
+    assert!(
+        win.app.named_controls().iter().any(|c| c.name
+            == brightfield_shell::window::CANCEL_DOWNLOAD_LABEL
+            && readout.contains_rect(c.rect)),
+        "the readout beside Run lost its Cancel"
+    );
 
     // Press Run on the Protocol needing only `pack-y`, then immediately cancel
     // the unrelated `pack-x` sheet download while `pack-y`'s preflight is in
