@@ -1423,8 +1423,8 @@ impl ProtocolModel {
         self.dim_open_header(header_at, ctx);
     }
 
-    /// Dim the open stage or group header at `header_at` when the filter dims
-    /// every row under it.
+    /// Dim the open stage or group header at `header_at` when the filter leaves
+    /// no lit row under it.
     fn dim_open_header(&self, header_at: usize, ctx: &mut SpineEmitCtx<'_>) {
         let all_dimmed = ctx.rows[header_at + 1..].iter().all(|row| row.dimmed);
         ctx.rows[header_at].dimmed = self.filter_matches.active && all_dimmed;
@@ -3052,8 +3052,8 @@ steps:
         assert_eq!(tile.as_deref(), Some("1 warn"));
     }
 
-    /// Turn the `Warnings` filter on, open every stage and group but `closed`,
-    /// and list the labels of the lit rows, sorted. A lit stage or group
+    /// Turn the `Warnings` filter on, open the stages and groups not in
+    /// `closed`, and list the labels of the lit rows, sorted. A lit stage or group
     /// header is listed too, and a table row merged with its step by the
     /// table's name.
     fn lit_rows(model: &mut ProtocolModel, closed: &[&str]) -> Vec<String> {
@@ -3245,6 +3245,89 @@ steps:
         assert_eq!(drawer.badge_text.as_deref(), Some("1 warn"));
         assert!(!drawer.dimmed);
         assert_eq!(lit_cards(&model), ["customers", "orders"]);
+    }
+
+    #[test]
+    fn an_open_drawer_lights_its_warned_step_and_not_the_table_it_hangs_from() {
+        // The drawer hangs from `customers`, whose own step also changes
+        // `orders`, in Publish.
+        let place = "stage: acquire\n    group: ingest/customers\n    tags: [plumbing]";
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "load_raw",
+                    place,
+                    "CREATE TABLE raw_customers AS SELECT 1 AS id;",
+                ),
+                (
+                    "clean",
+                    place,
+                    "CREATE TABLE customers AS SELECT * FROM raw_customers;\n\
+                     INSERT INTO orders VALUES (1);",
+                ),
+                (
+                    "make",
+                    "stage: publish",
+                    "CREATE TABLE orders AS SELECT 1 AS id;",
+                ),
+            ],
+            |_| {},
+        );
+        lit_rows(&mut model, &[]);
+        assert_eq!(lit_cards(&model), ["customers", "orders"], "closed");
+
+        let anchor = model.folded.classification.step_to_drawer_anchor["clean"].clone();
+        model.toggle_drawer_fold(&anchor);
+        assert!(model.fold_state.open_drawers.contains(&anchor));
+        assert_eq!(lit_cards(&model), ["orders"], "open");
+        let spine = model.spine();
+        let dimmed = |role: SpineRole, name: &str| {
+            spine
+                .iter()
+                .find(|r| r.role == role && (r.label == name || r.step.as_deref() == Some(name)))
+                .unwrap_or_else(|| panic!("{name} has a row"))
+                .dimmed
+        };
+        assert!(dimmed(SpineRole::Asset, "customers"));
+        assert!(!dimmed(SpineRole::DrawerStep, "clean"));
+        assert!(dimmed(SpineRole::DrawerStep, "load_raw"));
+    }
+
+    #[test]
+    fn a_warned_step_that_only_reads_the_focused_table_is_outside_its_upstream_lineage() {
+        use brightfield_protocol::filter::LineageDirection;
+
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "make",
+                    "stage: shape",
+                    "CREATE TABLE customers AS SELECT 1 AS id;",
+                ),
+                (
+                    "send",
+                    "stage: publish",
+                    "CREATE TABLE sent AS SELECT * FROM customers;",
+                ),
+            ],
+            |r| unknown_operator(r, "send"),
+        );
+        let customers = model
+            .graph_full
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label == "customers")
+            .map(|(id, _)| id.clone())
+            .expect("customers");
+        model.filter.lineage_anchor = Some(customers);
+        for (direction, lit) in [
+            (LineageDirection::Upstream, vec![]),
+            (LineageDirection::Downstream, vec!["Publish"]),
+        ] {
+            model.filter.lineage_dir = Some(direction);
+            assert_eq!(lit_rows(&mut model, &["Publish"]), lit, "{direction:?}");
+            assert_eq!(lit_cards(&model), lit, "{direction:?}");
+        }
     }
 
     #[test]

@@ -442,17 +442,18 @@ pub fn evaluate_filter(
     }
 }
 
-/// The collapsed stage, group or family tile, or the plumbing drawer's anchor,
-/// that `step_id` is folded into.
+/// The collapsed stage, group or family tile, or the closed plumbing drawer's
+/// anchor, that `step_id` is folded into.
 fn collapsed_tile_of<'a>(folded: &'a FoldedGraph, step_id: &str) -> Option<&'a AssetId> {
     let visible = folded.step_to_visible.get(step_id)?;
-    let is_tile = folded.graph.nodes.get(visible).is_some_and(|node| {
-        matches!(
-            node.kind,
-            AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family
-        )
-    });
-    let is_anchor = folded.classification.step_to_drawer_anchor.get(step_id) == Some(visible);
+    let node = folded.graph.nodes.get(visible)?;
+    let is_tile = matches!(
+        node.kind,
+        AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family
+    );
+    // An open drawer's steps have rows and cards of their own.
+    let is_anchor = node.plumbing_drawer.is_some()
+        && folded.classification.step_to_drawer_anchor.get(step_id) == Some(visible);
     (is_tile || is_anchor).then_some(visible)
 }
 
@@ -526,27 +527,36 @@ fn step_itself_matches(
         .filter(|_| filter.warnings_only);
 
     if let Some(lineage) = lineage_nodes {
-        let in_lineage = warned_items.is_some_and(|items| !items.is_disjoint(lineage))
-            || lineage.iter().any(|id| {
-                eval_graph
-                    .nodes
-                    .get(id)
-                    .is_some_and(|node| node.step.as_deref() == Some(step_id))
+        let mut made = eval_graph
+            .nodes
+            .iter()
+            .filter(|(id, node)| {
+                node.step.as_deref() == Some(step_id)
+                    || eval_graph.earliest_producer(id) == Some(step_id)
             })
-            || folded
-                .classification
-                .step_to_drawer_anchor
-                .get(step_id)
-                .is_some_and(|anchor| lineage.contains(anchor))
-            || eval_graph
-                .seams
-                .get(step_id)
-                .and_then(|seam| seam.gate_target.as_ref())
-                .is_some_and(|target| lineage.contains(target))
-            || eval_graph.edges.iter().any(|edge| {
-                edge.via.as_deref() == Some(step_id)
-                    && (lineage.contains(&edge.from) || lineage.contains(&edge.to))
-            });
+            .map(|(id, _)| id)
+            .peekable();
+        let in_lineage = warned_items.is_some_and(|items| !items.is_disjoint(lineage))
+            || if made.peek().is_some() {
+                // Reading a table in the lineage does not put what the step
+                // makes there.
+                made.any(|id| lineage.contains(id))
+            } else {
+                folded
+                    .classification
+                    .step_to_drawer_anchor
+                    .get(step_id)
+                    .is_some_and(|anchor| lineage.contains(anchor))
+                    || eval_graph
+                        .seams
+                        .get(step_id)
+                        .and_then(|seam| seam.gate_target.as_ref())
+                        .is_some_and(|target| lineage.contains(target))
+                    || eval_graph.edges.iter().any(|edge| {
+                        edge.via.as_deref() == Some(step_id)
+                            && (lineage.contains(&edge.from) || lineage.contains(&edge.to))
+                    })
+            };
         if !in_lineage {
             return false;
         }
