@@ -96,6 +96,14 @@ jobs:
           path: ${{ runner.temp }}/finetype-bundle
           key: finetype-bundle-aarch64-apple-darwin-${{ hashFiles('packaging/finetype-pin.env') }}
 
+      # The Splink step's real run starts `uv`, which the runner's image does
+      # not promise. Pinned, so a red run is not a new uv's doing; the test
+      # fails when uv is absent and is never skipped.
+      - name: install uv at a pinned version
+        run: |
+          curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: network-gated tests and the bundle-present band tests
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle
