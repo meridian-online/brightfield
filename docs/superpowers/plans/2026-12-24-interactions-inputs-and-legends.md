@@ -26,7 +26,7 @@ Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7
 - The readout's clause for two brushes on one undeclared selection is the clause in the SQL.
 - A test brushes `overview-detail.yaml`, which has no `params:`: the detail's rows narrow, and come back on clear.
 
-Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, then `-p brightfield-shell --lib` for `chart_kinds` and `live`, and `--test shell` for `predicate_readout::`, `keep_brush_as_filter::` and `data_grid::`. The golden SQL does not change. A few minutes after the first build.
+Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, then `-p brightfield-shell --lib` for `chart_kinds` and `live`, `--test shell` for `predicate_readout::` and `keep_brush_as_filter::`, and `--test gpu --test-threads 1` for `data_grid::`. The golden SQL does not change. A few minutes after the first build.
 
 ## Task 2: several interactors in a plot, and picking
 
