@@ -18,6 +18,7 @@ pub mod expr;
 pub mod layout;
 pub mod number_format;
 pub mod parse;
+pub mod support;
 pub mod vocab;
 
 pub use crate::ast::{

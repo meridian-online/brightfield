@@ -65,7 +65,8 @@ pub const READ_AXIS_ATTRIBUTES: &[&str] = &[
 ];
 
 /// The keys among `keys` that `schema_names` lists as axis attributes and
-/// [`READ_AXIS_ATTRIBUTES`] does not, in the order given.
+/// [`READ_AXIS_ATTRIBUTES`] does not, in the order given. A name left undrawn
+/// on purpose ([`crate::support::exception_for`]) is not among them.
 ///
 /// The parser passes [`SCHEMA_AXIS_ATTRIBUTES`]; a caller holding the names of
 /// some other schema passes those, which is how a test shows the list is the
@@ -75,7 +76,11 @@ pub fn unread_axis_attributes<'a>(
     schema_names: &[&str],
 ) -> Vec<&'a str> {
     keys.into_iter()
-        .filter(|key| schema_names.contains(key) && !READ_AXIS_ATTRIBUTES.contains(key))
+        .filter(|key| {
+            schema_names.contains(key)
+                && !READ_AXIS_ATTRIBUTES.contains(key)
+                && crate::support::exception_for(key).is_none()
+        })
         .collect()
 }
 
@@ -95,6 +100,7 @@ pub fn unread_axis_entries<'a>(
         .into_iter()
         .filter(|(key, value)| {
             schema_names.contains(key)
+                && crate::support::exception_for(key).is_none()
                 && (!READ_AXIS_ATTRIBUTES.contains(key)
                     || (*key == "xyDomain"
                         && matches!(value, crate::ast::SpecValue::String(word) if word == "Fixed")))

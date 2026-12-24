@@ -1,16 +1,16 @@
 //! Line mark renderer (`line`, `lineY`, and `lineX`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Line};
-use peniko::Color;
+use kurbo::Point;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
+use super::outline::augment_stroke_ramp;
+use super::series::{split_into_series, LinePainter};
 use super::{
-    column_as_f64, column_as_labels, column_as_string, constant_ink, position_keys,
-    resolve_position, HighlightState, MarkOpacity, MarkRenderer, StrokeColour, LINE_STROKE_WIDTH,
+    column_as_f64, position_keys, resolve_position, HighlightState, MarkRenderer, LINE_STROKE_WIDTH,
 };
 
 /// Which axis a line mark is ordered along.
@@ -25,7 +25,8 @@ pub enum LineAxis {
 /// Renders line marks as a connected path, ordered along the position axis.
 ///
 /// A `stroke` bound to a column draws one path per distinct value of it, in the
-/// colour the stroke scale gives that value; any other line is a single path.
+/// colour the stroke scale gives that value, unless `z` says which rows belong
+/// together; any other line is a single path.
 pub struct LineRenderer {
     /// Orientation — `Y` for line and lineY, `X` for lineX.
     pub axis: LineAxis,
@@ -36,14 +37,9 @@ pub struct LineRenderer {
 }
 
 impl MarkRenderer for LineRenderer {
-    /// Put a number `stroke` column on a sequential ramp.
-    ///
-    /// Column inference types a number column `Linear`, which no colour is
-    /// read from, so a line split by a number would draw its series in one
-    /// ink (`line_y_splits_on_an_integer_stroke_in_one_colour_per_value`). As [`super::DotRenderer`] does for a number fill, the `Linear` is
-    /// replaced with a `Sequential` in the plot's scheme over the rows' extent, and a
-    /// `Sequential` already in the set has its domain widened. Any other
-    /// stroke scale, such as a categorical `Colour`, is left as it is.
+    /// Put a number `stroke` column on a sequential ramp, so each series of a
+    /// line split by a number has its own colour
+    /// (`line_y_splits_on_an_integer_stroke_in_one_colour_per_value`).
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -52,45 +48,7 @@ impl MarkRenderer for LineRenderer {
         _x_range: (f64, f64),
         _y_range: (f64, f64),
     ) {
-        if channel_map.colour(Channel::Stroke).is_some() {
-            return;
-        }
-        let Some(column) = channel_map.get(Channel::Stroke) else {
-            return;
-        };
-        if column_as_string(batch, column).is_some() {
-            return;
-        }
-        let Some(values) = column_as_f64(batch, column) else {
-            return;
-        };
-        let (lo, hi) = values
-            .iter()
-            .flatten()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-                (lo.min(v), hi.max(v))
-            });
-        if !(lo.is_finite() && hi.is_finite()) {
-            return;
-        }
-        let ramp = match scales.get(Channel::Stroke) {
-            Some(Scale::Sequential {
-                domain_min,
-                domain_max,
-                stops,
-            }) => Scale::Sequential {
-                domain_min: domain_min.min(lo),
-                domain_max: domain_max.max(hi),
-                stops: stops.clone(),
-            },
-            Some(Scale::Linear { .. }) | None => Scale::Sequential {
-                domain_min: lo,
-                domain_max: hi,
-                stops: self.scheme.stops(),
-            },
-            Some(_) => return,
-        };
-        scales.insert(Channel::Stroke, ramp);
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
     }
 
     fn render(
@@ -140,86 +98,28 @@ impl MarkRenderer for LineRenderer {
             )
         };
 
-        // A stroke column splits the rows into one series per value, in the
-        // order the values first appear, whatever the column's type: a number
-        // column is keyed by its values written out, so `stroke: year` draws
-        // a line per year. Each series keeps the first row it saw, which is
-        // the row its colour is resolved from.
-        let stroke_col = channel_map
-            .get(Channel::Stroke)
-            .filter(|_| channel_map.colour(Channel::Stroke).is_none());
-        let groups = stroke_col.and_then(|col| column_as_labels(batch, col));
-        let stroke_values = stroke_col.and_then(|col| column_as_f64(batch, col));
-        let mut series: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
-        let mut seen: std::collections::HashMap<Option<String>, usize> =
-            std::collections::HashMap::new();
-        for i in 0..batch.num_rows() {
-            if let (Some(px), Some(py)) = (
-                position(x_scale, &x_f64, &x_str, i),
-                position(y_scale, &y_f64, &y_str, i),
-            ) {
-                let key = groups.as_ref().and_then(|g| g[i].clone());
-                let slot = *seen.entry(key).or_insert_with(|| {
-                    series.push((i, Vec::new()));
-                    series.len() - 1
-                });
-                series[slot].1.push((px, py));
-            }
-        }
-
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let stroke_colour = groups
-            .is_some()
-            .then(|| StrokeColour::of(scales, channel_map, batch));
-        let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-        for (first_row, mut points) in series {
+        // A row with no place on an axis is left out of its line.
+        let placed = (0..batch.num_rows()).filter_map(|i| {
+            let x = position(x_scale, &x_f64, &x_str, i)?;
+            let y = position(y_scale, &y_f64, &y_str, i)?;
+            Some((i, Point::new(x, y)))
+        });
+        let mut series = split_into_series(batch, channel_map, Channel::Stroke, placed);
+        for points in &mut series {
             // Sort along the position axis (pixel order matches data order
             // since the scale is monotonic): x for line and lineY, y for lineX.
-            match self.axis {
-                LineAxis::Y => points
-                    .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)),
-                LineAxis::X => points
-                    .sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)),
-            }
-            if points.len() < 2 {
-                continue;
-            }
-
-            // Draw connected line segments.
-            let colour = if let Some(stroke_colour) = &stroke_colour {
-                // A number on the stroke ramp `augment_scales` built takes
-                // its colour by value; anything else resolves as before.
-                let on_ramp = scales.get(Channel::Stroke).filter(|scale| {
-                    matches!(
-                        scale,
-                        Scale::Sequential { .. }
-                            | Scale::Diverging { .. }
-                            | Scale::Quantized { .. }
-                            | Scale::LogSequential { .. }
-                            | Scale::Quantile { .. }
-                    )
-                });
-                // A NaN or infinite value has no place on the ramp and
-                // falls back as a NULL does.
-                let value = stroke_values
-                    .as_ref()
-                    .and_then(|v| v[first_row])
-                    .filter(|v| v.is_finite());
-                match (on_ramp, value) {
-                    (Some(ramp), Some(value)) => Color::new(ramp.map_continuous(value)),
-                    _ => stroke_colour.resolve(first_row),
+            points.sort_by(|(_, a), (_, b)| {
+                match self.axis {
+                    LineAxis::Y => a.x.partial_cmp(&b.x),
+                    LineAxis::X => a.y.partial_cmp(&b.y),
                 }
-            } else {
-                constant_ink(channel_map, scales.ink())
-            };
-            let colour = opacity.apply(colour, first_row);
-            for window in points.windows(2) {
-                let line = Line::new(
-                    kurbo::Point::new(window[0].0, window[0].1),
-                    kurbo::Point::new(window[1].0, window[1].1),
-                );
-                scene.stroke(&stroke, Affine::IDENTITY, colour, None, &line);
-            }
+                .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+
+        let painter = LinePainter::of(batch, channel_map, scales, LINE_STROKE_WIDTH);
+        for points in &series {
+            painter.draw(scene, points);
         }
     }
 }
@@ -348,9 +248,9 @@ mod tests {
         let sorted = render_lines(&ordered_batch, &ordered_batch, LineAxis::Y, true);
         let unsorted = render_lines(&shuffled_batch, &ordered_batch, LineAxis::Y, true);
 
-        // 3 series x 4 segments, not one 14-segment path across all rows.
-        assert_eq!(count_scene_paths(&sorted), 12);
-        assert_eq!(count_scene_paths(&unsorted), 12);
+        // One path per series, not one path across all rows.
+        assert_eq!(count_scene_paths(&sorted), 3);
+        assert_eq!(count_scene_paths(&unsorted), 3);
 
         // The same geometry per series regardless of row order: joining in
         // increasing x is the renderer's job, not the data's.
@@ -363,7 +263,7 @@ mod tests {
 
         // Without a stroke column the same rows are one series.
         let single = render_lines(&ordered_batch, &ordered_batch, LineAxis::Y, false);
-        assert_eq!(count_scene_paths(&single), 14);
+        assert_eq!(count_scene_paths(&single), 1);
     }
 
     #[test]
@@ -386,7 +286,7 @@ mod tests {
 
         let by_y = render_lines(&ordered_batch, &ordered_batch, LineAxis::X, true);
         let by_y_shuffled = render_lines(&shuffled_batch, &ordered_batch, LineAxis::X, true);
-        assert_eq!(count_scene_paths(&by_y), 3);
+        assert_eq!(count_scene_paths(&by_y), 1);
         assert_eq!(
             by_y.encoding().path_data,
             by_y_shuffled.encoding().path_data,
@@ -436,8 +336,8 @@ mod tests {
             scheme: Default::default(),
         }
         .render(&mut scene, &batch, &cm, &scales, None);
-        // Two series, two segments each; one tangled series would be five.
-        assert_eq!(count_scene_paths(&scene), 4);
+        // Two series; one tangled series would be a single path.
+        assert_eq!(count_scene_paths(&scene), 2);
     }
 
     #[test]
@@ -472,8 +372,8 @@ mod tests {
 
         let mut scene = Scene::new();
         renderer.render(&mut scene, &batch, &cm, &scales, None);
-        // Two series of two segments; one zigzag through all six rows is five.
-        assert_eq!(count_scene_paths(&scene), 4);
+        // Two series; one zigzag through all six rows would be a single path.
+        assert_eq!(count_scene_paths(&scene), 2);
         let colours: std::collections::HashSet<u32> =
             scene.encoding().draw_data.iter().copied().collect();
         assert_eq!(colours.len(), 2, "one colour per year: {colours:?}");

@@ -1,0 +1,213 @@
+{
+ "asterisk": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,6.342L0,-6.342M-5.492,-3.171L5.492,3.171M-5.492,3.171L5.492,-3.171"
+   }
+  }
+ ],
+ "circle": [
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "cx": "160",
+    "cy": "95",
+    "r": "6"
+   }
+  }
+ ],
+ "cross": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M-7.134,-2.378L-2.378,-2.378L-2.378,-7.134L2.378,-7.134L2.378,-2.378L7.134,-2.378L7.134,2.378L2.378,2.378L2.378,7.134L-2.378,7.134L-2.378,2.378L-7.134,2.378Z"
+   }
+  }
+ ],
+ "diamond": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,-9.897L5.714,0L0,9.897L-5.714,0Z"
+   }
+  }
+ ],
+ "diamond2": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,-6.66L6.66,0L0,6.66L-6.66,0Z"
+   }
+  }
+ ],
+ "hexagon": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,6.928L6,3.464L6,-3.464L0,-6.928L-6,-3.464L-6,3.464Z"
+   }
+  }
+ ],
+ "plus": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M-9.229,0L9.229,0M0,9.229L0,-9.229"
+   }
+  }
+ ],
+ "square": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M-5.317,-5.317h10.635v10.635h-10.635Z"
+   }
+  }
+ ],
+ "square2": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M4.712,4.712L4.712,-4.712L-4.712,-4.712L-4.712,4.712Z"
+   }
+  }
+ ],
+ "star": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,-10.037L2.254,-3.102L9.546,-3.102L3.646,1.185L5.9,8.12L0,3.834L-5.9,8.12L-3.646,1.185L-9.546,-3.102L-2.254,-3.102Z"
+   }
+  }
+ ],
+ "times": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M-6.532,-6.532L6.532,6.532M-6.532,6.532L6.532,-6.532"
+   }
+  }
+ ],
+ "triangle": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,-9.331L8.081,4.665L-8.081,4.665Z"
+   }
+  }
+ ],
+ "triangle2": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M0,-7.257L6.285,3.629L-6.285,3.629Z"
+   }
+  }
+ ],
+ "wye": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "dot",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5"
+   },
+   "attrs": {
+    "transform": "translate(160,95)",
+    "d": "M2.87,1.657L2.87,7.397L-2.87,7.397L-2.87,1.657L-7.841,-1.213L-4.971,-6.184L0,-3.314L4.971,-6.184L7.841,-1.213Z"
+   }
+  }
+ ]
+}

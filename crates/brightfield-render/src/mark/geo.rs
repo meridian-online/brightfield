@@ -3,17 +3,17 @@
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
 use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
+use super::outline::Outline;
 use super::projection::Projection;
-use super::{
-    column_as_f64, column_as_string, FillColour, HighlightState, MarkOpacity, MarkRenderer,
-};
+use super::{column_as_f64, column_as_string, FillColour, HighlightState, MarkRenderer};
 
 /// The geographic rectangle a projected mark is showing, in DEGREES.
 ///
@@ -711,7 +711,7 @@ impl MarkRenderer for GeoRenderer {
         // A `stroke:` colour outlines each feature, over its fill when it has
         // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
         // the page's own colour reads its borders as gaps.
-        let outline = channel_map.colour_in(Channel::Stroke, scales.ink());
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -723,8 +723,7 @@ impl MarkRenderer for GeoRenderer {
             ) => Some(scale),
             _ => None,
         };
-        let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(GEO_STROKE_WIDTH));
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for (row, geom) in geoms.iter().enumerate() {
@@ -743,25 +742,17 @@ impl MarkRenderer for GeoRenderer {
                     (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                     _ => fill_colour.resolve(row),
                 };
-                let colour = opacity.apply(colour, row);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
-                if let Some(outline) = outline {
-                    scene.stroke(
-                        &stroke,
-                        Affine::IDENTITY,
-                        opacity.apply(outline, row),
-                        None,
-                        &path,
-                    );
-                }
+                let outline = outline.as_ref().map(|stroke| stroke.colour(row));
+                paint.draw(scene, row, &path, Some(colour), outline);
             } else {
-                scene.stroke(
-                    &stroke,
-                    Affine::IDENTITY,
-                    opacity.apply(outline.unwrap_or(scales.ink().geo_stroke), row),
-                    None,
-                    &path,
-                );
+                // `stroke: none` is a stroke that paints nothing, and keeps the
+                // basemap's own line off.
+                let colour = outline
+                    .as_ref()
+                    .map(|stroke| stroke.colour(row))
+                    .or_else(|| channel_map.colour_in(Channel::Stroke, scales.ink()))
+                    .unwrap_or(scales.ink().geo_stroke);
+                paint.stroke(scene, row, &path, colour);
             }
         }
     }

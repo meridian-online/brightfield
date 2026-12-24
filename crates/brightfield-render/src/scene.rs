@@ -1173,6 +1173,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         x_written: extent.x.is_none() && pins.x_written,
         y_written: extent.y.is_none() && pins.y_written,
         colour: pins.colour.clone(),
+        stroke: pins.stroke.clone(),
     }
 }
 

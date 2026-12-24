@@ -3,14 +3,16 @@
 use std::collections::HashMap;
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Rect};
-use peniko::{Color, Fill};
+use kurbo::Rect;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap, LabelForm};
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
 use crate::text::{draw_text, TextAnchor};
 
+use super::outline::{is_filled, outline_stroke, Outline};
 use super::{
     apply_highlight, column_as_f64, inset_rect, position_keys, remainder_ink, selected_counts,
     selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
@@ -152,7 +154,10 @@ struct BarRun {
     centre: f64,
     from: f64,
     to: f64,
-    colour: Color,
+    /// The fill, or `None` for a bar that is only an outline.
+    colour: Option<Color>,
+    /// The outline and its width.
+    line: Option<(Color, f64)>,
 }
 
 /// Padding between an in-bar label and the bar's tip, in logical pixels.
@@ -530,7 +535,9 @@ impl MarkRenderer for BarRenderer {
         let drawn_total = (label_form == Some(LabelForm::Percent))
             .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
         let inset = channel_map.inset().unwrap_or(0.0);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         let spans = bar_spans(&band_str, &value_f64, channel_map.bar_stack().is_some());
@@ -573,27 +580,32 @@ impl MarkRenderer for BarRenderer {
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before. Identical to
             // `RectRenderer`'s choice, through the same two helpers.
-            let colour = opacity.apply(
+            let muted = |ink| {
                 if counts.is_some() {
                     remainder_ink(ink, i, highlight)
                 } else {
                     apply_highlight(ink, i, highlight)
-                },
-                i,
-            );
+                }
+            };
+            let line = outline.as_ref().map(|stroke| stroke.colour(i));
             // A bar with a selected part has it drawn over the whole straight
             // away. Any other row joins the run its stack is growing when it
             // is drawn alike, and the runs are drawn below.
             let whole = if counts.is_some() {
                 let whole = bar_rect(centre, span.from, span.to);
                 if let Some(rect) = whole {
-                    scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
+                    paint.draw(scene, i, &rect, filled.then(|| muted(ink)), line.map(muted));
                 }
                 whole
             } else {
+                let colour = filled.then(|| paint.fill_colour(muted(ink), i));
+                let line = line.map(|line| (paint.stroke_colour(muted(line), i), paint.width(i)));
                 let side = (cat, value < 0.0);
                 match growing.get(&side).map(|&run| &mut runs[run]) {
-                    Some(run) if run.to == span.from && run.colour == colour => run.to = span.to,
+                    // An outlined row keeps an outline of its own.
+                    Some(run) if run.to == span.from && run.colour == colour && line.is_none() => {
+                        run.to = span.to;
+                    }
                     _ => {
                         growing.insert(side, runs.len());
                         runs.push(BarRun {
@@ -601,6 +613,7 @@ impl MarkRenderer for BarRenderer {
                             from: span.from,
                             to: span.to,
                             colour,
+                            line,
                         });
                     }
                 }
@@ -630,13 +643,7 @@ impl MarkRenderer for BarRenderer {
                         }
                     };
                     if let Some(part) = part {
-                        scene.fill(
-                            Fill::NonZero,
-                            Affine::IDENTITY,
-                            opacity.apply(ink, i),
-                            None,
-                            &part,
-                        );
+                        paint.draw(scene, i, &part, filled.then_some(ink), line);
                     }
                 }
                 edge
@@ -671,7 +678,7 @@ impl MarkRenderer for BarRenderer {
                         text,
                         centre,
                         placed.at + centre_offset,
-                        opacity.apply(placed.colour, i),
+                        paint.fill_colour(placed.colour, i),
                     ));
                 }
             }
@@ -679,7 +686,7 @@ impl MarkRenderer for BarRenderer {
 
         for run in &runs {
             if let Some(rect) = bar_rect(run.centre, run.from, run.to) {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, run.colour, None, &rect);
+                paint.draw_inked(scene, &rect, run.colour, run.line);
             }
         }
         for (text, x, y, colour) in &labels {

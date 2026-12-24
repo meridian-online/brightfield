@@ -4,16 +4,6 @@
   brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
   cause: common-marks
 - layer: 3
-  at: plot 1, mark 2 (hexgrid), binWidth
-  mosaic: '18'
-  brightfield: '20'
-  cause: hexagons
-- layer: 3
-  at: plot 1, mark 2 (hexgrid), strokeOpacity
-  mosaic: '0.05'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 3 (hexbin), clip
   mosaic: 'true'
   brightfield: nothing written, nothing set
@@ -43,21 +33,6 @@
   mosaic: 663 values, 0 to 3, sum 491.5
   brightfield: 278 values, 0 to 3, sum 167.387 (#3c79c4ac)
   cause: hexagons
-- layer: 3
-  at: plot 1, mark 4 (line), strokeLinecap
-  mosaic: butt
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 4 (line), strokeOpacity
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 4 (line), z
-  mosaic: 1005 values, 0 to 1, sum 2
-  brightfield: not read
-  cause: grouping-column
 - layer: 3
   at: plot 1, r scale
   mosaic: log 1 to 1745

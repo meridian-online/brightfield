@@ -7,6 +7,7 @@
 use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::NumberOrColumn;
 use brightfield_spec::vocab::MarkKind;
 use kurbo::{Line, Rect};
 use peniko::Color;
@@ -29,13 +30,16 @@ mod heatmap;
 mod hexbin;
 mod hexgrid;
 mod line;
+mod outline;
 mod projection;
 mod raster;
 mod rect;
 mod regression;
 mod rule;
+mod series;
 mod text;
 
+pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
@@ -1023,8 +1027,7 @@ impl<'a> FillColour<'a> {
 /// `fill`, then [`ChartInk::mark_default`].
 ///
 /// This is the *whole* colour story for the marks that draw one shape in one
-/// colour and have no per-row colour path at all: line, rule, contour, the 1-D
-/// density band. Each of those hard-coded [`ChartInk::mark_default`] before, which is
+/// colour and have no per-row colour path at all: line, rule and contour. Each of those hard-coded [`ChartInk::mark_default`] before, which is
 /// correct only for a spec that names no colour — and silently wrong for one
 /// that does.
 ///
@@ -1129,24 +1132,41 @@ pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) 
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
 /// per-row numeric data column mapped to `[0, 1]`.
-enum MarkOpacity {
+pub(crate) enum MarkOpacity {
     None,
     Constant(f32),
     Column(Vec<Option<f32>>),
 }
 
 impl MarkOpacity {
-    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(crate) fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(op) = channel_map.opacity() {
             return Self::Constant(op.clamp(0.0, 1.0) as f32);
         }
-        let Some(col) = channel_map.opacity_column() else {
-            return Self::None;
-        };
+        channel_map.opacity_column().map_or(Self::None, |col| {
+            Self::of_column(col, channel_map.opacity_range(), batch)
+        })
+    }
+
+    /// [`Self::of`] for `fillOpacity:` or `strokeOpacity:`. `range` is the one
+    /// the plot's opacity scale holds, if it holds one.
+    pub(crate) fn of_option(
+        option: Option<&NumberOrColumn>,
+        range: Option<(f64, f64)>,
+        batch: &RecordBatch,
+    ) -> Self {
+        match option {
+            None => Self::None,
+            Some(NumberOrColumn::Number(op)) => Self::Constant(op.clamp(0.0, 1.0) as f32),
+            Some(NumberOrColumn::Column(col)) => Self::of_column(col, range, batch),
+        }
+    }
+
+    fn of_column(col: &str, range: Option<(f64, f64)>, batch: &RecordBatch) -> Self {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
+        let Some((lo, hi)) = range.or_else(|| opacity_range(&raw)) else {
             return Self::Column(vec![None; raw.len()]);
         };
         let span = hi - lo;
@@ -1165,23 +1185,12 @@ impl MarkOpacity {
         )
     }
 
-    fn apply(&self, colour: Color, row: usize) -> Color {
+    pub(crate) fn apply(&self, colour: Color, row: usize) -> Color {
         match self {
             Self::None => colour,
             Self::Constant(op) => scale_alpha(colour, *op),
             Self::Column(vals) => {
                 let op = vals.get(row).copied().flatten().unwrap_or(0.0);
-                scale_alpha(colour, op)
-            }
-        }
-    }
-
-    fn apply_uniform(&self, colour: Color) -> Color {
-        match self {
-            Self::None => colour,
-            Self::Constant(op) => scale_alpha(colour, *op),
-            Self::Column(vals) => {
-                let op = vals.first().copied().flatten().unwrap_or(1.0);
                 scale_alpha(colour, op)
             }
         }
@@ -1732,7 +1741,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_y, &date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_y, &proportional, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
@@ -1766,7 +1775,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_x, &date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_x, &proportional, &cm_x, (0.0, 200.0), (500.0, 0.0)).1

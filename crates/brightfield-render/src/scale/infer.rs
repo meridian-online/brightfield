@@ -545,7 +545,7 @@ fn widen_by_mapped_geometry(
     }
 }
 
-/// Widen a bar's value axis to the ends of its stacks. The column pass above
+/// Widen a bar's or a split area's value axis to the ends of its stacks. The column pass above
 /// reads the rows one at a time, so it stops at the largest row, and a bar over
 /// rows that share a category ends at their total.
 ///
@@ -558,10 +558,12 @@ fn widen_by_stacked_bars(
     y_range: (f64, f64),
 ) {
     for (batch, cm) in entries {
-        let Some(stack) = cm.bar_stack() else {
+        let Some(stack) = cm.bar_stack().or(cm.area_stack()) else {
             continue;
         };
-        let Some((min, max)) = crate::mark::stacked_extent(batch, cm, set) else {
+        let Some((min, max)) = crate::mark::stacked_extent(batch, cm, set)
+            .or_else(|| crate::mark::stacked_area_extent(batch, cm))
+        else {
             continue;
         };
         let range = match stack.value {

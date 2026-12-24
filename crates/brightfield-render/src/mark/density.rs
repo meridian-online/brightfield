@@ -1,19 +1,32 @@
 //! 1D and 2D density mark renderers and shared KDE grid.
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath, Circle};
-use peniko::{Color, Fill};
+use kurbo::{BezPath, Circle};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, Scale, ScaleSet};
 
+use super::outline::outline_stroke;
 use super::raster::bin_step;
-use super::{
-    column_as_f64, constant_ink, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL,
-    DOT_RADIUS,
-};
+use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL, DOT_RADIUS};
+
+/// The colours a density is filled and outlined with. One that names a stroke
+/// and no fill is an outline, and a column names no colour here: the rows a
+/// density draws are counts, and no longer carry it.
+fn inks(channel_map: &ChannelMap, ink: ChartInk) -> (Option<Color>, Option<Color>) {
+    let shown = |colour: &Color| colour.components[3] > 0.0;
+    let stroke = channel_map.colour_in(Channel::Stroke, ink).filter(shown);
+    let fill = match channel_map.colour_in(Channel::Fill, ink) {
+        Some(colour) => Some(colour).filter(shown),
+        None => stroke.is_none().then_some(ink.mark_default),
+    };
+    (fill, stroke)
+}
 
 /// Which axis carries the density curve.
 ///
@@ -173,9 +186,9 @@ impl MarkRenderer for Density1DRenderer {
         }
         path.close_path();
 
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
-        scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let (fill, stroke) = inks(channel_map, scales.ink());
+        paint.draw(scene, 0, &path, fill, stroke);
     }
 
     fn augment_scales(
@@ -428,8 +441,9 @@ impl MarkRenderer for Density2DRenderer {
         };
 
         let (rows, cols) = (grid.rows(), grid.cols());
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
         let radius = DOT_RADIUS.max(2.0);
+        let (fill, stroke) = inks(channel_map, scales.ink());
         for r in 0..rows {
             for c in 0..cols {
                 let normalised = grid.density[r * cols + c] / grid.max_density;
@@ -438,10 +452,14 @@ impl MarkRenderer for Density2DRenderer {
                 }
                 let px = x_scale.map_f64(grid.x_centres[c]);
                 let py = y_scale.map_f64(grid.y_centres[r]);
-                let [cr, cg, cb, _ca] = scales.ink().mark_default.components;
-                let colour = opacity.apply_uniform(Color::new([cr, cg, cb, normalised as f32]));
+                let thinned = |ink: Option<Color>| {
+                    ink.map(|colour| {
+                        let [cr, cg, cb, _ca] = colour.components;
+                        Color::new([cr, cg, cb, normalised as f32])
+                    })
+                };
                 let circle = Circle::new((px, py), radius);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
+                paint.draw(scene, 0, &circle, thinned(fill), thinned(stroke));
             }
         }
     }
@@ -454,14 +472,18 @@ mod tests {
     use arrow::array::Float64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
+    use peniko::Color;
     use vello::Scene;
 
     use crate::channel::{Channel, ChannelMap};
+    use crate::ink::ChartInk;
     use crate::kde::kde_2d;
     use crate::scale::infer_scales;
 
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
-    use super::{build_kde_grid, Density1DRenderer, Density2DRenderer, DensityAxis, MarkRenderer};
+    use super::{
+        build_kde_grid, inks, Density1DRenderer, Density2DRenderer, DensityAxis, MarkRenderer,
+    };
 
     fn density_1d_batch() -> RecordBatch {
         // 8 bins centred at 0..7; counts form a roughly Gaussian shape.
@@ -538,6 +560,20 @@ mod tests {
             count_scene_paths(&scene) >= 1,
             "Density1DRenderer (Y) must emit at least one filled path"
         );
+    }
+
+    /// A density names its fill and its outline apart, and a stroke alone is
+    /// an outline.
+    #[test]
+    fn a_density_is_filled_and_outlined_in_the_colours_it_names() {
+        let ink = ChartInk::default();
+        let [red, blue] = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]].map(Color::new);
+        let mut cm = ChannelMap::new();
+        assert_eq!(inks(&cm, ink), (Some(ink.mark_default), None));
+        cm.insert_colour(Channel::Stroke, red);
+        assert_eq!(inks(&cm, ink), (None, Some(red)));
+        cm.insert_colour(Channel::Fill, blue);
+        assert_eq!(inks(&cm, ink), (Some(blue), Some(red)));
     }
 
     #[test]

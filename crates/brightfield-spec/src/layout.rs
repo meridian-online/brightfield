@@ -16,9 +16,11 @@ mod axis;
 mod colour;
 mod facet;
 mod frame;
+mod mark_style;
 mod placed;
 mod projection;
 mod scale;
+mod shape_words;
 
 use indexmap::IndexMap;
 
@@ -56,6 +58,9 @@ pub use frame::{
     AxisTitles, SideInsets, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT,
     DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
 };
+pub use mark_style::{
+    paint_option_reads, BlendMode, LineCap, LineJoin, MarkStyle, NumberOrColumn, Series,
+};
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
     collect_plot_nodes, placed_concat_titles, placed_concat_titles_with, placed_input_nodes,
@@ -70,6 +75,7 @@ pub use scale::{
     resolve_plot_stack_offset, PlotAxis, PlotScaleReadings, PlotScales, ScaleReading, ScaleType,
     StackOffset, STACK_OFFSET_KEY,
 };
+pub use shape_words::{Curve, Marker, Symbol};
 
 // ---------------------------------------------------------------------------
 // Rect

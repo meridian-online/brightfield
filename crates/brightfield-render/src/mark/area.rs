@@ -1,14 +1,19 @@
 //! Area mark renderer (`areaY` and `areaX`).
 
+use std::collections::HashMap;
+
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use kurbo::Point;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::curve::area_path;
+use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet};
 
-use super::{column_as_f64, FillColour, HighlightState, MarkOpacity, MarkRenderer};
+use super::outline::{is_filled, Outline};
+use super::series::{curve_of, series_column, split_into_series};
+use super::{column_as_f64, scale_alpha, value_key, FillColour, HighlightState, MarkRenderer};
 
 /// Fill alpha for area marks, so an overlaid line or dots stay legible.
 const AREA_FILL_ALPHA: f32 = 0.75;
@@ -31,6 +36,70 @@ pub enum AreaAxis {
 pub struct AreaRenderer {
     /// Orientation — `Y` for areaY, `X` for areaX.
     pub axis: AreaAxis,
+}
+
+/// The channel whose column splits an area into series: `fill`, or `stroke`
+/// for an area drawn as an outline.
+fn colour_channel(channel_map: &ChannelMap) -> Channel {
+    if channel_map.has(Channel::Fill) {
+        Channel::Fill
+    } else {
+        Channel::Stroke
+    }
+}
+
+/// The two values each row's band runs between: from zero to the row's value,
+/// or, where the rows are split into series, from the top of the series under
+/// it. Rows above zero and rows below it stack apart, as Observable Plot
+/// stacks them.
+fn area_spans(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    along: &[Option<f64>],
+    values: &[Option<f64>],
+) -> Vec<Option<(f64, f64)>> {
+    let stacks = series_column(channel_map, colour_channel(channel_map)).is_some();
+    let mut spans = vec![None; values.len()];
+    let mut reached: HashMap<(usize, u64, bool), f64> = HashMap::new();
+    let panels = (!channel_map.facets().is_empty())
+        .then(|| crate::facet::row_panels(batch, channel_map.facets()));
+    let rows = (0..values.len()).map(|row| (row, ()));
+    for (row, ()) in split_into_series(batch, channel_map, colour_channel(channel_map), rows)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(place), Some(value)) = (along[row], values[row]) else {
+            continue;
+        };
+        if !stacks {
+            spans[row] = Some((0.0, value));
+            continue;
+        }
+        let panel = panels.as_ref().map_or(0, |panels| panels[row]);
+        let top = reached
+            .entry((panel, value_key(place), value < 0.0))
+            .or_insert(0.0);
+        spans[row] = Some((*top, *top + value));
+        *top += value;
+    }
+    spans
+}
+
+/// The lowest and highest values `channel_map`'s area reaches in `batch`, or
+/// `None` for a mark that does not stack.
+pub(crate) fn stacked_area_extent(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) -> Option<(f64, f64)> {
+    let stack = channel_map.area_stack()?;
+    series_column(channel_map, colour_channel(channel_map))?;
+    let along = column_as_f64(batch, channel_map.get(stack.band)?)?;
+    let values = column_as_f64(batch, channel_map.get(stack.value)?)?;
+    area_spans(batch, channel_map, &along, &values)
+        .into_iter()
+        .flatten()
+        .map(|(_, to)| (to, to))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 impl MarkRenderer for AreaRenderer {
@@ -68,56 +137,68 @@ impl MarkRenderer for AreaRenderer {
             _ => return,
         };
 
-        // Valid (pixel x, pixel y) pairs.
-        let mut points: Vec<(f64, f64)> = Vec::new();
-        for i in 0..batch.num_rows() {
-            if let (Some(xv), Some(yv)) = (x_vals[i], y_vals[i]) {
-                points.push((x_scale.map_f64(xv), y_scale.map_f64(yv)));
-            }
-        }
-        // Order along the position axis (the scale is monotonic, so pixel order
-        // matches data order): x for areaY, y for areaX.
-        match self.axis {
-            AreaAxis::Y => {
-                points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-            }
-            AreaAxis::X => {
-                points.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            }
-        }
-        if points.len() < 2 {
-            return;
-        }
+        // Each row's place along the area, and the values its band runs
+        // between. A mark that splits its rows stacks one series on another.
+        let (along, values, along_scale, value_scale) = match self.axis {
+            AreaAxis::Y => (x_vals, y_vals, x_scale, y_scale),
+            AreaAxis::X => (y_vals, x_vals, y_scale, x_scale),
+        };
+        let colour = colour_channel(channel_map);
+        let spans = area_spans(batch, channel_map, &along, &values);
+        let placed = (0..batch.num_rows()).filter_map(|i| {
+            let (from, to) = spans[i]?;
+            Some((
+                i,
+                (
+                    along_scale.map_f64(along[i]?),
+                    value_scale.map_f64(from),
+                    value_scale.map_f64(to),
+                ),
+            ))
+        });
+        let point = |along: f64, value: f64| match self.axis {
+            AreaAxis::Y => Point::new(along, value),
+            AreaAxis::X => Point::new(value, along),
+        };
 
-        // Outline: start on the baseline at the first point, trace the value
-        // line, drop back to the baseline at the last point, and close.
-        let mut path = BezPath::new();
-        match self.axis {
-            AreaAxis::Y => {
-                let baseline = y_scale.map_f64(0.0);
-                path.move_to((points[0].0, baseline));
-                for &(px, py) in &points {
-                    path.line_to((px, py));
-                }
-                path.line_to((points[points.len() - 1].0, baseline));
+        let paint = Paint::of(
+            channel_map,
+            batch,
+            kurbo::Stroke::new(1.0).with_miter_limit(1.0),
+        );
+        // An area that names how solid its fill is keeps to it.
+        let softened = if channel_map.style().fill_opacity.is_some() {
+            1.0
+        } else {
+            AREA_FILL_ALPHA
+        };
+        let filled = is_filled(channel_map, scales);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
+        let outline = Outline::of(scales, channel_map, batch);
+        for mut rows in split_into_series(batch, channel_map, colour, placed) {
+            // Order along the position axis (the scale is monotonic, so pixel
+            // order matches data order): x for areaY, y for areaX.
+            rows.sort_by(|(_, a), (_, b)| {
+                a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if rows.len() < 2 {
+                continue;
             }
-            AreaAxis::X => {
-                let baseline = x_scale.map_f64(0.0);
-                path.move_to((baseline, points[0].1));
-                for &(px, py) in &points {
-                    path.line_to((px, py));
-                }
-                path.line_to((baseline, points[points.len() - 1].1));
-            }
+            let top: Vec<Point> = rows.iter().map(|(_, (a, _, to))| point(*a, *to)).collect();
+            let base: Vec<Point> = rows
+                .iter()
+                .map(|(_, (a, from, _))| point(*a, *from))
+                .collect();
+            let path = area_path(&top, &base, curve_of(channel_map));
+            let row = rows[0].0;
+            paint.draw(
+                scene,
+                row,
+                &path,
+                filled.then(|| scale_alpha(fill_colour.resolve(row), softened)),
+                outline.as_ref().map(|stroke| stroke.colour(row)),
+            );
         }
-        path.close_path();
-
-        let opacity = MarkOpacity::of(channel_map, batch);
-        let [r, g, b, a] = FillColour::of(scales, channel_map, batch)
-            .resolve(0)
-            .components;
-        let colour = opacity.apply_uniform(Color::new([r, g, b, a * AREA_FILL_ALPHA]));
-        scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
     }
 
     fn zero_baseline_channel(&self) -> Option<Channel> {

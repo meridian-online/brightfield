@@ -1,0 +1,92 @@
+{
+ "{}": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "d": "M64,140L232,65"
+   }
+  }
+ ],
+ "{\"curve\":\"bump-x\"}": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "d": "M64,140C148,140,148,65,232,65"
+   }
+  }
+ ],
+ "{\"curve\":\"step\"}": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "d": "M64,140L148,140L148,65L232,65"
+   }
+  }
+ ],
+ "{\"markerEnd\":\"arrow\"}": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-20"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "link",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-miterlimit": "1"
+   },
+   "attrs": {
+    "d": "M64,140L232,65",
+    "marker-end": "url(#plot-marker-20)"
+   }
+  }
+ ]
+}

@@ -602,10 +602,12 @@ impl MarkLower for RegressionLowerer {
             extent(AggregateFunction::Max, y_col, "y_max"),
         ];
 
-        // Group by stroke column when present. (The Aggregation IR variant
+        // Group by the stroke column when present; a colour is no column. (The Aggregation IR variant
         // places group_by columns first via render_query, so the group key
         // appears in the projection without duplicating it here.)
-        if let Some(stroke_col) = opt_string(&mark.options, "stroke") {
+        let stroke = opt_string(&mark.options, "stroke")
+            .filter(|name| !brightfield_spec::vocab::is_colour_literal(name));
+        if let Some(stroke_col) = stroke {
             return Ok(QueryPlan::Aggregation {
                 input: Box::new(filtered),
                 group_by: vec![quoted_name(stroke_col)],
@@ -3086,6 +3088,25 @@ mod tests {
             }
             other => panic!("expected grouped Aggregation, got {other:?}"),
         }
+    }
+
+    /// `stroke: black` colours the one line, and names no column to fit by.
+    #[test]
+    fn regression_lowerer_fits_once_under_a_constant_stroke() {
+        let mark = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("black".to_string())),
+            ],
+        );
+        let ctx = make_ctx();
+        let plan = RegressionLowerer.lower(&mark, &ctx).expect("lowers");
+        assert!(
+            matches!(plan, QueryPlan::AggregateScalar { .. }),
+            "{plan:?}"
+        );
     }
 
     #[test]

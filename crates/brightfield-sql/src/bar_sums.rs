@@ -58,7 +58,14 @@ impl BarSumPass {
                 keys.push(facet.to_string());
             }
         }
-        for channel in ["fill", "stroke", "opacity"] {
+        for channel in [
+            "fill",
+            "stroke",
+            "opacity",
+            "fillOpacity",
+            "strokeOpacity",
+            "strokeWidth",
+        ] {
             let written = match mark.options.get(channel) {
                 Some(ValueOrParamRef::Value(value)) => Some(value),
                 Some(ValueOrParamRef::Param(param)) => params.and_then(|p| p.get(&param.0)),
@@ -68,8 +75,8 @@ impl BarSumPass {
                 continue;
             };
             let constant = match channel {
-                "opacity" => name.trim().parse::<f64>().is_ok(),
-                _ => is_colour_literal(name),
+                "fill" | "stroke" => is_colour_literal(name),
+                _ => name.trim().parse::<f64>().is_ok(),
             };
             if !constant && !keys.contains(name) {
                 keys.push(name.clone());

@@ -7,11 +7,13 @@
 //! **Dependency chain:** `brightfield-spec` -> `brightfield-render`.
 //! No UI framework and no `brightfield-engine` in the dependency list.
 
+pub mod arrow_path;
 pub mod asset_scene;
 pub mod axis;
 pub mod canvas_host;
 pub mod channel;
 pub mod contour;
+pub mod curve;
 pub mod facet;
 pub mod frame_ink;
 pub mod grid;
@@ -21,8 +23,10 @@ pub mod kde;
 pub mod layout;
 pub mod legend;
 pub mod mark;
+pub mod marker;
 pub mod model_scene;
 pub mod nearest;
+pub(crate) mod paint;
 pub mod past_ends;
 pub mod regions;
 pub mod sample_notice;
@@ -31,6 +35,7 @@ pub mod scale;
 pub mod scene;
 pub mod screen_lock;
 pub mod selection;
+pub mod symbol;
 pub mod text;
 pub mod title;
 pub mod tooltip;

@@ -1,14 +1,15 @@
 //! Raster mark renderer (`raster` binned 2D heatmap).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Affine;
-use peniko::{Color, Fill};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, Scale, ScaleSet, SequentialScheme};
 
-use super::{column_as_f64, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL};
+use super::outline::outline_stroke;
+use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
 
 /// Minimum ramp position for an OCCUPIED bin (count ≥ 1), so the sparsest cells
 /// stay visibly tinted rather than washing out to the low end of a light-anchored
@@ -129,7 +130,15 @@ impl MarkRenderer for RasterRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let mut paint = Paint::of(channel_map, batch, outline_stroke());
+        let plot = kurbo::Rect::new(
+            x_scale.range_start(),
+            y_scale.range_start(),
+            x_scale.range_end(),
+            y_scale.range_end(),
+        )
+        .abs();
+        let picture = paint.begin_picture(scene, plot);
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(count)) = (x_vals[i], y_vals[i], count_vals[i]) else {
                 continue;
@@ -166,10 +175,10 @@ impl MarkRenderer for RasterRenderer {
                     Color::new([cr, cg, cb, t])
                 }
             };
-            let colour = opacity.apply(colour, i);
             let cell = kurbo::Rect::new(left, top, right, bottom);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
+            paint.fill(scene, i, &cell, colour);
         }
+        Paint::end_picture(scene, picture);
     }
 
     /// Widen the linear x/y domains by half a bin so the outermost cells (which

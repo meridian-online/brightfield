@@ -1,15 +1,17 @@
 //! Hexbin mark renderer (`hexbin` pointy-top hexagonal density bins).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, BezPath};
-use peniko::{Color, Fill};
+use kurbo::BezPath;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
 
+use super::outline::{is_filled, outline_stroke, Outline};
 use super::raster::RASTER_MIN_T;
-use super::{column_as_f64, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL};
+use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
 
 /// Reserved in-band geometry columns the hexbin lowerer emits (constant per
 /// row): the hexagon half-width and half-height in DATA units. The six
@@ -112,7 +114,9 @@ impl MarkRenderer for HexbinRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
@@ -168,8 +172,8 @@ impl MarkRenderer for HexbinRenderer {
                 (_, None) if fill_vals.is_some() => scales.ink().null,
                 _ => scales.ink().mark_default,
             };
-            let colour = opacity.apply(colour, i);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
+            let outline = outline.as_ref().map(|stroke| stroke.colour(i));
+            paint.draw(scene, i, &path, filled.then_some(colour), outline);
         }
     }
 

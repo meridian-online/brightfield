@@ -1,16 +1,17 @@
 //! Rect mark renderer (`rect`, `rectX`, and `rectY`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Rect};
-use peniko::Fill;
+use kurbo::Rect;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, ScaleSet};
 
+use super::outline::{is_filled, outline_stroke, Outline};
 use super::{
     apply_highlight, column_as_f64, inset_rect, remainder_ink, selected_counts,
-    selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
+    selected_fraction_of, selected_tip, FillColour, HighlightState, MarkRenderer,
     DENSITY_COUNT_COL,
 };
 
@@ -159,7 +160,9 @@ impl MarkRenderer for RectRenderer {
             .then(|| column_as_f64(batch, DENSITY_COUNT_COL))
             .flatten();
         let inset = channel_map.inset().unwrap_or(0.0);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
@@ -194,15 +197,15 @@ impl MarkRenderer for RectRenderer {
             // The whole bar. Deemphasised when this mark carries per-group
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before.
-            let colour = opacity.apply(
+            let muted = |ink| {
                 if counts.is_some() {
                     remainder_ink(ink, i, highlight)
                 } else {
                     apply_highlight(ink, i, highlight)
-                },
-                i,
-            );
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
+                }
+            };
+            let line = outline.as_ref().map(|stroke| stroke.colour(i));
+            paint.draw(scene, i, &rect, filled.then(|| muted(ink)), line.map(muted));
 
             // THE PART-OF-WHOLE READING. When the batch carries a per-group
             // count of selected rows, the whole bar above has just been drawn
@@ -253,13 +256,7 @@ impl MarkRenderer for RectRenderer {
                 RectKind::Xy => None,
             };
             if let Some(part) = part {
-                scene.fill(
-                    Fill::NonZero,
-                    Affine::IDENTITY,
-                    opacity.apply(ink, i),
-                    None,
-                    &part,
-                );
+                paint.draw(scene, i, &part, filled.then_some(ink), line);
             }
         }
     }

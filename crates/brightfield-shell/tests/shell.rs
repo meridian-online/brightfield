@@ -246,6 +246,7 @@ mod operator_column_forms;
 mod operator_form_flow;
 mod operator_step_edit;
 mod operator_step_save;
+mod option_probe;
 mod organise_joins;
 mod overlay_wiring;
 mod own_files_listed;

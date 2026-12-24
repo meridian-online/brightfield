@@ -64,6 +64,8 @@ Check: scale reference tests; `cargo nextest run -p brightfield-conformance`.
 ## Task 10: density family options
 
 - `pixelSize`, `pad`, `width`, `height`, `interpolate`, `normalize`, `stack`, `offset`, `type` on raster, heatmap, contour, density and hexbin.
+- `bandwidth`, in pixels as Mosaic has it, on every density mark and raster; a constant or summed `fill` on raster and heatmap; a constant `fill` on hexbin; `fill: density` on contour.
+- `densityX` and `densityY` take the axis Mosaic gives them: `densityY` bins `x` and rises along y, and `densityX` bins `y`. They run the other way round today, so `density1d` and `density-groups` do not draw. Turn `examples/density-x.yaml`, `examples/interval-slider.yaml` and the shelf's channel needs round with them.
 
 Check: `cargo nextest run -p brightfield-sql -p brightfield-render`.
 

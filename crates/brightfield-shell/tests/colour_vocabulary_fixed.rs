@@ -51,23 +51,27 @@ hconcat:
     )
 }
 
-/// The ends of the filtered tile's fill ramp.
-fn fill_ends(composed: &Composed) -> (f64, f64) {
-    match composed.plots[1].scales.get(Channel::Fill) {
+/// The ends of the filtered tile's ramp under `channel`.
+fn ramp_ends(composed: &Composed, channel: Channel) -> (f64, f64) {
+    match composed.plots[1].scales.get(channel) {
         Some(Scale::Sequential {
             domain_min,
             domain_max,
             ..
         }) => (*domain_min, *domain_max),
-        other => panic!("the fill is not a number ramp: {other:?}"),
+        other => panic!("{channel:?} is not a number ramp: {other:?}"),
     }
 }
 
 /// Present, brush `temp` to `0..=4.5` (which takes the rows at 8, 12 and 15 away),
 /// and present again: the fill's ends before and after.
 fn ends_across_a_sweep(attrs: &str) -> ((f64, f64), (f64, f64)) {
-    let mut live =
-        LiveDashboard::load_str(&brushed_spec(attrs), None).expect("the spec loads live");
+    swept_ends(&brushed_spec(attrs), Channel::Fill)
+}
+
+/// The ends of the ramp under `channel` before and after the sweep.
+fn swept_ends(spec: &str, channel: Channel) -> ((f64, f64), (f64, f64)) {
+    let mut live = LiveDashboard::load_str(spec, None).expect("the spec loads live");
     let before = live.present().expect("first composite");
     let swept = live
         .apply(Interaction::Select {
@@ -81,7 +85,7 @@ fn ends_across_a_sweep(attrs: &str) -> ((f64, f64), (f64, f64)) {
             },
         })
         .expect("the sweep re-composites");
-    (fill_ends(&before), fill_ends(&swept))
+    (ramp_ends(&before, channel), ramp_ends(&swept, channel))
 }
 
 #[test]
@@ -106,15 +110,14 @@ fn without_fixed_the_ends_re_fit_to_the_rows_left() {
     );
 }
 
-/// A number column bound to `stroke` builds no ramp under the stroke channel,
-/// which is why the colour pin reads the fill alone.
+/// A number column on `stroke` has a ramp of its own, and `Fixed` holds its ends
+/// as it holds the fill's.
 #[test]
-fn a_number_stroke_builds_no_ramp_under_the_stroke_channel() {
-    let spec = brushed_spec("colorDomain: Fixed").replace("fill: v", "stroke: v");
-    let mut live = LiveDashboard::load_str(&spec, None).expect("the spec loads live");
-    let composed = live.present().expect("first composite");
-    assert!(!matches!(
-        composed.plots[1].scales.get(Channel::Stroke),
-        Some(Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::Quantized { .. })
-    ));
+fn a_fixed_colour_domain_holds_a_number_strokes_ends() {
+    let stroked = |attrs: &str| {
+        let spec = brushed_spec(attrs).replace("fill: v", "stroke: v");
+        swept_ends(&spec, Channel::Stroke)
+    };
+    assert_eq!(stroked("colorDomain: Fixed"), ((1.0, 15.0), (1.0, 15.0)));
+    assert_eq!(stroked(""), ((1.0, 15.0), (1.0, 6.0)));
 }

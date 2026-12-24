@@ -1,0 +1,434 @@
+{
+ "linear": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "linear-closed": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L112,50L136,125L208,80L256,155Z"
+   }
+  }
+ ],
+ "step": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L88,140L88,50L124,50L124,125L172,125L172,80L232,80L232,155L256,155"
+   }
+  }
+ ],
+ "step-before": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L64,50L112,50L112,125L136,125L136,80L208,80L208,155L256,155"
+   }
+  }
+ ],
+ "step-after": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L112,140L112,50L136,50L136,125L208,125L208,80L256,80L256,155"
+   }
+  }
+ ],
+ "basis": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L72,125C80,110,96,80,108,77.5C120,75,128,100,144,105C160,110,184,95,204,100C224,105,240,130,248,142.5L256,155"
+   }
+  }
+ ],
+ "basis-open": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M108,77.5C120,75,128,100,144,105C160,110,184,95,204,100"
+   }
+  }
+ ],
+ "basis-closed": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M108,77.5C120,75,128,100,144,105C160,110,184,95,204,100C224,105,240,130,216,140C192,150,128,145,104,127.5C80,110,96,80,108,77.5"
+   }
+  }
+ ],
+ "bundle": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L72,127.344C80,114.688,96,89.375,108.6,87.438C121.2,85.5,130.4,106.938,146.4,111.375C162.4,115.813,185.2,103.25,204.6,107.688C224,112.125,240,133.563,248,144.281L256,155"
+   }
+  }
+ ],
+ "bundle:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140L72,135.938C80,131.875,96,123.75,110.8,123.875C125.6,124,139.2,132.375,155.2,134.75C171.2,137.125,189.6,133.5,206.8,135.875C224,138.25,240,146.625,248,150.813L256,155"
+   }
+  }
+ ],
+ "bump-x": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C88,140,88,50,112,50C124,50,124,125,136,125C172,125,172,80,208,80C232,80,232,155,256,155"
+   }
+  }
+ ],
+ "bump-y": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C64,95,112,95,112,50C112,87.5,136,87.5,136,125C136,102.5,208,102.5,208,80C208,117.5,256,117.5,256,155"
+   }
+  }
+ ],
+ "cardinal": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C64,140,100,52.5,112,50C124,47.5,120,120,136,125C152,130,188,75,208,80C228,85,256,155,256,155"
+   }
+  }
+ ],
+ "cardinal:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C64,140,103.6,51.75,112,50C120.4,48.25,124.8,121.5,136,125C147.2,128.5,194,76.5,208,80C222,83.5,256,155,256,155"
+   }
+  }
+ ],
+ "cardinal-open": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C124,47.5,120,120,136,125C152,130,188,75,208,80"
+   }
+  }
+ ],
+ "cardinal-open:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C120.4,48.25,124.8,121.5,136,125C147.2,128.5,194,76.5,208,80"
+   }
+  }
+ ],
+ "cardinal-closed": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C124,47.5,120,120,136,125C152,130,188,75,208,80C228,85,280,145,256,155C232,165,88,157.5,64,140C40,122.5,100,52.5,112,50"
+   }
+  }
+ ],
+ "cardinal-closed:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C120.4,48.25,124.8,121.5,136,125C147.2,128.5,194,76.5,208,80C222,83.5,272.8,148,256,155C239.2,162,80.8,152.25,64,140C47.2,127.75,103.6,51.75,112,50"
+   }
+  }
+ ],
+ "catmull-rom": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C64,140,99.67,48.886,112,50C122.834,50.979,120.586,119.352,136,125C152.006,130.865,188.138,75.528,208,80C228.34,84.579,256,155,256,155"
+   }
+  }
+ ],
+ "catmull-rom:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C64,140,99.82,50.385,112,50C123.271,49.644,120.355,119.608,136,125C152.002,130.515,188.084,75.319,208,80C228.202,84.749,256,155,256,155"
+   }
+  }
+ ],
+ "catmull-rom-open": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C122.834,50.979,120.586,119.352,136,125C152.006,130.865,188.138,75.528,208,80"
+   }
+  }
+ ],
+ "catmull-rom-open:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C123.271,49.644,120.355,119.608,136,125C152.002,130.515,188.084,75.319,208,80"
+   }
+  }
+ ],
+ "catmull-rom-closed": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C122.834,50.979,120.586,119.352,136,125C152.006,130.865,188.138,75.528,208,80C228.34,84.579,264.09,141.495,256,155C244.102,174.861,78.233,165.965,64,140C53.642,121.104,99.67,48.886,112,50"
+   }
+  }
+ ],
+ "catmull-rom-closed:tension=0.3": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M112,50C123.271,49.644,120.355,119.608,136,125C152.002,130.515,188.084,75.319,208,80C228.202,84.749,269.543,142.815,256,155C238.931,170.358,82.358,162.138,64,140C48.829,121.705,99.82,50.385,112,50"
+   }
+  }
+ ],
+ "monotone-x": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C80,95,96,50,112,50C120,50,128,125,136,125C160,125,184,80,208,80C224,80,240,117.5,256,155"
+   }
+  }
+ ],
+ "monotone-y": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C88,110,112,80,112,50C112,75,136,100,136,125C136,110,208,95,208,80C208,105,232,130,256,155"
+   }
+  }
+ ],
+ "natural": [
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M64,140C83.429,91.696,102.857,43.393,112,50C121.143,56.607,120,118.125,136,125C152,131.875,185.143,84.107,208,80C230.857,75.893,243.429,115.446,256,155"
+   }
+  }
+ ]
+}
