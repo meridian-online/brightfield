@@ -548,6 +548,57 @@ fn rows_read_again_after_a_run_show_what_it_made() {
     );
 }
 
+/// The YAML editor holds the opened table's generated file. Over another table no chart in the
+/// window is drawn from that file, so text saved into it would be lost: the editor lets it go, with
+/// a new chart over that table and without.
+#[test]
+fn the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move() {
+    use brightfield_workbench::{arrangement::LEDGER_RAIL, PaneKey};
+    let show_the_editor = |win: &mut scenes::Window| {
+        assert!(win
+            .app
+            .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR)));
+        win.settle();
+    };
+    let mut win = open("editor-lets-go", &[]);
+    let tab = win
+        .app
+        .rail_name_rect(LEDGER_RAIL, 3)
+        .expect("the ledger rail drew its editor tab")
+        .center();
+    win.click(tab);
+    show_the_editor(&mut win);
+    assert!(
+        win.app.chart_doc().editor_drawn().is_some(),
+        "the editor shows the opened table's generated chart"
+    );
+
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    show_the_editor(&mut win);
+    assert_eq!(win.app.chart_doc().editor_drawn(), None, "over the table");
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, t)| t.contains("No chart file open")),
+        "the empty editor says why it is empty: {:?}",
+        win.drawn
+    );
+
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.open_draft(&ctx, &BANDS.to_string()),
+        "{}",
+        win.said()
+    );
+    show_the_editor(&mut win);
+    assert_eq!(win.app.chart_doc().editor_drawn(), None, "under a draft");
+}
+
 #[test]
 fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     use brightfield_workbench::channel::ShelfChannel;
