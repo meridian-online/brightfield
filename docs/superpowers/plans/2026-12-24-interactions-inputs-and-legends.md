@@ -20,6 +20,8 @@ Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7
 - A contributor's name says which interactor it is and what it spares, and one function reads it, for `compile_selection` and `preagg.rs`.
 - `PointSet`, `Match`, `ListContains`.
 - `toggleZ` and `toggleColor` are known names in `vocab.rs`.
+- One lookup for a selection by name, giving `intersect` for an undeclared one. It replaces `as_bound_selection_default` and the reads of `spec.params` at both `filterBy` gates in `emit.rs` and in `preagg.rs`. `InteractorBindingMissing` goes, with its test, its uses in `warnings.rs` and `brightfield-conformance`, and the comments in `chart_kinds.rs` and `dashboard.rs` that cite it. Those blocks still declare `sel`, because it must be `crossfilter`, and a test holds that.
+- A test brushes `overview-detail.yaml`, which has no `params:`: the detail's rows narrow, and come back on clear.
 
 Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine`. The golden SQL does not change. About a minute after the first build.
 
@@ -39,7 +41,7 @@ Check: `cargo nextest run -p brightfield-shell --test shell declared_toggle::`.
 ## Task 4: `nearest`, `nearestX`, `nearestY`, `region`
 
 - Selections and plain params; cleared on leaving, except a param; `region`'s `brush` style.
-- An `as` naming an undeclared selection creates it: `InteractorBindingMissing` is no longer raised, and its test in `analysis.rs` changes with it. `InteractorBindingNonSelection` is not raised for a nearest pick bound to a param.
+- `InteractorBindingNonSelection` is not raised for a nearest pick bound to a param.
 
 Check: `--test shell declared_nearest::` and `declared_region::`.
 
@@ -62,7 +64,7 @@ Check: `--test shell page_search::` and `page_table::`.
 
 ## Task 8: legends
 
-- `as` on each legend; `opacity` and `symbol`; every option. Names pinned under `colorDomain: Fixed`, on fill and on stroke, with a window test on a filled plot and on a line plot that their own legends filter: the other entries stay, dimmed, and a second can be added with Shift. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
+- `as` on each legend, creating an undeclared selection as an interaction's does, with `collect_as_names` reading it so a `filterBy` on that name is accepted; `opacity` and `symbol`; every option. Names pinned under `colorDomain: Fixed`, on fill and on stroke, with a window test on a filled plot and on a line plot that their own legends filter: the other entries stay, dimmed, and a second can be added with Shift. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
 
 Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for new baselines. No existing baseline moves.
 

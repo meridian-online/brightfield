@@ -9,11 +9,12 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0): `packages/vg
 - **Interactions.** `nearest`, `nearestX`, `nearestY`, `region`, `toggle`, `toggleColor`, `toggleZ`, `pan`, `panX`, `panY`, `panZoom`, `panZoomX`, `panZoomY`, with every option each takes.
 - **Inputs.** `search` and `table`; every option of `menu` and `slider`.
 - **Legends.** `opacity` and `symbol`, and `as` on all three legends.
-- **What is marked as working, works.** Four gaps found while reading the code are in scope, because the goals above stand on them:
+- **What is marked as working, works.** Five gaps found while reading the code are in scope, because the goals above stand on them:
   - the window never draws `input: menu`;
   - a colour legend with `as` cannot be clicked;
   - a plot keeps only its first brush or click, though published files declare two;
-  - `toggleZ` and `toggleColor` are refused as unknown names.
+  - `toggleZ` and `toggleColor` are refused as unknown names;
+  - a view filtered by a selection the file does not declare is never filtered (`overview-detail`, `weather`).
 
 Done when, for each name above, a test performs the action in a window over a live session and checks both the clause published and the rows of a second view bound to it.
 
@@ -34,6 +35,10 @@ Mosaic keeps two facts apart: which interactor a clause came from, and which vie
 - The contributor becomes the interactor's own component path (`root/hconcat[0]/plot[3]`), which no other interactor shares.
 - The contributor's name also says what it spares: its plot (brushes, `peers: true`), its mark (nearest, `peers: false`) or nothing (inputs and legends). `compile_selection` and pre-aggregation ask one function, `spares(contributor, subscriber)`, in place of comparing paths themselves. A name with no such mark is a plot's path and spares that plot, as today, so no signature changes.
 - `PlotHandle.gesture: Option<_>` becomes `gestures: Vec<_>`, in file order.
+
+### Selections a file does not declare
+
+In Mosaic, naming a selection creates it, whether an interaction, an input, a legend or a `filterBy` names it, and it resolves as `intersect`. Brightfield does the same. One lookup answers for a declared and an undeclared name, and filtering, highlighting, pre-aggregation and the selection readout all ask it. The default changes from `single`, which today only a highlight reads. A declared selection keeps its own resolution. The warnings that such a name is undeclared (`InteractorBindingMissing`, `LegendBindingMissing`) go in the change that makes it work.
 
 ### Clauses
 
@@ -96,7 +101,7 @@ Each is recorded in `deviations.yaml`.
 ## Calls made on Hugh's behalf
 
 1. **Size.** Suggested as a small change and run as a project: thirteen interactions, four inputs and three legends, and the parent issue asks for a spec and a plan.
-2. **The four gaps above** are fixed here, since a menu nobody can see cannot publish.
+2. **The five gaps above** are fixed here, since a menu nobody can see cannot publish.
 3. **Inputs are drawn on the page**, following the standing rule that what a reader of a chart needs comes from its file. The rail keeps its sliders.
 4. **The exceptions above** are proposed, not settled.
 
@@ -105,4 +110,4 @@ Each is recorded in `deviations.yaml`.
 - Unit tests for each clause run its SQL in DuckDB, nulls and empty lists included.
 - Picking is tested against each mark's drawn geometry, with a case that must miss.
 - One window test for each interaction, input and legend: act, read the clause, read a second view's rows, clear, read them again.
-- A test walks every published file in `crates/brightfield-spec/vendor/mosaic-specs/yaml` and fails on any warning that says one of these interactions, inputs or legends does nothing: `Unimplemented`, the interactor and legend binding warnings, and an incomplete slider. An interaction whose `as` names a selection the file does not declare creates it, as Mosaic does, so `InteractorBindingMissing` is no longer raised for one. The limits this spec keeps are allowed by name (`BrushOnSplitPlot`), as are notes about marks and options outside this work.
+- A test walks every published file in `crates/brightfield-spec/vendor/mosaic-specs/yaml` and fails on any warning that says one of these interactions, inputs or legends does nothing: `Unimplemented`, the interactor and legend binding warnings, and an incomplete slider. The limits this spec keeps are allowed by name (`BrushOnSplitPlot`), as are notes about marks and options outside this work.
