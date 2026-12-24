@@ -2841,7 +2841,7 @@ mod layer_tests {
     #[test]
     fn put_mark_layer_on_mixed_kind_layer_retypes_only_primary_kind() {
         let mut spec = parse_spec(
-            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: targets }\n    x: month\n    y: goal\n",
+            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales, filterBy: $sel }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: targets }\n    x: month\n    y: goal\n",
             Format::Yaml,
         )
         .expect("parses")
@@ -2851,13 +2851,12 @@ mod layer_tests {
         put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY, &[]).expect("retype layer 0 to barY");
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
-        assert_eq!(marks[0].kind, MarkKind::BarY);
+        let kinds: Vec<MarkKind> = marks.iter().map(|m| m.kind).collect();
         assert_eq!(
-            marks[1].kind,
-            MarkKind::Dot,
-            "auxiliary dot in layer 0 must not be retyped into a duplicate barY"
+            kinds,
+            [MarkKind::LineY, MarkKind::BarY, MarkKind::Dot],
+            "only the highlighted dots, which name the layer, are retyped"
         );
-        assert_eq!(marks[2].kind, MarkKind::Dot);
     }
 
     #[test]

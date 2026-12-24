@@ -1236,10 +1236,12 @@ impl MeridianApp {
 
     /// **Keep a column put on a channel from the Outline**, by `z` and the
     /// channel or by the palette, on the hero, as the
-    /// band's list keeps one: [`ChartDoc::keep_shelf_column`] on the hero's
+    /// band's list keeps one: [`ChartDoc::keep_shelf_column_layer`] on the hero's
     /// plot, which draws it, joins its edits to the edits Save writes and marks
     /// the window unsaved. One route for the list's keep and this one, so the
-    /// two leave the same spec for the same column.
+    /// two leave the same spec for the same column. The Outline's columns are the
+    /// held table's, so the column goes on the layer the shelf is on where that
+    /// reads the held table, and on the first otherwise.
     ///
     /// Only while the hero is drawn with its band, which is the dashboard on
     /// the canvas: a column put while the graph holds it is dropped, because a
@@ -1252,11 +1254,17 @@ impl MeridianApp {
         if graph_on_canvas || self.charts.shelf.drawn.is_none() {
             return;
         }
+        let (_, on_held) = self.active_layer_profiles();
+        let layer = if on_held {
+            self.charts.shelf.active_layer
+        } else {
+            0
+        };
         let table: &[brightfield_engine::ColumnProfile] =
             node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         self.charts
             .doc
-            .keep_shelf_column(HERO_PLOT, channel, &column, table);
+            .keep_shelf_column_layer(HERO_PLOT, layer, channel, &column, table);
     }
 
     /// The band under the hero's header, as the last frame drew it. `None` on a

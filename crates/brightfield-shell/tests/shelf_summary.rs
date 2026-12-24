@@ -551,7 +551,7 @@ fn a_colour_scale_stays_when_the_groups_change_to_the_column_it_is_of() {
         put_column_layer(
             spec,
             plot,
-            0,
+            1,
             PlotAxis::X,
             "goal",
             &columns(),
