@@ -208,6 +208,7 @@ impl Item<ChartDoc> for OperationPane {
             || doc.making_check().is_some()
             || doc.making_by_example().is_some()
             || doc.making_operator().is_some()
+            || doc.making_settings().is_some()
         {
             return None;
         }
@@ -241,6 +242,14 @@ impl Item<ChartDoc> for OperationPane {
             }
             return;
         }
+        if let Some(making) = doc.making_settings_mut() {
+            let event = crate::step_settings::draw_form(making, ui, cx.mode);
+            if event != crate::step_settings::SettingsEvent::None {
+                making.event = event;
+                cx.request_repaint();
+            }
+            return;
+        }
         if let Some(making) = doc.making_operator_mut() {
             let event = crate::operator_form::draw_operator_form(making, ui, cx.mode);
             if event != crate::operator_form::OperatorFormEvent::None {
@@ -262,11 +271,13 @@ impl Item<ChartDoc> for OperationPane {
                         .color(chrome::colour(sem.text.primary)),
                 );
                 let (with, answer) = (making.with.clone(), making.answer.clone());
+                let protocol_dir = making.protocol_dir.clone();
                 let event = with.with_begin(|begin| {
                     let form_cx = crate::operation_ui::FormCx {
                         begin,
                         answer: answer.as_ref(),
                         other_tables: &with.other_tables,
+                        protocol_dir: protocol_dir.as_deref(),
                         mode: cx.mode,
                     };
                     if let Some(patch) = making.patch.as_mut() {

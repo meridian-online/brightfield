@@ -147,6 +147,13 @@ impl Item<ProtocolDoc> for LogPane {
             );
         } else {
             run_header(ui, &doc.model, cx.mode);
+            if let Some(params) = doc.model.run_params_line() {
+                ui.label(
+                    egui::RichText::new(params)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            }
         }
         let lines = doc.model.step_lines();
         let log = doc

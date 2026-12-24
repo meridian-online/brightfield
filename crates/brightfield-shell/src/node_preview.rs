@@ -499,6 +499,7 @@ pub fn sample_run(
 
     // A step the node needs may write outside the copy, so the copy's run leaves
     // that writing out (`a_sample_writes_no_file_outside_its_copy`).
+    let _values = crate::run_params::lend(dir, &folder);
     let finished = crate::preview_writes::run_in_a_copy(&folder, runner);
     if finished.succeeded {
         Ok(folder)

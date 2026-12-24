@@ -406,8 +406,7 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
 }
 
 /// Height in logical points of the shelf's layer strip drawn above the
-/// four-cell channel band when a chart has multiple layers or can add a layer
-/// from another table in the Protocol.
+/// four-cell channel band when a chart has multiple layers or can add one.
 pub const LAYER_STRIP_HEIGHT: f32 = 26.0;
 
 /// What the shelf's layer strip drew in one frame.
@@ -1217,6 +1216,7 @@ fn shelf_keys() -> &'static ResolutionTable {
 fn key_token(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
     Some(match key {
+        Key::A => "a",
         Key::M => "m",
         Key::X => "x",
         Key::Y => "y",
@@ -1262,6 +1262,30 @@ pub fn undoes(key: egui::Key, modifiers: egui::Modifiers) -> bool {
             .contains(&UNDO)
     })
 }
+
+/// Whether `event` presses the registry's key for [`ADD_LAYER`] in the Shelf
+/// context.
+#[must_use]
+pub fn adds_a_layer(event: &egui::Event) -> bool {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    modifiers.is_none()
+        && key_token(*key).is_some_and(|t| {
+            shelf_keys()
+                .resolves(t, DispatchContext::ShelfFocused)
+                .contains(&ADD_LAYER)
+        })
+}
+
+/// The registry's verb that opens the Add layer sheet.
+pub const ADD_LAYER: &str = "add-shelf-layer";
 
 /// The registry's verb that takes back the last kept column.
 pub const UNDO: &str = "undo";

@@ -1,0 +1,72 @@
+{
+  "example": "facet-interval",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"value":"#aaa"},
+            "r": {"value":1}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3}
+            }
+          }
+        },
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "fx": {"column":"sex","expression":"\"sex\""},
+            "fy": {"column":"species","expression":"\"species\""}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "sex": {"type":"value","nulls":9,"distinct":2,"common":{"MALE":168,"FEMALE":165}},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "fx": {"type":"band","time":false,"domain":["FEMALE","MALE",null]},
+        "fy": {"type":"band","time":false,"domain":["Adelie","Chinstrap","Gentoo"]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "sel",
+          "value": [[38.85149701,52.68383234],[15.22957746,19.42957746]],
+          "predicate": "((\"bill_length\" BETWEEN 38.85149700598802 AND 52.68383233532934) AND (\"bill_depth\" BETWEEN 15.229577464788733 AND 19.429577464788732))",
+          "rows": 150
+        }
+      ],
+      "changed": []
+    }
+  ]
+}

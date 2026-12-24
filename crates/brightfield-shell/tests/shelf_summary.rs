@@ -42,7 +42,7 @@ const WEATHER: &str = "daily_weather.csv";
 
 /// Put `word` on the cell `letter` opens, by its keys: the cell, a search, and
 /// `Enter`.
-fn put(win: &mut Window, letter: &'static str, word: &str) {
+pub fn put(win: &mut Window, letter: &'static str, word: &str) {
     win.press("e");
     win.press(letter);
     win.press("/");
@@ -73,14 +73,14 @@ fn new_chart(stem: &str) -> Window {
     win
 }
 
-fn weather_bars(stem: &str) -> Window {
+pub fn weather_bars(stem: &str) -> Window {
     let mut win = new_chart(stem);
     put(&mut win, "m", "barY");
     win
 }
 
 /// What the shelf's cell for `channel` says.
-fn cell(win: &Window, channel: ShelfChannel) -> String {
+pub fn cell(win: &Window, channel: ShelfChannel) -> String {
     win.app
         .shelf_band()
         .expect("the chart has a shelf")
@@ -126,7 +126,7 @@ fn rain(win: &mut Window) -> f64 {
 }
 
 /// Open the y cell's settings by key, on the summary row.
-fn open_summary(win: &mut Window) {
+pub fn open_summary(win: &mut Window) {
     win.press("e");
     win.press("y");
     win.press("tab");
@@ -139,7 +139,7 @@ fn open_summary(win: &mut Window) {
     );
 }
 
-fn close_list(win: &mut Window) {
+pub fn close_list(win: &mut Window) {
     while win.app.shelf_holds_keys() {
         win.press("escape");
     }
@@ -154,7 +154,7 @@ fn drawn_summary(win: &Window) -> SettingRowDrawn {
 }
 
 /// Save the chart, open it again from its file, and answer its text.
-fn save_and_reopen(win: &mut Window) -> String {
+pub fn save_and_reopen(win: &mut Window) -> String {
     let name = win.app.draft().expect("the chart is a draft").name.clone();
     win.press("cmd-s");
     for _ in 0..3 {
@@ -561,14 +561,15 @@ fn a_colour_that_names_another_column_stays_when_the_groups_change() {
         put_column_layer(
             spec,
             plot,
-            0,
+            1,
             PlotAxis::X,
             "month",
             &columns(),
             &RuleWritten::default(),
         )
     });
-    assert_eq!(saved.matches("x: month").count(), 2, "{saved}");
+    // The bars are the second layer, and the dots keep the column they had.
+    assert_eq!(saved.matches("x: month").count(), 1, "{saved}");
     assert!(
         saved.contains("fill: goal"),
         "the dot lost its colour:\n{saved}"
@@ -590,7 +591,7 @@ fn a_colour_scale_stays_when_the_groups_change_to_the_column_it_is_of() {
         put_column_layer(
             spec,
             plot,
-            0,
+            1,
             PlotAxis::X,
             "goal",
             &columns(),

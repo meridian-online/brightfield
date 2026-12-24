@@ -1,0 +1,86 @@
+{
+  "example": "wind-map",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "vector",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"longitude","expression":"\"longitude\""},
+            "y": {"column":"latitude","expression":"\"latitude\""},
+            "rotate": {"column":"rotate","expression":"degrees(atan2(u, v))"},
+            "length": {"column":"length","expression":"2 * sqrt(u * u + v * v)"},
+            "stroke": {"column":"stroke","expression":"sqrt(u * u + v * v)"},
+            "id": {"column":"id","expression":"\"id\""}
+          },
+          "data": {
+            "rows": 4800,
+            "summary": {
+              "id": {"type":"value","nulls":0,"min":1,"max":4800,"sum":11522400},
+              "latitude": {"type":"value","nulls":0,"min":45.125,"max":59.875,"sum":252000},
+              "length": {"type":"value","nulls":0,"min":0.01465984179,"max":24.36900355,"sum":43568.86185},
+              "longitude": {"type":"value","nulls":0,"min":-9.875,"max":9.875,"sum":0},
+              "rotate": {"type":"value","nulls":0,"min":-179.9965725,"max":179.9318349,"sum":25592.50642},
+              "stroke": {"type":"value","nulls":0,"min":0.007329920893,"max":12.18450178,"sum":21784.43092}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[-9.875,9.875]},
+        "y": {"type":"linear","time":false,"domain":[45.125,59.875]},
+        "color": {"type":"linear","time":false,"domain":[0,12.18450178]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"slider","as":"length","min":1,"max":7,"step":0.1}],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "sweep over",
+      "selections": [{"name":"selected","value":[[1000]],"predicate":"(\"id\" IN (1000))","rows":1}],
+      "changed": []
+    },
+    {
+      "plot": 0,
+      "legend": 0,
+      "channel": "color",
+      "action": "brush",
+      "selections": [
+        {
+          "name": "selected",
+          "value": [3.046125444,9.138376332],
+          "predicate": "(sqrt(u * u + v * v) BETWEEN 3.046125444125917 AND 9.138376332377751)",
+          "rows": 2353
+        }
+      ],
+      "changed": []
+    },
+    {
+      "input": 0,
+      "action": "move to",
+      "selections": [{"name":"length","value":4}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 4800,
+            "summary": {
+              "id": {"type":"value","nulls":0,"min":1,"max":4800,"sum":11522400},
+              "latitude": {"type":"value","nulls":0,"min":45.125,"max":59.875,"sum":252000},
+              "length": {"type":"value","nulls":0,"min":0.02931968357,"max":48.73800711,"sum":87137.72369},
+              "longitude": {"type":"value","nulls":0,"min":-9.875,"max":9.875,"sum":0},
+              "rotate": {"type":"value","nulls":0,"min":-179.9965725,"max":179.9318349,"sum":25592.50642},
+              "stroke": {"type":"value","nulls":0,"min":0.007329920893,"max":12.18450178,"sum":21784.43092}
+            }
+          },
+          "channels": {"length":{"column":"length","expression":"4 * sqrt(u * u + v * v)"}}
+        }
+      ]
+    }
+  ]
+}
