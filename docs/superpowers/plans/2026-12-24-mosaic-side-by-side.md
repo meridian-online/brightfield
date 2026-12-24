@@ -16,12 +16,12 @@ Check: `cargo nextest run -p brightfield-spec -p brightfield-conformance -p brig
 - Extracts of the five large remote files, and the map from URL to extract.
 - `vendor/mosaic-output/*.json` for all 57.
 
-Check: running the capture twice gives the same bytes. Under a minute over four processes.
+Check: the capture exits 0, `mosaic-output/` holds exactly 57 files, and `node capture.mjs --check`, which runs it again, finds the same bytes. An example that fails to capture makes the exit code 1. Under a minute over four processes.
 
 ## Task 3: the comparison crate
 
 - `crates/brightfield-side-by-side`: load, encode, compare, record.
-- Unit tests that a changed row, a dropped mark, a moved domain and a wrong selection are each reported.
+- Unit tests that a changed row, a dropped mark, a moved domain and a wrong selection are each reported, and that a change to one row of a mark whose difference is already recorded fails.
 
 Check: `cargo nextest run -p brightfield-side-by-side`.
 
@@ -29,10 +29,11 @@ Check: `cargo nextest run -p brightfield-side-by-side`.
 
 - Layers 3 and 4 judge all 57 examples; the `conformance` binary moves to the new crate.
 - `gaps.yaml` and one differences file per example, each line with a cause.
-- Remove DEV-0001; regenerate `DEVIATIONS.md`.
-- The gate step runs both corpora; the nightly network step runs the examples that need an extension.
+- `settle_cell` leaves layers 3 and 4 to the differences files. Tests with DEV-0005 and DEV-0021 still in the registry: an unrecorded difference on `facet-interval` fails, and a fully recorded one passes.
+- Remove DEV-0001; regenerate `DEVIATIONS.md`. What depends on it: the ten curated `.expected.yaml` files, which declare layers 3 and 4 `pass` (every difference recorded) or `pending` (needs an extension); `tests/curated_preflight.rs`, which accepts a blocking component a gap names, for `mark-types.yaml` and `legends.yaml`; and the tests in `report.rs` and `conformance_binary.rs` that count suppressed cells or run the binary from this crate.
+- The gate step runs both corpora. The nightly network step compares all 57 and fails when it compared fewer.
 
-Check: `cargo run --bin conformance -- --corpus observed --layers 1,3,4` exits 0, and exits 1 when a recorded line is deleted.
+Check: `cargo nextest run -p brightfield-conformance -p brightfield-side-by-side`; `cargo run --bin conformance -- --corpus curated --layers 1,2,3,4` and `--corpus observed --layers 1,3,4` exit 0; the second exits 1 when a recorded line is deleted.
 
 ## Task 5: the count of supported names
 
