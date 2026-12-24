@@ -943,16 +943,23 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots (convert_charset, encrypt_column and the three
-    // script operators) are present; unbuilt slots (parquet_export,
-    // http_fetch) stay off until registered.
+    // Built production slots (convert_charset, encrypt_column, the three
+    // script operators and run_protocol) are present; unbuilt slots
+    // (parquet_export, http_fetch) stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
         .collect();
     assert_eq!(
         baseline,
-        vec!["convert_charset", "encrypt_column", "uv", "bun", "uvr"]
+        vec![
+            "convert_charset",
+            "encrypt_column",
+            "uv",
+            "bun",
+            "uvr",
+            "run_protocol"
+        ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
     assert!(operator_ui::by_op_name("http_fetch").is_none());
@@ -979,9 +986,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         prod.candidate(0).map(|c| c.longname),
         Some("op-encrypt-column")
     );
-    // The script operators sit under Shape and are found by their titles and
-    // by another tool's word for each.
-    for verb in ["op-uv", "op-bun", "op-uvr"] {
+    // The script operators and the one that runs another Protocol sit under
+    // Shape. Each is found by its title, the script operators by another
+    // tool's word for each, and the Protocol one by its long name.
+    for verb in ["op-uv", "op-bun", "op-uvr", "op-run-protocol"] {
         assert!(
             shape_rows.contains(&verb),
             "{verb} should sit under Shape: {shape_rows:?}"
@@ -994,6 +1002,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         ("uv run", "op-uv"),
         ("bun run", "op-bun"),
         ("Rscript", "op-uvr"),
+        ("Run a reusable Protocol", "op-run-protocol"),
+        ("run_protocol", "op-run-protocol"),
     ] {
         prod.update_query(query);
         assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{query}");

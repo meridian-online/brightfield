@@ -10,6 +10,7 @@
 
 pub mod convert_charset;
 pub mod encrypt_column;
+pub mod run_protocol;
 pub mod script;
 
 use std::cell::RefCell;
@@ -207,6 +208,7 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("uv", script::uv_slot),
     ("bun", script::bun_slot),
     ("uvr", script::uvr_slot),
+    ("run_protocol", run_protocol::slot),
 ];
 
 thread_local! {
@@ -431,9 +433,21 @@ mod tests {
         let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
         assert_eq!(
             names,
-            vec!["convert_charset", "encrypt_column", "uv", "bun", "uvr"]
+            vec![
+                "convert_charset",
+                "encrypt_column",
+                "uv",
+                "bun",
+                "uvr",
+                "run_protocol"
+            ]
         );
-        for (verb, op_name) in [("op-uv", "uv"), ("op-bun", "bun"), ("op-uvr", "uvr")] {
+        for (verb, op_name) in [
+            ("op-uv", "uv"),
+            ("op-bun", "bun"),
+            ("op-uvr", "uvr"),
+            ("op-run-protocol", "run_protocol"),
+        ] {
             assert_eq!(by_verb(verb).map(|u| u.op_name), Some(op_name));
         }
         assert_eq!(
@@ -463,6 +477,7 @@ mod tests {
         }
         assert!(by_verb("op-uv").is_some_and(|u| u.full_edition));
         assert!(by_verb("op-convert-charset").is_some_and(|u| !u.full_edition));
+        assert!(by_verb("op-run-protocol").is_some_and(|u| !u.full_edition));
         static FULL: OperatorUi = OperatorUi {
             op_name: "parquet_export",
             op_ref: "parquet_export@1",

@@ -280,6 +280,7 @@ mod ribbon;
 mod ribbon_keys;
 mod rosetta_refusal;
 mod run_control;
+mod run_protocol_form;
 mod save_records_operation;
 mod saved_protocol_working_directory;
 mod screen_lock_guard;
