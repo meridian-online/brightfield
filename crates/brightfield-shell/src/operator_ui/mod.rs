@@ -183,7 +183,10 @@ pub struct OperatorUi {
     /// the draft as it stands. The form writes the value only while the key
     /// still holds the value the hook last gave, so a value the reader typed
     /// is left alone. The value is a string, which the form's text fields read
-    /// from the draft on every frame.
+    /// from the draft on every frame. The key names a table the step makes:
+    /// the form adds `_2`, `_3` and so on to a value the Protocol already has
+    /// as a table or a step, so the step replaces no table of another's, and
+    /// it follows nothing while a kept step is corrected or a saved one edited.
     pub follow: Option<Follow>,
 }
 

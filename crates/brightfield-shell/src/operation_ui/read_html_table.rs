@@ -12,7 +12,8 @@
 use meridian_design::spacing;
 
 use super::form::{
-    bool_toggle, caption, note, scroll_form, stepped_int_field, text_field, SteppedIntField,
+    bool_toggle, caption, note, on_or_unset, scroll_form, stepped_int_field, text_field,
+    SteppedIntField,
 };
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 
@@ -20,16 +21,6 @@ use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, S
 pub const PATH_FIELD: &str = "read-html-table-path";
 /// The id of the form's `table_number` stepped integer field.
 pub const TABLE_NUMBER_FIELD: &str = "read-html-table-number";
-
-/// The draft's value for a switch that is off unless set: `true` when on, and
-/// no value when off, which leaves arc's own default.
-fn on_or_unset(on: bool) -> String {
-    if on {
-        "true".to_string()
-    } else {
-        String::new()
-    }
-}
 
 fn begin(_b: &Begin<'_>) -> Result<Draft, String> {
     let mut draft = Draft::empty("read-html-table");

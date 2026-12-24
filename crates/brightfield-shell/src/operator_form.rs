@@ -485,7 +485,8 @@ pub struct MakingOperator {
     pub step_name_edited: bool,
     /// The value the slot's [`OperatorUi::follow`] hook last gave its key,
     /// while the key still holds it; `None` once the reader has typed another
-    /// value there, when the slot has no hook, or when a saved step is edited.
+    /// value there, when the slot has no hook, or when the step is a saved one
+    /// being edited or a kept one being corrected.
     pub followed: Option<String>,
     /// Whether initial keyboard focus has been placed.
     pub initial_focus_done: bool,
@@ -560,15 +561,24 @@ impl MakingOperator {
             event: OperatorFormEvent::None,
             multiline_ids: Vec::new(),
         };
-        making.followed = making.follow_now().and_then(|(key, value)| {
-            (making
+        // A new draft opens on the name its slot derives. When the Protocol
+        // already has a table of that name, the draft takes the free one
+        // before the form is first drawn.
+        if let Some((key, derived)) = making.derived_now() {
+            let held = making
                 .draft
                 .with
                 .get(key)
-                .and_then(serde_json::Value::as_str)
-                == Some(value.as_str()))
-            .then_some(value)
-        });
+                .and_then(serde_json::Value::as_str);
+            if held == Some(derived.as_str()) {
+                let free = making.free_table_name(&derived);
+                making
+                    .draft
+                    .with
+                    .insert(key.to_string(), serde_json::Value::String(free.clone()));
+                making.followed = Some(free);
+            }
+        }
         making.seed_buffers_from_draft();
         // Expand optional settings automatically when editing a step that
         // already sets one of the folded optional keys.
@@ -711,14 +721,36 @@ impl MakingOperator {
     }
 
     /// What the slot's [`OperatorUi::follow`] hook gives for the draft as it
-    /// stands: the key that follows and its value. `None` when the slot has no
-    /// hook, or when a saved step is edited, whose table later steps may read.
-    fn follow_now(&self) -> Option<(&'static str, String)> {
-        if self.mode != OperatorFormMode::Create {
+    /// stands: the key that follows and the value the slot derives for it.
+    /// `None` when the slot has no hook, and when the step is a saved one
+    /// being edited or a kept one being corrected, whose table later steps
+    /// may read under the name it has.
+    fn derived_now(&self) -> Option<(&'static str, String)> {
+        if self.step_name_locked() {
             return None;
         }
         let hook = self.slot?.follow?;
         hook(&self.draft)
+    }
+
+    /// `name`, or `name_2`, `name_3` and so on when the Protocol already has a
+    /// table or a step called `name` in any case, so a followed table name
+    /// never replaces a table another step makes.
+    fn free_table_name(&self, name: &str) -> String {
+        let taken: Vec<String> = self
+            .tables
+            .iter()
+            .chain(&self.existing_step_names)
+            .cloned()
+            .collect();
+        operator_ui::unique_step_name(name, &taken)
+    }
+
+    /// The key that follows and the value it should hold now: what
+    /// [`Self::derived_now`] gives, kept off the names the Protocol has taken.
+    fn follow_now(&self) -> Option<(&'static str, String)> {
+        let (key, derived) = self.derived_now()?;
+        Some((key, self.free_table_name(&derived)))
     }
 
     /// Run the slot's [`OperatorUi::follow`] hook after a change: its key takes
@@ -3176,6 +3208,15 @@ mod tests {
     }
 
     fn making_pdf_read(mode: OperatorFormMode, output: &str) -> MakingOperator {
+        making_pdf_read_beside(mode, output, &[])
+    }
+
+    /// A `pdf_read` form over a Protocol that has `tables`.
+    fn making_pdf_read_beside(
+        mode: OperatorFormMode,
+        output: &str,
+        tables: &[&str],
+    ) -> MakingOperator {
         let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
         draft.step_name = "read_pdf".to_string();
         draft.with.insert(
@@ -3190,7 +3231,7 @@ mod tests {
             corrects: None,
             original_description: None,
             protocol_dir: None,
-            tables: Vec::new(),
+            tables: tables.iter().map(|table| (*table).to_string()).collect(),
             columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: Vec::new(),
@@ -3250,6 +3291,83 @@ mod tests {
         assert_eq!(making.followed, None);
         set_with(&mut making, "path", "raw/report.pdf");
         assert_eq!(with_str(&making, "output"), Some("pdf_pages"));
+    }
+
+    #[test]
+    fn a_kept_step_being_corrected_keeps_its_output_when_its_path_changes() {
+        // The kept step's output is the name its path derives, as it is when
+        // the reader never typed one, and it stays put all the same.
+        let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
+        draft.step_name = "read_report".to_string();
+        for (key, value) in [("path", "raw/report.pdf"), ("output", "report")] {
+            draft.with.insert(
+                key.to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
+        }
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(&operator_ui::pdf_read::UI),
+            description: pdf_read_description(),
+            draft,
+            corrects: Some("read_report".to_string()),
+            original_description: None,
+            protocol_dir: None,
+            tables: vec!["report".to_string()],
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: vec!["read_report".to_string()],
+        });
+        assert_eq!(making.followed, None);
+        assert_eq!(with_str(&making, "output"), Some("report"));
+
+        set_with(&mut making, "path", "raw/other.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+    }
+
+    #[test]
+    fn a_followed_output_steps_past_a_table_the_protocol_has() {
+        let mut making = making_pdf_read_beside(OperatorFormMode::Create, "pdf_pages", &["survey"]);
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages"));
+
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_2"));
+        // A file whose name is free takes it, and the taken one is stepped
+        // past again when the path comes back to it.
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_2"));
+
+        // A typed name is the reader's own, taken or not.
+        set_with(&mut making, "output", "survey");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/third.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey"));
+    }
+
+    #[test]
+    fn a_followed_output_steps_past_a_table_named_in_another_case() {
+        let mut making = making_pdf_read_beside(
+            OperatorFormMode::Create,
+            "pdf_pages",
+            &["Survey", "SURVEY_2"],
+        );
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_3"));
+    }
+
+    #[test]
+    fn a_new_draft_opens_past_a_taken_default_table() {
+        // A second PDF step in a Protocol whose first still writes the
+        // default table opens on the next free name and follows from there.
+        let mut making =
+            making_pdf_read_beside(OperatorFormMode::Create, "pdf_pages", &["pdf_pages"]);
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages_2"));
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages_2"));
+
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
     }
 
     #[test]

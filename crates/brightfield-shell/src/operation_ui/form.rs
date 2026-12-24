@@ -574,6 +574,35 @@ pub(super) fn typed_columns(
     changed.then(|| format_typed_columns(&columns))
 }
 
+/// The draft's value for a switch that is off unless set: `true` when on, and
+/// no value when off, which leaves arc's own default.
+#[must_use]
+pub(super) fn on_or_unset(on: bool) -> String {
+    if on {
+        "true".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Whether the first row a reader reads holds the column names: arc's
+/// default, unless the draft's `header` says `false`.
+#[must_use]
+pub(super) fn header_on(draft: &Draft) -> bool {
+    draft.value("header").map(str::trim) != Some("false")
+}
+
+/// The draft's value for `header`: no value when on, which is arc's default,
+/// and `false` when off.
+#[must_use]
+pub(super) fn header_value(on: bool) -> String {
+    if on {
+        String::new()
+    } else {
+        "false".to_string()
+    }
+}
+
 #[cfg(test)]
 pub(super) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
     crate::one_step::ColumnFacts {
@@ -669,6 +698,23 @@ mod tests {
         assert_eq!(format_typed_columns(&[]), "");
         assert!(parse_typed_columns("").is_empty());
         assert!(parse_typed_columns("id BIGINT").is_empty());
+    }
+
+    #[test]
+    fn a_switch_at_arcs_default_holds_no_value() {
+        assert_eq!(on_or_unset(true), "true");
+        assert_eq!(on_or_unset(false), "");
+        assert_eq!(header_value(true), "");
+        assert_eq!(header_value(false), "false");
+
+        let mut draft = Draft::empty("read-ods");
+        assert!(header_on(&draft));
+        draft.set("header", header_value(false));
+        assert!(!header_on(&draft));
+        draft.set("header", " false ".to_string());
+        assert!(!header_on(&draft));
+        draft.set("header", header_value(true));
+        assert!(header_on(&draft));
     }
 
     #[test]

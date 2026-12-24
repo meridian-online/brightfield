@@ -13,7 +13,8 @@
 use meridian_design::spacing;
 
 use super::form::{
-    bool_toggle, caption, note, scroll_form, stepped_int_field, text_field, SteppedIntField,
+    bool_toggle, caption, header_on, header_value, note, on_or_unset, scroll_form,
+    stepped_int_field, text_field, SteppedIntField,
 };
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 
@@ -21,32 +22,6 @@ use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, S
 pub const SHEET_FIELD: &str = "read-google-sheet-sheet";
 /// The id of the form's `gid` stepped integer field.
 pub const GID_FIELD: &str = "read-google-sheet-gid";
-
-/// Whether the first row holds the column names: arc's default, unless the
-/// draft says `false`.
-fn header_on(draft: &Draft) -> bool {
-    draft.value("header").map(str::trim) != Some("false")
-}
-
-/// The draft's value for `header`: no value when on, which is arc's default,
-/// and `false` when off.
-fn header_value(on: bool) -> String {
-    if on {
-        String::new()
-    } else {
-        "false".to_string()
-    }
-}
-
-/// The draft's value for a switch that is off unless set: `true` when on, and
-/// no value when off, which leaves arc's own default.
-fn on_or_unset(on: bool) -> String {
-    if on {
-        "true".to_string()
-    } else {
-        String::new()
-    }
-}
 
 fn begin(_b: &Begin<'_>) -> Result<Draft, String> {
     let mut draft = Draft::empty("read-google-sheet");

@@ -10,7 +10,9 @@
 
 use meridian_design::spacing;
 
-use super::form::{bool_toggle, caption, note, scroll_form, text_field, typed_columns};
+use super::form::{
+    bool_toggle, caption, header_on, header_value, note, scroll_form, text_field, typed_columns,
+};
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 
 /// The id of the form's `path` text field.
@@ -19,22 +21,6 @@ pub const PATH_FIELD: &str = "read-ods-path";
 pub const SHEET_FIELD: &str = "read-ods-sheet";
 /// The id of the form's `range` text field.
 pub const RANGE_FIELD: &str = "read-ods-range";
-
-/// Whether the first row read holds the column names: arc's default, unless
-/// the draft says `false`.
-fn header_on(draft: &Draft) -> bool {
-    draft.value("header").map(str::trim) != Some("false")
-}
-
-/// The draft's value for `header`: no value when on, which is arc's default,
-/// and `false` when off.
-fn header_value(on: bool) -> String {
-    if on {
-        String::new()
-    } else {
-        "false".to_string()
-    }
-}
 
 fn begin(_b: &Begin<'_>) -> Result<Draft, String> {
     let mut draft = Draft::empty("read-ods");

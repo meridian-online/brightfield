@@ -11,7 +11,7 @@
 
 use meridian_design::spacing;
 
-use super::form::{bool_toggle, caption, choice_row, note, scroll_form, text_field};
+use super::form::{bool_toggle, caption, choice_row, note, on_or_unset, scroll_form, text_field};
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 
 const FORMATS: [(&str, &str); 2] = [("access", "access log"), ("syslog", "syslog")];
@@ -39,16 +39,6 @@ fn format_note(format: &str) -> &'static str {
         "Syslog messages in the RFC 5424 form or the older BSD form."
     } else {
         "Apache and nginx access logs, in the Common or Combined Log Format."
-    }
-}
-
-/// The draft's value for a switch that is off unless set: `true` when on, and
-/// no value when off, which leaves arc's own default.
-fn on_or_unset(on: bool) -> String {
-    if on {
-        "true".to_string()
-    } else {
-        String::new()
     }
 }
 

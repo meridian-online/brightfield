@@ -11,23 +11,15 @@
 
 use meridian_design::spacing;
 
-use super::form::{bool_toggle, caption, note, scroll_form, text_field, typed_columns};
+use super::form::{
+    bool_toggle, caption, note, on_or_unset, scroll_form, text_field, typed_columns,
+};
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 
 /// The id of the form's `path` text field.
 pub const PATH_FIELD: &str = "read-xml-path";
 /// The id of the form's `record` text field.
 pub const RECORD_FIELD: &str = "read-xml-record";
-
-/// The draft's value for a switch that is off unless set: `true` when on, and
-/// no value when off, which leaves arc's own default.
-fn on_or_unset(on: bool) -> String {
-    if on {
-        "true".to_string()
-    } else {
-        String::new()
-    }
-}
 
 /// Set `columns`, clearing `all_varchar` when a column is listed: arc refuses
 /// the two together.
