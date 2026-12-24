@@ -1714,7 +1714,7 @@ impl MarkLower for BarLowerer {
 /// through [`SimpleLowerer`] unchanged.
 ///
 /// A `text` mark's label may be an aggregate too, worked out over the same
-/// groups under a name of its own ([`LABEL_COL`]), so a label that is the
+/// groups under a name of its own (`LABEL_COL`), so a label that is the
 /// largest of a column can stand at that column's average.
 pub struct SummaryLowerer;
 
