@@ -547,6 +547,10 @@ fn a_session_in_stored_order_pages_the_rows_as_the_file_holds_them() {
             "{condition}"
         );
     }
+    // Nor does a row's own values, which leave out the number the order adds.
+    let values = brightfield_engine::ROW_VALUES;
+    let whole = format!("{values} IN (SELECT {values} FROM t WHERE b = 3)");
+    assert_eq!(ids(&session, &view(Some(&whole), None), 300), kept);
     // The cell under the cursor is read from the row the page shows there.
     assert_eq!(
         session

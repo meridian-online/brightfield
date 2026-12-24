@@ -218,3 +218,25 @@ fn marks_are_on_the_same_rows_after_a_run_and_after_a_reopen() {
         saved
     );
 }
+
+/// A table with no column to chart opens on a page with no chart's mark, and its
+/// marked rows are counted from the table all the same.
+#[test]
+fn the_marks_on_a_table_with_no_chart_are_counted_from_its_rows() {
+    let dir = scenes::scratch().join("marks-no-chart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("flags.csv");
+    std::fs::write(&file, "status,code\nready,7007\nready,7007\n,7007\n").unwrap();
+    let boot = Boot::data_file(&file.to_string_lossy()).expect("the file opens");
+    assert!(boot.has_no_charts());
+    let mut win = scenes::Window::open(boot);
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win.press("1");
+    counted(&mut win);
+    assert_eq!(rows(&win), 3);
+    assert_eq!(
+        count(&win, Mark::Selected),
+        2,
+        "two of the rows hold the same values"
+    );
+}

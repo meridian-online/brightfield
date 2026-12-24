@@ -369,8 +369,23 @@ impl HistoryStore {
                 )
             })?;
             // SQL rewritten to do without a step the next version drops is that
-            // version's: this one still has the step, and read it.
-            for name in until.iter().flat_map(|until| until.dropped(&text, &step)) {
+            // version's, when it began with it: this one still has the step, and
+            // read it.
+            let mut dropped = until
+                .as_ref()
+                .map(|until| until.dropped(&text, &step))
+                .unwrap_or_default();
+            if let Some(until) = until.as_ref().filter(|_| !dropped.is_empty()) {
+                let named = sql_files(&until.next).iter().any(|(_, f)| *f == inside);
+                let began = until.at + OWN_SQL;
+                if !named
+                    || text_at(&history, &file, began, gone.as_ref(), now.as_deref())?.as_ref()
+                        != Some(&then)
+                {
+                    dropped.clear();
+                }
+            }
+            for name in dropped {
                 if !reads(&then, &name) {
                     if let Some(sql) = read_before(&history, &file, entries[i].at, at, &name) {
                         then = sql;
@@ -671,6 +686,30 @@ mod tests {
         s.store().step_protocol_back(&s.dir(), &plain).unwrap();
         assert_eq!(read(s.sql("joined")), "FROM raw JOIN raw_2");
         assert!(reads("a.clean, x", "clean") && !reads("cleaned", "clean"));
+    }
+
+    #[test]
+    fn an_edit_that_stops_reading_a_step_survives_a_step_back_past_that_step() {
+        // The version stepped back to has no step `b`, then one with other SQL.
+        for first_has_b in [false, true] {
+            let s = Scratch::new();
+            std::fs::write(s.sql("a"), "SELECT 1").unwrap();
+            std::fs::write(s.sql("b"), "SELECT 0").unwrap();
+            let first = s.save(if first_has_b { &["a", "b"] } else { &["a"] });
+            std::thread::sleep(OWN_SQL * 2);
+            std::fs::write(s.sql("x"), "SELECT 2").unwrap();
+            rewrite(&s, "b", "FROM x");
+            let second = s.save(&["a", "x", "b"]);
+            std::thread::sleep(OWN_SQL * 2);
+            rewrite(&s, "b", "FROM raw");
+            for _ in 0..2 {
+                s.store().step_protocol_back(&s.dir(), &first).unwrap();
+                std::thread::sleep(OWN_SQL * 2);
+                s.store().step_protocol_back(&s.dir(), &second).unwrap();
+                assert_eq!(read(s.sql("b")), "FROM raw", "{first_has_b}");
+                std::thread::sleep(OWN_SQL * 2);
+            }
+        }
     }
 
     #[test]

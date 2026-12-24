@@ -70,9 +70,11 @@ pub(crate) const KEY_COLUMN: &str = "__bf_row_key";
 /// A row's key, as an expression over its columns: 64 bits of the MD5 of its
 /// values written as text, without the columns that say where it was read from.
 #[must_use]
-pub fn key_sql() -> &'static str {
-    "md5_number_lower(CAST(row(*COLUMNS(lambda c: c NOT IN \
-     ('__source_file', '__source_part', '__source_row'))) AS VARCHAR))"
+pub fn key_sql() -> String {
+    format!(
+        "md5_number_lower(CAST({} AS VARCHAR))",
+        brightfield_engine::ROW_VALUES
+    )
 }
 
 /// One of the three marks.
@@ -707,11 +709,13 @@ impl ChartDoc {
             .as_ref()
             .map(|c| c.key)
             .or(self.row_marks.counted.map(|(key, _)| key));
+        // A page with no charts has rows to read, and no chart's mark.
+        let no_charts = self.has_no_charts();
         let Some(coordinator) = self.live_coordinator() else {
             return;
         };
         let key = (coordinator.serial(), revision);
-        if asked == Some(key) || coordinator.session().mark_count() == 0 {
+        if asked == Some(key) || (coordinator.session().mark_count() == 0 && !no_charts) {
             return;
         }
         let session = coordinator.session();

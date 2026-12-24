@@ -87,7 +87,7 @@ pub use sql_ast::{
 };
 pub use sql_gate::{
     condition_has_star, condition_statement_count, order_statement_count, plain_select,
-    read_only_statement, statement_reading, PlainSelect, StatementReading,
+    read_only_statement, statement_reading, PlainSelect, StatementReading, ROW_VALUES,
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
