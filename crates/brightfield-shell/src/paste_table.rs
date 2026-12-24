@@ -272,7 +272,10 @@ impl PastedTable {
     #[must_use]
     pub fn csv(&self) -> String {
         let field = |value: &str| {
-            if value.contains([',', '"', '\n', '\r']) || value.trim() != value {
+            // Besides what CSV asks for, the characters DuckDB may take for the
+            // separator or the quote as it works out how the file is written.
+            let quoted = [',', '"', '\n', '\r', ';', '|', '\t', '\''];
+            if value.contains(quoted) || value.trim() != value {
                 format!("\"{}\"", value.replace('"', "\"\""))
             } else {
                 value.to_owned()
@@ -425,6 +428,39 @@ mod tests {
         again.set_separator(Separator::Comma);
         assert_eq!(again.columns(), table.columns());
         assert_eq!(again.rows(), table.rows());
+    }
+
+    #[test]
+    fn the_file_loads_as_the_table_shown() {
+        for text in [
+            "note\nSmith; John\nDoe; Jane",
+            "note\na|b\nc|d\nplain",
+            "name\tn\n'x'\t1\n'z'\t2",
+        ] {
+            let table = read(text);
+            assert!(table.names_first(), "{text}");
+            let dir = tempfile::tempdir().unwrap();
+            let file = table.write_into(dir.path(), "pasted").unwrap();
+            let conn = duckdb::Connection::open_in_memory().unwrap();
+            let columns: Vec<String> = table
+                .columns()
+                .iter()
+                .map(|name| format!("\"{name}\"::VARCHAR"))
+                .collect();
+            let sql = format!(
+                "SELECT {} FROM read_csv('{}')",
+                columns.join(", "),
+                file.display()
+            );
+            let loaded: Vec<Vec<String>> = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |row| (0..columns.len()).map(|at| row.get(at)).collect())
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(loaded, table.rows(), "{text}");
+        }
     }
 
     #[test]

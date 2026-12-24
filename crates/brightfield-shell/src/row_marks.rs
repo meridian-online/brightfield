@@ -69,10 +69,12 @@ pub(crate) const KEY_COLUMN: &str = "__bf_row_key";
 
 /// A row's key, as an expression over its columns: 64 bits of the MD5 of its
 /// values written as text, without the columns that say where it was read from.
+/// The text is JSON, which writes a time with a zone in UTC; plain text writes it
+/// in the Mac's own zone, and the key would change with it.
 #[must_use]
 pub fn key_sql() -> String {
     format!(
-        "md5_number_lower(CAST({} AS VARCHAR))",
+        "md5_number_lower(CAST(CAST({} AS JSON) AS VARCHAR))",
         brightfield_engine::ROW_VALUES
     )
 }
@@ -780,6 +782,21 @@ mod tests {
                 (*key, marks)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rows_key_is_the_same_in_another_time_zone() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let key = |zone: &str| -> u64 {
+            conn.execute_batch(&format!("SET TimeZone = '{zone}'"))
+                .unwrap();
+            let sql = format!(
+                "SELECT {} FROM (SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' AS at, 1 AS n)",
+                key_sql()
+            );
+            conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(key("UTC"), key("Asia/Tokyo"));
     }
 
     #[test]
