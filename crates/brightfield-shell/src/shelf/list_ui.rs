@@ -2003,8 +2003,14 @@ fn sentence_case(reason: &str) -> String {
 #[must_use]
 pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(drawn) = row.drawn_instead {
+        // Another mark draws a `log` or `quantile` this chart's do not.
+        let who = if row.colour.as_ref().is_some_and(|facts| facts.undrawn_here) {
+            "this chart"
+        } else {
+            "Brightfield"
+        };
         return format!(
-            "The file sets {}, which Brightfield cannot draw, so the chart draws {drawn}. {}",
+            "The file sets {}, which {who} cannot draw, so the chart draws {drawn}. {}",
             row.value, row.says
         );
     }

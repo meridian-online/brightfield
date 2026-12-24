@@ -344,7 +344,7 @@ fn point(name: &str) -> (f64, f64) {
     (*lon, *lat)
 }
 
-/// AC1's pin, for every projection at once: a known coordinate lands where
+/// For every projection at once, a known coordinate lands where
 /// d3-geo lands it, and not at the linear `(lon, lat)` an unprojected scatter
 /// would draw.
 #[test]
@@ -389,7 +389,7 @@ fn a_projection_moves_a_coordinate_off_its_linear_position() {
     }
 }
 
-/// AC5's list, as a test rather than as prose in a pull request: every name
+/// Every name
 /// Mosaic's schema declares resolves, and the set that does is the whole set.
 #[test]
 fn every_mosaic_projection_name_resolves() {
@@ -404,8 +404,8 @@ fn every_mosaic_projection_name_resolves() {
 }
 
 /// The catalogue is closed, not open: a name that is not Mosaic's is still
-/// refused, so `ParseWarning::UnknownProjection` keeps a reason to exist. This
-/// is the half of AC3 that a widening cannot be allowed to delete.
+/// refused, so `ParseWarning::UnknownProjection` keeps a reason to exist. A
+/// widening of the catalogue must not delete this refusal.
 #[test]
 fn a_name_outside_mosaics_vocabulary_is_still_refused() {
     for name in [

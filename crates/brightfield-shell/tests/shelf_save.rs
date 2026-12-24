@@ -291,13 +291,13 @@ impl Window {
             "space did not open the palette"
         );
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.press(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -440,7 +440,7 @@ fn lines_with<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
     text.lines().filter(|l| l.contains(needle)).collect()
 }
 
-/// **AC1.** `median_income` on x and `median_house_value` on colour by keys,
+/// `median_income` on x and `median_house_value` on colour by keys,
 /// then Save, writes a chart file holding both. The test counts the lines the
 /// file carries: `x: 'median_income'` where the generated map had
 /// `x: 'longitude'` and `fill: median_house_value` once.
@@ -476,7 +476,7 @@ fn by_keys_median_income_on_x_and_median_house_value_on_colour_save_a_chart_file
     );
 }
 
-/// **AC2.** The same two edits by pointer, from the same start, then Save,
+/// The same two edits by pointer, from the same start, then Save,
 /// write a chart file with the same bytes as the keys' did. The start is one
 /// data file: the pointer's window opens over the folder the keys' window saved
 /// into, with what that Save wrote taken away, so the chart file's `file:` line
@@ -512,7 +512,7 @@ fn by_pointer_the_same_two_edits_save_the_same_bytes_as_by_keys() {
     }
 }
 
-/// **AC3.** Closing the window and reopening the saved Protocol draws the hero
+/// Closing the window and reopening the saved Protocol draws the hero
 /// with both columns, and its band names both.
 #[test]
 fn reopening_the_saved_protocol_draws_the_hero_with_both_and_the_band_names_both() {

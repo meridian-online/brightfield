@@ -328,7 +328,7 @@ impl Window {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the window keeps drawing
+// The window keeps drawing
 // ---------------------------------------------------------------------------
 
 /// Taking a start whose source is fetched leaves the window drawing: more than
@@ -386,7 +386,7 @@ fn the_window_keeps_drawing_while_a_remote_start_is_fetching() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the readout
+// The readout
 // ---------------------------------------------------------------------------
 
 /// While the fetch is outstanding the card's foot reads what has arrived
@@ -496,7 +496,7 @@ fn the_card_reads_the_count_alone_when_no_length_was_declared() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a fetch that fails
+// A fetch that fails
 // ---------------------------------------------------------------------------
 
 /// A fetch that cannot reach what it was told to read raises a banner naming
@@ -722,7 +722,7 @@ fn an_archive_that_is_not_the_authors_file_is_refused_and_leaves_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — the local starts are untouched
+// The local starts are untouched
 // ---------------------------------------------------------------------------
 
 /// No start but the remote ones has anything to fetch, and the crosswalk

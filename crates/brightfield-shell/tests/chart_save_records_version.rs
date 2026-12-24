@@ -7,7 +7,7 @@
 //! replaces as a checkpoint before it and the text written as a save after it.
 //!
 //! The tests drive Save through the gesture a person has — the chart palette on
-//! `space`, `save-spec` typed, enter — as `tests/chart_save_writes_chart.rs`
+//! `space`, `save-protocol` typed, enter — as `tests/chart_save_writes_chart.rs`
 //! does, and read the history back through arcform's own [`LocalHistory`], not
 //! through anything brightfield wrote, so the list a test reads is the list a
 //! person's `arc history list --file` would print.
@@ -214,13 +214,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -237,10 +237,10 @@ impl Session {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the text a second Save replaces is in the chart file's history
+// The text a second Save replaces is in the chart file's history
 // ---------------------------------------------------------------------------
 
-/// **AC1.** A Save, a second chart edit and a second Save: the chart file's
+/// A Save, a second chart edit and a second Save: the chart file's
 /// history lists the text of the file as it stood before the second Save, and
 /// the text the second Save wrote.
 ///
@@ -251,7 +251,7 @@ impl Session {
 /// would be in the history nowhere.
 #[test]
 fn after_two_saves_the_chart_files_history_lists_the_text_the_second_save_replaced() {
-    let mut session = Session::open("ac1");
+    let mut session = Session::open("replaced-text");
     session.throw("population", ScaleType::Log);
     session.save();
     let before_second = session.chart_text();
@@ -362,10 +362,10 @@ fn a_chart_file_changed_by_hand_between_two_saves_is_kept_as_a_checkpoint() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the Protocol's own history is as it was
+// The Protocol's own history is as it was
 // ---------------------------------------------------------------------------
 
-/// **AC2.** The Protocol's own history for the folder lists what it listed
+/// The Protocol's own history for the folder lists what it listed
 /// before the two Saves.
 ///
 /// The Protocol's history is given an entry first, so the test compares two
@@ -373,7 +373,7 @@ fn a_chart_file_changed_by_hand_between_two_saves_is_kept_as_a_checkpoint() {
 /// the two Saves, so an empty one cannot pass for a history left alone.
 #[test]
 fn the_protocols_own_history_lists_what_it_listed_before_two_saves() {
-    let mut session = Session::open("ac2");
+    let mut session = Session::open("own-history");
     let recorded = session
         .history()
         .record_save(&session.folder, "name: earlier\n")
@@ -405,16 +405,16 @@ fn the_protocols_own_history_lists_what_it_listed_before_two_saves() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the folder gains the Protocol and the chart, and nothing else
+// The folder gains the Protocol and the chart, and nothing else
 // ---------------------------------------------------------------------------
 
-/// **AC3.** After two Saves the data file's folder has gained `arcform.yaml`,
+/// After two Saves the data file's folder has gained `arcform.yaml`,
 /// `models/`, `dashboards/` and arc's version log, and no other entry: the
 /// versions' texts live in the store and not beside the data, and the log
 /// beside the Protocol names them without their contents.
 #[test]
 fn two_saves_leave_the_data_folder_with_the_protocol_the_chart_and_nothing_else() {
-    let mut session = Session::open("ac3");
+    let mut session = Session::open("folder");
     let before = session.folder_entries();
     assert_eq!(before, vec![HOUSING_FILE.to_string()]);
 
@@ -450,17 +450,17 @@ fn two_saves_leave_the_data_folder_with_the_protocol_the_chart_and_nothing_else(
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a store that cannot be opened
+// A store that cannot be opened
 // ---------------------------------------------------------------------------
 
-/// **AC4.** When the store cannot be opened, Save writes the chart and the
+/// When the store cannot be opened, Save writes the chart and the
 /// window says that no version was recorded; a later Save that can record takes
 /// the banner down.
 ///
 /// The store's root is under a file, so no folder can be made there.
 #[test]
 fn a_store_that_cannot_be_opened_leaves_the_chart_written_and_the_window_says_so() {
-    let mut session = Session::open_with("ac4", |root| {
+    let mut session = Session::open_with("no-store", |root| {
         let blocker = root.join("blocker");
         std::fs::write(&blocker, "not a folder").expect("a file where the store's root belongs");
         HistoryStore::At(blocker.join("history"))

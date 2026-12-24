@@ -396,7 +396,7 @@ mod tests {
     }
 
     /// **The default limit is a default, and the limit is a knob.** Both
-    /// halves of AC1's second clause, on the emitted source; the picture half
+    /// halves, on the emitted source; the picture half
     /// is `tests/ranked_category_bars.rs`.
     #[test]
     fn the_row_cap_defaults_and_is_configurable() {

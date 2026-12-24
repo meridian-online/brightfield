@@ -128,7 +128,7 @@ fn list_on_scale_row(attrs: &str, drawn: &ScaleSet) -> ColumnList {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: what the row reads, and that it stays unset.
+// What the row reads, and that it stays unset.
 // ---------------------------------------------------------------------------
 
 /// **An axis of names reads `band` and an axis of dates reads `time`, each from
@@ -204,7 +204,7 @@ fn with_no_scales_drawn_the_row_reads_the_type_the_plot_resolves_to() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: what `h` and `l` do on the row, and the sentence under it.
+// What `h` and `l` do on the row, and the sentence under it.
 // ---------------------------------------------------------------------------
 
 /// **`l` on a band or a time row leaves it reading band or time**, and so do

@@ -633,7 +633,7 @@ height: {H}
     )
 }
 
-/// **AC1: a settled navigation re-picks the modulus for the narrowed extent.**
+/// **A settled navigation re-picks the modulus for the narrowed extent.**
 ///
 /// Measured before this closed: a navigated 3,892,783-row extent drew 30,265
 /// (1/128 — the rate the FULL 10,000,000-row table needed). A fresh open of a
@@ -724,7 +724,7 @@ fn a_settled_navigation_repicks_the_modulus_for_the_narrowed_extent() {
     let _ = std::fs::remove_dir_all(&narrow_dir);
 }
 
-/// **AC3: zooming out re-coarsens by the same rule.**
+/// **Zooming out re-coarsens by the same rule.**
 ///
 /// A repair that only ever narrows the modulus to match whatever is currently
 /// in view — but never widens it back out — is a one-way ratchet: the picture
@@ -872,7 +872,7 @@ fn the_ten_million_row_example_is_a_band_with_no_stripes_when_zoomed_in() {
     );
 }
 
-/// **AC4: zooming in densifies; it does not reshuffle.**
+/// **Zooming in densifies; it does not reshuffle.**
 ///
 /// [`TEN_MILLION`]'s own `description` states the nesting claim this proves: a
 /// point drawn at a coarser rate is drawn at a finer one too. The mechanism is
@@ -1041,4 +1041,36 @@ height: {H}
     assert_eq!(fact.of, rows, "`of` counts every row of the copy");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A bar over more rows than can be drawn still ends at its total.** The
+/// same rows as a scatter are sampled; as a bar they are added up in the
+/// query, so the axis reaches the whole sum and no notice claims a sample.
+#[test]
+fn a_bar_past_the_ceiling_ends_at_the_total_of_all_its_rows() {
+    let rows = MEASURED_INKED_MAX + 4;
+    let bars = categorical_scatter(rows, 4, "x")
+        .replace("mark: dot", "mark: barY")
+        .replace("((i * 40503 + 12345) % 100019) / 1000.0 ", "1.0");
+    let (dir, path) = fixture("stacked-bar", &bars);
+    let composed = compose_unflagged(&path);
+    let top = composed.plots[0]
+        .scales
+        .get(Channel::Y)
+        .and_then(Scale::domain_max)
+        .expect("a value axis");
+    assert!(
+        top >= (rows / 4) as f64,
+        "each of the four bars holds {} rows of one unit, and the axis stops at {top}",
+        rows / 4
+    );
+    let png = dir.join("bars.png");
+    capture_vello_only(composed, 1.0, &png).expect("capture");
+    let sampled = {
+        let (_, path) = fixture("stacked-bar-dots", &bars.replace("mark: barY", "mark: dot"));
+        let png = dir.join("dots.png");
+        capture_vello_only(compose_unflagged(&path), 1.0, &png).expect("capture");
+        ink_in_band(&png)
+    };
+    assert!(sampled > ink_in_band(&png), "the notice is the dots' alone");
 }

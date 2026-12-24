@@ -15,7 +15,9 @@ use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
-use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
+use brightfield_spec::analysis::{
+    analyse_spec, rows_page, ChannelField, ComponentPath, SpecAnalysis,
+};
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::layout::{
@@ -528,10 +530,22 @@ impl LiveDashboard {
     /// column explorer describe. `None` for a rows mark with inline data.
     #[must_use]
     pub fn rows_source(&self) -> Option<&str> {
+        self.rows_read().map(|(source, _)| source)
+    }
+
+    /// The source the rows at [`Self::rows_mark`] are read from and the
+    /// selection they are filtered by: the mark's own, or, on a page with no
+    /// charts, the page's ([`rows_page`]).
+    fn rows_read(&self) -> Option<(&str, Option<&str>)> {
+        if let Some(page) = rows_page(&self.spec) {
+            return Some((page.source, page.filter_by));
+        }
         let marks = collect_marks(&self.spec);
-        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
-            Some(MarkData::From { source, .. }) => Some(source.as_str()),
-            _ => None,
+        match marks.get(self.rows_mark())?.data.as_ref()? {
+            MarkData::From {
+                source, filter_by, ..
+            } => Some((source, filter_by.as_ref().map(|by| by.0.as_str()))),
+            MarkData::Inline(_) => None,
         }
     }
 
@@ -1284,7 +1298,7 @@ impl LiveDashboard {
         // choosing the rate, and going through it here would flip
         // `sample_is_automatic` to false on the very re-derivation meant to
         // keep it true — the next zoom would then find the flag off and stop
-        // re-asking, which is the one-way ratchet AC3 exists to rule out.
+        // re-asking, which is the one-way ratchet this line rules out.
         if navigated && self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
@@ -1644,19 +1658,14 @@ impl LiveDashboard {
     /// so it is not a narrowing however much it holds.
     #[must_use]
     pub fn rows_narrowed(&self) -> bool {
-        let marks = collect_marks(&self.spec);
-        let Some(MarkData::From {
-            filter_by: Some(by),
-            ..
-        }) = marks.get(self.rows_mark()).and_then(|m| m.data.as_ref())
-        else {
+        let Some((_, Some(by))) = self.rows_read() else {
             return false;
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
         self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
             .iter()
-            .any(|(name, _)| *name == by.0)
+            .any(|(name, _)| name == by)
     }
 
     /// **What each live selection currently HOLDS**, as `(name, clause)` pairs
@@ -1734,14 +1743,7 @@ impl LiveDashboard {
     /// when that mark names one.
     #[must_use]
     pub fn rows_selection(&self) -> Option<String> {
-        let marks = collect_marks(&self.spec);
-        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
-            Some(MarkData::From {
-                filter_by: Some(by),
-                ..
-            }) => Some(by.0.clone()),
-            _ => None,
-        }
+        self.rows_read()?.1.map(str::to_string)
     }
 
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:

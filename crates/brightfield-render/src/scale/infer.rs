@@ -234,6 +234,7 @@ pub fn infer_scales_in(
     }
 
     extend_scales_with_literals(&mut set, channel_map.literals_iter(), x_range, y_range);
+    widen_by_stacked_bars(&mut set, &[(batch, channel_map)], x_range, y_range);
     project_positional_domains(&mut set, &[(batch, channel_map)], x_range, y_range);
     set
 }
@@ -504,6 +505,7 @@ pub fn infer_scales_multi_in(
         extend_scales_with_literals(&mut set, cm.literals_iter(), x_range, y_range);
     }
     widen_by_mapped_geometry(&mut set, entries, x_range, y_range);
+    widen_by_stacked_bars(&mut set, entries, x_range, y_range);
     project_positional_domains(&mut set, entries, x_range, y_range);
     set
 }
@@ -540,6 +542,33 @@ fn widen_by_mapped_geometry(
         if !fixed.y {
             merge_linear_scale(set, Channel::Y, lat0, lat1, y_range);
         }
+    }
+}
+
+/// Widen a bar's value axis to the ends of its stacks. The column pass above
+/// reads the rows one at a time, so it stops at the largest row, and a bar over
+/// rows that share a category ends at their total.
+///
+/// Here, as [`widen_by_mapped_geometry`] is, so a pan, a zoom or a fixed domain
+/// is applied over the widened axis.
+fn widen_by_stacked_bars(
+    set: &mut ScaleSet,
+    entries: &[(&RecordBatch, &ChannelMap)],
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    for (batch, cm) in entries {
+        let Some(stack) = cm.bar_stack() else {
+            continue;
+        };
+        let Some((min, max)) = crate::mark::stacked_extent(batch, cm, set) else {
+            continue;
+        };
+        let range = match stack.value {
+            Channel::X => x_range,
+            _ => y_range,
+        };
+        merge_linear_scale(set, stack.value, min, max, range);
     }
 }
 

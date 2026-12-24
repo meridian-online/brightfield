@@ -7,8 +7,6 @@ use brightfield_spec::ast::SpecValue;
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
-use crate::error::EngineError;
-
 use super::{DispatchResult, Session};
 
 impl Session {
@@ -120,7 +118,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, params_ref, selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -181,7 +179,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, params_ref, selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -277,7 +275,7 @@ impl Session {
             let emitted = match self.emit_for_mark(idx, Some(&param_values), selections_ref) {
                 Ok(eq) => eq,
                 Err(e) => {
-                    results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                    results.push((idx, Err(e)));
                     continue;
                 }
             };
@@ -385,7 +383,7 @@ impl Session {
                 {
                     Ok(eq) => eq,
                     Err(e) => {
-                        results.push((idx, Err(EngineError::EmitFailed { cause: e })));
+                        results.push((idx, Err(e)));
                         continue;
                     }
                 };
@@ -403,6 +401,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::EngineError;
     use crate::tests::{column_as_f64_vec, parse_and_analyse};
     use crate::Engine;
     use brightfield_spec::analysis::analyse_spec;

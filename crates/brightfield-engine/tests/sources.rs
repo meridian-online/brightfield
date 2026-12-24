@@ -404,3 +404,99 @@ fn folder_discovery_skips_metadata_json_files_while_keeping_csv_and_ndjson() {
         Some("datapackage.json")
     );
 }
+
+/// `dir/name` holding one table of one row, `id` = `id`, as each kind of file the machine can
+/// write; answers the files' names. `excel` and `sqlite` say which extensions are here. The files
+/// are written in a plainly named folder that is then renamed, since DuckDB cannot create a
+/// database in a folder with `?` in its name.
+fn one_row_of_each_kind(folder: &Path, id: i64, excel: bool, sqlite: bool) -> Vec<&'static str> {
+    let written = folder.with_file_name("written");
+    std::fs::create_dir(&written).unwrap();
+    let at = |name: &str| written.join(name).display().to_string();
+    std::fs::write(written.join("a.csv"), format!("id\n{id}\n")).unwrap();
+    std::fs::write(written.join("b.tsv"), format!("id\tn\n{id}\t0\n")).unwrap();
+    std::fs::write(written.join("c.ndjson"), format!("{{\"id\":{id}}}\n")).unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!(
+        "COPY (SELECT {id} AS id) TO '{}' (FORMAT parquet); \
+         ATTACH '{}' AS d; CREATE TABLE d.t AS SELECT {id} AS id; DETACH d;",
+        at("d.parquet"),
+        at("e.duckdb")
+    ))
+    .unwrap();
+    let mut made = vec!["a.csv", "b.tsv", "c.ndjson", "d.parquet", "e.duckdb"];
+    if excel {
+        conn.execute_batch(&format!(
+            "LOAD excel; COPY (SELECT {id} AS id) TO '{}' (FORMAT xlsx, HEADER true);",
+            at("f.xlsx")
+        ))
+        .unwrap();
+        made.push("f.xlsx");
+    }
+    if sqlite {
+        conn.execute_batch(&format!(
+            "LOAD sqlite; ATTACH '{}' AS s (TYPE sqlite); \
+             CREATE TABLE s.t AS SELECT {id} AS id; DETACH s;",
+            at("g.sqlite")
+        ))
+        .unwrap();
+        made.push("g.sqlite");
+    }
+    drop(conn);
+    std::fs::rename(&written, folder).unwrap();
+    made
+}
+
+/// Each reader reads the file it is given, whatever folder sits beside its own: every pair is a
+/// folder whose name is a pattern and a neighbour that pattern matches.
+#[test]
+fn each_reader_loads_the_file_in_a_folder_named_like_a_pattern() {
+    let (excel, sqlite) = (extension_available("excel"), extension_available("sqlite"));
+    for (named, beside) in [
+        ("data [x]", "data x"),
+        ("data [!a]", "data b"),
+        ("data *", "data all"),
+        ("data ?", "data 1"),
+        ("it's [x]", "it's x"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        one_row_of_each_kind(&dir.path().join(beside), 99, excel, sqlite);
+        let made = one_row_of_each_kind(&dir.path().join(named), 1, excel, sqlite);
+
+        let set = discover(&dir.path().join(named)).unwrap();
+        assert!(set.skipped.is_empty(), "{named}: {:?}", set.skipped);
+        assert_eq!(set.tables.len(), made.len(), "{named}: {:?}", set.tables);
+        for table in &set.tables {
+            let rows = load(table, dir.path(), "id::DOUBLE::BIGINT");
+            let file = table.file.file_name().unwrap().to_string_lossy();
+            assert_eq!(rows.len(), 1, "{named}/{file}");
+            assert_eq!(rows[0].3, "1", "{named}/{file} read another folder's rows");
+            assert_eq!(rows[0].0, format!("{named}/{file}"), "the plain path");
+        }
+    }
+}
+
+/// A path no reader can be given is left out with the reason, rather than read as another's.
+#[cfg(unix)]
+#[test]
+fn a_file_no_pattern_can_name_is_skipped_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let both = dir.path().join("a\\b [x]");
+    std::fs::create_dir(&both).unwrap();
+    std::fs::write(both.join("a.csv"), "id\n1\n").unwrap();
+    let set = discover(&both).unwrap();
+    assert!(set.tables.is_empty(), "{:?}", set.tables);
+    assert!(set.skipped[0].1.contains("rename the folder"), "{set:?}");
+
+    let above = dir.path().join("above");
+    let folder = above.join("data [x]");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.csv"), "id\n1\n").unwrap();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o311)).unwrap();
+    let set = discover(&folder).unwrap();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(set.tables.is_empty(), "{:?}", set.tables);
+    assert!(set.skipped[0].1.contains("cannot list"), "{set:?}");
+}

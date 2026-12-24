@@ -185,7 +185,7 @@ fn a_composed_spec_reaches_the_editor_through_the_document() {
     );
 }
 
-/// **AC1–AC3.** A second document naming a *different* spec file reopens
+/// A second document naming a *different* spec file reopens
 /// the pane to it — never keeps drawing the first file's spec — and an
 /// unsaved edit against the first is abandoned with a warning naming it,
 /// not carried into the new buffer and not written anywhere unasked.
@@ -276,7 +276,7 @@ fn a_second_document_reopens_the_editor_pane_and_abandons_an_unsaved_edit() {
     doc.spec_path = Some(feb_path.clone());
     frame(&mut doc, &mut pane, Vec::new());
 
-    // AC1: the pane shows February's spec, never January's.
+    // The pane shows February's spec, never January's.
     assert_eq!(
         pane.path(),
         Some(feb_path.as_path()),
@@ -288,7 +288,7 @@ fn a_second_document_reopens_the_editor_pane_and_abandons_an_unsaved_edit() {
         "February's buffer carries January's abandoned edit"
     );
 
-    // AC2: the switch raised a standing warning naming January's path,
+    // The switch raised a standing warning naming January's path,
     // and the abandoned edit was never written to January's own file.
     let subject = pane.subject(&doc);
     let warned = subject

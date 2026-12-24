@@ -93,7 +93,7 @@ fn diverging_of(composed: &Composed) -> Option<(f64, f64, f64)> {
     }
 }
 
-/// **AC1.** With `colorScale: diverging` and `colorPivot: 2`, a point at 2 is
+/// With `colorScale: diverging` and `colorPivot: 2`, a point at 2 is
 /// the midpoint colour, points below 2 are in the blue arm and points above are
 /// in the red arm, each nearer its arm's pole the further its value is from 2;
 /// and the legend's ramp runs from the blue pole through the midpoint to the red
@@ -171,7 +171,7 @@ fn a_number_fill_paints_two_arms_about_the_pivot_and_the_legend_shows_both() {
     );
 }
 
-/// **AC2.** The domain is even about the pivot: the two ends are the same
+/// The domain is even about the pivot: the two ends are the same
 /// distance from it, the greater of the two distances the rows reach.
 #[test]
 fn the_domain_is_even_about_the_pivot_and_reaches_as_far_as_the_rows_do() {
@@ -202,7 +202,7 @@ fn the_domain_is_even_about_the_pivot_and_reaches_as_far_as_the_rows_do() {
     }
 }
 
-/// **AC3.** With no `colorPivot` the pivot is 0 when the rows hold a negative
+/// With no `colorPivot` the pivot is 0 when the rows hold a negative
 /// value and a positive one, and the rows' median otherwise.
 #[test]
 fn the_pivot_is_zero_across_the_origin_and_the_median_otherwise() {
@@ -231,7 +231,7 @@ fn the_pivot_is_zero_across_the_origin_and_the_median_otherwise() {
     }
 }
 
-/// **AC4.** With no `colorScheme` the arms are the design system's blue and
+/// With no `colorScheme` the arms are the design system's blue and
 /// red about its midpoint; `rdbu` is ColorBrewer's, red low and blue high;
 /// `viridis` and `blues` are those ramps about the pivot, the middle colour at
 /// the pivot.
@@ -331,7 +331,7 @@ fn the_pair_beside_a_scheme_draws_the_themes_diverging_ramp() {
     );
 }
 
-/// **AC5.** A `colorScale` brightfield does not draw, `symlog` say, draws the
+/// A `colorScale` brightfield does not draw, `symlog` say, draws the
 /// linear ramp and the page's warning names the key and the value; `linear`, a
 /// `$param`, `null` and `diverging` raise none.
 #[test]
@@ -457,7 +457,7 @@ fn mark_specs() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// **AC6.** A fill that is a string column, and a cell, a heatmap and a raster,
+/// A fill that is a string column, and a cell, a heatmap and a raster,
 /// draw under `colorScale: diverging` what they draw without it.
 #[test]
 fn a_string_fill_a_cell_a_heatmap_and_a_raster_draw_as_they_do_without_it() {

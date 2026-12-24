@@ -17,10 +17,13 @@
 //!   with Expand and Clear.
 //! - **Runtime artefacts** (collapsed by default): aggregate size with Expand
 //!   showing the 2 to 4 runtime-managed stores (omitting `uv` cache and DuckDB
-//!   extensions in [`Edition::Managed`]) and Clear where safe.
+//!   extensions in [`Edition::Managed`]), the earlier versions of examples when
+//!   there are any, and Clear where safe.
 //!
 //! Downloaded assets is a pure machine-store manager: its actions drive `arc
-//! assets` only and never edit an open Protocol's `arcform.yaml`.
+//! assets` only and never edit an open Protocol's `arcform.yaml`. The one
+//! exception is Clear on the earlier versions of Brightfield's own examples,
+//! which [`crate::earlier_examples`] does without arc.
 
 use std::path::PathBuf;
 
@@ -58,7 +61,8 @@ pub enum DownloadedAssetsAction {
     RemovePack(String),
     /// Remove one installed revision of the named operator pack.
     RemoveRevision { pack_id: String, rev: String },
-    /// Clear a disposable storage category (`cached-datasets` or `working-dbs`).
+    /// Clear a disposable storage category (`cached-datasets`, `working-dbs` or
+    /// [`crate::earlier_examples::CLEAR_CATEGORY`]).
     ClearCategory(String),
     /// Reveal the given local path in Finder (or system file manager).
     RevealInFinder(PathBuf),
