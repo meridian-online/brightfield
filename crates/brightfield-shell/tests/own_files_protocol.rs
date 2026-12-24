@@ -1307,6 +1307,15 @@ fn a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs() {
         assert_eq!(query_strings(&db, "SELECT n::VARCHAR FROM apart"), ["2"]);
         run("Run with another step changed");
         assert_eq!(kept(), ["2"], "{shape}, with another step changed");
+
+        // Nor does one arc refuses before its first step, here for want of a parameter's value.
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("params:\n  region: {{}}\n{text}")).unwrap();
+        let refused = own_files::run_preview(&p.dir, &runner());
+        assert!(refused.is_err(), "{shape}: the preview ran without a value");
+        brightfield_shell::run_params::give(&p.dir, "region", "north");
+        run("Run after a refused preview");
+        assert_eq!(kept(), ["2"], "{shape}, after a refused preview");
     }
 }
 

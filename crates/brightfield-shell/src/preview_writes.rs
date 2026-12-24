@@ -41,7 +41,7 @@
 //! record on and shows them as not run. A Protocol that writes no file is
 //! previewed in its own folder as it stands.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
@@ -99,6 +99,10 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         }
         Err(why) => return held(dir, &why),
     };
+    let before = match crate::own_files::step_records(&without.db) {
+        Ok(before) => before,
+        Err(why) => return held(dir, &why),
+    };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
     if crate::trust::refuses_run(dir) {
@@ -130,7 +134,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     crate::run::mark_preview_without(dir, &finished, &without.left_out);
     // arc judges the step by its own SQL and file, which a preview that makes
     // its tables afresh does not change, and would skip it on the next Run.
-    let again = without.to_run_again(dir, &finished);
+    let again = without.to_run_again(dir, &finished, &before);
     if let Err(e) = again.and_then(|names| crate::own_files::forget_steps(&without.db, &names)) {
         finished.succeeded = false;
         finished.log = format!("Brightfield could not finish the preview: {e}");
@@ -475,9 +479,22 @@ impl Without {
     /// DATABASE`. Another is as current as it was, and marking it would repeat it
     /// for a change elsewhere in the Protocol
     /// (`a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs`).
-    fn to_run_again(&self, dir: &Path, finished: &Finished) -> Result<BTreeSet<String>, String> {
-        let Some(ran) = not_skipped(finished) else {
-            return Ok(self.left_out.clone());
+    ///
+    /// A run arc refused or that was stopped has no record. What it ran is then the
+    /// steps whose own records in the database are not as they were in `before`.
+    fn to_run_again(
+        &self,
+        dir: &Path,
+        finished: &Finished,
+        before: &BTreeMap<String, (String, String)>,
+    ) -> Result<BTreeSet<String>, String> {
+        let ran = match not_skipped(finished) {
+            Some(ran) => ran,
+            None => crate::own_files::step_records(&self.db)?
+                .into_iter()
+                .filter(|(name, record)| before.get(name) != Some(record))
+                .map(|(name, _)| name)
+                .collect(),
         };
         if ran.is_empty() || self.left_out.is_empty() {
             return Ok(BTreeSet::new());
