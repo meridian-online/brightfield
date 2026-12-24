@@ -1239,8 +1239,8 @@ impl MeridianApp {
 
     /// What is under way: the Protocol's run, a download of the packs a run reads, or a
     /// download started from the Downloaded assets sheet; `None` at rest. The title band draws
-    /// the first two where Run stands ([`Self::progress_takes_runs_place`]) and the last
-    /// beside Run.
+    /// the first two where Run stands ([`Self::progress_takes_runs_place`]), and the last
+    /// beside Run unless a run of this Protocol waits on it, when it stands in Run's place too.
     pub(super) fn activity(&self) -> Option<TitleActivity> {
         if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {

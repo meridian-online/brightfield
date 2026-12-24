@@ -634,7 +634,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::PaletteMeta,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Show the Keys sheet",
+            help: "Show the Keys sheet, with every keyboard shortcut",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 5, motor_note: "? = help (near-universal convention)" }),
         },
         // ---- runtime verbs ----

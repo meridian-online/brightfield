@@ -1029,7 +1029,8 @@ pub struct MeridianApp {
     /// The Share menu's rows as it drew them on the last frame it was open,
     /// each verb with its rect: a test hook, cleared when the menu closes.
     share_menu_drawn: Vec<(&'static str, egui::Rect)>,
-    /// Where the title band drew the progress readout on the last frame, in Run's place.
+    /// Where the title band drew the progress readout on the last frame, in Run's place or
+    /// left of Run.
     activity_rect: Option<egui::Rect>,
     /// Choose… was clicked: the folder picker is raised after the frame, outside every borrow,
     /// as the open picker is, and only where dialogs are allowed.
