@@ -149,6 +149,15 @@ fn each_bar_carries_another_columns_figure_by_click() {
     assert!(labels["rain"] > 10.0 && labels != stood, "{labels:?}");
     assert_eq!(by_weather(&mut win, bars, "wind"), stood);
 
+    // Its column stays when the axis's summary is taken out and put back.
+    open_summary(&mut win);
+    win.press("h");
+    assert_eq!(cell(&win, ShelfChannel::Label), "temp_max");
+    win.press("l");
+    close_list(&mut win);
+    assert_eq!(cell(&win, ShelfChannel::Label), "temp_max, average");
+    assert_eq!(by_weather(&mut win, bars, "__bf_label"), labels);
+
     // The group's own name labels a bar as it stands.
     put_by_click(&mut win, ShelfChannel::Label, "weather");
     assert_eq!(cell(&win, ShelfChannel::Label), "weather");
@@ -394,7 +403,7 @@ fn each_edit_to_a_labelled_axis_leaves_a_file_that_reads_back() {
     let summary = |func| {
         let old = old.clone();
         move |spec: &mut Spec| {
-            put_summary(spec, &root(), 0, PlotAxis::Y, func, &old).expect("a summary")
+            put_summary(spec, &root(), 0, PlotAxis::Y, func, &old, &table()).expect("a summary")
         }
     };
     let column = |axis, name: &'static str| {
@@ -413,10 +422,25 @@ fn each_edit_to_a_labelled_axis_leaves_a_file_that_reads_back() {
     // A label of its own stays when the axis moves.
     step("text: { avg: rain }", &column(PlotAxis::X, "station"));
     step("text: rain", &summary(None));
+    // And is summarised with the axis again.
+    step("text: { max: rain }", &summary(Some(AggregateFunc::Max)));
+    step("text: rain", &summary(None));
     step("text: station", &label("station"));
     // The group's name follows the groups.
     step("text: station", &summary(Some(AggregateFunc::Sum)));
     step("text: weather", &column(PlotAxis::X, "weather"));
+}
+
+#[test]
+fn a_count_of_rows_gives_way_to_a_column_that_can_be_printed() {
+    let (text, mut spec) = chart(
+        "  - mark: text\n    data: { from: t }\n    x: { avg: wind }\n    y: at\n    text: { count: }\n",
+    );
+    let old = RuleWritten::default();
+    let edits =
+        put_summary(&mut spec, &root(), 0, PlotAxis::X, None, &old, &table()).expect("no summary");
+    let now = written(&text, &edits, &spec);
+    assert!(now.contains("text: wind"), "{now}");
 }
 
 #[test]

@@ -1069,7 +1069,10 @@ impl MeridianApp {
                 ListReport::Set(edit) => {
                     moved = None;
                     previewed = None;
-                    rewrote |= self.charts.doc.set_axis_row_layer(HERO_PLOT, layer, &edit);
+                    rewrote |= self
+                        .charts
+                        .doc
+                        .set_axis_row_layer(HERO_PLOT, layer, &edit, &table);
                 }
                 // A typed row's field holds a value: drawn, not kept. Of the
                 // previews in one batch only the last is drawn, as of the moves.
@@ -1090,7 +1093,7 @@ impl MeridianApp {
             Some(Some(edit)) => {
                 self.charts
                     .doc
-                    .preview_axis_row_layer(HERO_PLOT, layer, &edit);
+                    .preview_axis_row_layer(HERO_PLOT, layer, &edit, &table);
             }
             Some(None) => {
                 self.charts.doc.drop_shelf_preview();

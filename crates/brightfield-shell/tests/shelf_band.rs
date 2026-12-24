@@ -1428,6 +1428,11 @@ fn a_previewed_cell_keeps_the_word_preview_clear_of_the_dot_at_each_width() {
             .into_iter()
             .find(|t| t.text == PREVIEW)
         else {
+            assert_eq!(
+                beside_at + instead_at,
+                0,
+                "at {width} the word preview went, though a narrower band had it"
+            );
             left_out_at += 1;
             continue;
         };

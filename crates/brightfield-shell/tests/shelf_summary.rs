@@ -436,7 +436,7 @@ fn a_summary_on_a_second_layer_leaves_the_axis_the_first_wrote() {
     };
     let count = Some(AggregateFunc::Count);
     let saved = after(&text, |spec, plot| {
-        put_summary(spec, plot, 1, PlotAxis::Y, count, &rule)
+        put_summary(spec, plot, 1, PlotAxis::Y, count, &rule, &[])
     });
     assert!(saved.contains("count: goal"), "{saved}");
     for kept in ["yTickFormat: '$,~f'", "yLabel: wind", "yDomain: [0, 40]"] {
@@ -444,7 +444,7 @@ fn a_summary_on_a_second_layer_leaves_the_axis_the_first_wrote() {
     }
     // The first layer's own count takes all three out.
     let saved = after(&text, |spec, plot| {
-        put_summary(spec, plot, 0, PlotAxis::Y, count, &rule)
+        put_summary(spec, plot, 0, PlotAxis::Y, count, &rule, &[])
     });
     for gone in ["yTickFormat", "yLabel", "yDomain"] {
         assert!(!saved.contains(gone), "{gone} stayed:\n{saved}");

@@ -1216,14 +1216,14 @@ fn paint_words(
             .x
     };
     let preview_width = width_of(PREVIEW);
-    let instead = words.previewed
-        && preview_width <= room
-        && width_of(words.word) + spacing::SPACE_3 + preview_width > room;
-    let said = match &words.scale {
-        _ if instead => PREVIEW.to_owned(),
+    let heading = match &words.scale {
         Some(scale) => format!("{} \u{b7} {scale}", words.word),
         None => words.word.to_owned(),
     };
+    let instead = words.previewed
+        && preview_width <= room
+        && width_of(&heading) + spacing::SPACE_3 + preview_width > room;
+    let said = if instead { PREVIEW.to_owned() } else { heading };
     // A word with no room for even its ellipsis is left out, so the mark is not
     // drawn over it.
     let ellipsis = painter

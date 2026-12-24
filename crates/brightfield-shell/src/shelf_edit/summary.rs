@@ -139,8 +139,9 @@ fn other(channel: &str) -> &'static str {
 /// and so do the tick format and title a generated tile wrote for the column
 /// when the axis comes to count: a count of prices is not in pounds. Both are
 /// the first layer's, so a summary changed on another layer leaves them. A text
-/// mark's label is worked out again beside the figure, and one that says
-/// neither the axis nor the group says the figure.
+/// mark's label is worked out again beside the figure: another column of numbers
+/// in `table` is summarised with it, and a label that is neither numbers nor the
+/// group says the figure.
 ///
 /// Where the row does not apply ([`axis_summary`]), and where a count of rows
 /// names no column to summarise, there are no edits.
@@ -156,8 +157,9 @@ pub fn put_summary(
     axis: PlotAxis,
     func: Option<AggregateFunc>,
     old: &RuleWritten,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    with_labels_off(spec, plot, &[], |spec| {
+    with_labels_off(spec, plot, table, |spec| {
         summarise(spec, plot, layer_index, axis, func, old)
     })
 }
