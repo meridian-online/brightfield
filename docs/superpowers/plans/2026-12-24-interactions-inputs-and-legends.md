@@ -28,6 +28,7 @@ Check: `cargo nextest run -p brightfield-shell --test shell declared_toggle::`.
 ## Task 4: `nearest`, `nearestX`, `nearestY`, `region`
 
 - Selections and plain params; cleared on leaving, except a param; `region`'s `brush` style.
+- An `as` naming an undeclared selection creates it: `InteractorBindingMissing` is no longer raised, and its test in `analysis.rs` changes with it. `InteractorBindingNonSelection` is not raised for a nearest pick bound to a param.
 
 Check: `--test shell declared_nearest::` and `declared_region::`.
 
