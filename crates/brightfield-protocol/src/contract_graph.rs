@@ -66,6 +66,9 @@ pub struct RunView {
     /// key: what [`crate::checks::previous_measures`] compares to find an
     /// earlier run of the same parameters.
     pub params: Vec<(String, String)>,
+    /// Where each of [`Self::params`] got its value, by key, as the record names it
+    /// (`cli`, `target`, `env` or `default`); a key whose record names none is absent.
+    pub param_sources: BTreeMap<String, String>,
     /// How the run's checks fared, as the record counts them.
     pub checks: ChecksSummary,
 }
@@ -105,6 +108,10 @@ pub struct StepView {
     pub live_state: Option<String>,
     /// Reason a step was skipped, when recorded.
     pub skip_reason: Option<String>,
+    /// How many attempts the step took, when recorded.
+    pub attempts: Option<u32>,
+    /// The most attempts the run would have made, from the retry in force.
+    pub max_attempts: Option<u32>,
     /// SQL text, for `sql` steps that carry it.
     pub sql_text: Option<String>,
     /// Operator name, for `op` steps.
@@ -773,6 +780,8 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                     state: step.status.state,
                     live_state: None,
                     skip_reason: step.status.skip_reason.clone(),
+                    attempts: step.attempts,
+                    max_attempts: step.retry.as_ref().and_then(|r| r.max_attempts),
                     sql_text: step.sql.as_ref().and_then(|b| b.sql_text.clone()),
                     op: step.op_name().map(str::to_string),
                     gate: step.op_name() == Some(GATE_OP),
@@ -817,6 +826,12 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         finished_at: contract.run.finished_at.clone(),
         complete: contract.run.finished_at.is_some(),
         params: run_params(&contract.run.params),
+        param_sources: contract
+            .run
+            .params
+            .iter()
+            .filter_map(|p| Some((p.key.clone()?, p.source.clone()?)))
+            .collect(),
         checks: contract.run.checks,
     };
 

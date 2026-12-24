@@ -208,6 +208,7 @@ impl Item<ChartDoc> for OperationPane {
             || doc.making_check().is_some()
             || doc.making_by_example().is_some()
             || doc.making_operator().is_some()
+            || doc.making_settings().is_some()
         {
             return None;
         }
@@ -236,6 +237,14 @@ impl Item<ChartDoc> for OperationPane {
         if let Some(making) = doc.making_by_example_mut() {
             let event = crate::by_example::draw_by_example_form(making, ui, cx.mode);
             if event != crate::by_example::ByExampleEvent::None {
+                making.event = event;
+                cx.request_repaint();
+            }
+            return;
+        }
+        if let Some(making) = doc.making_settings_mut() {
+            let event = crate::step_settings::draw_form(making, ui, cx.mode);
+            if event != crate::step_settings::SettingsEvent::None {
                 making.event = event;
                 cx.request_repaint();
             }

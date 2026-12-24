@@ -754,6 +754,9 @@ pub struct MeridianApp {
     /// Last seen stat of the open Protocol's `arcform.yaml`, so external edits
     /// bump [`Self::step_values_revision`].
     step_values_manifest_mark: Option<ManifestMark>,
+    /// What the inspector reads from the open Protocol's manifest, read again
+    /// when the file changes ([`Self::sync_manifest_facts`]).
+    manifest_facts: Option<step_settings_host::ManifestFacts>,
     /// `(dir, step, revision)` already mirrored into
     /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
     /// clones once an answer has landed.
@@ -1798,6 +1801,7 @@ impl MeridianApp {
             step_descriptions: None,
             step_values_revision: 0,
             step_values_manifest_mark: None,
+            manifest_facts: None,
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
@@ -2457,6 +2461,7 @@ impl MeridianApp {
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
+        self.charts.doc.take_making_settings();
         self.operation.clear_operator_state();
         self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
@@ -3784,6 +3789,7 @@ mod sources;
 mod start;
 mod status;
 mod step_pane;
+mod step_settings_host;
 mod title_band;
 mod trust;
 mod typed;
