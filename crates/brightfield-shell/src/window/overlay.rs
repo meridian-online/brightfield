@@ -1205,7 +1205,7 @@ impl MeridianApp {
                 self.browser_adds(ctx, paths, joins, made_of);
             }
             Some((crate::sources_browser::Effect::GrantFolder, _)) => {
-                let home = std::env::home_dir().unwrap_or_default();
+                let home = crate::protocols_dir::home();
                 // An ask already standing is answered first, and this one says it waits. With
                 // none standing, the panel is asked for as the analyst asked, with no banner,
                 // since nothing was held back.

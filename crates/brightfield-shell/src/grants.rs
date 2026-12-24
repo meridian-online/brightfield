@@ -301,9 +301,9 @@ impl Grants {
         if edition::current().allows(Capability::UngrantedPaths) {
             return Vec::new();
         }
-        let downloads = std::env::home_dir().map(|h| canonical(&h.join("Downloads")));
+        let downloads = canonical(&crate::protocols_dir::home().join("Downloads"));
         let staging = canonical(&crate::protocols_dir::staging_root());
-        self.needs_beside(paths, downloads.as_deref(), Some(staging.as_path()))
+        self.needs_beside(paths, Some(downloads.as_path()), Some(staging.as_path()))
     }
 
     /// [`Grants::needs`] with `downloads` and `staging` the folders read without a grant, whatever
