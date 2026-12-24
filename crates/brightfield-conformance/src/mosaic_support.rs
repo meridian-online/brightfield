@@ -48,7 +48,7 @@ fn resolve<'a>(schema: &'a Value, node: &'a Value) -> &'a Value {
         .unwrap_or(node)
 }
 
-/// Every object form reachable through a definition's `anyOf` entries.
+/// Collects the object forms a definition holds, following its `anyOf` entries.
 fn forms<'a>(schema: &'a Value, node: &'a Value, out: &mut Vec<&'a Value>) {
     let node = resolve(schema, node);
     if let Some(any) = node["anyOf"].as_array() {
