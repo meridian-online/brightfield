@@ -522,6 +522,28 @@ impl MeridianApp {
         })
     }
 
+    /// Whether a layer whose mark reads `table` has the held table's columns: it
+    /// reads the held table, or the join of it to the countries a map draws,
+    /// which keeps every column, or a name that is no other table of the
+    /// Protocol, such as one the chart's file makes for itself.
+    fn holds_held_columns(&self, table: Option<&str>) -> bool {
+        if self.reads_held_table(table) {
+            return true;
+        }
+        table.is_some_and(|t| {
+            let joined = |of: &str| t.eq_ignore_ascii_case(&crate::boundaries::join_step(of));
+            self.held_label().is_some_and(joined)
+                || joined(crate::data_file::SOURCE)
+                || !self
+                    .protocol
+                    .doc
+                    .model
+                    .tables()
+                    .iter()
+                    .any(|(_, label, _)| label.eq_ignore_ascii_case(t))
+        })
+    }
+
     /// The name the hero plot's marks read the table `label` by, or `None` where
     /// no layer reads it. It is `label` itself, or for the held table the name
     /// the page gives it ([`names_held_table`]).
@@ -1247,8 +1269,8 @@ impl MeridianApp {
     /// the window unsaved. One route for the list's keep and this one, so the
     /// two leave the same spec for the same column. The Outline's columns are the
     /// held table's, so the column goes on the layer the shelf is on where that
-    /// reads the held table, on the first layer that reads it otherwise, and on
-    /// none, with the reason said, where no layer does.
+    /// has them ([`Self::holds_held_columns`]), on the first layer that does
+    /// otherwise, and on none, with the reason said, where no layer does.
     ///
     /// Only while the hero is drawn with its band, which is the dashboard on
     /// the canvas: a column put while the graph holds it is dropped, because a
@@ -1262,7 +1284,7 @@ impl MeridianApp {
             return;
         }
         let layers = hero_shelf_layers(&self.charts.doc);
-        let reads_held = |layer: &ShelfLayer| self.reads_held_table(layer.table.as_deref());
+        let reads_held = |layer: &ShelfLayer| self.holds_held_columns(layer.table.as_deref());
         let active = self.charts.shelf.active_layer;
         let layer = if layers.get(active).is_some_and(reads_held) {
             active
