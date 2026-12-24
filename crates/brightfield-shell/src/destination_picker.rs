@@ -313,7 +313,7 @@ fn plain_scheme(address: &str) -> String {
     }
 }
 
-/// [`plain_scheme`] of `address`, which is in `service`'s store when it names none.
+/// [`plain_scheme`] of `address`, with `service`'s scheme put on a bare `bucket/folder`.
 fn with_scheme(service: RemoteService, address: &str) -> String {
     let address = address.trim();
     if address.contains("://") {
