@@ -2546,47 +2546,6 @@ plot:
 
     /// an aggregate mark (heatmap) is guarded — no membership
     /// projection is appended even with an active selection, so the query can't
-    /// Only the mark asked for loses its selection, counted across plots as
-    /// [`collect_marks`] counts.
-    #[test]
-    fn without_filter_by_takes_the_selection_off_one_mark() {
-        let spec = brightfield_spec::parse_spec(
-            r"
-params:
-  brush: { select: crossfilter }
-data:
-  t: [{ v: 1 }]
-hconcat:
-  - plot:
-      - { mark: dot, data: { from: t }, x: v, y: v }
-  - vconcat:
-      - plot:
-          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
-          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
-",
-            brightfield_spec::Format::Yaml,
-        )
-        .expect("parses")
-        .spec;
-        let names = |spec: &Spec| -> Vec<bool> {
-            collect_marks(spec)
-                .into_iter()
-                .map(|mark| mark_filter_by_name(mark).is_some())
-                .collect()
-        };
-        assert_eq!(names(&spec), [false, true, true]);
-        assert!(without_filter_by(&spec, 0).is_none());
-        assert_eq!(
-            names(&without_filter_by(&spec, 1).expect("mark 1 is filtered")),
-            [false, false, true]
-        );
-        assert_eq!(
-            names(&without_filter_by(&spec, 2).expect("mark 2 is filtered")),
-            [false, true, false]
-        );
-        assert!(without_filter_by(&spec, 3).is_none());
-    }
-
     /// A plan returns rows when it neither aggregates nor bins: a dot over
     /// columns does, and a binned rectY, a heatmap and a density do not. A
     /// sample and a filter keep the answer.
@@ -2907,6 +2866,47 @@ plot:
             emitted.sql
         );
         assert!(emitted.sql.contains("a > 1"));
+    }
+
+    /// Only the mark asked for loses its selection, counted across plots as
+    /// [`collect_marks`] counts.
+    #[test]
+    fn without_filter_by_takes_the_selection_off_one_mark() {
+        let spec = brightfield_spec::parse_spec(
+            r"
+params:
+  brush: { select: crossfilter }
+data:
+  t: [{ v: 1 }]
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: v }
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let names = |spec: &Spec| -> Vec<bool> {
+            collect_marks(spec)
+                .into_iter()
+                .map(|mark| mark_filter_by_name(mark).is_some())
+                .collect()
+        };
+        assert_eq!(names(&spec), [false, true, true]);
+        assert!(without_filter_by(&spec, 0).is_none());
+        assert_eq!(
+            names(&without_filter_by(&spec, 1).expect("mark 1 is filtered")),
+            [false, false, true]
+        );
+        assert_eq!(
+            names(&without_filter_by(&spec, 2).expect("mark 2 is filtered")),
+            [false, true, false]
+        );
+        assert!(without_filter_by(&spec, 3).is_none());
     }
 
     /// A selection named only by `as:` and `filterBy:` filters as the same file
