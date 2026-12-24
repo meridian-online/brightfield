@@ -1187,6 +1187,57 @@ fn a_sampled_dot_layer_beside_a_hexbin_opens_with_the_hexbins_own_ramp() {
     let _ = std::fs::remove_dir_all(&alone_dir);
 }
 
+/// **A layer coloured by text or by true and false does not disturb the ramp
+/// beside it.** Neither column is numbers, so the first layer's ends stand
+/// alone: an unmeasured layer would refuse the plot, and a boolean read as 0
+/// and 1 would start the ramp at 0, below its smallest value.
+#[test]
+fn a_sampled_layer_with_no_numbers_leaves_its_siblings_ramp_alone() {
+    for (tag, second) in [
+        ("text", "CASE WHEN heat > 60 THEN 'warm' ELSE 'cool' END"),
+        ("boolean", "heat > 60"),
+    ] {
+        let source = heat_scatter(6_400, "")
+            .replace("0.001", "10.0")
+            .replace("ELSE 1 +", "ELSE 11 +")
+            .replace(
+                "      SELECT\n",
+                &format!("      SELECT *, {second} AS other FROM (SELECT\n"),
+            )
+            .replace("AS t(i)\n", "AS t(i))\n")
+            .replace(
+                "    fill: heat\n",
+                "    fill: heat
+  - mark: dot
+    data: { from: points }
+    x: spread
+    y: depth
+    fill: other
+",
+            );
+        let (dir, spec) = fixture(&format!("beside-{tag}"), &source);
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(
+            matches!(
+                fill_scale(&complete),
+                Scale::Sequential { domain_min, domain_max, .. }
+                    if (*domain_min, *domain_max) == (10.0, 5000.0)
+            ),
+            "{tag}: fixture check, got {:?}",
+            fill_scale(&complete)
+        );
+        let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .unwrap_or_else(|e| panic!("{tag}: the sampled plot must open: {e}"));
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{:?}", fill_scale(&complete)),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// **A ramp that cannot be put back is still refused, by its channel's name.**
 /// A column holding an infinite value has no pair of ends, so the complete
 /// render draws no ramp, and a sample that dropped that row would draw one; and

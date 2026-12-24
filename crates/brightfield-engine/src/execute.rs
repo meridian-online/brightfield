@@ -1832,7 +1832,7 @@ plot:
 data:
   t:
     type: table
-    query: SELECT i AS a, i AS b, 'g' || (i % 3) AS name,
+    query: SELECT i AS a, i AS b, 'g' || (i % 3) AS name, i % 2 = 0 AS even,
       CASE WHEN i = 500 THEN 'nan'::DOUBLE ELSE i - 2.5 END AS v FROM range(1024) AS t(i)
 plot:
   - {{ mark: dot, data: {{ from: t }}, x: a, y: b, fill: {fill} }}
@@ -1853,6 +1853,8 @@ plot:
         );
         let text = facts_of(&mut facts_session(&yaml("name")));
         assert!(text.ramp_extents.is_empty() && !text.categories.is_empty());
+        let flag = facts_of(&mut facts_session(&yaml("even")));
+        assert!(flag.ramp_extents.is_empty(), "{:?}", flag.ramp_extents);
     }
 
     /// A mark that names a column and is drawn whole all the same would

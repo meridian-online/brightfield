@@ -627,6 +627,13 @@ pub(crate) fn column_as_f64(batch: &RecordBatch, col_name: &str) -> Option<Vec<O
     array_as_f64(batch.column(idx).as_ref())
 }
 
+/// Whether a mark can build a colour ramp from this column: the renderer reads
+/// it as numbers, so a text or boolean column is `false` and feeds no ramp.
+#[must_use]
+pub fn feeds_colour_ramp(batch: &RecordBatch, col_name: &str) -> bool {
+    column_as_f64(batch, col_name).is_some()
+}
+
 /// [`column_as_f64`] over an array already in hand.
 pub(crate) fn array_as_f64(col: &dyn Array) -> Option<Vec<Option<f64>>> {
     use arrow::array::{

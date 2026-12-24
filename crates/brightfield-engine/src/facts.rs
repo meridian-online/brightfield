@@ -201,12 +201,14 @@ pub(crate) fn read_categories(
 
 /// The statement measuring a number column's [`NumberExtent`] over the rows of
 /// `unsampled`. A NaN has no place on a ramp and sorts above every number in
-/// DuckDB, so it is left out here as the renderer leaves it out.
+/// DuckDB, so it is left out here as the renderer leaves it out. A boolean
+/// casts to 0 or 1 and is not a number column, so its rows are left out too.
 pub(crate) fn number_extent_sql(col: &str, unsampled: &str) -> String {
     format!(
         "SELECT min(\"__bf_v\") AS \"__bf_lo\", max(\"__bf_v\") AS \"__bf_hi\", \
          min(\"__bf_v\") FILTER (WHERE \"__bf_v\" > 0) AS \"__bf_positive\" \
-         FROM (SELECT TRY_CAST({col} AS DOUBLE) AS \"__bf_v\" FROM ({unsampled}) AS __bf_ramp) \
+         FROM (SELECT TRY_CAST({col} AS DOUBLE) AS \"__bf_v\" FROM ({unsampled}) AS __bf_ramp \
+         WHERE typeof({col}) <> 'BOOLEAN') \
          AS __bf_numbers WHERE NOT isnan(\"__bf_v\")"
     )
 }

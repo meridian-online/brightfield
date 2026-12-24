@@ -17,7 +17,8 @@ use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
-    default_renderers_scaled, find_renderer, zero_baseline_channel_for, MarkRenderer,
+    default_renderers_scaled, feeds_colour_ramp, find_renderer, zero_baseline_channel_for,
+    MarkRenderer,
 };
 use brightfield_render::past_ends::{
     mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
@@ -625,9 +626,14 @@ pub(super) fn compose_from_results(
                     }
                     // The ramp this mark's own number column feeds, measured or
                     // not: a ramp fed by nothing sampled is left alone, and one
-                    // fed by rows nobody measured is refused below.
+                    // fed by rows nobody measured is refused below. A text or
+                    // boolean column feeds none, whatever ramp a sibling put
+                    // on the channel.
                     if let Some(channel) = renderer.ramp_channel().filter(|&c| {
-                        channel_maps[mi].colour(c).is_none() && channel_maps[mi].get(c).is_some()
+                        channel_maps[mi].colour(c).is_none()
+                            && channel_maps[mi]
+                                .get(c)
+                                .is_some_and(|column| feeds_colour_ramp(batch, column))
                     }) {
                         let measured = f
                             .ramp_extents
