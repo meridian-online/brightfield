@@ -38,7 +38,9 @@ Mosaic keeps two facts apart: which interactor a clause came from, and which vie
 
 ### Selections a file does not declare
 
-In Mosaic, naming a selection creates it, whether an interaction, an input, a legend or a `filterBy` names it, and it resolves as `intersect`. Brightfield does the same. One lookup answers for a declared and an undeclared name, and filtering, highlighting, pre-aggregation and the selection readout all ask it. The default changes from `single`, which today only a highlight reads. A declared selection keeps its own resolution. The warnings that such a name is undeclared (`InteractorBindingMissing`, `LegendBindingMissing`) go in the change that makes it work.
+In Mosaic, naming a selection creates it, whether an interaction, an input, a legend or a `filterBy` names it, and it resolves as `intersect`. Brightfield does the same. One lookup answers for a declared and an undeclared name, and filtering, highlighting, pre-aggregation and the selection readout all ask it. The default changes from `single`, which a highlight and the readout both read today, so the readout still matches the SQL. A `filterBy` on a name nothing publishes to opens and filters nothing, where today the file is refused; a `filterBy` on a plain value is still refused.
+
+The grid's `where` and the Columns tab's condition reach an undeclared selection that a `filterBy` reads, as they reach a declared `intersect`. One that only a highlight reads is left alone, since those conditions would grey a chart instead of filtering it. A declared selection keeps its own resolution. The warnings that such a name is undeclared (`InteractorBindingMissing`, `LegendBindingMissing`) go in the change that makes it work.
 
 ### Clauses
 

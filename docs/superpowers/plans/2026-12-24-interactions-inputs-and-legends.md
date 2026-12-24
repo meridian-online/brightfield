@@ -15,15 +15,18 @@ The last three do not depend on each other. Each pull request does its own share
 
 Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7.
 
-## Task 1: contributors and clauses (`brightfield-spec`, `brightfield-sql`, `brightfield-engine`)
+## Task 1: contributors, clauses and undeclared selections (`brightfield-spec`, `brightfield-sql`, `brightfield-engine`, `brightfield-conformance`, `brightfield-shell`)
 
 - A contributor's name says which interactor it is and what it spares, and one function reads it, for `compile_selection` and `preagg.rs`.
 - `PointSet`, `Match`, `ListContains`.
 - `toggleZ` and `toggleColor` are known names in `vocab.rs`.
 - One lookup for a selection by name, giving `intersect` for an undeclared one. It replaces `as_bound_selection_default` and the reads of `spec.params` at both `filterBy` gates in `emit.rs` and in `preagg.rs`. `InteractorBindingMissing` goes, with its test, its uses in `warnings.rs` and `brightfield-conformance`, and the comments in `chart_kinds.rs` and `dashboard.rs` that cite it. Those blocks still declare `sel`, because it must be `crossfilter`, and a test holds that.
+- `check_filter_by_ref` accepts an undeclared name and still refuses a plain value; `filterby_mark_missing_param` and `filterby_input_missing_param` change with it.
+- `conjunctive_selection_names` in the shell also returns the undeclared names a `filterBy` reads. A test holds that a grid `where` narrows such a chart.
+- The readout's clause for two brushes on one undeclared selection is the clause in the SQL.
 - A test brushes `overview-detail.yaml`, which has no `params:`: the detail's rows narrow, and come back on clear.
 
-Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine`. The golden SQL does not change. About a minute after the first build.
+Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, then `-p brightfield-shell --lib` for `chart_kinds` and `live`, and `--test shell` for `predicate_readout::`, `keep_brush_as_filter::` and `data_grid::`. The golden SQL does not change. A few minutes after the first build.
 
 ## Task 2: several interactors in a plot, and picking
 
@@ -70,6 +73,6 @@ Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for n
 
 ## Task 9: examples, docs and the gate, in each pull request
 
-- The walk over every published file, which starts in the first pull request with a list of temporary allowances. Each is a warning kind with the names or the file it covers, and the pull request that removes it: `Unimplemented` for the pan and zoom names (Pan and zoom); `Unimplemented` for `search` and `table`, and an incomplete slider in `athlete-height` (Inputs); `Unimplemented` for `opacity` and `symbol`, and `LegendBindingNonCrossfilter` in `weather` (Legends). An allowance nothing uses fails the walk, so none outlives its cause. The last to merge leaves only the limits the spec keeps. An example under `examples/`.
+- The walk over every published file, which starts in the first pull request with a list of temporary allowances. Each is a warning kind with the names or the file it covers, and the pull request that removes it: `Unimplemented` for the pan and zoom names (Pan and zoom); `Unimplemented` for `search` and `table`, and for `interval` in `athlete-height`, whose slider is read as an interaction until Task 6 (Inputs); `Unimplemented` for `opacity` and `symbol`, and `LegendBindingNonCrossfilter` in `legends` and `wind-map` (Legends). The list is checked against what `parse_spec` and `analyse_spec` report for each file. A legend inside a plot, as in `weather`, raises no binding warning today, so the walk cannot see it and Task 8's window test must. An allowance nothing uses fails the walk, so none outlives its cause. The last to merge leaves only the limits the spec keeps. An example under `examples/`.
 - A `docs/` page with its line in `CLAUDE.md`; `docs/source-layout.md`; `deviations.yaml` and `DEVIATIONS.md`; a changelog entry. What a pull request builds moves from the spec into the docs page; the last to merge removes the spec and this plan.
 - `cargo xtask gate <pr>`: the whole gate, tens of minutes.
