@@ -1080,8 +1080,8 @@ impl Walker {
     ///
     /// The caller tries the lifts first ([`binned_histogram`],
     /// [`banded_aggregate`], [`Self::maybe_aggregate_channel`]) and then
-    /// [`Self::lift_transform`], so what reaches here names no transform that
-    /// can be read, or is an aggregate on a mark that takes none
+    /// [`Self::lift_transform`], so what reaches here could not be read as a
+    /// transform, or is an aggregate on a mark that cannot take one
     /// ([`crate::transform::takes_aggregate`]).
     ///
     /// The leading key is the one named: a map's options follow its transform.

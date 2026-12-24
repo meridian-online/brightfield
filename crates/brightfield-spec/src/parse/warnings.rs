@@ -667,8 +667,8 @@ pub enum ParseWarning {
         missing: Vec<String>,
     },
 
-    /// A channel the renderer maps carried a map that nothing computes: one
-    /// whose key is no transform, or an aggregate on a mark that takes none
+    /// A channel the renderer maps carried a map that is not computed: one
+    /// whose key is not a transform's, or an aggregate on a mark that cannot take one
     /// ([`crate::transform::takes_aggregate`]). The renderer finds no column in
     /// it, and the mark draws nothing at all.
     ///
