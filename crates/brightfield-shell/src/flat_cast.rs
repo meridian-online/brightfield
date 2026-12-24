@@ -286,8 +286,9 @@ pub(crate) fn raw_columns_declared(spec: &Spec) -> BTreeSet<String> {
 }
 
 /// **The source whose columns are `source`'s own**, without any its SQL adds: a source written
-/// `SELECT * … FROM "t"`, as casts and the columns a chart derives are, is followed to `t`, and
-/// so on down.
+/// `SELECT *, … FROM "t"` or `SELECT * REPLACE (…), … FROM "t"`, as the columns a chart derives
+/// and casts are, is followed to `t`, and so on down. A query that leaves out or filters rows or
+/// columns is not.
 #[must_use]
 pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
     let mut at = source.to_owned();
@@ -299,11 +300,14 @@ pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
             break;
         };
         let read = sql
-            .trim_start()
-            .starts_with("SELECT *")
-            .then(|| sql.rsplit_once(" FROM "))
-            .flatten()
-            .and_then(|(_, from)| quoted_ident(from.trim()))
+            .trim()
+            .strip_prefix("SELECT *")
+            .and_then(|rest| rest.rsplit_once(" FROM "))
+            .filter(|(added, _)| {
+                (added.is_empty() || added.starts_with(',') || added.starts_with(" REPLACE ("))
+                    && !added.contains(" WHERE ")
+            })
+            .and_then(|(_, from)| quoted_ident(from))
             .filter(|(_, after)| after.trim_matches([')', ';', ' ', '\n']).is_empty());
         let Some((read, _)) = read else {
             break;
@@ -589,6 +593,13 @@ mod tests {
         // A query of the reader's own has the columns it names.
         let grouped = format!("data:\n  {SOURCE}: 'SELECT a, sum(b) AS b FROM \"t\" GROUP BY a'\n");
         assert_eq!(own(&grouped), SOURCE);
+        for query in [
+            r#"SELECT * EXCLUDE ("notes") FROM "orders""#,
+            r#"SELECT * FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS one FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
+        ] {
+            assert_eq!(own(&format!("data:\n  {SOURCE}: '{query}'\n")), SOURCE);
+        }
     }
 
     #[test]

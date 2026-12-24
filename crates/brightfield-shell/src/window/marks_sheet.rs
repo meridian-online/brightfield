@@ -5,7 +5,7 @@
 
 use meridian_egui::{ModalChrome, ModalLayer};
 
-use super::{chrome, MeridianApp, Severity, Toast};
+use super::{chrome, CanvasHolds, MeridianApp, Severity, Toast};
 use crate::column_header::thousands;
 use crate::row_marks::{Mark, Showing, MARK_ROWS, SHOW_MARKED};
 
@@ -37,13 +37,47 @@ impl MeridianApp {
             return;
         }
         let on = self
-            .operation_context()
-            .in_front
-            .filter(|front| front.loaded && !front.table.is_empty())
-            .and_then(|front| Some((self.held_protocol_dir()?, front.table)));
+            .marked_table()
+            .and_then(|table| Some((self.held_protocol_dir()?, table)));
         self.charts.doc.row_marks.attach(on);
         self.charts.doc.read_key_columns();
         self.charts.doc.count_marks(ctx);
+    }
+
+    /// The table whose rows the grid draws, by the name its marks are kept
+    /// under: the table in front, or the one the chart on the canvas reads,
+    /// whose rows a split draws beside it.
+    fn marked_table(&self) -> Option<String> {
+        let front = self.operation_context().in_front?;
+        if !front.loaded {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        let label = match self.canvas_holds() {
+            CanvasHolds::Dashboard { table, .. } | CanvasHolds::Draft { table } => {
+                model.label_of(table)
+            }
+            _ => None,
+        };
+        // The opened table goes by the name in front, which is its own.
+        let opened = model.source().map(|source| source.name.to_lowercase());
+        let table = match label {
+            Some(label) if opened != Some(label.to_lowercase()) => model
+                .generated()
+                .and_then(|made| {
+                    crate::generated::find_step_for_label(
+                        &made.steps,
+                        &label.to_lowercase(),
+                        |step| model.is_typed(&step.name),
+                    )
+                })
+                .map_or_else(
+                    || Some(label.to_owned()),
+                    crate::generated::step_display_table,
+                )?,
+            _ => front.table,
+        };
+        (!table.is_empty()).then_some(table)
     }
 
     /// **Carry out `verb`**, one of [`crate::row_marks::MARK_VERBS`]: mark the
@@ -181,7 +215,11 @@ impl MeridianApp {
                     self.say_marked(marked);
                 }
             }
-            Act::Show(showing) => self.charts.doc.show_marked_rows(showing),
+            Act::Show(showing) => {
+                if let Err(why) = self.charts.doc.show_marked_rows(showing) {
+                    self.toasts.push(Toast::new(Severity::Info, why));
+                }
+            }
         }
         ctx.request_repaint();
         true

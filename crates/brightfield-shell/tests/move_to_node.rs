@@ -693,6 +693,37 @@ fn a_saved_chart_over_a_moved_node_stays_when_its_rows_are_read_again() {
 }
 
 #[test]
+fn a_mark_on_a_moved_nodes_row_is_that_tables_beside_its_chart_too() {
+    use brightfield_shell::row_marks::{Mark, MARKS_FILE};
+    let dir = ran_folder("movedmarks", &[("charts/bands.yaml", PLOT_OVER_BANDS)]);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win.press("2");
+    win.settle();
+    let folder = win.app.held_protocol_dir().expect("a Protocol's folder");
+    let saved = std::fs::read_to_string(folder.join(MARKS_FILE))
+        .unwrap_or_else(|e| panic!("the mark is not saved: {e}: {}", win.said()));
+    assert!(saved.contains("price_bands,flagged,"), "{saved}");
+
+    win.press("cmd-alt-c");
+    win.settle();
+    assert!(matches!(
+        win.app.canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !win.app.chart_doc().row_marks().counted() {
+        assert!(std::time::Instant::now() < until, "the count never landed");
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let marks = win.app.chart_doc().row_marks();
+    assert_eq!(marks.counts().of(Some(Mark::Flagged)), 1);
+}
+
+#[test]
 fn an_untouched_draft_over_a_moved_node_stays_when_its_rows_are_read_again() {
     let mut win = open("rereaddraft", &[]);
     click_grid_under(&mut win, "price_bands");

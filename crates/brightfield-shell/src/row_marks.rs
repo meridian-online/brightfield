@@ -67,10 +67,6 @@ pub const MOST_MARKED: usize = 100_000;
 /// The name a page's column of row keys is read under.
 pub(crate) const KEY_COLUMN: &str = "__bf_row_key";
 
-/// The columns that say where a row was read from, which are no part of what it
-/// holds.
-const LINEAGE: [&str; 3] = ["__source_file", "__source_part", "__source_row"];
-
 /// A row's key, as an expression over `columns`, the table's own: 64 bits of the
 /// MD5 of their values written as text.
 ///
@@ -398,6 +394,8 @@ pub struct RowMarks {
     /// A row's key over the table's own columns ([`key_sql`]), `None` until
     /// they are known.
     row_key: Option<Arc<str>>,
+    /// Why the columns could not be read, for the reader.
+    key_fault: Option<String>,
     /// The session and the source the columns were read for.
     key_of: Option<(u64, String)>,
     /// Which marked rows are shown alone.
@@ -453,6 +451,15 @@ impl RowMarks {
     /// The expression a row's key is read by, once the table's columns are known.
     pub(crate) const fn row_key(&self) -> Option<&Arc<str>> {
         self.row_key.as_ref()
+    }
+
+    /// [`Self::row_key`], or why the rows have none.
+    fn key_or_why(&self) -> Result<Arc<str>, String> {
+        self.row_key.clone().ok_or_else(|| {
+            self.key_fault
+                .clone()
+                .unwrap_or_else(|| "Open a table in the grid first.".to_owned())
+        })
     }
 
     /// The condition that keeps the rows shown alone, `None` when the marks narrow no rows.
@@ -612,7 +619,8 @@ fn keys_of(session: &Session, sql: &str, row_key: &str) -> Result<Vec<u64>, Stri
     Ok(page_keys(&batches))
 }
 
-/// The columns of `table`, in order, without the ones in [`LINEAGE`].
+/// The columns of `table`, in order, without the ones that say where
+/// a row was read from.
 fn columns_of(reader: &RegionReader, table: &str) -> Result<Vec<String>, String> {
     let sql = format!(
         "SELECT column_name::VARCHAR FROM duckdb_columns() WHERE table_name = '{}' \
@@ -624,7 +632,7 @@ fn columns_of(reader: &RegionReader, table: &str) -> Result<Vec<String>, String>
         .iter()
         .filter_map(|batch| batch.column(0).as_any().downcast_ref::<StringArray>())
         .flat_map(|names| names.iter().flatten())
-        .filter(|name| !LINEAGE.contains(name))
+        .filter(|name| !brightfield_ossie::LINEAGE.contains(name))
         .map(str::to_owned)
         .collect())
 }
@@ -658,7 +666,7 @@ impl ChartDoc {
         }
         let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
         let view: RowsView = self.grid_shown_view();
-        let row_key = Arc::clone(self.row_marks.row_key().ok_or(NO_ROWS)?);
+        let row_key = self.row_marks.key_or_why()?;
         let session = self.live_coordinator().ok_or(NO_ROWS)?.session();
         let sql = session
             .step_rows_window_view_sql(mark, from, limit, RowsAudience::Reader, &view)
@@ -715,11 +723,19 @@ impl ChartDoc {
 
     /// Show the rows `showing` names alone, or with `None` the unmarked beside them, with the cursor off
     /// the rows, since they are others.
-    pub fn show_marked_rows(&mut self, showing: Option<Showing>) {
+    ///
+    /// # Errors
+    ///
+    /// Why the marked rows could not be told from the others.
+    pub fn show_marked_rows(&mut self, showing: Option<Showing>) -> Result<(), String> {
+        if showing.is_some() {
+            self.row_marks.key_or_why()?;
+        }
         if self.row_marks.showing != showing {
             self.row_marks.show(showing);
             self.grid_cursor = None;
         }
+        Ok(())
     }
 
     /// Read which columns are the table's own, once for each session and source,
@@ -739,11 +755,26 @@ impl ChartDoc {
             return;
         }
         let own = crate::flat_cast::own_source(live.spec(), source);
-        let columns = live
-            .region_reader()
-            .and_then(|reader| columns_of(&reader, &own))
-            .unwrap_or_default();
-        self.row_marks.row_key = (!columns.is_empty()).then(|| key_sql(&columns).into());
+        let read = live.region_reader().and_then(|reader| {
+            let held = columns_of(&reader, source)?;
+            let own = columns_of(&reader, &own)?;
+            // A name the rows do not hold would fail every read of them.
+            let own_held = !own.is_empty() && own.iter().all(|name| held.contains(name));
+            Ok(if own_held { own } else { held })
+        });
+        let (row_key, fault) = match read {
+            Ok(columns) if columns.is_empty() => {
+                (None, Some("the table has no columns".to_owned()))
+            }
+            Ok(columns) => (Some(key_sql(&columns).into()), None),
+            Err(why) => (None, Some(why)),
+        };
+        self.row_marks.row_key = row_key;
+        self.row_marks.key_fault =
+            fault.map(|why| format!("Could not read the table's columns to mark its rows: {why}"));
+        if self.row_marks.key_fault.is_some() {
+            self.row_marks.showing = None;
+        }
         self.row_marks.key_of = Some(of);
         self.row_marks.make_condition();
     }
