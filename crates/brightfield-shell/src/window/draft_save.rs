@@ -26,7 +26,7 @@ const DRAFT_SAVE_BANNER: &str = "save-draft";
 
 /// The banner naming YAML text a draft's Save could only keep in Versions. Its
 /// own id, so the draft's successful save does not take it down.
-const TEXT_KEPT_BANNER: &str = "draft-text-kept";
+pub(super) const TEXT_KEPT_BANNER: &str = "draft-text-kept";
 
 /// `name`, or the first of `name_2`, `name_3` and so on that no file of
 /// `folder` holds: a name another file took since the draft was named is not

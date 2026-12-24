@@ -548,6 +548,12 @@ fn the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move() {
     );
     show_the_editor(&mut win);
     assert_eq!(win.app.chart_doc().editor_drawn(), None, "over the table");
+    let drew = |win: &scenes::Window, words: &str| win.drawn.iter().any(|(_, t)| t.contains(words));
+    assert!(
+        drew(&win, "No chart file open") && !drew(&win, "ship with Brightfield"),
+        "the empty editor gives the reason that is true over a Protocol's table: {:?}",
+        win.drawn
+    );
 
     let ctx = win.ctx.clone();
     assert!(

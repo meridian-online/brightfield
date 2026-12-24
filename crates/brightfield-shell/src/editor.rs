@@ -1178,6 +1178,14 @@ impl Item<ChartDoc> for EditorPane {
         if self.file.is_some() || doc.spec_path.is_some() || doc.step_sql().is_some() {
             return None;
         }
+        // Over a Protocol's own table, where the reason is that no saved chart is in view.
+        if doc.protocol_save().is_some() {
+            return Some(EmptyState::new(
+                ICON_EDITOR,
+                "No chart file open",
+                "Open a saved chart, or save a new one, to edit its YAML here.",
+            ));
+        }
         Some(EmptyState::new(
             ICON_EDITOR,
             "No spec open",

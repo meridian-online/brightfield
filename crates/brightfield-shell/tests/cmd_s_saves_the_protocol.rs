@@ -66,6 +66,8 @@ struct Window {
     ctx: egui::Context,
     name: String,
     time: f64,
+    /// Whether the window asked its host to close it.
+    closed: bool,
 }
 
 impl Window {
@@ -79,6 +81,7 @@ impl Window {
             ctx: egui::Context::default(),
             name: name.to_owned(),
             time: 0.0,
+            closed: false,
         };
         win.app.open_queue().push(OpenRequest::Path(csv));
         win.settle();
@@ -122,7 +125,11 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.closed |= out
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&egui::ViewportCommand::Close));
     }
 
     fn settle(&mut self) {
@@ -740,6 +747,41 @@ fn saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version() {
     assert!(text.contains("# typed in the editor"), "{text}");
 }
 
+/// Save on the way out writes the picked chart but can only keep the text in Versions. The window
+/// stays to say so, and the next quit goes through.
+#[test]
+fn quitting_with_a_save_that_only_kept_the_text_stays_to_say_so() {
+    use brightfield_shell::{overlays::CloseAnswer, window::Leaving};
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_quit");
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("behind_quit"));
+    win.app.set_history(Some(store));
+    win.save_only_the_file();
+    win.pick_the_first_chart();
+    let file = win.dir().join("dashboards").join("behind_quit.yaml");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+    std::fs::write(&file, "# written by someone else\n").expect("the dashboard writes");
+
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Quit);
+    win.settle();
+    assert!(!win.closed, "the quit asks first");
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    win.settle();
+    assert_eq!(win.charts().len(), 1, "the new chart was saved");
+    assert!(!win.closed, "the window closed over the banner");
+    assert!(
+        win.said()
+            .contains("Your YAML edits were not saved to the dashboard"),
+        "{}",
+        win.said()
+    );
+
+    win.app.leave(&ctx, Leaving::Quit);
+    win.settle();
+    assert!(win.closed, "nothing is unsaved now: {}", win.said());
+}
+
 #[test]
 fn closing_the_new_chart_puts_back_a_chart_whose_text_is_still_unsaved() {
     let mut win = Window::with_a_new_chart_over_the_editor("behind_put_back");
@@ -1133,6 +1175,7 @@ fn cmd_s_on_a_protocol_opened_as_a_folder_of_two_tables() {
         ctx: egui::Context::default(),
         name: "cmd_s_folder".to_owned(),
         time: 0.0,
+        closed: false,
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();
@@ -1299,6 +1342,7 @@ fn orders_and_stores(name: &str, orders: &str) -> Window {
         ctx: egui::Context::default(),
         name: name.to_owned(),
         time: 0.0,
+        closed: false,
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();
