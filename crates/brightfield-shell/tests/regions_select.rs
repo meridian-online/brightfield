@@ -23,7 +23,6 @@ use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_spec::analysis::ComponentPath;
 use brightfield_workbench::channel::ShelfChannel;
 
 /// The map's selection in the earthquake panel.

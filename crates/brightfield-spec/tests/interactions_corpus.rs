@@ -41,7 +41,7 @@ fn unanswered(warning: &ParseWarning) -> Option<String> {
     match warning {
         W::Unimplemented { name, surface, .. } => matches!(
             surface,
-            NameSurface::Interactor | NameSurface::Input | NameSurface::Legend
+            NameSurface::Interactor | NameSurface::Input | NameSurface::LegendChannel
         )
         .then(|| name.clone()),
         W::InteractorBindingNonSelection { name } => {

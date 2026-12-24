@@ -26,7 +26,6 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_spec::analysis::ComponentPath;
 use brightfield_sql::ir::ScalarValue;
 
 // ---------------------------------------------------------------------------
