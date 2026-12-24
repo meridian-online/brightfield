@@ -671,6 +671,8 @@ pub struct MeridianApp {
     /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
     /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
     opening: Option<OpeningProtocol>,
+    /// Adds whose Protocol the window left before they landed: their workers still write it.
+    adds_left: Vec<OpeningProtocol>,
     /// Worker state for off-UI-thread panel tile opens ([`Self::open_panel_with_grid`]).
     panel_tile_opener: panel_tiles::PanelTileOpener,
     /// A worker's open that landed over unsaved work, waiting on the close question
@@ -1772,6 +1774,7 @@ impl MeridianApp {
             door_help: None,
             fetching: None,
             opening: None,
+            adds_left: Vec::new(),
             panel_tile_opener: panel_tiles::PanelTileOpener::default(),
             landed: None,
             holding_opens: false,

@@ -529,6 +529,17 @@ impl MeridianApp {
             .doc
             .model
             .set_panel_tiles(self.tiles.is_some());
+        // A move reads the node's rows from the database an add of sources is
+        // writing, so it waits for the add to land.
+        if self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| self.adding_to(&source.dir))
+        {
+            return;
+        }
         match self.node_the_canvas_wants() {
             Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));

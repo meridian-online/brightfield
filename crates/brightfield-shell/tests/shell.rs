@@ -358,6 +358,7 @@ mod typed_sql_name;
 mod typed_sql_names;
 mod typed_sql_nodes;
 mod typed_sql_palette;
+mod typed_sql_part;
 mod typed_sql_reads;
 mod typed_sql_save;
 mod typed_sql_where;
