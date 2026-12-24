@@ -53,7 +53,7 @@ The move brings 13 new SQL operations (62 to 75) and 13 new operators (17 to 30)
 
 Each keeps the 256 MiB ceiling and the local-path rule (no `://`, no leading `~`), and each says its own name in a refusal. The same mapping applies to a draft (`operation_ui/reads.rs`) and to a kept or saved step (`generated.rs`), so a saved step previews as its draft did.
 
-`read-html-table`'s model is several statements with the read outside the `CREATE`, and `read-google-sheet` reads a URL. Neither is previewed: the grid is empty and the status band says Run reads it, in the words the columnar reader uses for a URL.
+`read-html-table`'s model is several statements with the read outside the `CREATE`, and `read-google-sheet` reads a URL. Neither is previewed: the grid is empty and the status band says Run reads it, in the words the columnar reader uses for a URL. A saved `read-google-sheet` step opens again: reading a generated step back accepts its model's leading sign-in check.
 
 ### 3. Six forms
 
@@ -81,7 +81,7 @@ Each is a declarative `OperatorUi` with `OperatorStart::Protocol`, under Connect
 | `pdf_read` | `output: pdf_pages` | `read_<file stem>`, else `read_pdf` |
 | `evtx_read` | `output: events` | `read_<file stem>`, else `read_event_log` |
 
-`output` follows the file's stem while it is still the default. The three readers run inside arc, so the managed edition runs them; `archive_extract` already does.
+`output` follows the file's stem, slugged, while it still equals the value last derived from the path (the default at first), through a hook on the slot that the shared form runs after each change; a name the analyst typed is left alone. So two PDF steps in one Protocol do not both write `pdf_pages`. On the graph the three readers carry the badge of a step that runs inside arc, not the shell's. The three readers run inside arc, so the managed edition runs them; `archive_extract` already does.
 
 ### 5. Editions
 

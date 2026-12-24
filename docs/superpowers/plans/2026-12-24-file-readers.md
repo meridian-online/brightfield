@@ -18,9 +18,10 @@ Files: `Cargo.toml`, `Cargo.lock`, `deny.toml` and licence notice inputs as the 
 
 Verify:
 - `cargo nextest run -p brightfield-keys` passes.
-- `cargo nextest run -p brightfield-shell --test shell operation_registry:: operation_availability:: palette_words:: beyond_edition:: keys_answered::` passes.
+- `cargo nextest run -p brightfield-shell --test shell operation_registry:: operation_availability:: palette_words:: keys_answered::` passes.
+- `cargo nextest run -p brightfield-shell --test managed beyond_edition::` passes, and again with `--features managed-edition`, each reporting a non-zero count of `beyond_edition` tests.
 - `cargo nextest run -p brightfield-protocol` passes.
-- `cargo xtask ci --step deny` passes.
+- `cargo xtask ci --step deny-licenses` and `cargo xtask ci --step deny-advisories` pass.
 
 ## Task 2: Preview a local file read for YAML, ODS, XML and logs
 
@@ -28,7 +29,8 @@ Files: `crates/brightfield-engine/src/preview.rs`, `crates/brightfield-shell/src
 
 1. Generalise the columnar local-read path so the validator's function whitelist and refusal words are chosen by operation: `read_yaml`, `read_sheet`, `read_xml` with their extension loaded first; `read_text` for `read-log`. Keep `read-columnar`'s behaviour and words byte for byte.
 2. A `*_op` in `generated.rs` for each of the four, used by the draft path and the kept or saved step path alike. `read-html-table` and `read-google-sheet` answer `NotPreviewed` with "Run reads …" words.
-3. Engine unit tests: each admitted function passes over its own path; another path, a second table function and an unlisted function are refused. A `read-log` model as arc writes it (CTEs over `read_text`) passes.
+3. `generated::parse_any_generated` accepts `read-google-sheet`'s model: after any `LOAD` lines, one leading `SELECT CASE WHEN …;` pre-check, then exactly one `CREATE OR REPLACE TABLE` for the step's own table. Other leading statements stay refused. A unit test holds it over the model as the pinned arc writes it, and another over `read-html-table`'s (`SET VARIABLE` first).
+4. Engine unit tests: each admitted function passes over its own path; another path, a second table function and an unlisted function are refused. A `read-log` model as arc writes it (CTEs over `read_text`) passes.
 
 Verify:
 - `cargo nextest run -p brightfield-engine preview` passes, the new tests among them.
@@ -44,7 +46,7 @@ Verify: `cargo nextest run -p brightfield-shell --test shell operation_read_yaml
 
 ## Task 4: Forms for `read-ods` and `read-google-sheet`
 
-As Task 3, with `ctrl-u` and `ctrl-h`, `tests/operation_read_ods.rs` and `tests/operation_read_google_sheet.rs`. The Google Sheets test keeps and saves and reads the recorded step back, asserts the grid says Run reads it, and does not run.
+As Task 3, with `ctrl-u` and `ctrl-h`, `tests/operation_read_ods.rs` and `tests/operation_read_google_sheet.rs`. The Google Sheets test keeps and saves, reads the recorded step from the manifest, closes and reopens the Protocol, asserts the step is listed and the grid says Run reads it, and does not run.
 
 Verify: `cargo nextest run -p brightfield-shell --test shell operation_read_ods:: operation_read_google_sheet:: operation_registry:: keys_answered::` and `cargo nextest run -p brightfield-keys` pass.
 
@@ -56,7 +58,11 @@ Verify: `cargo nextest run -p brightfield-shell --test shell operation_read_xml:
 
 ## Task 6: Operator slots for `archive_extract`, `statistics_read`, `pdf_read`, `evtx_read`
 
-Files: `operator_ui/{archive_extract,statistics_read,pdf_read,evtx_read}.rs`, `operator_ui/mod.rs` (`OPERATORS`, the built-slots unit test), `brightfield-keys/src/operations.rs` (`OP_*_BUILT`), `tests/palette_words.rs` (the built-operators list), `tests/operator_reader_slots.rs`, `tests/shell.rs`, fixtures copied from arc's `tests/fixtures/readers/` with a README naming where each came from.
+Files: `operator_ui/{archive_extract,statistics_read,pdf_read,evtx_read}.rs`, `operator_ui/mod.rs` (`OPERATORS`, the built-slots unit test, a `follow` hook), `operator_form.rs` (runs the hook after each change), `crates/brightfield-protocol/src/stage.rs` (badges), `brightfield-keys/src/operations.rs` (`OP_*_BUILT`), `tests/palette_words.rs` (the built-operators list), `tests/operator_reader_slots.rs`, `tests/shell.rs`, fixtures copied from arc's `tests/fixtures/readers/` with a README naming where each came from.
+
+`OperatorUi` gains an optional `follow` hook the shared form runs after a change. The three readers use it to keep `output` on the file's stem, slugged, while `output` still equals the value last derived (the default at first); a name the analyst typed is left alone. A test fills `path` and reads the new `output`, then types an `output` and checks a later path edit leaves it.
+
+In `stage.rs`, `statistics_read`, `pdf_read` and `evtx_read` take the badge the other in-process file loaders have, not `Shell`, and each other new operator takes the badge of the existing operator it is most like (`opendal_list` and `opendal_put` as `opendal_fetch`); a test holds a step of each built reader to its badge.
 
 Each test: start the slot from the palette, fill `path` (or `archive` and `pattern`), keep with Cmd+Enter, Save, read `op: <name>@1` from the manifest, Run, and read the output table's rows (or the extracted files) back.
 
