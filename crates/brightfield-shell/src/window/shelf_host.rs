@@ -1269,8 +1269,9 @@ impl MeridianApp {
     /// the window unsaved. One route for the list's keep and this one, so the
     /// two leave the same spec for the same column. The Outline's columns are the
     /// held table's, so the column goes on the layer the shelf is on where that
-    /// has them ([`Self::holds_held_columns`]), on the first layer that does
-    /// otherwise, and on none, with the reason said, where no layer does.
+    /// has them ([`Self::holds_held_columns`]), and on the first layer that does
+    /// otherwise. A chart with no such layer refuses the column and says why
+    /// (`a_column_from_the_outline_goes_only_on_a_layer_that_reads_its_table`).
     ///
     /// Only while the hero is drawn with its band, which is the dashboard on
     /// the canvas: a column put while the graph holds it is dropped, because a
