@@ -32,7 +32,7 @@ use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, compose_dashboard, draw_plot_with_counting,
     plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions,
+    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
@@ -622,6 +622,23 @@ pub(super) fn compose_from_results(
                             continue;
                         };
                         plot_domains.merge_band_categories(channel, cats);
+                    }
+                    // The ramp this mark's own number column feeds, measured or
+                    // not: a ramp fed by nothing sampled is left alone, and one
+                    // fed by rows nobody measured is refused below.
+                    if let Some(channel) = renderer.ramp_channel().filter(|&c| {
+                        channel_maps[mi].colour(c).is_none() && channel_maps[mi].get(c).is_some()
+                    }) {
+                        let measured = f
+                            .ramp_extents
+                            .iter()
+                            .find(|(wire, _)| wire == channel.wire_name())
+                            .map(|(_, extent)| RampExtent {
+                                min: extent.min,
+                                max: extent.max,
+                                least_positive: extent.least_positive,
+                            });
+                        plot_domains.feed_ramp(channel, measured);
                     }
                 }
                 chart_data.push(ChartData {
