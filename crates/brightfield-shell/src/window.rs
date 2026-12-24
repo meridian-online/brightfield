@@ -3846,7 +3846,7 @@ use overlay::{
     BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
 };
-pub use overlay::{DEFAULT_APP_NOT_NOW, WHICH_PROTOCOL_NEW};
+pub use overlay::{DEFAULT_APP_NOT_NOW, KEYS_SHEET_TITLE, WHICH_PROTOCOL_NEW};
 use panel_tiles::{agent_protocol_inputs, panel_tiles_of};
 use places::{place_move_verb, PlaceEdit};
 pub use places::{PlaceField, TitlePlaceRects};

@@ -489,6 +489,139 @@ fn run_at_rest_draws_no_key_and_its_hover_names_it() {
     );
 }
 
+/// A data file just dropped, with nothing saved: the housing sample, copied where the test may
+/// write beside it.
+fn dropped_file(name: &str) -> Window {
+    let folder = scenes::scratch()
+        .join("input")
+        .join(format!("title-band-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("an input folder");
+    let csv = folder.join("california_housing_sample.csv");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv"),
+        &csv,
+    )
+    .expect("the fixture copies");
+    let boot = brightfield_shell::window::Boot::data_file(&csv.to_string_lossy())
+        .expect("the housing sample opens");
+    Window::open(boot)
+}
+
+/// Every key held with a modifier that a command is bound to, as this host writes it. A key
+/// pressed alone is left out, since a column's name or a cell may be that letter or sign.
+fn chords() -> Vec<String> {
+    const MODIFIERS: [&str; 4] = ["cmd-", "ctrl-", "alt-", "shift-"];
+    brightfield_keys::registry()
+        .iter()
+        .flat_map(|verb| verb.binding_specs.iter().map(|b| b.keystrokes))
+        .filter(|keys| !keys.contains(' ') && MODIFIERS.iter().any(|m| keys.starts_with(m)))
+        .map(|keys| keys_label(keys, KeyPlatform::host()))
+        .collect()
+}
+
+/// Each chord the next frame draws anywhere in the window, with where it drew it. The pointer
+/// is outside the window, so no hover text is among them.
+fn chords_drawn(win: &mut Window) -> Vec<(egui::Rect, String)> {
+    let chords = chords();
+    win.run(vec![vec![egui::Event::PointerGone], Vec::new()]);
+    win.drawn
+        .iter()
+        .filter(|(_, text)| chords.contains(text))
+        .cloned()
+        .collect()
+}
+
+/// **The first screen draws no key at rest.** A data file just dropped fills no button, and
+/// nothing the window draws is a command's key: not Run or Share, not the switcher's Grid and
+/// Chart, not New chart. Each still names its key under the pointer.
+///
+/// Read off every text the frame painted and held against every chord the registry binds, so a
+/// control added to this screen with its key drawn fails here without being named. The second
+/// test below shows the reading finds a key that is drawn.
+#[test]
+fn the_first_screen_draws_no_key_at_rest() {
+    let mut win = dropped_file("no-key");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a file just dropped fills a button"
+    );
+    let drawn = chords_drawn(&mut win);
+    assert!(
+        drawn.is_empty(),
+        "the first screen draws keys at rest: {drawn:?}"
+    );
+
+    // The controls that showed a key name it on hover instead.
+    let header = win
+        .app
+        .pane_header()
+        .expect("the grid drew its pane header")
+        .clone();
+    assert_eq!(
+        header.option_tips,
+        ["Grid", "Chart"],
+        "the switcher's options do not each name a key on hover"
+    );
+    let chart = header
+        .options
+        .iter()
+        .find(|(label, _)| label == "Chart")
+        .map(|(_, rect)| *rect)
+        .expect("the switcher drew Chart");
+    let chart_key = key_of(brightfield_keys::activity::SHOW_CHART);
+    let words = hover_words(&mut win, chart.center());
+    assert!(
+        words.contains(&chart_key),
+        "Chart's hover names no {chart_key}: {words:?}"
+    );
+    let new_chart = win
+        .app
+        .new_chart_button_drawn()
+        .expect("the grid's header drew New chart")
+        .clone();
+    let new_chart_key = key_of(brightfield_keys::activity::NEW_CHART);
+    assert!(
+        new_chart.tooltip.contains(&new_chart_key),
+        "New chart's hover names no {new_chart_key}: {}",
+        new_chart.tooltip
+    );
+}
+
+/// **With Run filled, Run's key is the one key the screen draws.** Saved and not yet run, the
+/// dropped file's Protocol owes a run, so Run is the filled button and carries its key, and no
+/// other control draws one.
+#[test]
+fn with_run_filled_only_run_draws_a_key() {
+    let mut win = dropped_file("run-key");
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "the Save failed: {saved:?}");
+    win.settle();
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Run,
+        "a saved Protocol not yet run does not fill Run"
+    );
+    let run = win.app.run_control_rect().expect("the title band drew Run");
+    let drawn = chords_drawn(&mut win);
+    let key = key_of(RUN_PROTOCOL);
+    assert_eq!(
+        drawn
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        [key.as_str()],
+        "the screen draws other keys than the filled Run's: {drawn:?}"
+    );
+    assert!(
+        run.expand(1.0).contains_rect(drawn[0].0),
+        "the key at {:?} is not on Run at {run:?}",
+        drawn[0].0
+    );
+}
+
 /// **The front door draws neither Run nor the progress readout, fills no button, and draws no
 /// status band**: it holds no Protocol to run and no document to count.
 #[test]

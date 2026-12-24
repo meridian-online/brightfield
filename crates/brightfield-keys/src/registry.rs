@@ -2781,6 +2781,8 @@ pub fn palette_corpus(reg: &[VerbEntry]) -> Vec<PaletteEntry> {
 pub struct HelpRow {
     /// The verb.
     pub longname: &'static str,
+    /// The command's name, as a menu and the palette write it.
+    pub label: &'static str,
     /// The verb's bound keystrokes, its primary key first.
     pub keys: Vec<&'static str>,
     /// One-line help.
@@ -2801,6 +2803,7 @@ pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
         .filter(|v| !v.is_reserved() && v.is_bound())
         .map(|v| HelpRow {
             longname: v.longname,
+            label: v.label,
             keys: v.binding_specs.iter().map(|b| b.keystrokes).collect(),
             help: v.help,
             altitudes: v.scope_applicability.clone(),

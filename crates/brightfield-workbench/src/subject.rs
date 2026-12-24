@@ -188,9 +188,9 @@ pub struct ActivityChoice {
     pub label: &'static str,
     /// The command that switches to it.
     pub verb: Verb,
-    /// The key the switcher draws on it, rendered for the platform, when the
-    /// key acts in the window's current context. The shell decides, because
-    /// a keycap is drawn only for a key that acts.
+    /// The key its hover names, rendered for the platform, when the key acts
+    /// in the window's current context. The shell decides, because a key is
+    /// named only where it acts. The switcher draws no key on an option.
     pub keystroke: Option<String>,
     /// Why the node cannot take it now, when it cannot: the switcher greys it
     /// and offers this sentence.

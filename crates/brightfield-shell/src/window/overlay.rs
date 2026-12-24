@@ -384,6 +384,9 @@ fn new_protocol_body(ui: &mut egui::Ui, sheet: &mut NewProtocolSheet) -> bool {
     ui.button("Make").clicked()
 }
 
+/// The title of the sheet `?` opens, which lists each command's keys.
+pub const KEYS_SHEET_TITLE: &str = "Keys";
+
 /// The id the chart and Protocol palettes' modal layer is drawn under, which
 /// is also the name of the area egui keeps its rect in.
 const PALETTE_ID: &str = "bf-overlay-palette";
@@ -754,7 +757,7 @@ impl MeridianApp {
                 }
             }
             Overlay::Help(picker) => {
-                let chrome = ModalChrome::new().title("Keyboard help");
+                let chrome = ModalChrome::new().title(KEYS_SHEET_TITLE);
                 let shown = ModalLayer::show(ctx, "bf-overlay-help", &chrome, |ui| picker.show(ui));
                 // Read-only: enter is another way out (the delegate is not
                 // confirmable), so every event is a close.

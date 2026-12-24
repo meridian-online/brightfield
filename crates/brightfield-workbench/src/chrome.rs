@@ -1414,6 +1414,9 @@ pub struct HeaderDrawn {
     /// Each of the switcher's options, by its label and where a pointer takes
     /// it, left to right.
     pub options: Vec<(String, egui::Rect)>,
+    /// The labels of the options whose hover names a key: each one that can be chosen and
+    /// whose activity is bound. No option draws its key at rest.
+    pub option_tips: Vec<String>,
     /// The verb of the activity clicked this frame.
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
@@ -1478,10 +1481,8 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .iter()
         .flat_map(|(choices, _)| choices)
         .map(|choice| {
+            // No key is drawn on an option at rest: its hover names it, below.
             let mut option = meridian_egui::segmented::SegmentedOption::new(choice.label);
-            if let Some(key) = &choice.keystroke {
-                option = option.keystroke(key);
-            }
             if let Some(reason) = &choice.unavailable {
                 option = option.unavailable(reason);
             }
@@ -1587,9 +1588,21 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
             .enumerate()
             .filter_map(|(i, choice)| {
                 let id = response.response.id.with(("segmented", i));
-                ui.ctx()
-                    .read_response(id)
-                    .map(|option| (choice.label.to_string(), option.rect))
+                let option = ui.ctx().read_response(id)?;
+                let rect = option.rect;
+                // An option that can be chosen names itself and its key under the pointer.
+                // A greyed one says why in the popover below, which names the key too.
+                if choice.unavailable.is_none() {
+                    let _ = meridian_egui::tooltip_for_action(
+                        option,
+                        choice.label,
+                        choice.keystroke.as_deref(),
+                    );
+                    if choice.keystroke.is_some() {
+                        drawn.option_tips.push(choice.label.to_string());
+                    }
+                }
+                Some((choice.label.to_string(), rect))
             })
             .collect();
         drawn.activity = response

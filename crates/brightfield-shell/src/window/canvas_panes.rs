@@ -1102,10 +1102,11 @@ pub(super) fn draw_chart_body(
     }
 }
 
-/// The key an activity's switcher option draws, rendered for this platform:
-/// the verb's first binding, when that binding acts wherever the window's
-/// focus is. Every activity key is global, so a binding that is not would be
-/// a key the header could show while it does not act, and none is drawn.
+/// The key an activity's switcher option names on hover, rendered for this
+/// platform: the verb's first binding, when that binding acts wherever the
+/// window's focus is. Every activity key is global, so a binding that is not
+/// would be a key the header could name while it does not act, and none is
+/// named.
 fn activity_keycap(verb: &'static str) -> Option<String> {
     let registry = brightfield_keys::registry();
     let entry = registry.iter().find(|entry| entry.longname == verb)?;
