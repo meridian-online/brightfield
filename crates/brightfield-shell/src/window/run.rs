@@ -852,8 +852,12 @@ impl MeridianApp {
     /// still going, whichever document is open: a second run of a folder
     /// would write the database the first is writing. A run held while its
     /// packs are checked or downloaded counts, so a preview waits for it too.
+    /// So does an add of sources, which runs the Protocol on its worker: a read
+    /// of the database then holds the lock its `arc` needs and fails the add
+    /// (`the_window_leaves_the_database_alone_while_sources_are_added`).
     pub(super) fn runs_folder(&self, dir: &std::path::Path) -> bool {
         self.running.iter().any(|pending| pending.run.dir() == dir)
+            || self.adding_to(dir)
             || self.asset_runs_folder(dir)
             || self.secret_runs_folder(dir)
     }

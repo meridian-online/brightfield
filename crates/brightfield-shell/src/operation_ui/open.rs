@@ -83,15 +83,18 @@ pub fn needs(spec: &OperationUi) -> &'static [Requirement] {
         .map_or(&[], |v| v.needs)
 }
 
-/// What `spec` is called where a command is listed: its catalogue title, or
-/// its long name in words for a name the catalogue lacks.
+/// What `spec` is called where a command is listed: as [`super::verb_label`]
+/// names its verb, or its catalogue title for a verb the registry lacks.
 #[must_use]
 pub fn command(spec: &OperationUi) -> String {
-    title(spec.long_name)
+    brightfield_keys::registry()
+        .iter()
+        .find(|v| v.longname == spec.verb)
+        .map_or_else(|| title(spec.long_name), super::verb_label)
 }
 
 /// The sentence `spec` says when `need` is unmet: the one its verb declares,
-/// and the need's own otherwise, naming the operation by its catalogue title.
+/// and the need's own otherwise, naming the operation as [`command`] does.
 #[must_use]
 pub fn sentence(spec: &OperationUi, need: Need) -> String {
     let name = command(spec);
@@ -197,11 +200,10 @@ fn others(cx: &OperationContext) -> impl Iterator<Item = &(String, Option<Vec<St
 /// lacks needs nothing.
 #[must_use]
 pub fn availability(spec: &OperationUi, situation: &Situation) -> Availability {
-    let name = command(spec);
     brightfield_keys::registry()
         .iter()
         .find(|v| v.longname == spec.verb)
         .map_or(Availability::Available, |verb| {
-            brightfield_keys::availability_named(verb, &name, situation)
+            super::verb_availability(verb, situation)
         })
 }

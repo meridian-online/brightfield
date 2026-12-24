@@ -81,6 +81,9 @@ pub(super) enum Overlay {
     AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
+    /// Sources being added to the open Protocol on a worker, by name. It has no answer and stands
+    /// until the add lands, so nothing edits the Protocol's files while the add rewrites them.
+    Adding(String),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
     /// untick the ones to drop.
     OrganiseJoins(Box<crate::organise_joins::Organise>),
@@ -113,6 +116,9 @@ pub(super) enum Overlay {
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
 }
+
+/// What the sheet over an add says.
+const ADDING_BODY: &str = "Reading the data and checking its columns.";
 
 const EXPORT_REPORT_CONFIRM_TITLE: &str = "Export report with failed premise checks?";
 const EXPORT_REPORT_CONFIRM_ACTION: &str = "Export flagged PDF";
@@ -915,6 +921,21 @@ impl MeridianApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
+            Overlay::Adding(what) => {
+                let title = format!("Adding {what}");
+                let chrome = ModalChrome::new().title(&title).without_esc_hint().narrow();
+                ModalLayer::show(ctx, "bf-overlay-adding", &chrome, |ui| {
+                    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(ADDING_BODY)
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    });
+                });
+                close = false;
+            }
             Overlay::OrganiseJoins(sheet) => {
                 // A modal card of the default width: its keys, Esc among them, are the sheet's,
                 // and a click on the backdrop closes it, changing nothing.
@@ -1327,6 +1348,7 @@ impl MeridianApp {
             Overlay::RenameChart(_) => "rename-chart",
             Overlay::AddToDashboard(_) => "add-to-dashboard",
             Overlay::SourcesBrowser(_) => "sources-browser",
+            Overlay::Adding(_) => "adding-sources",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
             Overlay::ShareProtocol(_) => "share-protocol",
