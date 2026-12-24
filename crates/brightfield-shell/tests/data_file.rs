@@ -456,6 +456,62 @@ fn a_table_of_one_number_opens_on_its_sole_tile() {
     );
 }
 
+/// **A file no column of which can be charted opens on its rows**, with no
+/// chart and no banner, in a window of the size a first launch opens at.
+#[test]
+fn a_file_with_no_column_to_chart_opens_on_its_rows() {
+    let dir = TempDir::new("no-chart");
+    let path = dir.write("flags.csv", "status,code\nready,7007\nready,7007\n,7007\n");
+    let boot = Boot::data_file(&path.to_string_lossy()).expect("the file opens");
+    assert!(
+        boot.has_no_charts(),
+        "neither column has two values to chart"
+    );
+    let [w, h] = brightfield_workbench::persist::WindowGeometry::default().size;
+    assert_eq!(boot.window_size(), (w, h));
+
+    let mut win = crate::support::scenes::Window::open(boot);
+    let seen: Vec<&str> = win.drawn.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "the rows do not hold the canvas: {seen:?}"
+    );
+    for cell in ["ready", "7007"] {
+        assert!(seen.contains(&cell), "no {cell} in {seen:?}");
+    }
+    assert_eq!(win.said(), "");
+
+    // A value picked in the Columns tab filters the rows, as over any table.
+    let kept = |win: &mut crate::support::scenes::Window| {
+        let coordinator = win
+            .app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("a session");
+        coordinator
+            .session()
+            .step_rows_count(0, RowsAudience::Reader)
+            .expect("the rows are counted")
+    };
+    assert_eq!(kept(&mut win), 3);
+    assert_eq!(win.app.chart_doc().explorer_filter_refusal(), None);
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .toggle_explorer_value("status", Some("ready".to_string())));
+    assert_eq!(kept(&mut win), 2, "the picked value filters nothing");
+
+    // Chart says there is none, and that the rows are in the grid.
+    win.press("cmd-alt-c");
+    win.settle();
+    let seen: Vec<&str> = win.drawn.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(
+        seen.contains(&"No chart for this table"),
+        "the chart pane says nothing: {seen:?}"
+    );
+}
+
 /// **A file that opened cleanly says nothing.** The window carries no banner
 /// over a picture it drew from a table the user merely opened.
 ///
@@ -1894,21 +1950,15 @@ fn the_generated_spec_states_the_rule_it_was_generated_by() {
     );
 }
 
-/// A table no chart kind fits is refused **by name and by reason**, rather than
-/// composing an empty window.
+/// A table no chart kind fits opens with no tile, and the spec it opens with
+/// says why each column was left out.
 ///
 /// One column of identifiers: too many distinct values to read as an axis, and
-/// nothing numeric to bin. The composition path returns `Err` when no mark
-/// renders, so the alternative to a sentence is not a blank chart, it is an
-/// unexplained one. Reopening this shape as a table with no picture is residual
-/// scope.
-///
-/// **The sentence names the column and its reason**, which is a better answer
-/// than the list of what the build's charts take that it replaces: a reader
-/// looking at a file whose contents they can see is owed *why this column*, not
-/// a catalogue of shapes.
+/// nothing numeric to bin. Its rows are shown in the grid
+/// (`a_file_with_no_column_to_chart_opens_on_its_rows`), so the reason a reader
+/// looks for is *why this column has no chart*, by name.
 #[test]
-fn a_table_with_nothing_to_draw_says_what_it_is_missing() {
+fn a_table_with_nothing_to_draw_opens_and_says_why_each_column_has_no_chart() {
     let dir = TempDir::new("nothing-to-draw");
     let mut csv = String::from("id\n");
     for i in 0..200 {
@@ -1916,17 +1966,14 @@ fn a_table_with_nothing_to_draw_says_what_it_is_missing() {
     }
     let path = dir.write("identifiers.csv", &csv);
 
-    let refusal = data_file::open(&path.to_string_lossy())
-        .err()
-        .expect("200 distinct identifiers fill no chart kind's slot");
-    assert!(refusal.contains("identifiers.csv"), "{refusal}");
+    let opened = data_file::open(&path.to_string_lossy()).expect("the file opens on its rows");
+    assert!(opened.dashboard.tiles().is_empty());
+    assert!(opened.composed.plots.is_empty());
+    let source = std::fs::read_to_string(opened.spec_file.expect("a spec file"))
+        .expect("the spec file reads");
     assert!(
-        refusal.contains("id:"),
-        "the refusal has to name the column it could not draw: {refusal}"
-    );
-    assert!(
-        refusal.contains("no chart in this build fits it"),
-        "…and why: {refusal}"
+        source.contains("id: ") && source.contains("no chart in this build fits it"),
+        "the spec has to name the column with no chart, and why:\n{source}"
     );
 }
 

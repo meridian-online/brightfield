@@ -324,225 +324,96 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
     Some(out)
 }
 
-/// Whether running `sql` a second time leaves the database as the first run did:
-/// a plain `CREATE TABLE` fails on the table it made, and an `INSERT INTO` adds
-/// its rows again. Each is repeatable over a table the same SQL has just made
-/// afresh or dropped. A table that SQL reads and then makes afresh is not
-/// repeatable, whichever tables the rows pass through between. Read by token, and a statement not known to be repeatable
-/// is taken not to be. A statement that writes a file is, since it writes the
-/// file over.
+/// Whether `sql` rebuilds what it makes from scratch, so that a second run
+/// leaves the database as the first did: its statements other than those that
+/// write a file or leave nothing behind are each a `CREATE OR REPLACE`, over a
+/// name the SQL has not mentioned before.
+///
+/// Blunt on purpose. A wrong yes adds rows twice with no error, and a wrong no
+/// only leaves a step to the analyst's Run, so SQL that is safe for a subtler
+/// reason, such as an `INSERT INTO` a table it has just replaced, is a no.
 #[must_use]
-pub fn can_repeat(sql: &str) -> bool {
+pub fn rebuilds(sql: &str) -> bool {
     let dialect = DuckDbDialect {};
     if Tokenizer::new(&dialect, sql).tokenize().is_err() {
         return false;
     }
-    let mut so_far = SoFar::default();
-    split_statements(sql).iter().all(|fragment| {
+    let mut mentioned: Vec<String> = Vec::new();
+    for fragment in split_statements(sql) {
         let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
             .tokenize()
             .unwrap_or_default()
             .into_iter()
             .filter(|token| !matches!(token, Token::Whitespace(_)))
             .collect();
-        tokens.is_empty()
-            || file_write_target(&tokens).is_some()
-            || so_far.can_repeat(&fragment.text, &tokens)
-    })
-}
-
-/// The first words of statements that add to or change the rows of the table
-/// they name, each with the words that may stand before the name.
-const CHANGING_WORDS: &[(&str, &[&str])] = &[
-    ("insert", &["into"]),
-    ("update", &[]),
-    ("delete", &["from"]),
-    ("merge", &["into"]),
-    ("alter", &["table", "view", "if", "exists"]),
-    ("copy", &[]),
-];
-
-/// What the statements of a file before the one being read have done.
-#[derive(Default)]
-struct SoFar {
-    /// The tables they made afresh or dropped.
-    afresh: BTreeSet<String>,
-    /// The tables they read as an earlier run left them.
-    read: BTreeSet<String>,
-}
-
-impl SoFar {
-    /// [`can_repeat`] for the one statement `text`, read as `tokens`.
-    fn can_repeat(&mut self, text: &str, tokens: &[Token]) -> bool {
-        let first = &tokens[0];
-        let is_one_of = |words: &[&str]| words.iter().any(|word| is_word(first, word));
-        // The position of the first token from `at` that is none of `words`.
-        let past = |at: usize, words: &[&str]| {
-            at + tokens[at..]
-                .iter()
-                .take_while(|token| words.iter().any(|word| is_word(token, word)))
-                .count()
+        let Some(first) = tokens.first() else {
+            continue;
         };
-        if is_word(first, "use") {
-            // A bare name means another table from here on.
-            self.afresh.clear();
-            return true;
+        // Each reads a table named in a string.
+        if tokens
+            .iter()
+            .any(|token| is_word(token, "query") || is_word(token, "query_table"))
+        {
+            return false;
         }
-        if is_word(first, "with") {
-            return !tokens.iter().any(|token| {
-                ["insert", "update", "delete", "merge"]
+        if file_write_target(&tokens).is_some()
+            || SESSION_WORDS.iter().any(|word| is_word(first, word))
+        {
+            mentioned.extend(dotted_names(&tokens));
+            continue;
+        }
+        let replaces = is_word(first, "create")
+            && tokens.get(1).is_some_and(|token| is_word(token, "or"))
+            && tokens.get(2).is_some_and(|token| is_word(token, "replace"));
+        if !replaces {
+            return false;
+        }
+        // `[TEMP] TABLE`, `[RECURSIVE] VIEW`, `MACRO` and so on, then the name.
+        let kind = 3 + tokens[3..]
+            .iter()
+            .take_while(|token| {
+                ["temp", "temporary", "recursive"]
                     .iter()
                     .any(|word| is_word(token, word))
-            });
-        }
-        if is_word(first, "set") {
-            self.note_reads(text, &tokens[1..]);
-            return true;
-        }
-        if is_one_of(SESSION_WORDS)
-            || is_one_of(&[
-                "describe",
-                "show",
-                "summarize",
-                "values",
-                "comment",
-                "truncate",
-            ])
-        {
-            return true;
-        }
-        if is_word(first, "drop") {
-            // The kind of thing dropped is one word.
-            let at = past(tokens.len().min(2), &["if", "exists"]);
-            let Some(name) = name_at(tokens, at) else {
-                return false;
-            };
-            return (at > 2 || self.afresh.contains(&name)) && self.make_afresh(name);
-        }
-        if is_word(first, "create") {
-            return self.create_can_repeat(text, tokens, &past);
-        }
-        let changed = CHANGING_WORDS
-            .iter()
-            .find(|(word, _)| is_word(first, word))
-            .and_then(|(_, before)| name_at(tokens, past(1, before)));
-        let can = changed.is_some_and(|name| self.afresh.contains(&name));
-        if can {
-            self.note_reads(text, &tokens[1..]);
-        }
-        can
-    }
-
-    /// [`Self::can_repeat`] for a `CREATE`; `past` as it is there.
-    fn create_can_repeat(
-        &mut self,
-        text: &str,
-        tokens: &[Token],
-        past: &dyn Fn(usize, &[&str]) -> usize,
-    ) -> bool {
-        let replaces = tokens.get(1).is_some_and(|token| is_word(token, "or"));
-        let kind = past(
-            if replaces { tokens.len().min(3) } else { 1 },
-            &["temp", "temporary", "unique", "recursive"],
-        );
-        let of_the_session = tokens[1..kind]
-            .iter()
-            .any(|token| is_word(token, "temp") || is_word(token, "temporary"));
-        let at = past((kind + 1).min(tokens.len()), &["if", "not", "exists"]);
-        let guarded = at > kind + 1;
-        let Some((name, end)) = name_and_end(tokens, at) else {
+            })
+            .count();
+        let mut names = dotted_names(tokens.get(kind + 1..).unwrap_or_default()).into_iter();
+        let Some(made) = names.next() else {
             return false;
         };
-        if tokens
-            .get(kind)
-            .is_some_and(|token| is_word(token, "index"))
-        {
-            // An index goes with the table it is on.
-            return guarded
-                || tokens
-                    .iter()
-                    .position(|token| is_word(token, "on"))
-                    .and_then(|on| name_at(tokens, on + 1))
-                    .is_some_and(|table| replaces || self.afresh.contains(&table));
-        }
-        self.note_reads(text, &tokens[end..]);
-        guarded
-            || ((replaces || of_the_session || self.afresh.contains(&name))
-                && self.make_afresh(name))
-    }
-
-    /// Take `name` as made afresh or dropped, and say whether a second run would
-    /// find what the statements so far read of it unchanged.
-    fn make_afresh(&mut self, name: String) -> bool {
-        // `kept` and `main.kept` may be one table.
-        let same = |read: &String| {
-            *read == name
-                || read.ends_with(&format!(".{name}"))
-                || name.ends_with(&format!(".{read}"))
+        mentioned.extend(names);
+        // `t` and `main.t` may be one table; `raw.t` and `clean.t` are two.
+        let same = |name: &String| {
+            *name == made
+                || name.ends_with(&format!(".{made}"))
+                || made.ends_with(&format!(".{name}"))
         };
-        let can = !self.read.iter().any(same);
-        self.afresh.insert(name);
-        can
-    }
-
-    /// Note the tables the statement `text` reads that this SQL has not made.
-    /// Of one that does not wholly parse, each word of `rest` may be a table.
-    fn note_reads(&mut self, text: &str, rest: &[Token]) {
-        let mut read = BTreeSet::new();
-        for statement in extract_statement_assets(text) {
-            let parsed = match statement {
-                StatementAssets::Parsed {
-                    changed,
-                    consumed_relations,
-                    ctes,
-                    main_reads,
-                    degraded,
-                    ..
-                } => {
-                    read.extend(changed);
-                    read.extend(consumed_relations);
-                    // Read by scope, a CTE over a table of its own name reads the table.
-                    read.extend(main_reads.relations);
-                    for cte in ctes {
-                        if let CteBody::Parsed(reads) = cte.body {
-                            read.extend(reads.relations);
-                        }
-                    }
-                    degraded.is_none()
-                }
-                StatementAssets::Opaque { .. } => false,
-            };
-            if !parsed {
-                read.extend(rest.iter().filter_map(|token| match token {
-                    Token::Word(w) => Some(w.value.to_lowercase()),
-                    _ => None,
-                }));
-            }
+        if mentioned.iter().any(same) {
+            return false;
         }
-        let afresh = &self.afresh;
-        self.read
-            .extend(read.into_iter().filter(|name| !afresh.contains(name)));
     }
+    true
 }
 
-/// The dotted name at `tokens[at]`, lowercased.
-fn name_at(tokens: &[Token], at: usize) -> Option<String> {
-    name_and_end(tokens, at).map(|(name, _)| name)
-}
-
-/// [`name_at`], with the position of the first token after the name.
-fn name_and_end(tokens: &[Token], at: usize) -> Option<(String, usize)> {
-    let word = |at: usize| match tokens.get(at) {
-        Some(Token::Word(w)) => Some(w.value.to_lowercase()),
-        _ => None,
-    };
-    let mut name = word(at)?;
-    let mut at = at + 1;
-    while matches!(tokens.get(at), Some(Token::Period)) {
-        name = format!("{name}.{}", word(at + 1)?);
-        at += 2;
+/// The words of `tokens`, lowercased, those joined by dots as one name.
+fn dotted_names(tokens: &[Token]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut joined = false;
+    for token in tokens {
+        match token {
+            Token::Word(w) => {
+                let word = w.value.to_lowercase();
+                match names.last_mut() {
+                    Some(name) if joined => *name = format!("{name}.{word}"),
+                    _ => names.push(word),
+                }
+                joined = false;
+            }
+            Token::Period => joined = true,
+            _ => joined = false,
+        }
     }
-    Some((name, at))
+    names
 }
 
 /// The string literals of `sql`, in order, comments left out. Empty when it
@@ -1194,95 +1065,53 @@ mod tests {
     }
 
     #[test]
-    fn sql_that_adds_to_what_it_made_before_cannot_be_repeated() {
+    fn sql_rebuilds_its_tables_only_when_it_replaces_each_unread() {
         for (sql, expected) in [
-            ("CREATE TABLE a AS SELECT 1", false),
-            ("CREATE OR REPLACE TABLE a AS SELECT 1", true),
-            ("CREATE TABLE IF NOT EXISTS a (n INT)", true),
-            ("CREATE TEMP TABLE a AS SELECT 1", true),
-            ("DROP TABLE IF EXISTS a; CREATE TABLE a AS SELECT 1", true),
-            ("DROP TABLE a", false),
-            ("INSERT INTO a VALUES (1)", false),
-            ("-- why\nINSERT INTO a VALUES (1); COPY a TO 'a.csv'", false),
+            ("CREATE OR REPLACE TABLE a AS FROM b", true),
+            ("create or replace temp table \"A\" as from b", true),
             (
-                "CREATE OR REPLACE TABLE \"A\" (n INT); INSERT INTO a VALUES (1); \
-                 ALTER TABLE a ADD COLUMN m INT; CREATE INDEX i ON a (n); COPY a FROM 'a.csv'",
-                true,
-            ),
-            (
-                "CREATE TABLE IF NOT EXISTS a (n INT); INSERT INTO a VALUES (1)",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE a (n INT); INSERT INTO s.a VALUES (1)",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE a (n INT); USE s; INSERT INTO a VALUES (1)",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE a AS FROM a UNION ALL SELECT 1",
-                false,
-            ),
-            ("CREATE OR REPLACE TABLE a AS SELECT 1 AS a FROM b", true),
-            (
-                "CREATE TEMP TABLE m AS SELECT n FROM a UNION ALL SELECT n FROM b; \
-                 CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE m AS FROM a; INSERT INTO m FROM b; \
-                 DROP TABLE IF EXISTS main.a; CREATE TABLE main.a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE m (n INT); INSERT INTO m SELECT n FROM a; \
-                 CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE a AS FROM b; CREATE OR REPLACE TABLE c AS FROM a; \
-                 CREATE OR REPLACE TABLE a AS FROM c",
+                "LOAD httpfs; CREATE OR REPLACE TABLE a AS FROM b; COPY a TO 'a.csv'; \
+                 CREATE OR REPLACE VIEW c AS SELECT a.n FROM a;",
                 true,
             ),
             ("CREATE OR REPLACE TABLE clean.a AS FROM raw.a", true),
-            (
-                "CREATE TEMP TABLE m AS WITH a AS (SELECT n FROM a) SELECT n FROM a \
-                 UNION ALL SELECT n FROM b; CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE TEMP TABLE m AS WITH a AS (SELECT 1 AS n) SELECT n FROM a; \
-                 CREATE OR REPLACE TABLE a AS FROM m",
-                true,
-            ),
-            (
-                "CREATE TEMP TABLE m AS WITH o AS (SELECT k.n FROM a k ASOF JOIN r USING (n, t)) \
-                 SELECT n FROM o UNION ALL SELECT n FROM b; CREATE OR REPLACE TABLE a AS FROM m",
-                false,
-            ),
-            (
-                "CREATE OR REPLACE TABLE main.a AS PIVOT b ON n USING sum(m)",
-                true,
-            ),
-            (
-                "CREATE OR REPLACE TABLE main.a AS PIVOT a ON n USING sum(m)",
-                false,
-            ),
-            ("UPDATE a SET n = n + 1", false),
-            ("DELETE FROM a WHERE n = 1", false),
+            ("CREATE TABLE a AS SELECT 1", false),
+            ("CREATE TABLE IF NOT EXISTS a (n INT)", false),
+            ("INSERT INTO a VALUES (1)", false),
+            ("-- why\nUPDATE a SET n = n + 1", false),
             ("COPY a FROM 'a.csv'", false),
-            ("CREATE INDEX i ON a (n)", false),
-            ("WITH b AS (SELECT 1) SELECT * FROM b", true),
-            ("WITH b AS (SELECT 1) INSERT INTO a FROM b", false),
-            ("COPY a TO 'a.csv'; LOAD httpfs; SELECT 1;", true),
-            ("CALL something()", false),
-            ("CREATE", false),
-            ("DROP", false),
+            (
+                "CREATE OR REPLACE TABLE a (n INT); INSERT INTO a FROM b",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE a AS FROM a UNION ALL FROM b",
+                false,
+            ),
+            ("CREATE OR REPLACE TABLE main.a AS PIVOT a ON n", false),
+            (
+                "CREATE OR REPLACE TEMP TABLE m AS FROM a UNION ALL FROM b; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TEMP TABLE m AS WITH a AS (FROM a) FROM a UNION ALL FROM b; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            ("CREATE OR REPLACE TABLE a AS FROM query_table('a')", false),
+            ("CREATE OR REPLACE TABLE b AS FROM a; TRUNCATE a", false),
+            (
+                "CREATE OR REPLACE TABLE a AS (WITH a AS (FROM a) FROM a UNION ALL FROM b)",
+                false,
+            ),
+            // `raw` may be the database's own name, so this may be one table.
+            ("CREATE OR REPLACE TABLE a AS FROM raw.a", false),
+            ("CREATE OR REPLACE", false),
+            ("CREATE OR REPLACE TABLE", false),
             ("SELECT 'unended", false),
         ] {
-            assert_eq!(can_repeat(sql), expected, "{sql}");
+            assert_eq!(rebuilds(sql), expected, "{sql}");
         }
     }
 

@@ -719,7 +719,9 @@ fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
     let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
     assert!(run.succeeded, "{}", run.log);
     let db = arc::spec::protocol_db_path(&p.dir).unwrap();
-    let recorded = "SELECT step_name FROM _arcform_state WHERE step_name = 'export'";
+    // A preview marks the record of a step it left out, so that the next run does not skip it.
+    let recorded = "SELECT step_name FROM _arcform_state WHERE step_name = 'export' \
+                    AND sql_hash <> 'left out of a preview'";
     assert_eq!(query_strings(&db, recorded), ["export"]);
 
     // The source changes, so the next open's preview runs its steps again.
@@ -753,6 +755,175 @@ fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
         query_strings(&copy, recorded).is_empty(),
         "the next run would skip the export as current"
     );
+}
+
+/// A step new to the Protocol that adds an exported file's rows to a table is run once, by Run: a
+/// preview that ran it would have Run add them again, since arc judges it by the file in one and
+/// not in the other. A new step that makes a table of its own from the file is previewed.
+#[test]
+fn a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run() {
+    let p = own_files::create(&csv_folder("exporting-then-more").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let add = |steps: &[(&str, &str)], op: &str| {
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        for (step, sql) in steps {
+            std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+            text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+        }
+        text.push_str(op);
+        std::fs::write(&manifest, text).unwrap();
+    };
+    let run = || {
+        let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+        assert!(run.succeeded, "{}", run.log);
+    };
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let rows = |table: &str| query_strings(&db, &format!("SELECT count(*)::VARCHAR FROM {table}"));
+
+    add(
+        &[(
+            "total",
+            "CREATE OR REPLACE TABLE total AS SELECT id FROM raw_orders;\n",
+        )],
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n",
+    );
+    run();
+    add(
+        &[
+            (
+                "more",
+                "INSERT INTO total SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            (
+                "own",
+                "CREATE OR REPLACE TABLE own AS FROM read_parquet('out/orders.parquet');\n",
+            ),
+            ("further", "INSERT INTO total SELECT id FROM own;\n"),
+        ],
+        "",
+    );
+    // Twice, since the second finds `own` has run.
+    for _ in 0..2 {
+        own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+        assert_eq!(
+            rows("total"),
+            ["2"],
+            "the preview left the new steps to Run"
+        );
+        assert_eq!(
+            rows("own"),
+            ["2"],
+            "the preview ran the step with its own table"
+        );
+    }
+    run();
+    assert_eq!(rows("total"), ["6"], "Run added each step's rows once");
+}
+
+/// A new step that adds rows is left to Run wherever Run would repeat it: after a step that has run
+/// and reads an exported file, after a table another new step adds the file's rows to, and where it
+/// makes its table only if there is none.
+#[test]
+fn a_new_step_that_follows_from_an_export_adds_its_rows_once() {
+    let p = own_files::create(&csv_folder("exporting-then-after").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let add = |steps: &[(&str, &str)], op: &str| {
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        for (step, sql) in steps {
+            std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+            text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+        }
+        text.push_str(op);
+        std::fs::write(&manifest, text).unwrap();
+    };
+    let run = || {
+        let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+        assert!(run.succeeded, "{}", run.log);
+    };
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let rows = |table: &str| query_strings(&db, &format!("SELECT count(*)::VARCHAR FROM {table}"));
+
+    add(
+        &[
+            (
+                "total",
+                "CREATE OR REPLACE TABLE total AS SELECT id FROM raw_orders;\n",
+            ),
+            (
+                "sums",
+                "CREATE OR REPLACE TABLE sums AS SELECT id FROM raw_orders;\n",
+            ),
+            (
+                "log",
+                "CREATE OR REPLACE TABLE log AS SELECT id FROM raw_orders;\n",
+            ),
+        ],
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n",
+    );
+    add(
+        &[(
+            "back",
+            "CREATE OR REPLACE TABLE back AS FROM read_parquet('out/orders.parquet');\n",
+        )],
+        "",
+    );
+    run();
+    add(
+        &[
+            ("after", "INSERT INTO total SELECT id FROM back;\n"),
+            (
+                "more",
+                "INSERT INTO sums SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            ("keep", "INSERT INTO log SELECT id FROM sums;\n"),
+            (
+                "mine",
+                "CREATE TABLE IF NOT EXISTS mine (id INTEGER);\n\
+                 INSERT INTO mine SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            (
+                "copied",
+                "CREATE OR REPLACE TABLE copied AS SELECT id FROM back;\n",
+            ),
+        ],
+        "",
+    );
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert_eq!(rows("copied"), ["2"], "its own table is previewed");
+    let all = || [rows("total"), rows("sums"), rows("log")].concat();
+    assert_eq!(
+        all(),
+        ["2", "2", "2"],
+        "the preview left the new steps to Run"
+    );
+    run();
+    assert_eq!(all(), ["4", "4", "6"], "Run added each step's rows once");
+    assert_eq!(rows("mine"), ["2"], "and to a table made only if missing");
+}
+
+#[test]
+fn a_preview_waits_its_turn_to_read_what_has_run() {
+    let (p, _outside) = exporting("exporting-waits");
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+
+    // A run in another process holds the database, so it cannot be read until its turn ends.
+    let turn = brightfield_shell::run_lock::try_take(&p.dir).expect("no run is under way");
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let aside = db.with_extension("aside");
+    std::fs::rename(&db, &aside).unwrap();
+    std::fs::write(&db, "not a database".repeat(1000)).unwrap();
+    let dir = p.dir.clone();
+    let preview =
+        std::thread::spawn(move || brightfield_shell::preview_writes::run(&dir, &runner()));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::rename(&aside, &db).unwrap();
+    drop(turn);
+
+    let preview = preview.join().unwrap();
+    assert!(preview.succeeded, "{}", preview.log);
 }
 
 #[test]
@@ -985,6 +1156,10 @@ fn tables_built_from_an_export_stand_together_until_the_next_run() {
              dest: out/orders.parquet\n",
         );
         text.push_str(&add(&after));
+        text.push_str(&add(&[(
+            "apart",
+            "CREATE OR REPLACE TABLE apart AS SELECT 1 AS n".to_string(),
+        )]));
         std::fs::write(&manifest, text).unwrap();
         let db = arc::spec::protocol_db_path(&p.dir).unwrap();
         let total = || query_strings(&db, "SELECT count(*)::VARCHAR FROM total");
@@ -1013,6 +1188,21 @@ fn tables_built_from_an_export_stand_together_until_the_next_run() {
         }
         run();
         assert_eq!(total(), ["2"], "{shape}, after the next Run");
+
+        // With the file gone, what reads it waits, and a preview that runs another step must not
+        // leave the reader to be run again without the step that makes its table.
+        std::fs::remove_file(p.dir.join("out/orders.parquet")).unwrap();
+        std::fs::write(
+            p.dir.join("models/apart.sql"),
+            "CREATE OR REPLACE TABLE apart AS SELECT 2 AS n;\n",
+        )
+        .unwrap();
+        own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+        let apart = query_strings(&db, "SELECT n::VARCHAR FROM apart");
+        assert_eq!(apart, ["2"], "{shape}: the preview ran the changed step");
+        assert_eq!(total(), ["2"], "{shape}, opened with the file gone");
+        run();
+        assert_eq!(total(), ["2"], "{shape}, run with the file gone");
     }
 }
 
