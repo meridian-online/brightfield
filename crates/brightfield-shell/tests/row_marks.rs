@@ -295,6 +295,21 @@ fn marks_are_on_the_same_rows_after_a_run_and_after_a_reopen() {
     );
 }
 
+#[test]
+fn a_file_that_does_not_read_as_marks_is_never_taken_for_no_marks() {
+    let mut win = grid();
+    let file = folder(&win).join(MARKS_FILE);
+    std::fs::write(&file, "these are not marks\n").unwrap();
+    win.settle();
+    let said = win.app.chart_doc_mut().mark_rows_shown(None);
+    let said = said.expect_err("the file does not read");
+    assert!(said.contains("Move the file away"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "these are not marks\n"
+    );
+}
+
 /// The dashboard over a file with times adds a column of each time's hour or
 /// day to the rows it draws. The column is no part of what a row holds.
 #[test]

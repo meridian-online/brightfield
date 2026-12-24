@@ -996,6 +996,14 @@ impl MeridianApp {
         {
             return;
         }
+        // A click on a label highlights none of it, but egui keeps a caret
+        // there and would copy the whole label. A double click's word is
+        // highlighted later in this frame.
+        if ctx.input(|i| i.pointer.primary_clicked() && !i.modifiers.shift) {
+            ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                labels.clear_selection();
+            });
+        }
         // A shifted key before its bare letter: egui lets a held Shift the pattern does not name
         // through, so a bare `l` taken first would take the `shift-l` that limits rows.
         let mut bindings = self.grid_bindings.clone();

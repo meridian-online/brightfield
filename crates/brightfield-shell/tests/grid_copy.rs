@@ -115,7 +115,9 @@ fn text_highlighted_in_a_label_is_what_the_copy_key_takes() {
     // A label over the grid, as a refused preview's reason is.
     let mut time = 1_000.0;
     let mut frame = |win: &mut scenes::Window, events: Vec<egui::Event>| {
-        time += 1.0;
+        // Slow enough that no press is another's second click, and quick
+        // enough that a press and its release are a click.
+        time += 0.5;
         let raw = egui::RawInput {
             screen_rect: Some(win.ctx.content_rect()),
             time: Some(time),
@@ -158,11 +160,10 @@ fn text_highlighted_in_a_label_is_what_the_copy_key_takes() {
     frame(&mut win, vec![button(to, false)]);
     let (_, text) = frame(&mut win, vec![egui::Event::Copy]);
     assert_eq!(text.as_deref(), Some("why"));
-    // With nothing highlighted the grid has the key again.
-    win.ctx
-        .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
-            labels.clear_selection();
-        });
+    // A click highlights nothing, so the grid has the key again.
+    frame(&mut win, vec![egui::Event::PointerMoved(from)]);
+    frame(&mut win, vec![button(from, true)]);
+    frame(&mut win, vec![button(from, false)]);
     let (_, text) = frame(&mut win, vec![egui::Event::Copy]);
     assert_eq!(text, Some(value));
 }

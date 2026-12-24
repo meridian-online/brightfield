@@ -521,6 +521,14 @@ impl RowMarks {
         self.settle();
     }
 
+    /// Whether the marks held are the file's, or why it could not be read.
+    fn readable(&self) -> Result<(), String> {
+        match &self.unread {
+            Some(why) => Err(format!("{why}. Move the file away, then mark the rows.")),
+            None => Ok(()),
+        }
+    }
+
     /// Bring what the grid reads up to the marks held.
     fn settle(&mut self) {
         let here = self
@@ -566,9 +574,7 @@ impl RowMarks {
             .ok_or("These rows belong to no saved table, so they cannot be marked.")?;
         // What another window saved since is kept.
         self.read(stamp(&dir));
-        if let Some(why) = &self.unread {
-            return Err(format!("{why}. Move the file away, then mark the rows."));
-        }
+        self.readable()?;
         let mut all = self.all.clone();
         let rows = all.entry(table.clone()).or_default();
         for key in keys {
@@ -727,6 +733,7 @@ impl ChartDoc {
             .filter(|key| self.row_marks.here.contains_key(key))
             .count();
         if mark.is_none() && marked == 0 {
+            self.row_marks.readable()?;
             return Err("The rows shown carry no marks.".to_owned());
         }
         self.row_marks.change(&keys, mark, true)?;
