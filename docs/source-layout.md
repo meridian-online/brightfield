@@ -198,6 +198,14 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
 | `warnings.rs` | `ParseWarning`, `ChartRef`, and `Display` formatting for every parse warning. |
 
+A channel's expression or transform has a module in two crates (`docs/channel-transforms.md`):
+
+| Module | Holds |
+| --- | --- |
+| `crates/brightfield-spec/src/transform.rs` | `ComputedChannel`, `ChannelExpr`, `TransformCall`, `TransformName` and the list of transforms, their SQL, `channel_output`, `read_channel`, `takes_aggregate`, `draws_bin_span`, and the search of SQL text for aggregates and windows. |
+| `crates/brightfield-sql/src/computed.rs` | The plans of a mark with a computed channel: row by row, or grouped. |
+| `crates/brightfield-sql/src/bins.rs` | A bin's low and high edges over numbers and dates, and which values a spec bins. |
+
 ## The protocol crate's grouping and filtering modules
 
 In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) support `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
