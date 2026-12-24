@@ -399,6 +399,7 @@ mod tests {
             ("space", "mark-or-accept"),
             ("tab", "next-browser-pane"),
             ("/", "type-glob"),
+            ("s", "sort-browser-list"),
             ("g t", "fill-browser-with-preview"),
             ("v", "switch-folder-preview"),
             ("escape", "close-sources-browser"),

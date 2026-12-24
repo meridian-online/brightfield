@@ -20,6 +20,9 @@ use super::{
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
 const GRID_BEFORE_RUN: &str = "model-grid-before-run";
 
+/// The most characters of a folder's name the toast that it opened shows.
+const OPENED_NAME_CHARS: usize = 40;
+
 /// The model pane's document and its live item, while the window holds an own-files Protocol.
 ///
 /// It is kept, as the panel tiles are, while the inspector's Open in grid puts rows on the
@@ -978,21 +981,35 @@ impl MeridianApp {
     ) -> bool {
         self.restricted = None;
         let dir = protocol.dir.clone();
-        let discoverer = crate::discovery::Dovetail::new(&runner);
-        let doc = match crate::model_pane::ModelPane::open(protocol, runner) {
-            Ok(mut doc) => {
-                doc.set_before_run(self.join_workbench.worker.drain_handle());
-                // The open wrote the sample pass's model; the full pass lands while it shows.
-                if full_pass {
-                    doc.start_full_pass(discoverer);
-                }
-                doc
+        match crate::model_pane::ModelPane::open(protocol, runner) {
+            Ok(doc) => {
+                self.adopt_model_pane(ctx, doc, full_pass, record_open);
+                true
             }
             Err(e) => {
                 self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
-                return false;
+                false
             }
-        };
+        }
+    }
+
+    /// Take the model pane `doc`, read on whichever thread, into the window in place of what it
+    /// held: the half of [`Self::open_model_pane_with`] after the read.
+    pub(super) fn adopt_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        mut doc: crate::model_pane::ModelPane,
+        full_pass: bool,
+        record_open: bool,
+    ) {
+        self.restricted = None;
+        let dir = doc.protocol.dir.clone();
+        doc.set_before_run(self.join_workbench.worker.drain_handle());
+        // The open wrote the sample pass's model; the full pass lands while it shows.
+        if full_pass {
+            let discoverer = crate::discovery::Dovetail::new(doc.runner());
+            doc.start_full_pass(discoverer);
+        }
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         let prev_staged = self.staged_protocol_dir();
@@ -1059,17 +1076,18 @@ impl MeridianApp {
             }
             self.note_first_file_opened();
         }
+        // The folder's name and not its path: a toast is as wide as its text and takes the clicks
+        // that land on it, so a long path covered the workbench's Quick Normalise buttons.
         self.toasts.push(Toast::new(
             Severity::Success,
             format!(
                 "Opened {} table{} as a Protocol in {}",
                 tables,
                 if tables == 1 { "" } else { "s" },
-                dir.display()
+                crate::data_grid::truncate(&display_name(&dir), OPENED_NAME_CHARS)
             ),
         ));
         ctx.request_repaint();
-        true
     }
 
     /// Reload the open multi-table own-files Protocol's source files from disk,
