@@ -16,6 +16,7 @@ mod support;
 
 mod beyond_edition;
 mod child_grants;
+mod destination_access;
 mod edition;
 mod first_launch_onboarding;
 mod grant_on_open;

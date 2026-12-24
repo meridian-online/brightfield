@@ -255,9 +255,10 @@ impl MeridianApp {
     /// Report or an unselected Graph, Chart is greyed for lacking a table in
     /// focus; use Back or Esc from a Report). While the model holds the window,
     /// the one chart Chart shows is the one held over the held table, put back
-    /// on the canvas as it is; `ChartOpens` greys Chart there with its
-    /// sentence otherwise
-    /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
+    /// on the canvas as it is
+    /// (`chart_over_a_models_table_in_the_grid_shows_its_generated_chart`);
+    /// Chart is greyed there with a sentence otherwise
+    /// (`chart_over_the_model_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
         if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
             return false;
