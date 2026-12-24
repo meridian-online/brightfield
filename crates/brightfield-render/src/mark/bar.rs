@@ -154,7 +154,7 @@ struct BarRun {
     centre: f64,
     from: f64,
     to: f64,
-    /// The fill, or `None` for a bar that is only an outline.
+    /// The fill, or `None` for a bar drawn as an outline.
     colour: Option<Color>,
     /// The outline and its width.
     line: Option<(Color, f64)>,

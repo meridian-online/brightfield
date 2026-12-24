@@ -47,7 +47,7 @@ pub(super) struct Outline<'a> {
 }
 
 impl<'a> Outline<'a> {
-    /// The stroke `channel_map` names, or `None` when it names none.
+    /// The stroke `channel_map` names, or `None` without one.
     pub(super) fn of(
         scales: &'a ScaleSet,
         channel_map: &ChannelMap,
@@ -57,7 +57,7 @@ impl<'a> Outline<'a> {
             .then(|| Self::or_fill(scales, channel_map, batch))
     }
 
-    /// The stroke `channel_map` names, or its fill when it names none.
+    /// The stroke `channel_map` names, or its fill without one.
     pub(super) fn or_fill(
         scales: &'a ScaleSet,
         channel_map: &ChannelMap,
@@ -102,7 +102,7 @@ fn is_ramp(scale: &Scale) -> bool {
 /// Put a number `stroke` column on a sequential ramp in `scheme`.
 ///
 /// Column inference types a number column `Linear`, which no colour is read
-/// from, so its strokes would all be drawn in one ink. The `Linear` is replaced
+/// from, so its strokes would be drawn in one ink. The `Linear` is replaced
 /// with a `Sequential` over the rows' extent, and a `Sequential` already in the
 /// set has its domain widened. Any other stroke scale, such as a categorical
 /// `Colour`, is left as it is.

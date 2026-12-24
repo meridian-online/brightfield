@@ -538,7 +538,7 @@ deviations:
       - facet-interval.yaml
     conformance_layers_suppressed: [3]
   - id: DEV-0022
-    surface: "settings for a web page — ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target"
+    surface: "settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target"
     mosaic_behaviour: |
       Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link.
     brightfield_behaviour: |
@@ -548,7 +548,7 @@ deviations:
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0023
-    surface: "settings for a browser's drawing — style, imageFilter, shapeRendering and imageRendering"
+    surface: "settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering"
     mosaic_behaviour: |
       `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
     brightfield_behaviour: |
@@ -558,7 +558,7 @@ deviations:
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0024
-    surface: "typefaces — fontFamily and fontVariant"
+    surface: "typefaces: fontFamily and fontVariant"
     mosaic_behaviour: |
       `fontFamily` names any typeface the reader's machine has, and `fontVariant`, with an axis's own forms such as `xFontVariant`, picks a variant of it, such as figures of equal width.
     brightfield_behaviour: |

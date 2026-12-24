@@ -76,7 +76,7 @@ pub(super) struct LinePainter<'a> {
 }
 
 impl<'a> LinePainter<'a> {
-    /// The painter for `channel_map`'s lines, `width` wide where they set none.
+    /// The painter for `channel_map`'s lines, `width` wide unless they set their own.
     pub(super) fn of(
         batch: &'a RecordBatch,
         channel_map: &ChannelMap,

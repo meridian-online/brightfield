@@ -225,7 +225,7 @@ impl MarkStyle {
 }
 
 /// A marker's word, or `true` for the circle Observable Plot draws for it:
-/// `Some(None)` for no marker, and `None` for a value that names none.
+/// `Some(None)` for no marker, and `None` for any other value.
 fn read_marker(value: &SpecValue) -> Option<Option<Marker>> {
     match value {
         SpecValue::Bool(true) => Some(Some(Marker::CircleFill)),

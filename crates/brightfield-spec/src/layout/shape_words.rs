@@ -50,8 +50,7 @@ pub enum Curve {
 }
 
 impl Curve {
-    /// The curve a spec names, whatever its case, or `None` for a word that
-    /// names none.
+    /// The curve a spec names, whatever its case, or `None` for any other word.
     #[must_use]
     pub fn from_wire(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
@@ -104,7 +103,7 @@ pub enum Marker {
 
 impl Marker {
     /// The marker a spec names, whatever its case: `Some(None)` for `none`,
-    /// and `None` for a word that names none.
+    /// and `None` for any other word.
     #[must_use]
     pub fn from_wire(name: &str) -> Option<Option<Self>> {
         Some(Some(match name.to_ascii_lowercase().as_str() {
@@ -179,8 +178,7 @@ impl Symbol {
         Self::Diamond2,
     ];
 
-    /// The symbol a spec names, whatever its case, or `None` for a word that
-    /// names none.
+    /// The symbol a spec names, whatever its case, or `None` for any other word.
     #[must_use]
     pub fn from_wire(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {

@@ -587,7 +587,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
-## DEV-0022 — settings for a web page — ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target
+## DEV-0022 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target
 
 **Mosaic behaviour.** Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link.
 
@@ -598,7 +598,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** Brightfield draws a chart in its own window, where a mark is not an element a browser can label or link. Opening a web address from a chart file somebody else wrote is a question of safety that a drawing option should not settle.
 
 
-## DEV-0023 — settings for a browser's drawing — style, imageFilter, shapeRendering and imageRendering
+## DEV-0023 — settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering
 
 **Mosaic behaviour.** `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
 
@@ -609,7 +609,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** CSS needs a browser's style engine, and the hints are about a browser's rasteriser. Brightfield draws with neither. What charts set through `style` most, a font size, has an option of its own on a text mark.
 
 
-## DEV-0024 — typefaces — fontFamily and fontVariant
+## DEV-0024 — typefaces: fontFamily and fontVariant
 
 **Mosaic behaviour.** `fontFamily` names any typeface the reader's machine has, and `fontVariant`, with an axis's own forms such as `xFontVariant`, picks a variant of it, such as figures of equal width.
 

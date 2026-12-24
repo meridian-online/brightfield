@@ -27,7 +27,7 @@ impl RowNumber {
         })
     }
 
-    /// The number at `row`, or `None` where the column holds none.
+    /// The number at `row`, or `None` where the column is empty.
     fn at(&self, row: usize) -> Option<f64> {
         match self {
             Self::Constant(number) => Some(*number),
@@ -57,7 +57,7 @@ pub(crate) struct Picture {
 
 impl Paint {
     /// The paint for `channel_map`'s mark over `batch`. `stroke` is the
-    /// renderer's own line, kept where the mark sets nothing.
+    /// renderer's own line, kept unless the mark sets its own.
     pub(crate) fn of(channel_map: &ChannelMap, batch: &RecordBatch, stroke: Stroke) -> Self {
         let style = channel_map.style();
         let range = channel_map.opacity_range();

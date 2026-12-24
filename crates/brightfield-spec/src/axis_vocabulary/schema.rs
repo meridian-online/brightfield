@@ -76,7 +76,7 @@ pub fn schema_plot_attribute_names(schema: &serde_json::Value) -> Result<Vec<Str
 /// Every option a Mosaic schema declares on each mark, both sorted: the
 /// property names, `mark` and `data` left out, of each definition whose `mark`
 /// property is a constant. A mark the schema gives as a choice of shapes, as it
-/// does `densityX` for each base mark it can take, has the options of them all.
+/// does `densityX` for each base mark it can take, has the options of each.
 ///
 /// # Errors
 /// Says so when the document has no `definitions` object, or none of its

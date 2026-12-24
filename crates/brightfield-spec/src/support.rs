@@ -151,8 +151,8 @@ pub fn mark_option_support(mark: &str, key: &str) -> Support {
     }
 }
 
-/// Whether Mosaic's schema declares `name` on a plot and nothing here judges
-/// it elsewhere: an attribute that is not an axis's, which
+/// Whether Mosaic's schema declares `name` on a plot and it is left to this
+/// module to judge: an attribute that is not an axis's, which
 /// [`crate::axis_vocabulary::unread_axis_entries`] names, and is not drawn.
 #[must_use]
 pub fn is_unread_plot_setting(name: &str) -> bool {

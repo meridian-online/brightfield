@@ -2,7 +2,7 @@
 //!
 //! `brightfield-render`'s probe of the same name draws a chart with and without
 //! each option said to be read. The options listed in its `WINDOW_OPTIONS`
-//! change nothing drawn, only the readout under a resting pointer, so they are
+//! change the readout under a resting pointer and not the drawing, so they are
 //! held here: the same chart is opened in a window with and without each one,
 //! and the lines it reads out must differ. An option added to that list is
 //! added to [`CASES`].

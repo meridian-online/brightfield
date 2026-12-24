@@ -7,7 +7,7 @@
 //! so a name cannot be marked as read to quieten a warning. The options that
 //! split a chart into panels are drawn as a whole plot, panels and all.
 //!
-//! The readout under the pointer is the window's, so the options only it reads
+//! The readout under the pointer is the window's, so the options it alone reads
 //! are named in `WINDOW_OPTIONS`, which `brightfield-shell`'s own probe covers.
 
 use std::collections::BTreeSet;
