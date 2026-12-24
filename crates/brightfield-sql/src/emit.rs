@@ -2546,9 +2546,6 @@ plot:
 
     /// an aggregate mark (heatmap) is guarded — no membership
     /// projection is appended even with an active selection, so the query can't
-    /// A plan returns rows when it neither aggregates nor bins: a dot over
-    /// columns does, and a binned rectY, a heatmap and a density do not. A
-    /// sample and a filter keep the answer.
     /// Only the mark asked for loses its selection, counted across plots as
     /// [`collect_marks`] counts.
     #[test]
@@ -2590,6 +2587,9 @@ hconcat:
         assert!(without_filter_by(&spec, 3).is_none());
     }
 
+    /// A plan returns rows when it neither aggregates nor bins: a dot over
+    /// columns does, and a binned rectY, a heatmap and a density do not. A
+    /// sample and a filter keep the answer.
     #[test]
     fn plan_returns_rows_only_for_a_plan_that_neither_aggregates_nor_bins() {
         let plan = |marks: &str| {
