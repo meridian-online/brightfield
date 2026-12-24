@@ -1206,6 +1206,119 @@ fn tables_built_from_an_export_stand_together_until_the_next_run() {
     }
 }
 
+/// The Protocol of `name`'s `orders.csv` with the SQL steps `steps` after its load.
+fn with_steps(name: &str, steps: &[(&str, &str)]) -> own_files::OwnProtocol {
+    let p = own_files::create(&csv_folder(name).join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for (step, sql) in steps {
+        std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+        text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+    }
+    std::fs::write(manifest, text).unwrap();
+    p
+}
+
+#[test]
+fn a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs() {
+    let shapes: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "plain-create",
+            &[(
+                "both",
+                "CREATE TABLE kept AS FROM raw_orders;\nCOPY kept TO 'kept.csv';\n",
+            )],
+        ),
+        (
+            "insert",
+            &[
+                ("log", "CREATE TABLE IF NOT EXISTS kept (id BIGINT);\n"),
+                (
+                    "both",
+                    "INSERT INTO kept SELECT id FROM raw_orders;\nCOPY kept TO 'kept.csv';\n",
+                ),
+            ],
+        ),
+        (
+            "merge-through-a-table",
+            &[(
+                "both",
+                "CREATE TABLE IF NOT EXISTS kept (id BIGINT);\n\
+                 CREATE TEMP TABLE merged AS SELECT id FROM kept UNION ALL \
+                 SELECT id FROM raw_orders;\n\
+                 CREATE OR REPLACE TABLE kept AS FROM merged;\nCOPY kept TO 'kept.csv';\n",
+            )],
+        ),
+        (
+            "insert-by-a-reader",
+            &[
+                ("log", "CREATE TABLE IF NOT EXISTS kept (id BIGINT);\n"),
+                (
+                    "both",
+                    "CREATE OR REPLACE TABLE big AS FROM raw_orders;\nCOPY big TO 'kept.csv';\n",
+                ),
+                ("more", "INSERT INTO kept SELECT id FROM big;\n"),
+            ],
+        ),
+        (
+            "insert-by-a-reader-of-an-insert",
+            &[
+                ("log", "CREATE TABLE IF NOT EXISTS first (id BIGINT);\n"),
+                (
+                    "both",
+                    "INSERT INTO first SELECT id FROM raw_orders;\nCOPY first TO 'kept.csv';\n",
+                ),
+                ("more", "CREATE TABLE kept AS FROM first;\n"),
+            ],
+        ),
+    ];
+    for (shape, steps) in shapes {
+        let p = with_steps(&format!("once-{shape}"), steps);
+        let manifest = p.dir.join("arcform.yaml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        let apart = p.dir.join("models/apart.sql");
+        std::fs::write(&apart, "CREATE OR REPLACE TABLE apart AS SELECT 1 AS n;\n").unwrap();
+        text.push_str("  - name: apart\n    sql: models/apart.sql\n");
+        std::fs::write(&manifest, text).unwrap();
+        let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+        let kept = || query_strings(&db, "SELECT count(*)::VARCHAR FROM kept");
+        let open = |when: &str| {
+            let opened = own_files::reopen_one_source(&p.dir, &runner());
+            assert!(opened.is_ok(), "{shape}, {when}: {:?}", opened.err());
+        };
+        let run = |when: &str| {
+            let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+            assert!(run.succeeded, "{shape}, {when}: {}", run.log);
+        };
+
+        open("first open");
+        assert!(!p.dir.join("kept.csv").exists(), "{shape}: the open wrote");
+        run("first Run");
+        assert!(p.dir.join("kept.csv").exists(), "{shape}: the Run wrote");
+        assert_eq!(kept(), ["2"], "{shape}, after the first Run");
+        open("reopened");
+        assert_eq!(kept(), ["2"], "{shape}, reopened");
+        run("second Run");
+        assert_eq!(kept(), ["2"], "{shape}, after the second Run");
+
+        // A preview that runs a step apart from these leaves the next Run nothing to repeat.
+        std::fs::write(&apart, "CREATE OR REPLACE TABLE apart AS SELECT 2 AS n;\n").unwrap();
+        open("opened with another step changed");
+        assert_eq!(query_strings(&db, "SELECT n::VARCHAR FROM apart"), ["2"]);
+        run("Run with another step changed");
+        assert_eq!(kept(), ["2"], "{shape}, with another step changed");
+
+        // Nor does one arc refuses before its first step, here for want of a parameter's value.
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("params:\n  region: {{}}\n{text}")).unwrap();
+        let refused = own_files::run_preview(&p.dir, &runner());
+        assert!(refused.is_err(), "{shape}: the preview ran without a value");
+        brightfield_shell::run_params::give(&p.dir, "region", "north");
+        run("Run after a refused preview");
+        assert_eq!(kept(), ["2"], "{shape}, after a refused preview");
+    }
+}
+
 #[test]
 fn declared_outputs_and_a_report_do_not_stop_a_preview_without_its_export() {
     let (p, _) = exporting("exporting-outputs");

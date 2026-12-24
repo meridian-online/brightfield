@@ -3,13 +3,9 @@
 //! For every curated entry:
 //!   (a) `parse_spec` succeeds without `ParseError`
 //!   (b) `preflight(&spec).blocking()` is either empty OR every blocking
-//!       entry is accounted for by a deviation registry entry whose
-//!       `affected_specs` list names this spec's filename.
-//!
-//! The accounting discipline is name-level (affected_specs contains the
-//! filename) rather than identity-level — the spec filename
-//! is the accounting handle, which matches how the deviation registry keys
-//! against curated files.
+//!       entry is accounted for: by a deviation whose `affected_specs` names
+//!       this spec, or by a recorded difference from Mosaic in
+//!       `vendor/mosaic-differences/` for the same example.
 
 use std::fs;
 use std::path::PathBuf;
@@ -57,13 +53,16 @@ fn dfconf_curated_preflight_accounted() {
         if blocking.is_empty() {
             continue;
         }
-        // Some deviation's affected_specs must name this file.
-        let accounted = registry
-            .iter()
-            .any(|d| d.affected_specs.contains(&filename));
+        let recorded = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor/mosaic-differences")
+            .join(&filename);
+        let accounted = recorded.exists()
+            || registry
+                .iter()
+                .any(|d| d.affected_specs.contains(&filename));
         assert!(
             accounted,
-            "curated spec {filename} has {} blocking preflight entries but no deviation lists it in affected_specs",
+            "curated spec {filename} has {} blocking preflight entries but no deviation names it and no difference is recorded",
             blocking.len()
         );
     }

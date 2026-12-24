@@ -1200,7 +1200,7 @@ mod tests {
     /// spec capability that changes nothing about what the app does.
     ///
     /// Nothing about conformance turns on this either way: `panZoom` appears in
-    /// exactly one of the 54 vendored upstream specs, and that spec also uses
+    /// exactly one of the 57 vendored upstream specs, and that spec also uses
     /// `mark: frame`, which stays unimplemented — so these six unblock no
     /// spec.
     #[test]

@@ -649,6 +649,50 @@ fn a_combination_that_leaves_the_model_loses_its_table() {
 }
 
 #[test]
+fn split_table_gives_each_part_a_table_and_takes_the_combined_one_away() {
+    let (protocol, model) = combined("combination-split", false);
+    std::fs::write(
+        protocol.dir.join("model.ossie.yaml"),
+        brightfield_ossie::write(&model),
+    )
+    .unwrap();
+    let mut pane = ModelPane::open(protocol, runner()).expect("the model reads");
+
+    // A part is not a combination, so the verb refuses it and changes nothing.
+    pane.focus.selected = Some(Selection::Dataset("a".into()));
+    assert_eq!(
+        pane.perform_reshape("split-combined-table"),
+        Some(Dispatched::Failed(
+            "a is not combined from other tables".into()
+        ))
+    );
+    assert!(!pane
+        .offered_actions()
+        .contains(&ModelAction::Split("a".into())));
+
+    pane.focus.selected = Some(Selection::Dataset("ab".into()));
+    assert!(pane
+        .offered_actions()
+        .contains(&ModelAction::Split("ab".into())));
+    assert!(pane.reshape_writes_protocol_db("split-combined-table"));
+    assert_eq!(
+        pane.perform_reshape("split-combined-table"),
+        Some(Dispatched::Done("Split ab into its tables".into()))
+    );
+    assert_eq!(pane.focus.selected, None, "ab is gone, and its selection");
+    assert_eq!(
+        count_tables(&pane.protocol.dir, &["a", "b", "ab", "ab__failed"]),
+        [true, true, false, false]
+    );
+    let names: Vec<String> = written(&pane)
+        .datasets
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+}
+
+#[test]
 fn the_pickers_change_keys_and_retype_a_column() {
     let mut pane = opened(retail_model());
     // Change keys… opens on the join's own columns, chosen from each side's.

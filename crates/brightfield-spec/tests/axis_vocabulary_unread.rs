@@ -654,6 +654,7 @@ fn a_plot_with_a_projection_drops_each_watched_key_by_its_own_text() {
 /// which follows the count, and a `DATE` column takes a band, which does not
 /// and which the banner would then name. The rest sit on numeric columns.
 const WATCHED_IN_CORPUS: &[(&str, &str, &str)] = &[
+    ("cumulative-precipitation.yaml", "root/vconcat[1]", "yZero"),
     ("flights-density.yaml", "root/vconcat[1]", "xZero"),
     ("gaia.yaml", "root/hconcat[2]", "yReverse"),
     ("line-density.yaml", "root/vconcat[2]", "yNice"),

@@ -1,0 +1,20 @@
+- layer: 3
+  at: plot 1, mark 1 (rectY), insetLeft
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (rectY), insetRight
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 2, mark 1 (rectY), insetLeft
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 2, mark 1 (rectY), insetRight
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options

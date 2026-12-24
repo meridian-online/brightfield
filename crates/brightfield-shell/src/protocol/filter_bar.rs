@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use brightfield_protocol::filter::{
-    evaluate_filter, step_matches_filter, FilterSignals, FilterState, LineageDirection,
+    evaluate_filter, step_matches_filter, FilterState, LineageDirection,
 };
 use brightfield_protocol::graph::AssetId;
 use brightfield_protocol::stage::{KindBadge, ResolvedStage};
@@ -19,7 +19,7 @@ use meridian_design::{control, radius, semantic, spacing, Role};
 
 use crate::design::Mode;
 
-use super::{caption_font, ProtocolDoc, ProtocolInputs};
+use super::{caption_font, ProtocolDoc, ProtocolInputs, ProtocolModel};
 
 /// Minimum width required to mount the single-line search input cleanly.
 pub(crate) const MIN_SEARCH_WIDTH: f32 = 60.0;
@@ -118,21 +118,17 @@ fn present_kinds(doc: &ProtocolDoc) -> Vec<KindBadge> {
 
 /// Count of distinct items highlighted when the `Warnings` filter is enabled:
 /// matched full-graph asset nodes plus each matching nodeless warning or failed
-/// step whose target node or drawer anchor is not already matched in
-/// `matched_full_nodes`, so no item is counted twice.
-fn warning_count(doc: &ProtocolDoc) -> usize {
-    let (quarantine_rows, warning_steps) = doc.model.filter_signal_maps();
-    let signals = FilterSignals {
-        statuses: &doc.model.statuses,
-        quarantine_rows: &quarantine_rows,
-        warning_steps: &warning_steps,
-    };
+/// step whose warned item, target node or drawer anchor is not already matched
+/// in `matched_full_nodes`, so no item is counted twice.
+pub(super) fn warning_count(model: &ProtocolModel) -> usize {
+    let maps = model.filter_signal_maps();
+    let signals = maps.signals(&model.statuses);
     let filter = FilterState {
         warnings_only: true,
         ..FilterState::default()
     };
-    let graph = doc.model.full_graph();
-    let matches = evaluate_filter(graph, &doc.model.folded, &signals, &filter);
+    let graph = model.full_graph();
+    let matches = evaluate_filter(graph, &model.folded, &signals, &filter);
 
     let mut mapped_steps: BTreeSet<&str> = BTreeSet::new();
     for (nid, node) in &graph.nodes {
@@ -150,22 +146,17 @@ fn warning_count(doc: &ProtocolDoc) -> usize {
             if mapped_steps.contains(step_id.as_str()) {
                 return false;
             }
-            if !step_matches_filter(
-                graph,
-                &doc.model.folded,
-                &signals,
-                &filter,
-                &matches,
-                step_id,
-            ) {
+            if !step_matches_filter(graph, &model.folded, &signals, &filter, &matches, step_id) {
                 return false;
+            }
+            if let Some(items) = signals.only_one_item_warnings(step_id) {
+                return items.is_disjoint(&matches.matched_full_nodes);
             }
             let mapped_to_node = seam
                 .gate_target
                 .as_ref()
                 .is_some_and(|t| matches.matched_full_nodes.contains(t))
-                || doc
-                    .model
+                || model
                     .folded
                     .classification
                     .step_to_drawer_anchor
@@ -439,7 +430,7 @@ pub(crate) fn draw_graph_filter_header(
     let stages = present_stages(doc);
     let kinds = present_kinds(doc);
     let show_kind_row = kinds.len() > 1;
-    let warn_count = warning_count(doc);
+    let warn_count = warning_count(&doc.model);
 
     let lineage_target: Option<AssetId> = doc
         .model
@@ -1009,7 +1000,7 @@ pub(crate) fn draw_spine_filter_strip(
     if doc.model.spine_filter_open {
         let stages = present_stages(doc);
         let kinds = present_kinds(doc);
-        let warn_count = warning_count(doc);
+        let warn_count = warning_count(&doc.model);
 
         let top = ui.cursor().top();
         let strip_left = ui.max_rect().left() + outer;

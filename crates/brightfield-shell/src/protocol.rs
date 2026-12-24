@@ -443,9 +443,7 @@ impl ProtocolModel {
                 .flat_map(|sources| sources.tables)
                 .map(|t| (t.file.to_string_lossy().to_lowercase(), t.file))
                 .collect(),
-            home: crate::protocols_dir::home_outside_container(
-                &std::env::home_dir().unwrap_or_default(),
-            ),
+            home: crate::protocols_dir::home(),
             manifest_dir: inputs.manifest_dir,
             selected_column: None,
             previewed_columns: None,

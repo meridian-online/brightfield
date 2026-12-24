@@ -62,6 +62,10 @@ A table an earlier run made is read from the database as before, and a Protocol 
 
 `secrets_picker.rs` holds two pickers for operation forms: `SecretPicker` for one variable and `CredentialGroupPicker` for a credential set's slots, each with **New secret…** and **Manage credentials…**. `record_picks` keeps a pick: the form's `SpecEdit`s, which write only variable names, go through `arc::spec::edit_spec_with_history` first, so a manifest that would not load records nothing, and each name is then bound to its credential and slot for the Protocol.
 
+## Listing a store with a saved set
+
+The Destination modal's Remote layer lists a bucket through `arc storage ls` (`storage_browser.rs`). Picking a set reads only `credentials.json`; its values are read from Keychain when a folder is listed, and wiped when that listing ends. They go to the child over `--secrets-stdin`, and `--credential-json` on its command line holds the name each value goes under and no value. arc removes secret values from what it reports, and Brightfield removes them again before a message is shown. `docs/operation-forms.md` says how the modal works.
+
 ## Rulings
 
 - **Brightfield owns macOS Keychain; `arc` stays vault-agnostic.** Only Brightfield's main app process accesses Keychain behind `SecretStore`, piping bound values to `arc run --secrets-stdin`. That keeps `arc` free of OS keychain crates, leaves zero temp secret files on disk, and gives full and Mac App Store editions identical behaviour with zero `keychain-access-groups` on `brightfield-helper`.

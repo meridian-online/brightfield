@@ -1,0 +1,25 @@
+- layer: 3
+  at: plot 1, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (raster)
+  mosaic: drawn
+  brightfield: 'not drawn: query failed for mark 1 (raster): Binder Error: No function matches the given name and argument types ''/(INTERVAL, INTERVAL)''. You might need to add explicit type casts.'
+  cause: failing-queries
+- layer: 3
+  at: plot 2, color scale
+  mosaic: 'ordinal, / first, /{redacted} last, 91 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1 (#e03cb0fe)'
+  brightfield: 'ordinal, /@{login}/{slug}.js first, /{redacted} last, 15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#ec0d97de)'
+  cause: category-order
+- layer: 4
+  at: plot 1, interactor 1, brush
+  mosaic: $filter is [[1706378158080, 1706680074240], [6.06498, 857.718]]
+  brightfield: its plot is not drawn
+  cause: failing-queries
+- layer: 4
+  at: plot 2, interactor 2, click
+  mosaic: $highlight is [[/]]
+  brightfield: the plot's gesture writes $filter
+  cause: one-gesture-per-plot

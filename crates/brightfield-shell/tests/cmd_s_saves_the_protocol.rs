@@ -66,6 +66,8 @@ struct Window {
     ctx: egui::Context,
     name: String,
     time: f64,
+    /// Whether the window asked its host to close it.
+    closed: bool,
 }
 
 impl Window {
@@ -79,6 +81,7 @@ impl Window {
             ctx: egui::Context::default(),
             name: name.to_owned(),
             time: 0.0,
+            closed: false,
         };
         win.app.open_queue().push(OpenRequest::Path(csv));
         win.settle();
@@ -122,7 +125,11 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.closed |= out
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&egui::ViewportCommand::Close));
     }
 
     fn settle(&mut self) {
@@ -577,6 +584,246 @@ fn text_typed_over_a_generated_chart_never_replaces_a_dashboard_the_window_did_n
     assert!(text.contains("# typed in the editor"), "{text}");
 }
 
+/// Text typed into the generated chart's file while a new chart that was never saved is open over it.
+/// The generated chart is set aside then, and its text is still work no file of the Protocol's
+/// holds.
+impl Window {
+    /// The YAML editor on the generated chart's file, then a new chart opened over that chart.
+    fn with_a_new_chart_over_the_editor(name: &str) -> Self {
+        let mut win = Self::opened(name);
+        win.open_a_new_chart_over_the_editor();
+        win
+    }
+
+    fn open_a_new_chart_over_the_editor(&mut self) {
+        assert_eq!(self.dashboard(), None, "no chart is saved");
+        self.click_into_the_editor();
+        let table = self
+            .app
+            .protocol_model()
+            .table()
+            .cloned()
+            .expect("the window holds a table");
+        let ctx = self.ctx.clone();
+        assert!(self.app.open_draft(&ctx, &table), "{}", self.said());
+        self.settle();
+        assert_eq!(self.app.chart_doc().spec_path, None, "the draft is in view");
+        assert!(
+            !self.app.title().contains(UNSAVED_MARK),
+            "nothing typed yet"
+        );
+    }
+
+    /// Type into the editor and write only its file.
+    fn save_only_the_file(&mut self) {
+        self.click_into_the_editor();
+        self.type_text("# typed in the editor\n");
+        assert!(self.app.chart_doc().editor_buffer().is_some());
+        self.leave_the_text();
+        self.click_in_the_inspector(SAVE_FILE);
+        assert!(self.app.chart_doc().editor_buffer().is_none(), "file saved");
+        assert_eq!(self.dashboard(), None, "Save file wrote the Protocol");
+    }
+
+    /// A window that left by `to` and answered Save, over a picked new chart and text its Save
+    /// cannot write because the dashboard on disk is one it never read. Asserts that the new chart
+    /// was saved and that the window says the text was not.
+    fn saved_on_the_way_out_with_text_it_cannot_write(
+        name: &str,
+        to: brightfield_shell::window::Leaving,
+    ) -> Self {
+        let mut win = Self::with_a_new_chart_over_the_editor(name);
+        let store = brightfield_protocol::HistoryStore::At(scratch().join(name));
+        win.app.set_history(Some(store));
+        win.save_only_the_file();
+        win.pick_the_first_chart();
+        let file = win.dir().join("dashboards").join(format!("{name}.yaml"));
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+        std::fs::write(&file, "# written by someone else\n").expect("the dashboard writes");
+
+        let ctx = win.ctx.clone();
+        win.app.leave(&ctx, to);
+        win.settle();
+        assert!(!win.closed, "the way out asks first");
+        win.app
+            .answer_close_question(&ctx, brightfield_shell::overlays::CloseAnswer::SaveAndClose);
+        win.settle();
+        assert_eq!(win.charts().len(), 1, "the new chart was saved");
+        assert!(
+            win.said()
+                .contains("Your YAML edits were not saved to the dashboard"),
+            "{}",
+            win.said()
+        );
+        win
+    }
+
+    /// Put the four-square's first chart on the draft.
+    fn pick_the_first_chart(&mut self) {
+        let ctx = self.ctx.clone();
+        assert!(self.app.pick_suggestion(&ctx, 0), "{}", self.said());
+        self.settle();
+    }
+
+    /// The text of each chart file under `charts/`.
+    fn charts(&self) -> Vec<String> {
+        std::fs::read_dir(self.dir().join("charts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).expect("the chart reads"))
+            .collect()
+    }
+}
+
+#[test]
+fn cmd_s_in_the_editor_under_a_new_chart_writes_the_text_into_the_dashboard() {
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_cmd_s");
+    win.click_into_the_editor();
+    win.type_text("# typed in the editor\n");
+    win.cmd_s();
+    win.assert_the_dashboard_holds_the_text("Cmd+S under a new chart");
+    assert_eq!(win.app.chart_doc().spec_path, None, "the draft stays open");
+
+    // The editor is on the dashboard's own file now, so the next text goes straight into it.
+    win.click_into_the_editor();
+    win.type_text("# typed again\n");
+    win.cmd_s();
+    let text = win.dashboard().expect("the dashboard");
+    assert!(text.contains("# typed again"), "{text}");
+    assert!(!win.app.title().contains(UNSAVED_MARK));
+}
+
+#[test]
+fn closing_under_a_new_chart_keeps_text_saved_only_to_the_generated_file_as_a_version() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("behind_versions"));
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_closed");
+    win.app.set_history(Some(store.clone()));
+    win.save_only_the_file();
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the text is unsaved"
+    );
+
+    win.close_request();
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    let file = win.dir().join("dashboards").join("behind_closed.yaml");
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+}
+
+#[test]
+fn the_close_question_under_a_new_chart_lists_text_saved_only_to_the_generated_file() {
+    // Reopened from its folder: a file just dropped in closes without asking.
+    let mut win = Window::opened("behind_asks");
+    let ctx = win.ctx.clone();
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    let dir = win.dir();
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+    win.open_a_new_chart_over_the_editor();
+    win.save_only_the_file();
+
+    win.close_request();
+    let question = win.app.close_question().expect("closing asks");
+    assert_eq!(
+        question.edits,
+        vec!["YAML editor \u{b7} behind_asks.yaml edited".to_owned()]
+    );
+}
+
+#[test]
+fn saving_a_picked_new_chart_saves_the_text_behind_it_too() {
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_picked");
+    win.save_only_the_file();
+    win.pick_the_first_chart();
+    assert!(win.app.title().contains(UNSAVED_MARK));
+
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save under a picked chart");
+    assert!(!win.said().contains("YAML edits"), "{}", win.said());
+    let charts = win.charts();
+    assert_eq!(charts.len(), 1, "the new chart has its own file");
+    assert!(!charts[0].contains("# typed in the editor"), "{charts:?}");
+}
+
+/// The dashboard on disk is one the window never read, so the text behind the new chart cannot be
+/// written into it. Saving the new chart drops the chart behind it, so the text goes to Versions.
+#[test]
+fn saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("behind_not_read"));
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_unwritten");
+    win.app.set_history(Some(store.clone()));
+    win.save_only_the_file();
+    win.pick_the_first_chart();
+    let file = win.dir().join("dashboards").join("behind_unwritten.yaml");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+    let authored = "# written by someone else\n";
+    std::fs::write(&file, authored).expect("the dashboard writes");
+
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    assert_eq!(win.dashboard().as_deref(), Some(authored), "{}", win.said());
+    assert_eq!(win.charts().len(), 1, "the new chart was saved");
+    assert!(
+        win.said()
+            .contains("Your YAML edits were not saved to the dashboard"),
+        "the window says the text is only in Versions: {}",
+        win.said()
+    );
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+}
+
+/// Save on the way out writes the picked chart but can only keep the text in Versions. The window
+/// stays to say so, and the next quit goes through.
+#[test]
+fn quitting_with_a_save_that_only_kept_the_text_stays_to_say_so() {
+    use brightfield_shell::window::Leaving;
+    let mut win =
+        Window::saved_on_the_way_out_with_text_it_cannot_write("behind_quit", Leaving::Quit);
+    assert!(!win.closed, "the window closed over the banner");
+
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Quit);
+    win.settle();
+    assert!(win.closed, "nothing is unsaved now: {}", win.said());
+}
+
+/// Any other way out of the same Save goes ahead, since the window is still there to show the
+/// banner.
+#[test]
+fn going_home_with_a_save_that_only_kept_the_text_goes_and_says_so() {
+    let win = Window::saved_on_the_way_out_with_text_it_cannot_write(
+        "behind_home",
+        brightfield_shell::window::Leaving::Home,
+    );
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    assert!(!win.said().contains("could not be saved"), "{}", win.said());
+}
+
+#[test]
+fn closing_the_new_chart_puts_back_a_chart_whose_text_is_still_unsaved() {
+    let mut win = Window::with_a_new_chart_over_the_editor("behind_put_back");
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("behind_put_back"));
+    win.app.set_history(Some(store));
+    win.save_only_the_file();
+    let ctx = win.ctx.clone();
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::CloseDraft);
+    win.settle();
+    assert!(win.app.chart_doc().spec_path.is_some(), "the chart is back");
+    assert!(win.app.title().contains(UNSAVED_MARK), "still unsaved");
+
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save after closing the new chart");
+}
+
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.
 fn modification_times(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files = vec![dir.join("arcform.yaml")];
@@ -953,6 +1200,7 @@ fn cmd_s_on_a_protocol_opened_as_a_folder_of_two_tables() {
         ctx: egui::Context::default(),
         name: "cmd_s_folder".to_owned(),
         time: 0.0,
+        closed: false,
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();
@@ -1119,6 +1367,7 @@ fn orders_and_stores(name: &str, orders: &str) -> Window {
         ctx: egui::Context::default(),
         name: name.to_owned(),
         time: 0.0,
+        closed: false,
     };
     win.app.open_queue().push(OpenRequest::Path(dir));
     win.settle();

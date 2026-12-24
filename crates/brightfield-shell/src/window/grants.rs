@@ -124,6 +124,9 @@ pub(super) enum GrantThen {
     Move(Move),
     /// The sources browser's "Allow access to a folder…": the folder chosen joins its places.
     Browse,
+    /// The folder a step's destination is in, picked in the Destination modal: the modal
+    /// already holds the path, so nothing more is done.
+    Destination,
 }
 
 impl MeridianApp {
@@ -182,7 +185,9 @@ impl MeridianApp {
 
     /// Whether any native folder-grant or Protocols-folder panel is queued or active.
     pub(super) fn folder_panel_active(&self) -> bool {
-        self.protocols_folder_panel_active() || self.grant_ask.is_some()
+        self.protocols_folder_panel_active()
+            || self.grant_ask.is_some()
+            || self.destination.panel_up()
     }
 
     /// Register a full-viewport modal layer at `Order::Foreground` while a native folder-grant or
@@ -546,7 +551,7 @@ impl MeridianApp {
                         ProtocolOpenTelemetry::Internal => None,
                     },
                 )),
-                GrantThen::Move(_) | GrantThen::Browse => None,
+                GrantThen::Move(_) | GrantThen::Browse | GrantThen::Destination => None,
             };
             match request {
                 Some(entry) => self.held_for_question.push(entry),
@@ -715,6 +720,7 @@ impl MeridianApp {
                 self.open_protocol_path_then(ctx, &path, telemetry, Some(AfterOpen::Nothing));
             }
             GrantThen::Move(to) => self.move_when_granted(ctx, to),
+            GrantThen::Destination => {}
             GrantThen::Browse => {
                 if let (Some(Overlay::SourcesBrowser(open)), Some(folder)) =
                     (self.overlay.as_mut(), granted.first())

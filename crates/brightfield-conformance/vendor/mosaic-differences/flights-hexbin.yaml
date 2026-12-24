@@ -1,0 +1,75 @@
+- layer: 3
+  at: plot 2, mark 1 (hexbin), r
+  mosaic: '5'
+  brightfield: nothing written, nothing set
+  cause: hexagons
+- layer: 3
+  at: plot 2, mark 1 (hexbin), clip
+  mosaic: 'true'
+  brightfield: nothing written, nothing set
+  cause: hexagons
+- layer: 3
+  at: plot 2, mark 1 (hexbin), x
+  mosaic: 1986 values, -0.164594 to 24.0035, sum 29793
+  brightfield: 1673 values, -0.205247 to 23.9833, sum 24912.2 (#9c41136b)
+  cause: hexagons
+- layer: 3
+  at: plot 2, mark 1 (hexbin), y
+  mosaic: 1986 values, -58.1762 to 180, sum 128254
+  brightfield: 1673 values, -58 to 181.194, sum 111060 (#b8acae30)
+  cause: hexagons
+- layer: 3
+  at: plot 2, mark 1 (hexbin), fill
+  mosaic: 1986 values, 1 to 2217, sum 231083
+  brightfield: 1673 values, 1 to 3030, sum 231083 (#414f1e47)
+  cause: hexagons
+- layer: 3
+  at: plot 2, x scale
+  mosaic: linear 0.0166667 to 23.9833
+  brightfield: linear -0.205247 to 24.2052
+  cause: hexagons
+- layer: 3
+  at: plot 2, y scale
+  mosaic: linear -58 to 180
+  brightfield: linear -61.3928 to 183.393
+  cause: hexagons
+- layer: 3
+  at: plot 2, color scale
+  mosaic: log 1 to 2217
+  brightfield: linear 0 to 3030
+  cause: scale-options
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (hexbin), x
+  mosaic: 1234 values, 5.87742 to 18.1629, sum 15607.6
+  brightfield: 1035 values, 5.78642 to 17.9917, sum 13037.8 (#f2925999)
+  cause: hexagons
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (hexbin), y
+  mosaic: 1234 values, -58.1762 to 180, sum 68972.7
+  brightfield: 1035 values, -58 to 181.194, sum 60391.5 (#087ca6bb)
+  cause: hexagons
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (hexbin), fill
+  mosaic: 1234 values, 1 to 2217, sum 173401
+  brightfield: 1035 values, 1 to 3030, sum 173401 (#ff26dc5c)
+  cause: hexagons
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 2 mark 1 (hexbin), x
+  mosaic: 1189 values, -0.164594 to 24.0035, sum 17742.8
+  brightfield: 1008 values, -0.205247 to 23.9833, sum 14913.9 (#a684aff0)
+  cause: hexagons
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 2 mark 1 (hexbin), y
+  mosaic: 1189 values, 1.36783 to 120.456, sum 69818
+  brightfield: 1008 values, -2.01841 to 120.123, sum 57784.3 (#d04d801a)
+  cause: hexagons
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 2 mark 1 (hexbin), fill
+  mosaic: 1189 values, 1 to 851, sum 106989
+  brightfield: 1008 values, 1 to 1188, sum 106989 (#9ed2f0ca)
+  cause: hexagons
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $scale is linear
+  brightfield: no control drawn
+  cause: inputs

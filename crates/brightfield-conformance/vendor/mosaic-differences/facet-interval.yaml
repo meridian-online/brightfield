@@ -1,0 +1,10 @@
+- layer: 3
+  at: plot 1, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 4
+  at: plot 1, interactor 1, brush
+  mosaic: $sel is [[38.8515, 52.6838], [15.2296, 19.4296]]
+  brightfield: no gesture on the plot
+  cause: interactions
