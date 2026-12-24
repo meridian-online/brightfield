@@ -197,9 +197,10 @@ impl Item<ProtocolDoc> for CanvasPane {
                 if clicked_canvas && double_clicked && doc.fold_toggle_consumed_click {
                     // Click 1 already toggled a folded tile or drawer footer and
                     // rebuilt the layout; ignore click 2 so it cannot toggle an
-                    // unrelated tile or open a tabular node's Grid.
+                    // unrelated tile, open a tabular node's Grid or go into a stage.
                     doc.fold_toggle_consumed_click = false;
                     hit = None;
+                    stage = None;
                 } else if clicked_canvas && !double_clicked {
                     doc.fold_toggle_consumed_click = false;
                 }

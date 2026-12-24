@@ -321,7 +321,7 @@ const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
     "Stored values needs a table's rows. Open a table in the grid first.",
 )];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
-const NEEDS_GRAPH_FILTER: &[Requirement] = &[
+const NEEDS_GRAPH_DRAWN: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::Graph)),
     Requirement::of(Need::Condition(Condition::GraphFilterDrawn)),
 ];
@@ -600,7 +600,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "focus-jump",
             label: "Find step or table",
-            needs: NEEDS_GRAPH_FILTER,
+            needs: NEEDS_GRAPH_DRAWN,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
@@ -1377,7 +1377,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "fit-graph",
             label: "Fit graph",
-            needs: NEEDS_GRAPH,
+            needs: NEEDS_GRAPH_DRAWN,
             tier: CommandTier::View,
             binding_specs: vec![proto("f")],
             scope_applicability: vec![Protocol],

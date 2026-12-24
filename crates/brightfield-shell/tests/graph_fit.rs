@@ -2,6 +2,7 @@
 //! every fold state and both flows, and what is drawn small still answers the
 //! pointer where it is drawn.
 
+use brightfield_keys::Availability;
 use brightfield_protocol::layout::Flow;
 use brightfield_render::asset_scene::detail::GraphDetail;
 use brightfield_shell::design::Mode;
@@ -113,9 +114,18 @@ fn the_key_does_nothing_to_a_graph_the_steps_sheet_covers() {
         .dispatch("open-steps-sheet", None);
     win.press(egui::Key::F);
     assert!(!win.app.protocol_model().fits_graph());
+    let Some(Availability::Missing(why)) = win.app.availability_of("fit-graph") else {
+        panic!("the command is offered over the Steps sheet");
+    };
+    assert!(why.contains("Close the Steps sheet"), "{why}");
     win.app
         .protocol_model_mut()
         .dispatch("open-steps-sheet", None);
+    win.run(vec![Vec::new()]);
+    assert_eq!(
+        win.app.availability_of("fit-graph"),
+        Some(Availability::Available)
+    );
     win.press(egui::Key::F);
     assert!(win.app.protocol_model().fits_graph());
 }

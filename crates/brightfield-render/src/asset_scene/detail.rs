@@ -70,6 +70,9 @@ pub struct StageHull {
     pub rect: LayoutRect,
     /// The drawn nodes inside, in the stage's own order.
     pub nodes: Vec<AssetId>,
+    /// Every step the stage holds, with the ones that draw no node: a check, or
+    /// a step folded into another's drawer.
+    pub steps: Vec<StepId>,
 }
 
 impl StageHull {
@@ -77,6 +80,12 @@ impl StageHull {
     #[must_use]
     pub fn area(&self) -> f64 {
         self.rect.width * self.rect.height
+    }
+
+    /// How the stage ran: the worst of its steps, as its folded tile shows. A
+    /// file or chart no step makes has no part in it.
+    fn status(&self, statuses: &BTreeMap<StepId, SeamStatus>) -> SeamStatus {
+        steps_status(&self.steps, statuses)
     }
 }
 
@@ -117,6 +126,7 @@ pub fn stage_hulls(
                     height: b.height(),
                 },
                 nodes,
+                steps: band.step_ids.clone(),
             });
         }
     }
@@ -193,23 +203,25 @@ pub fn render_asset_graph_at_scale(
         // The smaller of two that overlap goes on top, where a click finds it.
         let mut largest_first: Vec<&StageHull> = hulls.iter().collect();
         largest_first.sort_by(|a, b| b.area().total_cmp(&a.area()));
+        let mut shapes = Vec::new();
         for hull in largest_first {
             in_a_hull.extend(&hull.nodes);
             let holds_pick = hull.nodes.iter().any(|id| in_part.contains(id));
-            let status = worst_status(
-                hull.nodes
-                    .iter()
-                    .filter_map(|id| graph.nodes.get(id))
-                    .map(|node| node_status(node, marks.status)),
-            );
             let shape = Shape {
                 rect: scaled(&hull.rect, s),
                 name: &hull.label,
-                status,
+                status: hull.status(marks.status),
                 in_part: holds_pick,
                 is_stage: true,
             };
-            paint(scene, hull.nodes.iter().all(dimmed), &shape, palette);
+            shapes.push((hull.nodes.iter().all(dimmed), shape));
+        }
+        // The names go over every plane, so one stage does not cover another's.
+        for (dim, shape) in &shapes {
+            paint(scene, *dim, shape, palette, paint_plane);
+        }
+        for (dim, shape) in &shapes {
+            paint(scene, *dim, shape, palette, paint_name);
         }
     }
     // A node no stage holds keeps its own shape, so none is left out.
@@ -224,7 +236,16 @@ pub fn render_asset_graph_at_scale(
             in_part: in_part.contains(id),
             is_stage: false,
         };
-        paint(scene, dimmed(id), &shape, palette);
+        paint(
+            scene,
+            dimmed(id),
+            &shape,
+            palette,
+            |scene, shape, palette| {
+                paint_plane(scene, shape, palette);
+                paint_name(scene, shape, palette);
+            },
+        );
     }
 }
 
@@ -248,7 +269,14 @@ fn scaled(rect: &LayoutRect, s: f64) -> Rect {
     )
 }
 
-fn paint(scene: &mut Scene, dimmed: bool, shape: &Shape<'_>, palette: AssetInk) {
+/// Run `draw` for `shape`, faded where the filter leaves it out.
+fn paint(
+    scene: &mut Scene,
+    dimmed: bool,
+    shape: &Shape<'_>,
+    palette: AssetInk,
+    draw: impl Fn(&mut Scene, &Shape<'_>, AssetInk),
+) {
     if dimmed {
         scene.push_layer(
             Fill::NonZero,
@@ -258,6 +286,13 @@ fn paint(scene: &mut Scene, dimmed: bool, shape: &Shape<'_>, palette: AssetInk) 
             &shape.rect.inflate(2.0, 2.0),
         );
     }
+    draw(scene, shape, palette);
+    if dimmed {
+        scene.pop_layer();
+    }
+}
+
+fn paint_plane(scene: &mut Scene, shape: &Shape<'_>, palette: AssetInk) {
     let r = shape.rect;
     let radius = (r.width().min(r.height()) / 2.0).min(5.0);
     let plane = RoundedRect::from_rect(r, radius);
@@ -274,6 +309,10 @@ fn paint(scene: &mut Scene, dimmed: bool, shape: &Shape<'_>, palette: AssetInk) 
     };
     scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &plane);
     scene.stroke(&Stroke::new(width), Affine::IDENTITY, border, None, &plane);
+}
+
+fn paint_name(scene: &mut Scene, shape: &Shape<'_>, palette: AssetInk) {
+    let r = shape.rect;
     if let Some((lines, size)) = name_that_fits(shape.name, r.width(), r.height()) {
         let leading = f64::from(size) * LINE_HEIGHT;
         let centred = r.center().y - leading * (lines.len() - 1) as f64 / 2.0;
@@ -293,9 +332,6 @@ fn paint(scene: &mut Scene, dimmed: bool, shape: &Shape<'_>, palette: AssetInk) 
                 TextAnchor::Middle,
             );
         }
-    }
-    if dimmed {
-        scene.pop_layer();
     }
 }
 
@@ -371,8 +407,17 @@ fn mix(base: Color, over: Color, share: f32) -> Color {
 
 /// How the step behind `node` ran, or the worst of the steps folded into it.
 fn node_status(node: &AssetNode, statuses: &BTreeMap<StepId, SeamStatus>) -> SeamStatus {
+    steps_status(node.tile_steps.iter().chain(&node.step), statuses)
+}
+
+/// The status `steps` show together, by [`worst_status`]; one with no status
+/// recorded has not run.
+fn steps_status<'a>(
+    steps: impl IntoIterator<Item = &'a StepId>,
+    statuses: &BTreeMap<StepId, SeamStatus>,
+) -> SeamStatus {
     let of = |step: &StepId| statuses.get(step).copied().unwrap_or(SeamStatus::NotRun);
-    worst_status(node.tile_steps.iter().chain(&node.step).map(of))
+    worst_status(steps.into_iter().map(of))
 }
 
 /// The status a group of steps shows: a failure over a step still running, that
@@ -445,5 +490,44 @@ mod tests {
         ] {
             assert_eq!(worst_status(steps.clone().into_iter()), shown, "{steps:?}");
         }
+    }
+
+    /// A step that draws no node still counts in its stage, and a node no step
+    /// makes does not.
+    #[test]
+    fn a_stage_reads_as_its_steps_ran_not_as_its_nodes_did() {
+        use SeamStatus::{Failed, Ok};
+        let rect = LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let layout = Layout {
+            width: 10.0,
+            height: 10.0,
+            positions: ["orders.csv", "orders"]
+                .map(|id| (id.to_string(), rect.clone()))
+                .into(),
+            lanes: Vec::new(),
+            flow: brightfield_protocol::layout::Flow::Horizontal,
+            view_chips: BTreeMap::new(),
+            drawer_rects: BTreeMap::new(),
+        };
+        let band = StageBand {
+            id: "stage.demo.acquire.0".to_string(),
+            stage: brightfield_protocol::stage::ResolvedStage::Acquire,
+            ordinal: 0,
+            step_ids: vec!["load".to_string(), "check_rows".to_string()],
+            node_ids: vec!["orders.csv".to_string(), "orders".to_string()],
+            groups: Vec::new(),
+        };
+        let hulls = stage_hulls(&layout, &[band], &BTreeMap::new());
+        let read = |check| {
+            let ran = [("load".to_string(), Ok), ("check_rows".to_string(), check)];
+            hulls[0].status(&ran.into())
+        };
+        assert_eq!(read(Ok), Ok, "the file no step makes was counted");
+        assert_eq!(read(Failed), Failed, "the check with no node was not");
     }
 }

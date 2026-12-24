@@ -2255,7 +2255,7 @@ impl ProtocolDoc {
     /// How large the canvas draws the graph, `1.0` being full size.
     ///
     /// Under [`FIT_GRAPH`] it is the largest scale that puts the whole graph
-    /// inside the box the pane was last given, and never above full size.
+    /// inside the box the pane was last given, capped at full size.
     #[must_use]
     pub fn graph_scale(&self) -> f32 {
         let Some(pane) = self.viewport.filter(|_| self.model.fits_graph()) else {
