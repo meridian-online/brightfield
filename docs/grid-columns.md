@@ -121,6 +121,7 @@ These tests hold it:
 - `a_ran_sorts_grid_shows_its_rows_in_the_sorts_order` (`tests/grid_any_table.rs`) and `a_ran_sort_in_a_multi_table_protocol_shows_its_rows_in_order` (`tests/multi_table_join_run.rs`) read the drawn rows.
 - `rows_from_run_follows_the_file_the_rows_are_read_from` (`src/pipeline/live.rs`) holds which files count.
 - `a_session_in_stored_order_pages_the_rows_as_the_file_holds_them` (`crates/brightfield-engine/tests/rows_under_view.rs`) holds the paged reads.
+- `a_page_with_no_charts_pages_its_rows_in_stored_order` (same file) and `a_table_with_no_column_to_chart_lists_its_rows_in_stored_order` (`tests/move_to_node.rs`) hold a table with no column to chart, whose page has no mark to read the rows at.
 - `an_unordered_filter_of_a_runs_table_previews_its_stored_order` (`tests/typed_sql_reads.rs`) holds the typed filter's preview.
 
 The red outlines a debug build draws around rows during a fast scroll are egui's debug check that a widget's rect kept its id (`warn_if_rect_changes_id`, on under `debug_assertions` only): a scrolled row lands on the rect another row had a frame before. A release build does not draw them.

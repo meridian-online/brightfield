@@ -560,3 +560,41 @@ fn a_session_in_stored_order_pages_the_rows_as_the_file_holds_them() {
     assert_eq!(by_a, ids(&session, &all, 700));
     let _ = std::fs::remove_file(path);
 }
+
+/// A table with no column to chart is written as a page with no mark on it,
+/// whose rows are read at index 0. They keep their stored order too.
+#[test]
+fn a_page_with_no_charts_pages_its_rows_in_stored_order() {
+    let path = parquet_of(
+        "stored_order_no_charts",
+        "SELECT i::DOUBLE AS id, (i % 5)::DOUBLE AS b FROM range(1000) r(i) ORDER BY i DESC",
+    );
+    let spec = format!(
+        "data:\n  t: {{ file: \"{}\" }}\nvconcat: []\n",
+        path.display()
+    );
+    let parsed = parse_spec(&spec, Format::Yaml).expect("the spec parses");
+    let analysis = analyse_spec(&parsed.spec).expect("the spec analyses");
+    let mut session = Engine::new()
+        .load_spec(parsed.spec, analysis, None)
+        .expect("the spec loads")
+        .session;
+    let all = view(None, None);
+    let stored: Vec<f64> = (0..1000).rev().map(f64::from).collect();
+    let by_id: Vec<f64> = (0..1000).map(f64::from).collect();
+    assert_eq!(
+        ids(&session, &all, 300),
+        by_id,
+        "ORDER BY ALL sorts by `id`"
+    );
+
+    session.set_stored_row_order(true);
+    assert_eq!(ids(&session, &all, 300), stored);
+    let page = session
+        .execute_step_rows_window(0, 400, 10, RowsAudience::Reader)
+        .unwrap();
+    assert_eq!(doubles(&page, "id"), stored[400..410]);
+    let kept: Vec<f64> = stored.iter().copied().filter(|i| i % 5.0 == 3.0).collect();
+    assert_eq!(ids(&session, &view(Some("b = 3"), None), 70), kept);
+    let _ = std::fs::remove_file(path);
+}

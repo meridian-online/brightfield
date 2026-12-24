@@ -1,8 +1,8 @@
 //! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
 
-use brightfield_spec::ast::{MarkData, SpecValue};
+use brightfield_spec::ast::SpecValue;
 use brightfield_spec::vocab::MarkKind;
-use brightfield_sql::emit::{collect_marks, emit_rows_query, RowsAudience};
+use brightfield_sql::emit::{collect_marks, emit_rows_query, rows_source, RowsAudience};
 use brightfield_sql::ir::SelectionPredicate;
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
@@ -932,10 +932,7 @@ impl Session {
         limit: u64,
     ) -> String {
         if self.stored_row_order {
-            let marks = collect_marks(&self.spec);
-            if let Some(MarkData::From { source, .. }) =
-                marks.get(index).and_then(|mark| mark.data.as_ref())
-            {
+            if let Some(source) = rows_source(&self.spec, index) {
                 return stored_order_window_sql(rows_sql, source, offset, limit);
             }
         }
