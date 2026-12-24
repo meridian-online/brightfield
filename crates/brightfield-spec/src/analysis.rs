@@ -365,9 +365,18 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
     // so subscribing on other extras would trigger re-executions that change
     // nothing; scope the walk to `filter`.
     if let Some(crate::ast::MarkData::From {
-        filter_by, extras, ..
+        source,
+        filter_by,
+        extras,
     }) = &mark.data
     {
+        // `from: $param`: another value is another table.
+        if let Some(name) = crate::ast::table_param(source) {
+            graph
+                .entry(name.to_string())
+                .or_default()
+                .push(ComponentPath(mark_path.clone()));
+        }
         if let Some(pr) = filter_by {
             graph
                 .entry(pr.0.clone())
@@ -2001,18 +2010,24 @@ pub struct LegendBinding {
     /// Selection name the legend writes to (`as: $sel` → `"sel"`).
     pub selection: String,
     /// The colour column category predicates compare against, resolved from
-    /// the `for:` plot's first mark's `fill:` (else `stroke:`) channel.
+    /// the `fill:` (else `stroke:`) channel of the `for:` plot's first mark
+    /// that names a column there.
     pub colour_column: String,
 }
 
-/// The colour column of a plot's FIRST mark child: its `fill:` channel,
-/// falling back to `stroke:` (fill takes precedence, mirroring the app
-/// resolver's `colour_scale_of`). String-valued options only — a literal or
-/// param-bound colour channel is not a data column, so no binding forms.
+/// The colour column of a plot: that of its first mark that has one, its
+/// `fill:` channel before its `stroke:`. A colour written out
+/// (`stroke: '#ccc'`) or bound to a param is not a data column, so a mark with
+/// nothing else, such as a frame drawn first, is passed over.
 fn plot_colour_column(plot: &crate::ast::PlotNode) -> Option<String> {
     for item in &plot.items {
         if let Component::Mark(m) = item {
-            return option_string(m, "fill").or_else(|| option_string(m, "stroke"));
+            let column = ["fill", "stroke"].into_iter().find_map(|channel| {
+                option_string(m, channel).filter(|name| !crate::vocab::is_colour_literal(name))
+            });
+            if column.is_some() {
+                return column;
+            }
         }
     }
     None
@@ -2025,7 +2040,7 @@ fn plot_colour_column(plot: &crate::ast::PlotNode) -> Option<String> {
 /// attribute (last-wins on a duplicate name, matching the resolver); an
 /// absent `for:` falls back to the dashboard's sole colour-encoded plot; a
 /// non-literal `for:` (a param) never binds. "Colour-encoded" here means the
-/// plot's first mark carries a string `fill:`/`stroke:` column — the static
+/// plot has a mark whose `fill:` or `stroke:` names a column — the static
 /// mirror of the resolver's live colour-scale check.
 ///
 /// The `as:` target is validated against `spec.params`: only a declared
@@ -4423,6 +4438,39 @@ hconcat:
             subs.iter().all(|p| !p.0.contains("/legend")),
             "regression: `as:` must not wire the legend as a subscriber: {subs:?}"
         );
+    }
+
+    /// A colour written out is not a column: the legend filters by the first
+    /// mark that has one, past a frame drawn first in grey.
+    #[test]
+    fn a_legend_passes_over_a_mark_with_only_a_written_colour() {
+        let yaml = r##"
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - name: scatter
+    plot:
+    - mark: frame
+      stroke: "#ccc"
+    - mark: dot
+      data: { from: t }
+      x: x
+      y: y
+      fill: steelblue
+      stroke: version
+  - legend: color
+    for: scatter
+    as: $sel
+"##;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].colour_column, "version");
+
+        let uncoloured = yaml.replace("stroke: version", "stroke: gray");
+        let out = parse_spec(&uncoloured, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
     }
 
     /// For:-resolution matches resolve_legends semantics: with
