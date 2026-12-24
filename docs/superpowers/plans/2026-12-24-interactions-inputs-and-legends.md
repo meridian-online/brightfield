@@ -8,7 +8,7 @@ Dependencies: 1 before all; 2 before 3, 4, 5 and 8; 6 before 7; 9 last. 5, 6 and
 
 - A contributor's name says which interactor it is and what it spares, and one function reads it, for `compile_selection` and `preagg.rs`.
 - `PointSet`, `Match`, `ListContains`.
-- `input` read before `select` in `parse/walk.rs`; `toggleZ` and `toggleColor` in `vocab.rs`.
+- `toggleZ` and `toggleColor` are known names in `vocab.rs`.
 
 Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-engine`. The golden SQL does not change. About a minute after the first build.
 
@@ -39,6 +39,7 @@ Check: `--test shell declared_pan_zoom::`, with the existing navigation tests.
 
 ## Task 6: `menu` and `slider`
 
+- `input` read before `select` in `parse/walk.rs`, here and not earlier, because it gives a slider its place on the page.
 - Models in `brightfield-model`, drawn on the page from `brightfield-shell/src/inputs/`; every option.
 
 Check: `cargo nextest run -p brightfield-model`; `--test shell page_inputs::` and `interval_slider::`.
@@ -49,7 +50,7 @@ Check: `--test shell page_search::` and `page_table::`.
 
 ## Task 8: legends
 
-- `as` on each legend; `opacity` and `symbol`; every option. Names pinned under `colorDomain: Fixed`, with a window test on a plot its own legend filters: the other entries stay, dimmed, and a second can be added with Shift. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
+- `as` on each legend; `opacity` and `symbol`; every option. Names pinned under `colorDomain: Fixed`, on fill and on stroke, with a window test on a filled plot and on a line plot that their own legends filter: the other entries stay, dimmed, and a second can be added with Shift. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
 
 Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for new baselines. No existing baseline moves.
 

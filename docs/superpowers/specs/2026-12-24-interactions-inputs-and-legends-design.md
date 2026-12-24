@@ -80,7 +80,7 @@ The three existing rules hold. A drag (region, a continuous legend, a slider, ty
 
 - A legend with `as` publishes to any selection, not only a crossfilter, and spares nothing, so its own plot follows it.
 - A legend of names acts as a toggle; unselected entries dim to 0.2. A continuous ramp takes a brush. Stepped ramps take neither, as in Mosaic.
-- A legend that filters its own plot must not lose the entries it has not chosen. Under `colorDomain: Fixed` the names are pinned from the plot's first composition, as numbers are today, and the recorded difference that says they are not is removed. With an explicit list the list stands. With neither, the legend lists the names now drawn, as Mosaic's does.
+- A legend that filters its own plot must not lose the entries it has not chosen. Under `colorDomain: Fixed` the names are pinned from the plot's first composition, on whichever of fill and stroke carries the colour scale. That takes the category-names case out of the recorded difference on pinned colours; the other case it holds, a number column on `stroke`, stays recorded. With an explicit list the list stands. With neither, the legend lists the names now drawn, as Mosaic's does.
 - `opacity` draws a ramp and `symbol` draws each shape. Both work with `for`, with `label`, `columns`, `width`, `height`, `tickSize` and margins, and alone in a plot that sets only a domain.
 
 ## Proposed exceptions, for Hugh to confirm
@@ -105,4 +105,4 @@ Each is recorded in `deviations.yaml`.
 - Unit tests for each clause run its SQL in DuckDB, nulls and empty lists included.
 - Picking is tested against each mark's drawn geometry, with a case that must miss.
 - One window test for each interaction, input and legend: act, read the clause, read a second view's rows, clear, read them again.
-- A test walks every published file in `crates/brightfield-spec/vendor/mosaic-specs/yaml` and fails if any reports an interaction, input or legend as unimplemented. Notes about marks and options outside this work are allowed.
+- A test walks every published file in `crates/brightfield-spec/vendor/mosaic-specs/yaml` and fails on any warning that says one of these interactions, inputs or legends does nothing: `Unimplemented`, the interactor and legend binding warnings, and an incomplete slider. The limits this spec keeps are allowed by name (`BrushOnSplitPlot`), as are notes about marks and options outside this work.
