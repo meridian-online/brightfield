@@ -1859,7 +1859,7 @@ fn pick_channels(interactor: &Interactor) -> Option<Vec<String>> {
 }
 
 /// What the interactor at `items[at]`, in the plot at `path`, picks from. `Err`
-/// names the channel that no mark of the plot draws a column on.
+/// names the channel that no mark it can pick from draws a column on.
 fn pick_source(
     items: &[Component],
     at: usize,
@@ -1868,9 +1868,17 @@ fn pick_source(
     params: &IndexMap<String, ParamNode>,
 ) -> Result<PickSource, String> {
     let channels = pick_channels(interactor).ok_or_else(|| "channels".to_string())?;
-    let columns = |mark: &Mark| -> Option<Vec<String>> {
-        channels.iter().map(|c| channel_column(mark, c)).collect()
+    // A nearest pick reads the rows' positions, and every other pick a drawn
+    // element, which a mark that draws a summary has none of.
+    let by_position = matches!(
+        interactor.kind,
+        InteractorKind::Nearest | InteractorKind::NearestX | InteractorKind::NearestY
+    );
+    let column = |mark: &Mark, channel: &String| {
+        channel_column(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
     };
+    let columns =
+        |mark: &Mark| -> Option<Vec<String>> { channels.iter().map(|c| column(mark, c)).collect() };
     let (before, after) = items.split_at(at);
     let near_first = before.iter().enumerate().rev().chain(
         after
@@ -1887,9 +1895,9 @@ fn pick_source(
     });
     let Some((mark, names)) = marks.next() else {
         let drawn = |channel: &String| {
-            items.iter().any(
-                |item| matches!(item, Component::Mark(m) if channel_column(m, channel).is_some()),
-            )
+            items
+                .iter()
+                .any(|item| matches!(item, Component::Mark(m) if column(m, channel).is_some()))
         };
         // Each may be drawn by some mark, and all of them by none.
         let missing = channels.iter().find(|c| !drawn(c)).unwrap_or(&channels[0]);
@@ -5434,5 +5442,27 @@ plot:
             })
             .collect();
         assert_eq!(missing, [("toggleColor", "color"), ("toggle", "channels")]);
+    }
+
+    /// A hexbin draws counts and no element for a row, so a region beside one
+    /// reads another mark, or says it has nothing to read.
+    #[test]
+    fn a_pick_passes_over_a_mark_that_draws_a_summary() {
+        let hexbin = "- { mark: hexbin, data: { from: t }, x: a, y: b, fill: { count: } }\n";
+        let region = "- { select: region, channels: [x, y], as: $sel }\n";
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: b }\n";
+        let (found, _) = picks(&format!("{dot}{hexbin}{region}"));
+        assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]");
+
+        let (found, warnings) = picks(&format!("{hexbin}{region}"));
+        assert!(found.is_empty(), "{found:?}");
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::InteractorChannelMissing { interactor, channel }
+                    if interactor == "region" && channel == "x"
+            )),
+            "{warnings:?}"
+        );
     }
 }

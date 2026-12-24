@@ -98,10 +98,15 @@ pub(crate) fn point_set_sql(fields: &[String], tuples: &[Vec<Option<ScalarValue>
     joined(parts, " OR ")
 }
 
-/// Rows whose `column` matches `text`, whatever the case of either.
+/// Rows whose `column` matches `text`, whatever the case of either. A pattern is
+/// kept as written, since lowering its case would turn `\D` into `\d`.
 pub(crate) fn match_sql(column: &str, method: MatchMethod, text: &str) -> String {
     let text = ScalarValue::Text(text.to_string()).to_sql_literal();
-    format!("{}(lower({column}), lower({text}))", method.function())
+    let function = method.function();
+    match method {
+        MatchMethod::Regexp => format!("{function}({column}, {text}, 'i')"),
+        _ => format!("{function}(lower({column}), lower({text}))"),
+    }
 }
 
 /// Rows whose list `column` holds any, or all, of `values`.

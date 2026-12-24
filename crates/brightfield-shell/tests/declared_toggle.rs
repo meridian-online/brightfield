@@ -168,3 +168,57 @@ fn a_click_on_the_bar_drawn_behind_chooses_its_value() {
     stage.click(behind, PLAIN);
     assert_eq!(stage.held("pick"), ["\"kind\" = 'b'"]);
 }
+
+/// A dot chosen by a click stands though the same click lets go of the brush
+/// that held the one clause a `single` selection keeps.
+#[test]
+fn a_click_that_chooses_and_clears_keeps_the_choice() {
+    let mut stage = Stage::open(&beside(
+        "params:\n  pick: { select: single }\n",
+        "  - { mark: dot, data: { from: t }, x: kind, y: n }\n  \
+           - { select: toggleX, as: $pick }\n  \
+           - { select: intervalY, as: $pick }\n",
+    ));
+    let from = stage.at(0, On::Band("c"), On::Number(7.5));
+    let to = stage.at(0, On::Band("c"), On::Number(6.5));
+    stage.drag(from, to);
+    assert_eq!(stage.held("pick").len(), 1);
+
+    let dot = stage.at(0, On::Band("a"), On::Number(4.0));
+    stage.click(dot, PLAIN);
+    assert_eq!(stage.held("pick"), ["\"kind\" = 'a'"]);
+}
+
+/// A brush can be moved while a dot of the same plot is chosen.
+#[test]
+fn a_brush_beside_a_choice_can_be_moved() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: dot, data: { from: t }, x: kind, y: n }\n  \
+           - { select: toggleX, as: $pick }\n  \
+           - { select: intervalY, as: $level }\n",
+    ));
+    let dot = stage.at(0, On::Band("a"), On::Number(4.0));
+    stage.click(dot, PLAIN);
+    let from = stage.at(0, On::Band("c"), On::Number(7.5));
+    let to = stage.at(0, On::Band("c"), On::Number(6.5));
+    stage.drag(from, to);
+    let drawn = stage.held("level");
+    assert_eq!(drawn.len(), 1);
+
+    let inside = stage.at(0, On::Band("c"), On::Number(7.0));
+    stage.click(inside, PLAIN);
+    assert_eq!(stage.held("level"), drawn, "a click inside leaves it");
+
+    let lower = stage.at(0, On::Band("c"), On::Number(4.0));
+    stage.drag(inside, lower);
+    let moved = stage.app.chart_doc().composed.plots[0]
+        .committed_rect
+        .expect("the brush still stands");
+    let middle = moved.y + moved.height / 2.0;
+    let page = stage.app.chart_doc().raster_rect.expect("drawn").min;
+    assert!(
+        (f64::from(lower.y - page.y) - middle).abs() < 2.0,
+        "{moved:?}"
+    );
+}

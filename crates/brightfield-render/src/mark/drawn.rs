@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use kurbo::{BezPath, Circle, Point, Rect};
 
 use crate::channel::{Channel, ChannelMap};
@@ -54,7 +54,13 @@ pub fn elements(
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::Text => labels(batch, channel_map, scales),
         MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
-        _ => None,
+        _ => {
+            debug_assert!(
+                kind.draws_a_summary() || kind.status() == ImplStatus::Unimplemented,
+                "{kind} draws its rows, so a click has to find them"
+            );
+            None
+        }
     };
     found.unwrap_or_default()
 }
@@ -453,8 +459,27 @@ mod tests {
         Arc::new(Float64Array::from(values.to_vec()))
     }
 
+    /// A mark, its columns, the channels they are on, and the rows it draws.
+    type Case<'a> = (
+        MarkKind,
+        Vec<(&'a str, ArrayRef)>,
+        &'a [(Channel, &'a str)],
+        &'a [usize],
+    );
+
     fn words(values: &[&str]) -> ArrayRef {
         Arc::new(StringArray::from(values.to_vec()))
+    }
+
+    /// Every kind this build draws either has an arm in [`elements`] or draws a
+    /// summary, which `elements` itself asserts.
+    #[test]
+    fn every_drawn_kind_has_elements_or_draws_a_summary() {
+        let batch = RecordBatch::try_from_iter([("a", numbers(&[Some(1.0)]))]).expect("a row");
+        for kind in MarkKind::all() {
+            let found = elements(*kind, &batch, &ChannelMap::new(), &ScaleSet::new());
+            assert!(found.is_empty(), "{kind} has no channel to be placed by");
+        }
     }
 
     /// The paths `kind` draws, and the paths of its elements drawn the same way,
@@ -529,12 +554,7 @@ mod tests {
         let ends = || numbers(&[Some(2.0), Some(2.0), Some(5.0), Some(4.0)]);
         let tops = || numbers(&[Some(20.0), Some(25.0), Some(45.0), Some(5.0)]);
         // The rows each mark has an element for, in the order it draws them.
-        let cases: Vec<(
-            MarkKind,
-            Vec<(&str, ArrayRef)>,
-            &[(Channel, &str)],
-            &[usize],
-        )> = vec![
+        let cases: Vec<Case> = vec![
             (
                 MarkKind::Dot,
                 vec![("x", gap()), ("y", full())],

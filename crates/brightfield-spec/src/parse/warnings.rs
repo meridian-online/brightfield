@@ -98,7 +98,9 @@ pub enum ParseWarning {
     },
 
     /// A click, a hover or a region publishes the value of a channel that no
-    /// mark of its plot draws a column on, so it has nothing to publish.
+    /// mark of its plot it can pick from draws a column on, so it has nothing
+    /// to publish. A click and a region cannot pick from a mark that draws a
+    /// summary of its rows.
     /// `channel` is `channels` when the file names none and has to.
     InteractorChannelMissing {
         /// The interactor kind's wire name.
@@ -882,7 +884,7 @@ impl fmt::Display for ParseWarning {
                 channel,
             } => write!(
                 f,
-                "`{interactor}` filters by `{channel}`, which no mark in this chart sets to a \
+                "`{interactor}` filters by `{channel}`, which no mark it can pick from sets to a \
                  column, so it does nothing."
             ),
             Self::LegendBindingMissing { name } => write!(

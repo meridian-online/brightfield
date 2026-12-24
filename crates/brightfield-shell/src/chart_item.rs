@@ -416,21 +416,88 @@ struct RegionDrawn {
     selection: String,
     contributor: brightfield_spec::analysis::ComponentPath,
     clause: SqlPredicate,
-    /// The rectangle as shares of the plot's own size, so it keeps its place
-    /// when the plot is drawn at another.
-    share: kurbo::Rect,
+    x: Span,
+    y: Span,
 }
 
 impl RegionDrawn {
-    /// The rectangle on the page, over `plot`.
-    fn on(&self, plot: &PlotHandle) -> kurbo::Rect {
-        let (w, h) = (plot.rect.width, plot.rect.height);
-        kurbo::Rect::new(
-            plot.rect.x + self.share.x0 * w,
-            plot.rect.y + self.share.y0 * h,
-            plot.rect.x + self.share.x1 * w,
-            plot.rect.y + self.share.y1 * h,
+    /// The rectangle on the page, over `plot`: the part of it inside the data
+    /// area, or `None` when none of it is, as after a zoom elsewhere.
+    fn on(&self, plot: &PlotHandle) -> Option<kurbo::Rect> {
+        let (x0, x1) = self.x.on(plot, Channel::X)?;
+        let (y0, y1) = self.y.on(plot, Channel::Y)?;
+        let drawn = kurbo::Rect::new(x0, y0, x1, y1) + kurbo::Vec2::new(plot.rect.x, plot.rect.y);
+        let area = plot.data_area();
+        let shown = drawn.intersect(kurbo::Rect::new(
+            area.x,
+            area.y,
+            area.x + area.width,
+            area.y + area.height,
+        ));
+        (shown.width() > 0.0 && shown.height() > 0.0).then_some(shown)
+    }
+}
+
+/// One side of a region's rectangle, kept so it stays over the marks it was
+/// drawn around when the plot is resized, zoomed or given new axis limits.
+#[derive(Clone, Debug)]
+enum Span {
+    /// The axis values at the two edges.
+    Values(f64, f64),
+    /// On an axis with no value at a pixel, the edges as shares of its length,
+    /// for as long as it shows the same categories.
+    Shares(f64, f64, Vec<String>),
+}
+
+impl Span {
+    /// The span from `p0` to `p1`, in the plot's own pixels.
+    fn of(plot: &PlotHandle, axis: Channel, p0: f64, p1: f64) -> Self {
+        let scale = plot.scales.get(axis);
+        let value = |p| scale.and_then(|s| s.inverse_f64(p));
+        if let (Some(v0), Some(v1)) = (value(p0), value(p1)) {
+            return Self::Values(v0, v1);
+        }
+        let (start, length) = Self::length(plot, axis);
+        Self::Shares(
+            (p0 - start) / length,
+            (p1 - start) / length,
+            Self::categories(plot, axis),
         )
+    }
+
+    /// Where the span lies on `plot` now, in its own pixels, low edge first.
+    fn on(&self, plot: &PlotHandle, axis: Channel) -> Option<(f64, f64)> {
+        let (a, b) = match self {
+            Self::Values(v0, v1) => {
+                let scale = plot.scales.get(axis)?;
+                scale.inverse_f64(0.0)?;
+                (scale.map_f64(*v0), scale.map_f64(*v1))
+            }
+            Self::Shares(s0, s1, categories) => {
+                if *categories != Self::categories(plot, axis) {
+                    return None;
+                }
+                let (start, length) = Self::length(plot, axis);
+                (start + s0 * length, start + s1 * length)
+            }
+        };
+        Some(min_max(a, b))
+    }
+
+    /// Where the data area starts along `axis`, and how long it is.
+    fn length(plot: &PlotHandle, axis: Channel) -> (f64, f64) {
+        let area = plot.data_area();
+        match axis {
+            Channel::Y => (area.y - plot.rect.y, area.height),
+            _ => (area.x - plot.rect.x, area.width),
+        }
+    }
+
+    fn categories(plot: &PlotHandle, axis: Channel) -> Vec<String> {
+        match plot.scales.get(axis) {
+            Some(Scale::Band { categories, .. }) => categories.clone(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -563,14 +630,15 @@ impl ChartItem {
                     && r.selection == binding.selection
                     && r.clause == held
             })
-            .map(|r| r.on(plot))
+            .and_then(|r| r.on(plot))
     }
 
     /// Keep the rectangle a released region was drawn as.
     fn keep_region(&mut self, binding: &GestureBinding, plot: &PlotHandle, drag: Drag) {
         let Some(pick) = &binding.pick else { return };
-        let (area, clause) = region_clause(binding.kind, pick, plot, drag);
-        let (w, h) = (plot.rect.width, plot.rect.height);
+        let Some((area, clause)) = region_clause(binding.kind, pick, plot, drag) else {
+            return;
+        };
         self.regions.retain(|r| {
             (&r.selection, &r.contributor) != (&binding.selection, &binding.contributor)
         });
@@ -578,7 +646,8 @@ impl ChartItem {
             selection: binding.selection.clone(),
             contributor: binding.contributor.clone(),
             clause,
-            share: kurbo::Rect::new(area.x0 / w, area.y0 / h, area.x1 / w, area.y1 / h),
+            x: Span::of(plot, Channel::X, area.x0, area.x1),
+            y: Span::of(plot, Channel::Y, area.y0, area.y1),
         });
     }
 
@@ -990,7 +1059,7 @@ impl ChartItem {
                         && matches!(interaction, Some(Interaction::ClearSelect { .. }));
                     resolved.extend(interaction.filter(|_| !idle));
                 }
-                for interaction in resolved {
+                for interaction in clears_first(resolved) {
                     doc.apply_interaction(interaction);
                     repaint = true;
                 }
@@ -1053,7 +1122,7 @@ impl ChartItem {
             }
         } else if at.is_some() && at != self.hover_read_at {
             self.hover_read_at = at;
-            for interaction in pointer.map_or_else(Vec::new, |p| rest_on(doc, p)) {
+            for interaction in clears_first(pointer.map_or_else(Vec::new, |p| rest_on(doc, p))) {
                 doc.apply_interaction(interaction);
                 repaint = true;
             }
@@ -3438,7 +3507,7 @@ fn drag_rect_of(
 }
 
 /// The brush a sweep on `plot` draws, the first the file declares.
-fn brush_of(plot: &PlotHandle) -> Option<&GestureBinding> {
+pub(crate) fn brush_of(plot: &PlotHandle) -> Option<&GestureBinding> {
     plot.gestures.iter().find(|g| {
         matches!(
             gesture_for(g.kind),
@@ -3604,6 +3673,14 @@ fn on_plot(plot: &PlotHandle, p: kurbo::Point) -> kurbo::Point {
     kurbo::Point::new(p.x - plot.rect.x, p.y - plot.rect.y)
 }
 
+/// `resolved` with its clears ahead of what it publishes. Under a `single`
+/// selection a clear removes whichever clause stands, so one applied last would
+/// take away what another interaction of the same gesture had just chosen.
+fn clears_first(mut resolved: Vec<Interaction>) -> Vec<Interaction> {
+    resolved.sort_by_key(|i| !matches!(i, Interaction::ClearSelect { .. }));
+    resolved
+}
+
 /// What a click publishes from the element under it. `standing` is the clause it
 /// adds to or takes from, and `adding` is whether Shift or Command was held.
 /// See [`brightfield_model::toggle::after_click`]; a click that leaves nothing
@@ -3635,21 +3712,26 @@ fn resolve_click(
 }
 
 /// The rectangle a region drag covers, in the plot's own pixels, and the clause
-/// for the elements it touches. One that touches none keeps no row.
+/// for the elements it touches. One that touches none keeps no row. `None` for
+/// a drag that covers none of the data area, as one along the tick labels.
 fn region_clause(
     kind: BrushKind,
     pick: &Pick,
     plot: &PlotHandle,
     drag: Drag,
-) -> (kurbo::Rect, SqlPredicate) {
-    let area = surface_rect_corners(drag_rect_of(Some(kind), plot, drag))
-        - kurbo::Vec2::new(plot.rect.x, plot.rect.y);
+) -> Option<(kurbo::Rect, SqlPredicate)> {
+    let inked = drag_rect_of(Some(kind), plot, drag);
+    if inked.width <= 0.0 || inked.height <= 0.0 {
+        return None;
+    }
+    let area = surface_rect_corners(inked) - kurbo::Vec2::new(plot.rect.x, plot.rect.y);
     let clause = pick.clause(pick.touching(&plot.scales, area));
-    (area, clause)
+    Some((area, clause))
 }
 
 /// What a released region publishes. A click off its rectangle clears it, and a
-/// drag that touches the same elements as before publishes nothing.
+/// drag that touches the same elements as before, or covers none of the data
+/// area, publishes nothing.
 fn resolve_region(
     binding: &GestureBinding,
     pick: &Pick,
@@ -3662,7 +3744,7 @@ fn resolve_region(
         return (drag.move_from.is_none() && held.is_some())
             .then_some(Interaction::ClearSelect { name, contributor });
     }
-    let (_, predicate) = region_clause(binding.kind, pick, plot, drag);
+    let (_, predicate) = region_clause(binding.kind, pick, plot, drag)?;
     (held != Some(&predicate)).then_some(Interaction::Select {
         name,
         contributor,
@@ -4490,6 +4572,11 @@ mod tests {
         };
         assert_eq!(nothing.to_string(), "FALSE");
 
+        // Along the tick labels, past the data area's lower edge.
+        let below = area.y + area.height + 5.0;
+        let margin = from_to((left, below), (right, below + 10.0));
+        assert_eq!(release(margin, None), None);
+
         let click = from_to((left, mid(0.5)), (left, mid(0.5)));
         assert!(matches!(
             release(click, Some(&predicate)),
@@ -4953,13 +5040,14 @@ mod tests {
         )
     }
 
-    const ALL_BRUSH_KINDS: [BrushKind; 6] = [
+    const ALL_BRUSH_KINDS: [BrushKind; 7] = [
         BrushKind::IntervalX,
         BrushKind::IntervalY,
         BrushKind::IntervalXY,
         BrushKind::Point,
         BrushKind::PointX,
         BrushKind::PointY,
+        BrushKind::Region,
     ];
 
     /// The margins the rectangle must stay out of are really there: the data
@@ -5076,7 +5164,11 @@ mod tests {
                         "{kind:?} follows the pointer down: {painted:?}"
                     );
                 }
-                BrushKind::IntervalXY | BrushKind::Point | BrushKind::Shape => {
+                BrushKind::IntervalXY
+                | BrushKind::Point
+                | BrushKind::Shape
+                | BrushKind::Region
+                | BrushKind::Nearest(_) => {
                     assert!(!full_width && !full_height, "{kind:?}: {painted:?}");
                 }
             }

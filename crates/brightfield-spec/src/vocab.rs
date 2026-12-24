@@ -231,6 +231,27 @@ impl MarkKind {
         matches!(self, Self::RectX | Self::RectY)
     }
 
+    /// Whether this kind draws a summary of its rows (a density, a grid of
+    /// counts, a fitted line) and so nothing that stands for one of them. A
+    /// click or a region has no element of it to pick.
+    #[must_use]
+    pub fn draws_a_summary(self) -> bool {
+        matches!(
+            self,
+            Self::Density
+                | Self::DensityX
+                | Self::DensityY
+                | Self::DenseLine
+                | Self::Heatmap
+                | Self::Contour
+                | Self::Raster
+                | Self::Hexbin
+                | Self::Hexgrid
+                | Self::RegressionX
+                | Self::RegressionY
+        )
+    }
+
     /// The channels a mark of this kind draws as bands of categories: a bar's
     /// band axis and both of a cell's axes, by wire name.
     ///

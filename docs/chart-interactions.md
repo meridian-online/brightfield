@@ -11,8 +11,8 @@ How the interactions a chart's file declares choose rows, what each publishes, a
 | `nearest`, `nearestX`, `nearestY` | Rest the pointer | The values of the row nearest it |
 | `region` | Drag | The values of the marks the rectangle touches, each once |
 
-- **Which channels.** `channels:` names them. Without it `toggleX` and `nearestX` read `x`, `toggleY` and `nearestY` read `y`, `nearest` reads both, `toggleColor` reads the fill or stroke and `toggleZ` reads `z`. `toggle` and `region` have to name them. A channel no mark of the plot draws a column on is named in a note.
-- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first.
+- **Which channels.** `channels:` names them. Without it `toggleX` and `nearestX` read `x`, `toggleY` and `nearestY` read `y`, `nearest` reads both, `toggleColor` reads the fill or stroke and `toggleZ` reads `z`. `toggle` and `region` have to name them. A channel that no mark it can pick from draws a column on is named in a note.
+- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row.
 - **Every interaction of a plot answers**, in file order. A click is each toggle's and a drag is the brush's.
 - **Off a map's keyed countries**, a toggle on a `geo` plot is a click on a shape; `docs/maps.md` says how it publishes.
 
@@ -26,9 +26,9 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 ## Clauses
 
 - One value on one field, or several, makes a `Point`, the clause a click on a bar has always made, so what is served from a pre-aggregated table still is. Several fields, or a null among the values, make a `PointSet`.
-- **A region over no mark keeps no row.** A toggle with nothing left chosen clears its clause.
+- **A region over no mark keeps no row.** One drawn wholly in the margin publishes nothing. A toggle with nothing left chosen clears its clause.
 - **Who published it, and who it spares.** A clause is held under the interaction's own path (`contributor.rs`), so two in one plot do not overwrite each other. The same name says what a crossfilter spares: the plot for a brush, a region or a toggle, and the mark alone for a nearest pick or `peers: false`.
-- **Under `select: single`** one clause stands. A new one replaces it whoever made it, and clearing removes whichever stands. Shift adds to it even when another plot chose it.
+- **Under `select: single`** one clause stands. A new one replaces it whoever made it, and clearing removes whichever stands. So where one click both clears and chooses, the clears are applied first. Shift adds to it even when another plot chose it.
 - **A selection the file does not declare** is made by being named, and combines its clauses as `intersect`. A `filterBy` on one nothing publishes to filters nothing.
 - **A nearest pick on a plain value** sets it to the row's value, or to a list when several channels are named. Leaving the plot keeps the value and clears a selection.
 
@@ -36,7 +36,7 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 - **A drag publishes on release.** Until then only the rectangle is drawn.
 - **A hover publishes once the pointer is still**, and only when the row has changed.
-- **A region that touches the same marks as before publishes nothing.** Its rectangle stays for as long as its clause is held, drawn in the style `brush:` gives, or as a dotted line.
+- **A region that touches the same marks as before publishes nothing.** Its rectangle stays for as long as its clause is held, drawn in the style `brush:` gives, or as a dotted line. The rectangle is kept as axis values, so it follows the marks through a zoom. On an axis of categories it is kept as a share of the axis, and is not drawn once the categories change.
 
 ## Where it differs from Mosaic
 

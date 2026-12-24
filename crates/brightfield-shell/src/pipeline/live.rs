@@ -1699,17 +1699,13 @@ impl LiveDashboard {
     /// list, never a `WHERE TRUE` nobody drew.
     ///
     /// **`TRUE` is the only value dropped, and `FALSE` is deliberately not.**
-    /// A `Predicate::Point` with no values and an empty `Predicate::Or` both
-    /// render as `FALSE`, so the question is whether a gesture can make one:
-    /// it cannot. Every structured point a click produces carries exactly one
-    /// value — `chart_item`'s band-scale resolution builds a one-element
-    /// `values` — nothing
-    /// removes a value from a held clause, and `compile_selection` returns
-    /// `TRUE` rather than an empty `Or`/`And` when a selection has no live
-    /// contributor. If some future producer ever did hold one, `$name = FALSE`
-    /// is the honest line for it: the selection genuinely admits no rows,
-    /// which is a fact to show rather than a rest state to hide. `TRUE` is
-    /// filtered because it is the one value that means "nothing is held".
+    /// A region dragged over no mark holds a clause that keeps no row, and
+    /// `$name = FALSE` is the honest line for it: the selection admits no rows,
+    /// which is a fact to show rather than a rest state to hide. A click never
+    /// holds one, since the click that takes the last value away clears the
+    /// clause. `TRUE` is filtered because it is the one value that means
+    /// "nothing is held", which is what `compile_selection` returns for a
+    /// selection with no live contributor.
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
@@ -1851,13 +1847,18 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
         if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 || plot.scales.is_split() {
             continue;
         }
-        let held = plot_selection(session, plot);
+        let held = plot_selection(session, plot, None);
+        // The rectangle a press can move is the brush's own, whatever a click
+        // on the same plot has chosen beside it.
+        let brushed = crate::chart_item::brush_of(plot)
+            .map(|brush| plot_selection(session, plot, Some(&brush.contributor)))
+            .unwrap_or_default();
         // Raster-local, so the shell's press-inside-the-committed-rectangle
         // test — `chart_item::drive_gestures` — can compare it directly
         // against a raw pointer point without knowing this plot's own
         // margin offset.
         plot.committed_rect =
-            committed_selection_rect(&plot.layout, &plot.scales, &held).map(|r| {
+            committed_selection_rect(&plot.layout, &plot.scales, &brushed).map(|r| {
                 SurfaceRect::new(
                     r.x0 + plot.rect.x,
                     r.y0 + plot.rect.y,
@@ -1885,7 +1886,13 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
 /// selection's resolution mode does with the two downstream. That is what
 /// makes the band true under `crossfilter`, where the brushed plot's own query
 /// omits its own clause and the rows under the band are therefore unfiltered.
-fn plot_selection(session: &Session, plot: &PlotHandle) -> CommittedSelection {
+///
+/// `only` reads one interaction's clause and leaves out the rest of the plot's.
+fn plot_selection(
+    session: &Session,
+    plot: &PlotHandle,
+    only: Option<&ComponentPath>,
+) -> CommittedSelection {
     let mut held = CommittedSelection::default();
     for contributors in session.current_selections().values() {
         for (contributor, predicate) in contributors {
@@ -1894,7 +1901,8 @@ fn plot_selection(session: &Session, plot: &PlotHandle) -> CommittedSelection {
                 g.contributor == *contributor
                     && matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region)
             });
-            if banded && from_plot(&contributor.0, &plot.path) {
+            let asked = only.is_none_or(|only| only == contributor);
+            if banded && asked && from_plot(&contributor.0, &plot.path) {
                 gather_selected(predicate, plot, &mut held);
             }
         }
@@ -1996,7 +2004,14 @@ fn channel_slot<'a>(
             || plot
                 .gestures
                 .iter()
-                .any(|g| clause_names_axis(column, drawn, field(g)))
+                .filter_map(field)
+                // A brush can read its column from a mark other than the one
+                // that names the axis, and its own spelling is then the match.
+                .any(|swept| {
+                    clause_names_axis(column, drawn, Some(swept))
+                        || (matches!(swept, ChannelField::Column(_))
+                            && swept.clause(crate::sql_ident::quote) == column)
+                })
     };
     if named(plot.x_column.as_deref(), |g| g.x_field.as_ref()) && held.x.is_none() {
         return Some(&mut held.x);

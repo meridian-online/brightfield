@@ -1598,7 +1598,6 @@ fn is_axis_reverse_switch_or_deferred(value: &SpecValue) -> bool {
 mod tests {
     use super::super::{parse_spec, Format, ParseOutput, ParseWarning};
     use crate::ast::{Component, SpecValue, ValueOrParamRef};
-    use crate::error::NameSurface;
     use crate::vocab::InteractorKind;
 
     /// On a map, which is drawn whole: a column asked for is named once, an

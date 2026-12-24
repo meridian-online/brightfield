@@ -120,6 +120,19 @@ impl Stage {
         self.frame(Vec::new());
     }
 
+    /// Turn the wheel over `pos`, and let the zoom settle.
+    pub fn zoom(&mut self, pos: egui::Pos2, points: f32) {
+        self.pass(pos);
+        self.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, points),
+            phase: egui::TouchPhase::Move,
+            modifiers: PLAIN,
+        }]);
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
     /// Move the pointer to `pos` and draw one frame, on which it is moving.
     pub fn pass(&mut self, pos: egui::Pos2) {
         self.frame(vec![egui::Event::PointerMoved(pos)]);

@@ -92,6 +92,9 @@ fn a_match_ignores_case() {
     assert_eq!(ask(MatchMethod::Prefix, "o'"), [3]);
     assert_eq!(ask(MatchMethod::Suffix, "B"), [2]);
     assert_eq!(ask(MatchMethod::Regexp, "^ann$"), [1]);
+    // Names with no digit and no space, which `\d` and `\s` would refuse.
+    assert_eq!(ask(MatchMethod::Regexp, r"^\D+$"), [1, 2, 3]);
+    assert_eq!(ask(MatchMethod::Regexp, r"^\S+$"), [1, 3]);
 }
 
 #[test]
