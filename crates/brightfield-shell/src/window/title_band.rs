@@ -399,13 +399,15 @@ fn contextual_label(context: brightfield_keys::ribbon::Context, node: &str) -> S
 }
 
 /// Draw the ribbon's tabs from `left` in the title band, `width` wide, on the band's foot so the
-/// open tab meets the command row beneath it.
+/// open tab meets the command row beneath it. With `measure` they are laid out in a pass that
+/// paints and senses nothing, for the width they take.
 fn title_tabs_ui(
     ui: &mut egui::Ui,
     band: egui::Rect,
     left: f32,
     width: f32,
     tabs: &TitleTabs,
+    measure: bool,
 ) -> TitleTabsDrawn {
     use crate::ribbon::RibbonPick;
     use brightfield_keys::ribbon::Stage;
@@ -430,12 +432,17 @@ fn title_tabs_ui(
         egui::pos2(left, band.bottom() - height),
         egui::vec2(width, height),
     );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt("ribbon-tabs")
-            .layout(egui::Layout::left_to_right(egui::Align::Min)),
-    );
+    let builder = egui::UiBuilder::new()
+        .max_rect(rect)
+        .layout(egui::Layout::left_to_right(egui::Align::Min));
+    let mut child = ui.new_child(if measure {
+        builder
+            .id_salt("ribbon-tabs-measured")
+            .sizing_pass()
+            .invisible()
+    } else {
+        builder.id_salt("ribbon-tabs")
+    });
     let mut strip = RibbonTabs::new(&stages, selected)
         .collapsed(tabs.collapsed)
         .key_tips(tabs.key_tips);
@@ -1084,11 +1091,16 @@ impl MeridianApp {
                 } else {
                     None
                 };
+                // The shorter tabs are given the width they take and no more, so the rule
+                // under them ends where they do.
                 let width = match &short {
-                    Some(_) => room,
+                    Some(short) => title_tabs_ui(ui, band, left, room, short, true)
+                        .width
+                        .min(room),
                     None => tabs_width.map_or(room, |w| w.min(room)),
                 };
-                let drawn = title_tabs_ui(ui, band, left, width, short.as_ref().unwrap_or(tabs));
+                let shown = short.as_ref().unwrap_or(tabs);
+                let drawn = title_tabs_ui(ui, band, left, width, shown, false);
                 for (_, label, rect) in &drawn.tabs {
                     bar.controls
                         .push(chrome::NamedControl::labelled(*rect, label.clone()));
