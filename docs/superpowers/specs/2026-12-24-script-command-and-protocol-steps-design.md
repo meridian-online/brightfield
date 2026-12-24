@@ -20,8 +20,8 @@ Four of the five are arc operators (`uv@1`, `bun@1`, `uvr@1`, `run_protocol@1`) 
    - `secrets` and `allow_publish` are drawn by the shared form.
 4. **Run a command.** A new form, `add-command-step`, in the inspector's Operation section.
    - Fields: the step's name, an optional one-line description, the command line (several lines allowed), what it reads (`depends_on`), what it produces (`produces`), the programs it uses, and whether what it prints is kept, with the name it is kept under (`output`).
-   - Each program named is written as a `tool:` precondition (`name`, with `$ARC_TOOL --version` as its version line), since arc refuses a command line that calls a program outside its core set unless the step declares it. The form says what declaring a program changes: the step is then skipped on a later run while its command, its outputs and its programs are unchanged.
-   - Checked on every edit, in process, by loading a one-step Protocol holding the draft through arc's own loader. A fault stops Keep.
+   - Each program named is written as a `tool:` precondition (`name`, with `$ARC_TOOL --version` as its version line), since arc refuses a command line that calls a program outside its core set unless the step declares it. The form says what declaring a program changes: the step is then skipped on a later run until its command, what it reads, what it produces or one of its programs changes.
+   - Checked on every edit, in process, by loading a one-step Protocol holding the draft through arc's own loader, which checks the step's shape. A fault stops Keep. arc checks the line's shell syntax and the programs it calls only when a run starts, and its library does not offer that check, so a line that does not parse, or that calls a program the step does not name, is refused at Run in arc's words. The form's hint says so.
    - ⌘↵ or the Keep button keeps it, as the check form does, since Enter is a new line in the command. Esc cancels.
    - A kept command step is drawn on the graph and the sidebar from its declared reads and outputs with the not-recorded mark, reopens in the form for correction, and is taken back by `remove-step`.
    - Save appends the step to the Protocol file through `manifest_edit::write`, as one version in the Protocol's history.
@@ -41,6 +41,7 @@ Four of the five are arc operators (`uv@1`, `bun@1`, `uvr@1`, `run_protocol@1`) 
 - **A step's own `secrets:` list** on a script or command step. `arc operator record` takes no step-level key, and the list is written by hand until a later change adds it to the forms.
 - **Suggestions for `reads` and `produces`** beyond what the shared list widget draws.
 - **Keys for any of the five.** No operator has a key, and a shell step is the last resort among step kinds.
+- **Checking a command's shell syntax and programs before Run.** arc's library does not offer the check its run makes. Asking arc to offer it is a follow-up for arc.
 - **Building any other operator or operation the newer arc adds.** They are registered unbuilt.
 - **A proof under the real App Sandbox** that a child Protocol outside the granted folder is reached. The managed test suite covers the edition's rules; the sandbox itself is measured on a TestFlight build, which is outside this change.
 
@@ -48,7 +49,7 @@ Four of the five are arc operators (`uv@1`, `bun@1`, `uvr@1`, `run_protocol@1`) 
 
 ### The pin move
 
-`Cargo.toml`'s `rev` and `Cargo.lock` move together, following the README's procedure. The registry tests then name what is missing: keys entries for the new operators, unbuilt slots for the new operations, and a retitled label. `beyond_edition::OPERATORS` gains a row for every operator arc now holds, each read from arc's operator code: `Some(program)` where it starts one, `None` where arc does the work itself. A test is added that holds that list to arc's catalogue in both directions, so the next pin move cannot leave an operator unlisted.
+`Cargo.toml`'s `rev` and `Cargo.lock` move together, following the README's procedure. The registry tests then name what is missing: keys entries for the new operators, unbuilt slots for the new operations, and a retitled label. `beyond_edition::OPERATORS` gains a row for every operator arc now holds, each read from arc's operator code: `Some(program)` where it starts one, `None` where arc does the work itself. A test is added that holds that list to arc's catalogue in both directions, so the next pin move cannot leave an operator unlisted. The two other lists kept by hand follow in the same task: `preview_writes.rs`'s `PUBLISHERS`, the operators a preview must not run, and `node_preview.rs`'s `NETWORK_OPS`, each new operator placed by arc's stage and ingress marking at the new revision, so a preview never uploads or fetches for an operator the lists had not heard of.
 
 ### The script slots
 
@@ -66,6 +67,7 @@ One module, `operator_ui/script.rs`, holds the three slots and what they share:
 - **`protocol` widget.** Chips for each folder that holds a Protocol file: children of the Protocol's folder as `./name`, siblings as `../name`. A typed value is kept as typed.
 - **Reading the child.** For a local reference, the child's Protocol file is parsed (without arc's full validation, as arc's own resolver does) and its declared `params`, `inputs` and `outputs` are kept on the form, keyed by the reference, the file's modified time and its length.
 - **`params`, `inputs`, `outputs` widgets.** One row per declared name. A blank row is left out of `with:`, so a parameter with a default takes it. An output row's destination defaults to the output's own path. A value already in `with:` under a name the child no longer declares is still drawn, marked, so nothing is dropped silently.
+- **A slot-level check.** When the child's Protocol file reads, a required input left blank, a parameter with no default left blank, and a name the child does not declare are faults that stop Keep, since arc refuses each when the run starts. A blank optional input and a blank parameter with a default keep. A reference the form cannot read raises none of these.
 - **Step name** `run_<child folder or name>`.
 
 ### The command form
@@ -91,7 +93,7 @@ All new sentences follow `docs/copy-standard.md`: "you", no YAML key in a window
 - "Step {step} runs the Protocol {child}, whose step {inner} runs {program}, which this edition cannot run."
 - "Step {step} runs a Protocol from the registry, which this edition cannot check before it runs."
 - Command form notice: "A command runs on your Mac outside Brightfield's checks. Use a SQL step or an operation where one does the work."
-- Programs hint: "Name each program the command starts. A step that names its programs is skipped on a later run while its command, its outputs and its programs are unchanged."
+- Programs hint: "Name each program the command starts, or Run refuses the step. A step that names its programs is skipped on a later run until its command, what it reads, what it produces or one of its programs changes."
 
 ## Calls made on the owner's behalf
 

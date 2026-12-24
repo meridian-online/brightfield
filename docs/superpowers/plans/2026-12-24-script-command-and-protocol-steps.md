@@ -15,13 +15,15 @@ Depends on: nothing.
 3. `K/operations.rs`: an unbuilt entry for each operator the catalogue gained (`archive_create`, `bun`, `google_sheets_write`, `opendal_list`, `opendal_put`, `parse_international_address`, `reconcile`, `standardise_contact`, `stata_write`, `uvr`), with arc's title and stage; follow `opendal_fetch`'s new title.
 4. `S/operation_ui/mod.rs`: an unbuilt slot for each new operation (`read-elements`, `parse-address`, `write-xlsx`, `write-xml`, `write-html-table`, `write-feed`, `write-map`).
 5. `S/beyond_edition.rs` `OPERATORS`: a row for every operator in `arc::spec::operator_catalog_names()` not yet listed, `Some(program)` or `None` as arc's operator code at that revision reads (`bun` starts `bun`, `uvr` starts `uvr`). Add a unit test that the list and arc's catalogue hold the same names.
-6. Update `docs/operation-forms.md`'s opening count of operations.
+6. `S/preview_writes.rs` `PUBLISHERS` (with each operator's destination keys) and `S/node_preview.rs` `NETWORK_OPS`: place each new operator by arc's stage and ingress marking at the new revision, and update the list in `docs/opening-a-protocol.md`.
+7. Update `docs/operation-forms.md`'s opening count of operations.
 
 Verify (expect PASS):
 
 - `cargo nextest run -p brightfield-keys`
-- `cargo nextest run -p brightfield-shell --lib beyond_edition operator_ui operation_ui`
-- `cargo nextest run -p brightfield-shell --test shell operation_registry:: palette_words:: beyond_edition::`
+- `cargo nextest run -p brightfield-shell --lib beyond_edition operator_ui operation_ui preview_writes node_preview`
+- `cargo nextest run -p brightfield-shell --test shell operation_registry:: palette_words::`
+- `cargo nextest run -p brightfield-shell --test managed beyond_edition::` (the full edition's run of that file)
 - `cargo nextest run -p brightfield-protocol`
 
 ## Task 2: The three script slots
@@ -45,7 +47,7 @@ Verify (expect PASS):
 
 Depends on: 2.
 
-1. `S/operator_ui/run_protocol.rs`: the slot (`op-run-protocol`; Shape; `OperatorStart::Protocol`; `full_edition: false`), the `protocol` widget with its folder chips, the child reading kept by reference, modified time and length, and the `params`, `inputs` and `outputs` widgets, as the spec's "The Protocol slot" says.
+1. `S/operator_ui/run_protocol.rs`: the slot (`op-run-protocol`; Shape; `OperatorStart::Protocol`; `full_edition: false`), the `protocol` widget with its folder chips, the child reading kept by reference, modified time and length, the `params`, `inputs` and `outputs` widgets, and the slot's `check` (a blank required input, a blank parameter with no default, a name the child does not declare), as the spec's "The Protocol slot" says. Unit tests: a missing required input and an undeclared name are faults; a blank optional input and a blank parameter with a default are not; an unreadable reference raises none.
 2. List it in `OPERATORS`; flip `OP_RUN_PROTOCOL_BUILT`; `S/beyond_edition.rs` lists `run_protocol` with `None`.
 3. Update the pinned built set again.
 4. `T/run_protocol_form.rs`, declared in `T/shell.rs`: a parent folder with a child folder that declares a parameter, an input and an output; find the form from the palette, pick the child, see its declared rows, fill them, keep, save, run; assert the saved `with:` and that the child's output landed in the parent. A second test: a typed registry reference draws the shared key and value table.
@@ -68,7 +70,7 @@ Verify (expect PASS):
 
 - `cargo nextest run -p brightfield-shell --lib beyond_edition`
 - `cargo nextest run -p brightfield-shell --features managed-edition --test managed beyond_edition:: script_step`
-- `cargo nextest run -p brightfield-shell --test shell beyond_edition::`
+- `cargo nextest run -p brightfield-shell --test managed beyond_edition::` (the full edition's run of that file)
 
 ## Task 5: The command form
 
@@ -80,7 +82,7 @@ Depends on: 2 (the full-edition need). Independent of 3 and 4.
 4. `S/window/save.rs` `record_pending`: a command arm calling `manifest_edit::write` with an `Append` to `steps`, or a `Replace` of an empty list.
 5. `S/generated.rs`: `parse_command_step` and a command effect, so a data-file Protocol holding one reopens and `writes_beside` lets a later Save through.
 6. The inspector's Step section shows a command step's command line.
-7. `T/command_form.rs`, declared in `T/shell.rs`: from the palette, fill a command that writes a file with `cp`, name what it produces, keep, see the not-recorded step, save, run, assert the file; reopen the saved data-file Protocol and save one more step; a command naming a program in "programs it uses" writes its `tool:` precondition; a blank command stops Keep; `remove-step` takes a kept one back. Managed suite: the verb is refused with the Studio sentence.
+7. `T/command_form.rs`, declared in `T/shell.rs`: from the palette, fill a command that writes a file with `cp`, name what it produces, keep, see the not-recorded step, save, run, assert the file; reopen the saved data-file Protocol and save one more step; a command naming a program in "programs it uses" writes its `tool:` precondition; a blank command stops Keep; the programs hint is drawn with the words the spec gives; `remove-step` takes a kept one back. Managed suite: the verb is refused with the Studio sentence.
 8. Update the pinned verb lists and counts the new verb moves (`K/registry.rs` longname snapshot, `T/overlay_wiring.rs`).
 
 Verify (expect PASS):
