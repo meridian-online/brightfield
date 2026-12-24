@@ -1675,6 +1675,20 @@ pub fn emit_rows_query(
     ))
 }
 
+/// The source [`emit_rows_query`] reads the rows at `mark_index` from: the
+/// mark's own, or a page of rows alone's at index 0. `None` where that function
+/// refuses the index.
+#[must_use]
+pub fn rows_source(spec: &Spec, mark_index: usize) -> Option<&str> {
+    if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
+        return Some(page.source);
+    }
+    match collect_marks(spec).get(mark_index)?.data.as_ref()? {
+        brightfield_spec::ast::MarkData::From { source, .. } => Some(source),
+        brightfield_spec::ast::MarkData::Inline(_) => None,
+    }
+}
+
 /// [`emit_rows_query`]'s SQL for the rows of `plan` under the selection
 /// `filter_by` names: the same live selection filter and the same
 /// `compile_selection` a chart's mark receives.

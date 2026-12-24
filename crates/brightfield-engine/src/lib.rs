@@ -86,8 +86,8 @@ pub use sql_ast::{
     SqlToken, SqlTokenKind,
 };
 pub use sql_gate::{
-    condition_statement_count, order_statement_count, plain_select, read_only_statement,
-    statement_reading, PlainSelect, StatementReading,
+    condition_has_star, condition_statement_count, order_statement_count, plain_select,
+    read_only_statement, statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
@@ -101,7 +101,7 @@ use crate::materialise::current_setting;
 pub(crate) use crate::profiler::Profiler;
 pub(crate) use crate::sql_gate::{
     collect_column_refs, gate_condition, gate_order, ordered_window_sql, probe_statement_count,
-    serialized_sql, unordered_window_sql,
+    serialized_sql, stored_order_window_sql, unordered_window_sql,
 };
 
 /// A named, loud failure assembling a query's Arrow chunks into the single
@@ -375,6 +375,8 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// See [`Session::set_stored_row_order`].
+    stored_row_order: bool,
     /// Sources currently backed directly by their unreshaped
     /// `{name}__bf_materialised` base table (populated by
     /// [`Session::materialise_source`] and cleared by
