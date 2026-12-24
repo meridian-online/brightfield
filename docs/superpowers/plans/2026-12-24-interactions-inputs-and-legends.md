@@ -6,7 +6,7 @@ Dependencies: 1 before all; 2 before 3, 4, 5 and 8; 6 before 7; 9 last. 5, 6 and
 
 ## Task 1: contributors and clauses (`brightfield-spec`, `brightfield-sql`, `brightfield-engine`)
 
-- Contributor is the interactor's own path. `Spares` and the one function that reads it, used by `compile_selection`, `preagg.rs` and the reactive graph.
+- A contributor's name says which interactor it is and what it spares, and one function reads it, for `compile_selection` and `preagg.rs`.
 - `PointSet`, `Match`, `ListContains`.
 - `input` read before `select` in `parse/walk.rs`; `toggleZ` and `toggleColor` in `vocab.rs`.
 
@@ -49,12 +49,12 @@ Check: `--test shell page_search::` and `page_table::`.
 
 ## Task 8: legends
 
-- `as` on each legend; `opacity` and `symbol`; every option. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
+- `as` on each legend; `opacity` and `symbol`; every option. Names pinned under `colorDomain: Fixed`, with a window test on a plot its own legend filters: the other entries stay, dimmed, and a second can be added with Shift. The symbol shapes and scale settings come from the marks work when it has merged. If it has not, this task reads the two domains and draws the shapes itself, and the later branch keeps one copy.
 
 Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for new baselines. No existing baseline moves.
 
 ## Task 9: examples, docs and the gate
 
-- The published files in the spec parse with no name in scope reported; an example under `examples/`.
+- The walk over every published file; an example under `examples/`.
 - A `docs/` page with its line in `CLAUDE.md`; `docs/source-layout.md`; `deviations.yaml` and `DEVIATIONS.md`; a changelog entry; this plan and the spec removed.
 - `cargo xtask gate <pr>`: the whole gate, tens of minutes.

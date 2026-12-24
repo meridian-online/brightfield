@@ -31,13 +31,21 @@ Done when, for each name above, a test performs the action in a window over a li
 
 Mosaic keeps two facts apart: which interactor a clause came from, and which views it does not filter. Brightfield uses the plot's path for both, so two interactors in one plot overwrite each other, and a legend or `peers: false` cannot be expressed.
 
-- The contributor becomes the interactor's own component path (`root/hconcat[0]/plot[3]`). `plot_node_path` already maps that to its plot.
-- `Predicate` clauses carry `Spares`: `Plot(path)` (brushes, `peers: true`), `Mark(path)` (nearest, `peers: false`) or `Nothing` (inputs and legends). `compile_selection`, pre-aggregation and the reactive graph ask one function, `spares(clause, subscriber)`, in place of comparing paths themselves.
+- The contributor becomes the interactor's own component path (`root/hconcat[0]/plot[3]`), which no other interactor shares.
+- The contributor's name also says what it spares: its plot (brushes, `peers: true`), its mark (nearest, `peers: false`) or nothing (inputs and legends). `compile_selection` and pre-aggregation ask one function, `spares(contributor, subscriber)`, in place of comparing paths themselves. A name with no such mark is a plot's path and spares that plot, as today, so no signature changes.
 - `PlotHandle.gesture: Option<_>` becomes `gestures: Vec<_>`, in file order.
 
 ### Clauses
 
-`Predicate` gains `PointSet` (one or several fields against a list of tuples, null-safe, an empty list matching nothing), `Match` (`contains`, `prefix`, `suffix`, `regexp`, case-insensitive) and `ListContains` (`any`, `all`). Existing `Point` clauses keep their SQL, so pre-aggregation and the golden queries do not move.
+`Predicate` gains `PointSet` (one or several fields against a list of tuples, null-safe), `Match` (`contains`, `prefix`, `suffix`, `regexp`, case-insensitive) and `ListContains` (`any`, `all`). Existing `Point` clauses keep their SQL, so pre-aggregation and the golden queries do not move.
+
+What an empty choice means follows the pinned revision, where the three differ:
+
+| Choice | Clause |
+|---|---|
+| A region drawn over no mark | An empty point set, which matches no row (`clausePoints` gives `FALSE`) |
+| A toggle whose last value is taken away, or a click on empty space | The clause is cleared |
+| A list match with nothing chosen | The clause is cleared (`clauseList` gives no predicate) |
 
 ### Picking what is under the pointer
 
@@ -72,6 +80,7 @@ The three existing rules hold. A drag (region, a continuous legend, a slider, ty
 
 - A legend with `as` publishes to any selection, not only a crossfilter, and spares nothing, so its own plot follows it.
 - A legend of names acts as a toggle; unselected entries dim to 0.2. A continuous ramp takes a brush. Stepped ramps take neither, as in Mosaic.
+- A legend that filters its own plot must not lose the entries it has not chosen. Under `colorDomain: Fixed` the names are pinned from the plot's first composition, as numbers are today, and the recorded difference that says they are not is removed. With an explicit list the list stands. With neither, the legend lists the names now drawn, as Mosaic's does.
 - `opacity` draws a ramp and `symbol` draws each shape. Both work with `for`, with `label`, `columns`, `width`, `height`, `tickSize` and margins, and alone in a plot that sets only a domain.
 
 ## Proposed exceptions, for Hugh to confirm
@@ -96,4 +105,4 @@ Each is recorded in `deviations.yaml`.
 - Unit tests for each clause run its SQL in DuckDB, nulls and empty lists included.
 - Picking is tested against each mark's drawn geometry, with a case that must miss.
 - One window test for each interaction, input and legend: act, read the clause, read a second view's rows, clear, read them again.
-- The published files that use these (`line-multi-series`, `normalize`, `athletes`, `athlete-height`, `observable-latency`, `region-tests`, `pan-zoom`, `legends`, `weather`, `protein-design`, `wnba-shots`) are parsed, and none reports a name in scope as unused.
+- A test walks every published file in `crates/brightfield-spec/vendor/mosaic-specs/yaml` and fails if any reports an interaction, input or legend as unimplemented. Notes about marks and options outside this work are allowed.
