@@ -1459,7 +1459,7 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
     vec![
         AggregateExpr::Raw(format!(
             "{} AS {lo_col}",
-            measured(format!("{running} - {measure}"))
+            measured(format!("{running} - ({measure})"))
         )),
         AggregateExpr::Raw(format!("{} AS {hi_col}", measured(running.clone()))),
     ]

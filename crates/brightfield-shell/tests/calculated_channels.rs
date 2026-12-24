@@ -162,6 +162,10 @@ hconcat:
     let mut live = page(", empty: true");
     live.present().expect("the page draws");
     assert_eq!(live.rows_selection_sql(&[]).as_deref(), Some("FALSE"));
+    // Nobody has made a selection, so none is reported and there is none to
+    // keep as a filter.
+    assert_eq!(live.selection_clauses(), []);
+    assert_eq!(live.chart_gesture_clauses(), []);
     let after = live
         .apply(Interaction::Select {
             name: "picked".to_string(),

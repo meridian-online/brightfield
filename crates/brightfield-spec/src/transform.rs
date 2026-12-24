@@ -16,6 +16,7 @@
 //! - `$$name`: the value, as a quoted column name;
 //! - `$#name`: a pair of values, as the bounds of a window frame.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::ast::{Mark, ParamRef, SpecValue, ValueOrParamRef};
@@ -345,25 +346,35 @@ impl ChannelExpr {
         !self.aggregates() && !self.has_window()
     }
 
-    /// The DuckDB extension the value is worked out with, when DuckDB itself
-    /// has no function for part of it: `spatial` for a centroid or an outline,
-    /// `datasketches` for a sketch.
+    /// The DuckDB extensions the value is worked out with, for the parts of it
+    /// DuckDB itself has no function for: `spatial` for a centroid or an
+    /// outline, `datasketches` for a sketch.
     #[must_use]
-    pub fn extension(&self) -> Option<&'static str> {
+    pub fn extensions(&self) -> BTreeSet<&'static str> {
         match self {
-            Self::Sql(sql) => calls(&sql.text).iter().find_map(|call| {
-                if call.name.starts_with("datasketch_") {
-                    Some("datasketches")
-                } else if call.name.starts_with("st_") {
-                    Some("spatial")
-                } else {
-                    None
+            Self::Sql(sql) => calls(&sql.text)
+                .iter()
+                .filter_map(|call| {
+                    if call.name.starts_with("datasketch_") {
+                        Some("datasketches")
+                    } else if call.name.starts_with("st_") {
+                        Some("spatial")
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            Self::Call(call) => {
+                let mut needed: BTreeSet<_> = call.parts().flat_map(Self::extensions).collect();
+                if call.name.needs_datasketches() {
+                    needed.insert("datasketches");
                 }
-            }),
-            Self::Call(call) if call.name.needs_datasketches() => Some("datasketches"),
-            Self::Call(call) if call.name.needs_spatial() => Some("spatial"),
-            Self::Call(call) => call.parts().find_map(Self::extension),
-            _ => None,
+                if call.name.needs_spatial() {
+                    needed.insert("spatial");
+                }
+                needed
+            }
+            _ => BTreeSet::new(),
         }
     }
 
@@ -1161,6 +1172,18 @@ mod tests {
 
     fn sql(y: &str) -> String {
         expr(y).to_sql().expect("has SQL")
+    }
+
+    /// A value may need two extensions, and each is named however it is written.
+    #[test]
+    fn a_value_names_each_extension_it_needs() {
+        let both = BTreeSet::from(["datasketches", "spatial"]);
+        let text = "{ sql: 'datasketch_hll_estimate(datasketch_hll(12, st_x(geom)))' }";
+        assert_eq!(expr(text).extensions(), both);
+        let nested =
+            "{ max: { sql: 'datasketch_hll(12, v)' }, partitionby: [{ centroidX: geom }] }";
+        assert_eq!(expr(nested).extensions(), both);
+        assert_eq!(expr("{ max: v }").extensions(), BTreeSet::new());
     }
 
     fn malformed(y: &str) -> Vec<String> {

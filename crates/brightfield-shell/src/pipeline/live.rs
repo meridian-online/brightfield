@@ -1657,7 +1657,8 @@ impl LiveDashboard {
 
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
-    /// clause ([`Self::selection_clauses`]). A selection that only highlights,
+    /// clause ([`Self::selection_clauses`]), or one written `empty: true` that
+    /// nothing is selected in. A selection that only highlights,
     /// or one the rows mark is not filtered by, leaves those rows as they are,
     /// so it is not a narrowing however much it holds.
     #[must_use]
@@ -1667,9 +1668,8 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
-            .iter()
-            .any(|(name, _)| name == by)
+        self.clause_apart_from(by, &[crate::app::GRID_CONTRIBUTOR])
+            .is_some()
     }
 
     /// **What each live selection currently HOLDS**, as `(name, clause)` pairs
@@ -1753,55 +1753,54 @@ impl LiveDashboard {
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
     /// the clause the selection that mark is filtered by holds, without the
     /// contributors named in `skip`. `None` when the mark is filtered by no
-    /// selection, or the selection holds no clause apart from theirs.
+    /// selection, or the selection holds no clause apart from theirs. One
+    /// written `empty: true` is `FALSE` until something is selected.
     #[must_use]
     pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
         let by = self.rows_selection()?;
-        self.clauses_apart_from(skip)
-            .into_iter()
-            .find(|(name, _)| *name == by)
-            .map(|(_, clause)| clause.to_string())
+        self.clause_apart_from(&by, skip)
+            .map(|clause| clause.to_string())
     }
 
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let as_bound = as_bound_selection_default();
         let live = self.coordinator.session().current_selections();
-        // A selection nobody has touched holds no clause and may still hold no
-        // rows, when it is written `empty: true`.
-        let untouched = self
-            .spec
-            .params
-            .keys()
-            .filter(|name| !live.contains_key(*name))
-            .map(|name| (name, &[][..]));
         let mut held: Vec<(String, Predicate)> = live
             .iter()
-            .map(|(name, contributors)| (name, contributors.as_slice()))
-            .chain(untouched)
-            .filter_map(|(name, contributors)| {
-                let node = match self.spec.params.get(name) {
-                    Some(ParamNode::Selection(node)) => node,
-                    Some(ParamNode::Value(_)) => return None,
-                    None => &as_bound,
-                };
-                let by_source: Vec<(String, Predicate)> = contributors
-                    .iter()
-                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
-                    .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
-                    .collect();
-                // Every clause it holds is a skipped one, which is not the
-                // same as holding none.
-                if by_source.is_empty() && !contributors.is_empty() {
-                    return None;
-                }
-                let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
-                (clause != Predicate::True).then(|| (name.clone(), clause))
-            })
+            .filter(|(_, contributors)| !contributors.is_empty())
+            .filter_map(|(name, _)| Some((name.clone(), self.clause_apart_from(name, skip)?)))
             .collect();
         held.sort_by(|(a, _), (b, _)| a.cmp(b));
         held
+    }
+
+    /// What the selection `name` lets through, without the clauses of the
+    /// contributors named in `skip`. `None` when that is every row, and when
+    /// each clause it holds is a skipped one.
+    ///
+    /// One nobody has touched holds no clause and still lets no row through
+    /// when it is written `empty: true`, so it is answered here and is absent
+    /// from [`Self::selection_clauses`].
+    fn clause_apart_from(&self, name: &str, skip: &[&str]) -> Option<Predicate> {
+        let as_bound = as_bound_selection_default();
+        let node = match self.spec.params.get(name) {
+            Some(ParamNode::Selection(node)) => node,
+            Some(ParamNode::Value(_)) => return None,
+            None => &as_bound,
+        };
+        let live = self.coordinator.session().current_selections();
+        let contributors = live.get(name).map_or(&[][..], |held| held.as_slice());
+        let by_source: Vec<(String, Predicate)> = contributors
+            .iter()
+            .filter(|(path, _)| !skip.contains(&path.0.as_str()))
+            .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
+            .collect();
+        if by_source.is_empty() && !contributors.is_empty() {
+            return None;
+        }
+        let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
+        (clause != Predicate::True).then_some(clause)
     }
 
     /// The clause `contributor` is currently holding in the selection `name`,

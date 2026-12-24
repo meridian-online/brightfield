@@ -187,7 +187,8 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Projection { input, columns } => {
             let inner = render_query(input, bindings);
             let cols = columns.join(", ");
-            format!("SELECT {cols} FROM ({inner}) AS _p")
+            let alias = relation_alias("_p", [cols.as_str()]);
+            format!("SELECT {cols} FROM ({inner}) AS {alias}")
         }
         QueryPlan::Compute { input, columns, .. } => {
             // A bare table is named in place, so a scan of it stays a scan.

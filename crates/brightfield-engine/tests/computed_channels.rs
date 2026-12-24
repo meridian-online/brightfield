@@ -850,3 +850,83 @@ plot:
     let written = emit_query(&spec, 0, None, None).expect("the map lowers");
     assert!(written.sql.contains("ST_AsGeoJSON"), "{}", written.sql);
 }
+
+/// A measure written as a sum of parts is taken away whole when a stack's
+/// lower edges are worked out, so the lowest segment starts at zero.
+#[test]
+fn a_stack_of_a_measure_in_parts_starts_at_zero() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v, steps: 1 }
+    y: { sql: 'sum(v) + count(*)' }
+    fill: kind
+",
+    );
+    let drawn = session.execute_mark(0).expect("the stack draws");
+    assert!(rows(&drawn) > 1, "one segment is no stack");
+    assert_eq!(numbers(&drawn, "__bf_stack_y1").first(), Some(&0.0));
+    let lengths = numbers(&drawn, "__bf_stack_y2").iter().sum::<f64>()
+        - numbers(&drawn, "__bf_stack_y1").iter().sum::<f64>();
+    assert_eq!(lengths, numbers(&drawn, "__bf_ch_y").iter().sum::<f64>());
+}
+
+/// An expression may name its table as `source`, in a plain histogram and in
+/// the clause a highlight dims rows by.
+#[test]
+fn an_expression_may_name_its_table_in_a_histogram_and_a_highlight() {
+    let mut session = session(
+        "
+params:
+  sel: { select: intersect }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: t }
+        x: { bin: { sql: 'source.v * 2' } }
+        y: { count: }
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: { sql: 'source.v * 2' }
+        y: v
+      - select: highlight
+        by: $sel
+",
+    );
+    let bars = session.execute_mark(0).expect("the histogram draws");
+    assert_eq!(numbers(&bars, "__bf_count").iter().sum::<f64>(), 6.0);
+
+    let clause = Predicate::Expr("(source.v * 2) >= 8".to_string());
+    session.propagate_selection("sel", plot("root/hconcat[1]"), clause);
+    let dots = session.execute_mark(1).expect("the highlight draws");
+    assert_eq!(rows(&dots), 6);
+    assert_eq!(
+        texts(&dots, "__bf_selected"),
+        ["false", "false", "false", "true", "true", "true"]
+    );
+}
+
+/// `offset` moves the low edge of a date bin whose width is worked out from
+/// the data by that many bins.
+#[test]
+fn an_offset_moves_the_low_edge_of_a_date_bin() {
+    let lows = |offset: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: {{ sql: 'CAST(day AS TIMESTAMP)' }}, offset: {offset} }}
+    y: {{ count: }}
+"
+        ));
+        let drawn = session.execute_mark(0).expect("the dates draw");
+        numbers(&drawn, "__bf_ch_x")
+    };
+    let (still, half) = (lows("0"), lows("0.5"));
+    assert_eq!(still.len(), half.len());
+    assert!(still.iter().zip(&half).all(|(a, b)| a < b));
+}

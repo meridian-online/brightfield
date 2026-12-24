@@ -867,9 +867,10 @@ impl Session {
             .into_iter()
             .flat_map(|mark| mark.options.values())
             .filter_map(|value| match value {
-                ValueOrParamRef::Value(SpecValue::Transform(t)) => t.expr.extension(),
+                ValueOrParamRef::Value(SpecValue::Transform(t)) => Some(t.expr.extensions()),
                 _ => None,
             })
+            .flatten()
             .collect()
     }
 
