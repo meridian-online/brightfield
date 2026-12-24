@@ -431,9 +431,9 @@ pub fn add_sources_with(
         let model = if next.sources.tables.len() > 1 {
             // When dovetail's sample pass fails, the tables are still added, each unclear with no
             // joins but those accepted, as an open of several tables does.
-            let mut model = crate::discovery::sample_pass(discovery, &next, None).or_else(|e| {
+            let mut model = crate::discovery::sample_pass(discovery, &next).or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables are added unclear: {e}");
-                crate::discovery::sample_pass(&stand_in, &next, None)
+                crate::discovery::sample_pass(&stand_in, &next)
             })?;
             for join in &joins {
                 model = accept_join(&model, join)?;
@@ -441,7 +441,7 @@ pub fn add_sources_with(
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;
             model
         } else {
-            crate::discovery::sample_pass(&stand_in, &next, None)?
+            crate::discovery::sample_pass(&stand_in, &next)?
         };
         write_silver(&next, &model)?;
         drop_unmade_silver(&next, &model)?;
