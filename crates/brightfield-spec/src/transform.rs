@@ -294,7 +294,7 @@ impl ChannelExpr {
     /// The value as SQL over the source's rows, with params as placeholders
     /// (see the module's own words). A `bin` depends on its column's extent
     /// and its axis, so it has no SQL of its own and gives `None`, as does
-    /// anything holding one.
+    /// an expression with a bin inside it.
     #[must_use]
     pub fn to_sql(&self) -> Option<String> {
         self.to_sql_with(&|_| None)
@@ -825,8 +825,8 @@ fn read_arg(value: &SpecValue) -> Option<ChannelExpr> {
     })
 }
 
-/// The frame a map asks for: `Some(None)` when it asks for none, `None` when
-/// what it wrote is not one.
+/// The frame a map asks for: `Some(None)` when it writes no frame, `None` when
+/// what it wrote cannot be read as a frame.
 #[allow(clippy::option_option)]
 fn read_frame(map: &indexmap::IndexMap<String, SpecValue>) -> Option<Option<WindowFrame>> {
     let written = [("rows", "ROWS"), ("range", "RANGE"), ("groups", "GROUPS")]

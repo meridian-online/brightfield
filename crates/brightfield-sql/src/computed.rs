@@ -65,8 +65,8 @@ const FIELD_CHANNELS: &[&str] = &[
     "weight",
 ];
 
-/// Lower `mark` when any of its channels is computed, or `None` when none is
-/// and `lowerer` takes the mark as it stands.
+/// Lower `mark` when any of its channels is computed, or `None` when each is a
+/// plain column or a value and `lowerer` takes the mark as it stands.
 pub(crate) fn lower_computed(
     mark: &Mark,
     ctx: &LowerCtx<'_>,
