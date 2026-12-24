@@ -1354,8 +1354,8 @@ pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
     warnings
 }
 
-/// Whether a plot's `highlight` names `selection`, even where none of its
-/// marks can dim for it. That case has a warning of its own.
+/// Whether a plot's `highlight` names `selection`, whether or not the plot has
+/// a mark that can dim for it. A plot without one has a warning of its own.
 fn highlight_names(component: &Component, selection: &str) -> bool {
     match component {
         Component::Plot(p) => {

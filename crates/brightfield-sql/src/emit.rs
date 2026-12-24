@@ -1267,9 +1267,9 @@ pub fn plan_for_mark_keyed(
     // aggregating families outside that list (heatmaps, rasters, hexbins and
     // contours) have no bar to draw a part of.
     //
-    // One departure from the filterBy path above: highlight NEVER self-excludes
-    // (`HIGHLIGHT_NO_SELF_EXCLUDE`), because the brushed plot must dim its OWN
-    // rows. A declared VALUE param is not a selection and is skipped (analysis
+    // One departure from the filterBy path above: a highlight does not
+    // self-exclude (`HIGHLIGHT_NO_SELF_EXCLUDE`), because the brushed plot must
+    // dim its OWN rows (`highlight_does_not_self_exclude`). A declared VALUE param is not a selection and is skipped (analysis
     // warns HighlightBindingNonSelection).
     let mark_highlight_by = collect_mark_highlight_by(spec);
     if let Some(Some(selection_name)) = mark_highlight_by.get(mark_index) {
