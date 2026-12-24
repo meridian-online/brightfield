@@ -481,11 +481,27 @@ fn a_failed_rows_step_skipped_as_current_stays_off_the_spine() {
     // The table is current, so its row is marked as made rather than as a step that did not
     // happen.
     assert_eq!(row.state, Some(SpineState::Ok));
+    for step in ["silver_twice_run", "failed_twice_run"] {
+        let status = again
+            .app
+            .protocol_model()
+            .sheet()
+            .rows()
+            .iter()
+            .find(|row| row.name == step)
+            .map(|row| row.status);
+        assert_eq!(
+            status,
+            Some(brightfield_protocol::UP_TO_DATE),
+            "{step} is skipped as current, not run again"
+        );
+    }
     assert!(
         again.app.protocol_model().step_ran("silver_twice_run"),
         "a step skipped as current has made its table: {}",
         again.said()
     );
+    assert_eq!(ingest_drawer(&again).badge_text, None);
     let labels = spine_labels(&again);
     assert!(
         labels.iter().any(|l| l == "twice_run") && !labels.iter().any(|l| l.contains("failed")),
