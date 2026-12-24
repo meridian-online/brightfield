@@ -184,6 +184,7 @@ pub fn collect_preview_extensions(
                 | PreviewOp::Statement(sql)
                 | PreviewOp::Ddl { model: sql, .. }
                 | PreviewOp::ReadColumnar { model: sql, .. }
+                | PreviewOp::ReadLocal { model: sql, .. }
                 | PreviewOp::Sink {
                     preview_sql: sql, ..
                 } => {
@@ -1150,6 +1151,26 @@ mod tests {
         );
         let names: Vec<&str> = csv_only.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["fts"]);
+
+        // A kept file-reader step's `LOAD` is collected from its model, so its
+        // extension is loaded before the read runs.
+        let reader_chain = vec![(
+            "table_yaml".to_string(),
+            PreviewOp::ReadLocal {
+                reader: brightfield_engine::LocalReader::Yaml,
+                path: PathBuf::from("/protocols/p/items.yaml"),
+                model: "LOAD yaml;\nCREATE OR REPLACE TABLE \"table_yaml\" AS\nSELECT *\nFROM read_yaml('/protocols/p/items.yaml');\n".to_string(),
+            },
+        )];
+        let reader_exts = collect_preview_extensions(
+            Vec::new(),
+            &reader_chain,
+            None,
+            Some(FileReader::Csv),
+            &pins,
+        );
+        let names: Vec<&str> = reader_exts.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["yaml"]);
     }
 
     #[test]

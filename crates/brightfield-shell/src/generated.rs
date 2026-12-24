@@ -427,9 +427,13 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// header and arc's optional `-- operation:` record line, the model opens with
 /// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
 /// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
-/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` writes),
-/// and its sole `CREATE OR REPLACE TABLE` line makes `step_name`
+/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` and
+/// `read-html-table` write), and its sole `CREATE OR REPLACE TABLE` line makes
+/// `step_name`
 /// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
+/// `read-google-sheet` alone opens with one `SELECT CASE WHEN …;` pre-check
+/// ahead of its `CREATE`
+/// (`parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -569,6 +573,22 @@ pub fn parse_any_generated(
                 idx += 1;
             }
             break;
+        }
+    } else if long_name == "read-google-sheet"
+        && all_sql
+            .get(idx)
+            .is_some_and(|line| line.starts_with("SELECT CASE WHEN "))
+    {
+        // The one pre-check arc writes ahead of the read: it refuses the
+        // sign-in page Google answers with in place of a sheet it will not
+        // serve. The step's `CREATE` must be the statement straight after it.
+        while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+            idx += 1;
+        }
+        idx += 1;
+        if all_sql.get(idx).copied().is_some_and(is_target_create) {
+            makes_it = true;
+            idx += 1;
         }
     }
     if makes_it {
@@ -1413,6 +1433,139 @@ pub(crate) fn read_columnar_op(model: &str, dir: Option<&Path>) -> brightfield_e
     )
 }
 
+/// How a step of one of [`brightfield_engine::LocalReader`]'s operations
+/// previews, as [`read_columnar_op`] does for a columnar file: a local file or
+/// glob runs arc's model, held to the reader's one table function, after
+/// pre-lock extension loading and before external access is shut. A URL, a `~`
+/// path, or a folder is left to a Run.
+fn local_reader_op(
+    reader: brightfield_engine::LocalReader,
+    model: &str,
+    dir: Option<&Path>,
+) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    let long_name = reader.long_name();
+    let Some((spelled, resolved, rewritten)) = resolve_sql_func_path(model, reader.function(), dir)
+    else {
+        return PreviewOp::NotPreviewed(
+            "Brightfield could not find the path this step reads in its model; Run reads it."
+                .to_string(),
+        );
+    };
+    let local = !spelled.contains("://") && !spelled.starts_with('~');
+    if !local {
+        return PreviewOp::NotPreviewed(format!(
+            "Brightfield previews a local file or glob for {long_name}; Run reads {spelled}."
+        ));
+    }
+    if !spelled.contains(['*', '?', '[']) && resolved.is_dir() {
+        return PreviewOp::NotPreviewed(format!(
+            "Brightfield previews a local file or glob for {long_name}, not a folder; Run reads {spelled}."
+        ));
+    }
+    PreviewOp::ReadLocal {
+        reader,
+        path: resolved,
+        model: rewritten,
+    }
+}
+
+/// How a `read-yaml` step previews: a local file or glob runs arc's
+/// `read_yaml` model ([`local_reader_op`]).
+pub(crate) fn read_yaml_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Yaml, model, dir)
+}
+
+/// How a `read-log` step previews: a local file or glob runs arc's model over
+/// `read_text` ([`local_reader_op`]).
+pub(crate) fn read_log_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Log, model, dir)
+}
+
+/// How a `read-ods` step previews: a local file or glob runs arc's
+/// `read_sheet` model ([`local_reader_op`]).
+pub(crate) fn read_ods_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Ods, model, dir)
+}
+
+/// How a `read-xml` step previews: a local file or glob runs arc's `read_xml`
+/// model ([`local_reader_op`]).
+pub(crate) fn read_xml_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    local_reader_op(brightfield_engine::LocalReader::Xml, model, dir)
+}
+
+/// How a `read-google-sheet` step previews: it does not. The step reads the
+/// sheet's export address, and a preview would ask Google for it at each
+/// keystroke, so the read is left to a Run. `dir` is taken so the six readers
+/// are called alike; an address has no folder to stand in.
+pub(crate) fn read_google_sheet_op(
+    model: &str,
+    _dir: Option<&Path>,
+) -> brightfield_engine::PreviewOp {
+    let reads = resolve_sql_func_path(model, "read_csv", None)
+        .map_or_else(|| "it".to_string(), |(spelled, _, _)| spelled);
+    brightfield_engine::PreviewOp::NotPreviewed(format!(
+        "Brightfield does not preview read-google-sheet, which reads the sheet from the web; Run reads {reads}."
+    ))
+}
+
+/// How a `read-html-table` step previews: it does not. arc's model reads the
+/// page into a variable in one statement and makes the table from it in
+/// another, which is not the one read of one file the pre-shut preview admits,
+/// so the read is left to a Run.
+pub(crate) fn read_html_table_op(
+    model: &str,
+    _dir: Option<&Path>,
+) -> brightfield_engine::PreviewOp {
+    let reads = resolve_sql_func_path(model, "read_text", None)
+        .map_or_else(|| "it".to_string(), |(spelled, _, _)| spelled);
+    brightfield_engine::PreviewOp::NotPreviewed(format!(
+        "Brightfield does not preview read-html-table; Run reads {reads}."
+    ))
+}
+
+/// Whether the operation `long_name` reads a file, a folder or an address into
+/// its step's table with no table upstream, and previews through
+/// [`file_read_op`]. `read-file` is not among them: a draft of it answers in
+/// words of its own.
+pub(crate) fn is_file_read(long_name: &str) -> bool {
+    matches!(
+        long_name,
+        "read-delimited"
+            | "list-files"
+            | "read-columnar"
+            | "read-yaml"
+            | "read-log"
+            | "read-ods"
+            | "read-google-sheet"
+            | "read-xml"
+            | "read-html-table"
+    )
+}
+
+/// How a step of the operation `long_name` previews from its `model`, for an
+/// operation [`is_file_read`] names. A draft and a kept or saved step both ask
+/// here, so a saved step previews as its draft did. An operation that is no
+/// file read runs its model as any generated step does.
+pub(crate) fn file_read_op(
+    long_name: &str,
+    model: &str,
+    dir: Option<&Path>,
+) -> brightfield_engine::PreviewOp {
+    match long_name {
+        "read-delimited" => read_delimited_op(model, dir),
+        "list-files" => list_files_op(model, dir),
+        "read-columnar" => read_columnar_op(model, dir),
+        "read-yaml" => read_yaml_op(model, dir),
+        "read-log" => read_log_op(model, dir),
+        "read-ods" => read_ods_op(model, dir),
+        "read-google-sheet" => read_google_sheet_op(model, dir),
+        "read-xml" => read_xml_op(model, dir),
+        "read-html-table" => read_html_table_op(model, dir),
+        _ => brightfield_engine::PreviewOp::Model(model.to_string()),
+    }
+}
+
 /// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
 fn parse_leading_quoted_ident(text: &str) -> Option<(String, &str)> {
     let rest = text.trim_start().strip_prefix('"')?;
@@ -1812,14 +1965,8 @@ fn chain_of(
             StepEffect::Generated(long_name) if long_name == "read-file" => {
                 read_file_op(&s.argument, dir)
             }
-            StepEffect::Generated(long_name) if long_name == "read-delimited" => {
-                read_delimited_op(&s.argument, dir)
-            }
-            StepEffect::Generated(long_name) if long_name == "list-files" => {
-                list_files_op(&s.argument, dir)
-            }
-            StepEffect::Generated(long_name) if long_name == "read-columnar" => {
-                read_columnar_op(&s.argument, dir)
+            StepEffect::Generated(long_name) if is_file_read(long_name) => {
+                file_read_op(long_name, &s.argument, dir)
             }
             StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
                 manage_ddl_op(&s.name, &s.argument)
@@ -3297,5 +3444,165 @@ steps:
             Some("a".repeat(64))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_reader_ops_resolve_local_paths_and_leave_the_rest_to_run() {
+        use brightfield_engine::{LocalReader, PreviewOp};
+        let dir = Path::new("/protocols/p");
+        let folder = tempfile::tempdir().expect("temp folder");
+        for (long_name, reader, load) in [
+            ("read-yaml", LocalReader::Yaml, "LOAD yaml;\n"),
+            ("read-ods", LocalReader::Ods, "LOAD rusty_sheet;\n"),
+            ("read-xml", LocalReader::Xml, "LOAD webbed;\n"),
+            ("read-log", LocalReader::Log, ""),
+        ] {
+            let model = |path: &str| {
+                format!(
+                    "-- generated: {long_name}\n{load}CREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM {}('{path}');\n",
+                    reader.function()
+                )
+            };
+            assert!(is_file_read(long_name), "{long_name}");
+            assert_eq!(
+                file_read_op(long_name, &model("data/it''s.src"), Some(dir)),
+                PreviewOp::ReadLocal {
+                    reader,
+                    path: dir.join("data/it's.src"),
+                    model: model("/protocols/p/data/it''s.src"),
+                },
+                "{long_name}"
+            );
+            assert_eq!(
+                file_read_op(long_name, &model("data/*.src"), Some(dir)),
+                PreviewOp::ReadLocal {
+                    reader,
+                    path: dir.join("data/*.src"),
+                    model: model("/protocols/p/data/*.src"),
+                },
+                "{long_name}"
+            );
+            for elsewhere in ["https://example.com/items.src", "~/items.src"] {
+                assert!(
+                    matches!(
+                        file_read_op(long_name, &model(elsewhere), Some(dir)),
+                        PreviewOp::NotPreviewed(ref why)
+                            if why.contains(long_name)
+                                && why.contains(&format!("Run reads {elsewhere}."))
+                    ),
+                    "{long_name} over {elsewhere}"
+                );
+            }
+            assert!(
+                matches!(
+                    file_read_op(long_name, &model(&folder.path().to_string_lossy()), None),
+                    PreviewOp::NotPreviewed(ref why)
+                        if why.contains(long_name) && why.contains("not a folder")
+                ),
+                "{long_name} over a folder"
+            );
+            // Another reader's function is not this operation's read.
+            assert!(
+                matches!(
+                    file_read_op(
+                        long_name,
+                        "CREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM read_parquet('a.parquet');\n",
+                        Some(dir)
+                    ),
+                    PreviewOp::NotPreviewed(_)
+                ),
+                "{long_name} over another reader"
+            );
+        }
+        assert!(!is_file_read("read-file"));
+        assert!(!is_file_read("filter-rows"));
+        assert_eq!(
+            file_read_op("unpivot-columns", "SELECT 1", Some(dir)),
+            PreviewOp::Model("SELECT 1".to_string())
+        );
+    }
+
+    /// The model the pinned arc writes for the step `name` of `long_name`.
+    fn arc_model(long_name: &str, name: &str, arguments: &serde_json::Value) -> String {
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        arc::spec::operation_model(&arc::spec::OperationRequest {
+            long_name,
+            on: None,
+            reads: &serde_json::Map::new(),
+            name,
+            arguments: &arguments,
+            description: None,
+            stage: None,
+            group: None,
+            tags: &[],
+            secrets: &[],
+        })
+        .expect("arc writes the model")
+        .model
+    }
+
+    #[test]
+    fn parse_generated_reads_the_google_sheet_and_html_table_models_arc_writes() {
+        use brightfield_engine::PreviewOp;
+        const SHEET: &str = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
+        let address =
+            format!("https://docs.google.com/spreadsheets/d/{SHEET}/export?format=csv&gid=7");
+
+        let sheet = arc_model(
+            "read-google-sheet",
+            "table_sheet",
+            &serde_json::json!({ "sheet": SHEET, "gid": 7 }),
+        );
+        assert!(
+            sheet.contains("LOAD httpfs;\nSELECT CASE WHEN "),
+            "arc's model opens with its pre-check: {sheet}"
+        );
+        let step = parse_generated("table_sheet", &sheet).expect("read-google-sheet parses");
+        assert_eq!(
+            step.effect,
+            StepEffect::Generated("read-google-sheet".into())
+        );
+        assert!(step.reads.is_empty());
+        assert_eq!(step.on, "");
+        assert!(matches!(
+            file_read_op("read-google-sheet", &sheet, None),
+            PreviewOp::NotPreviewed(ref why) if why.contains(&format!("Run reads {address}."))
+        ));
+
+        // The pre-check is admitted once, straight ahead of the step's own table.
+        let create = "CREATE OR REPLACE TABLE \"table_sheet\" AS";
+        let precheck = "SELECT CASE WHEN false THEN error('no') END;\n";
+        let twice = sheet.replace(create, &format!("{precheck}{create}"));
+        assert_ne!(twice, sheet);
+        assert!(parse_generated("table_sheet", &twice).is_err());
+        let dropped = sheet.replace(create, &format!("DROP TABLE raw;\n{create}"));
+        assert!(parse_generated("table_sheet", &dropped).is_err());
+        let other_table = sheet.replace("\"table_sheet\"", "\"other\"");
+        assert!(parse_generated("table_sheet", &other_table).is_err());
+        let second_create = format!("{sheet}CREATE OR REPLACE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("table_sheet", &second_create).is_err());
+        // No other operation's model may open with a pre-check.
+        let renamed = sheet.replace("-- generated: read-google-sheet", "-- generated: read-yaml");
+        assert_ne!(renamed, sheet);
+        assert!(parse_generated("table_sheet", &renamed).is_err());
+
+        let page = arc_model(
+            "read-html-table",
+            "table_html",
+            &serde_json::json!({ "path": "pages/rates.html", "table_number": 2 }),
+        );
+        assert!(
+            page.contains("LOAD webbed;\nSET VARIABLE __arc_html = ("),
+            "arc's model opens with its variable: {page}"
+        );
+        let step = parse_generated("table_html", &page).expect("read-html-table parses");
+        assert_eq!(step.effect, StepEffect::Generated("read-html-table".into()));
+        assert!(step.reads.is_empty());
+        assert!(matches!(
+            file_read_op("read-html-table", &page, Some(Path::new("/protocols/p"))),
+            PreviewOp::NotPreviewed(ref why) if why.contains("Run reads pages/rates.html.")
+        ));
+        let other_table = page.replace("\"table_html\"", "\"other\"");
+        assert!(parse_generated("table_html", &other_table).is_err());
     }
 }
