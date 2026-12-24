@@ -460,6 +460,9 @@ pub struct MakingOperator {
     /// Credential sheet action raised on the most recent frame (`New secret…`
     /// or `Manage credentials…`), drained by the window host.
     pub picker_action: Option<crate::secrets_picker::PickerAction>,
+    /// The Destination modal asked for on the most recent frame, with the
+    /// `with:` field it is for, drained by the window host.
+    pub destination_ask: Option<(String, crate::destination_picker::DestinationAsk)>,
     /// Existing step and table names taken in the Protocol when this form
     /// opened, used to keep automatic `name_rule` updates deduplicated.
     pub existing_step_names: Vec<String>,
@@ -538,6 +541,7 @@ impl MakingOperator {
             protocol_bindings: BTreeMap::new(),
             secret_picks: BTreeMap::new(),
             picker_action: None,
+            destination_ask: None,
             existing_step_names: init.existing_step_names,
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
@@ -564,6 +568,16 @@ impl MakingOperator {
         }
         making.revalidate();
         making
+    }
+
+    /// Set the top-level field `key` to the destination `path` the Destination
+    /// modal gave, and check the form again.
+    pub fn take_destination(&mut self, key: &str, path: &str) {
+        self.draft
+            .with
+            .insert(key.to_string(), serde_json::Value::String(path.to_string()));
+        self.event = OperatorFormEvent::Changed;
+        self.revalidate();
     }
 
     /// Populate YAML, numeric, and key-value buffers from the current values in
@@ -1108,6 +1122,8 @@ struct FieldRenderCx<'a> {
     parse_errors: &'a mut BTreeMap<String, String>,
     expanded_groups: &'a mut BTreeSet<String>,
     multiline_ids: &'a mut Vec<egui::Id>,
+    destination_ask: &'a mut Option<(String, crate::destination_picker::DestinationAsk)>,
+    protocol_dir: Option<&'a std::path::Path>,
     check_faults: &'a [arc::spec::WithFault],
     changed: bool,
 }
@@ -1463,6 +1479,23 @@ fn section_heading(ui: &mut egui::Ui, text: &str, style: &DrawStyle) {
     );
 }
 
+/// Keep a destination's refusal as its field's fault, or clear the one kept.
+fn record_refusal(
+    parse_errors: &mut BTreeMap<String, String>,
+    path: &str,
+    refused: Option<&'static str>,
+) {
+    let with_path = format!("with.{path}");
+    if let Some(why) = refused {
+        parse_errors.insert(with_path, why.to_string());
+    } else if parse_errors
+        .get(&with_path)
+        .is_some_and(|held| held == crate::destination_picker::INSIDE_ONLY)
+    {
+        parse_errors.remove(&with_path);
+    }
+}
+
 /// Draw one top-level `with:` property, giving the slot's [`OperatorUi::field_widget`]
 /// hook first refusal before falling through to the shared schema renderer.
 fn draw_top_level_field(
@@ -1488,11 +1521,13 @@ fn draw_top_level_field(
             protocol_bindings: &making.protocol_bindings,
             secret_picks: &mut making.secret_picks,
             picker_action: &mut making.picker_action,
+            destination_ask: &mut making.destination_ask,
+            refused: None,
             changed: false,
             mode: style.mode,
         };
         if hook(&field.key, &mut cx, ui) {
-            let mutated = cx.changed;
+            let (mutated, refused) = (cx.changed, cx.refused);
             if mutated {
                 // Keep text/YAML/map caches aligned if the bespoke widget wrote
                 // into `draft.with`.
@@ -1504,6 +1539,7 @@ fn draw_top_level_field(
                     field.required,
                 );
             }
+            record_refusal(&mut making.parse_errors, &field.key, refused);
             return mutated;
         }
     }
@@ -1526,6 +1562,8 @@ fn draw_top_level_field(
         parse_errors: &mut making.parse_errors,
         expanded_groups: &mut making.expanded_groups,
         multiline_ids: &mut making.multiline_ids,
+        destination_ask: &mut making.destination_ask,
+        protocol_dir: making.protocol_dir.as_deref(),
         check_faults: &check_faults,
         changed: false,
     };
@@ -1835,6 +1873,11 @@ fn draw_number_widget(
     }
 }
 
+/// Whether `path` is a property of `with:` itself, not one inside another.
+fn is_top_level(path: &str) -> bool {
+    !path.contains(['.', '['])
+}
+
 fn draw_string_widget(
     ui: &mut egui::Ui,
     meta: &PropMeta<'_>,
@@ -1847,6 +1890,40 @@ fn draw_string_widget(
         .unwrap_or_default()
         .to_string();
     let before = text.clone();
+    // A field inside another keeps plain text: the modal answers a top-level one.
+    let x_kind = meta
+        .schema
+        .get("x-kind")
+        .and_then(serde_json::Value::as_str);
+    if x_kind == Some("output_path") && is_top_level(meta.path) {
+        let directory = meta.role_kind == Some("directory");
+        let options = crate::destination_picker::operator_options("", directory);
+        match crate::destination_picker::field(
+            ui,
+            field_id(meta.path),
+            &mut text,
+            directory,
+            options,
+            rcx.protocol_dir,
+        ) {
+            crate::destination_picker::FieldEvent::None => {}
+            crate::destination_picker::FieldEvent::Changed => {
+                rcx.changed = true;
+                *value = (!text.is_empty()).then_some(serde_json::Value::String(text));
+            }
+            crate::destination_picker::FieldEvent::Browse(ask) => {
+                *rcx.destination_ask = Some((meta.path.to_string(), ask));
+            }
+        }
+        let written = value.as_ref().and_then(serde_json::Value::as_str);
+        let refused = crate::destination_picker::refusal(
+            written.unwrap_or_default(),
+            options,
+            rcx.protocol_dir,
+        );
+        record_refusal(rcx.parse_errors, meta.path, refused);
+        return;
+    }
     let is_secret_env = meta
         .schema
         .get("x-kind")

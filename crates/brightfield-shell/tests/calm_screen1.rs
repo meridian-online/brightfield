@@ -805,12 +805,9 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
     own_files::run_loads(&own, &run_bin).expect("run initial loads");
     own_files::profile(&mut own).expect("profile initial table");
     own_files::write_packages(&own).expect("write packages");
-    let model = brightfield_shell::discovery::sample_pass(
-        &brightfield_shell::discovery::StandIn,
-        &own,
-        None,
-    )
-    .expect("stand-in model");
+    let model =
+        brightfield_shell::discovery::sample_pass(&brightfield_shell::discovery::StandIn, &own)
+            .expect("stand-in model");
     own_files::write_silver(&own, &model).expect("write silver");
     own_files::run_loads(&own, &run_bin).expect("run silver");
 

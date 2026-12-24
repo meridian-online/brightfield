@@ -1688,10 +1688,11 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
     ),
     (
         "bf-overlay-add-layer",
-        "the table picker behind the shelf's + Add layer, which opens only over a \
-         chart whose Protocol holds a second table to layer, while an OverlayCase \
-         presses a key over a booted chart or contract fixture with one table. \
-         It is shown through ModalLayer, so its scrim and width are the layer's; \
+        "the table picker behind the shelf's + Add layer, which opens only over an \
+         editable chart of a Protocol with a table, while an OverlayCase presses a \
+         key over a booted chart or contract fixture with no Protocol behind it. \
+         Its behaviour is shelf_own_table_layer.rs's and \
+         chart_second_table_layer.rs's. It is shown through ModalLayer, so its scrim and width are the layer's; \
          what it has is no baseline of its own",
     ),
     (

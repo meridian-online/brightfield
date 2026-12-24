@@ -1,0 +1,64 @@
+{
+  "example": "cumulative-precipitation",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "barY",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"make_date(2012, month(\"date\"), 1)"},
+            "y": {"column":"y","expression":"sum(\"precipitation\")"},
+            "fill": {"value":"steelblue"}
+          },
+          "data": {
+            "rows": 12,
+            "columns": {
+              "x": {"type":"time","values":[1325376000000,1328054400000,1330560000000,1333238400000,1335830400000,1338508800000,1341100800000,1343779200000,1346457600000,1349049600000,1351728000000,1354320000000]},
+              "y": {"type":"value","values":[93,134.2,113.5,51.6,14.8,5.9,2.3,83.3,21.1,122.4,212.6,284.5]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {
+          "type": "band",
+          "time": true,
+          "domain": [1325376000000,1328054400000,1330560000000,1333238400000,1335830400000,1338508800000,1341100800000,1343779200000,1346457600000,1349049600000,1351728000000,1354320000000]
+        },
+        "y": {"type":"linear","time":false,"domain":[0,284.5]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"x","expression":"make_date(2012, month(\"date\"), 1)"},
+            "y": {
+              "column": "y",
+              "expression": "sum(sum(\"precipitation\")) OVER (ORDER BY make_date(2012, month(\"date\"), 1))"
+            },
+            "stroke": {"value":"steelblue"},
+            "marker": {"value":"circle"}
+          },
+          "data": {
+            "rows": 12,
+            "columns": {
+              "x": {"type":"time","values":[1325376000000,1328054400000,1330560000000,1333238400000,1335830400000,1338508800000,1341100800000,1343779200000,1346457600000,1349049600000,1351728000000,1354320000000]},
+              "y": {"type":"value","values":[93,227.2,340.7,392.3,407.1,413,415.3,498.6,519.7,642.1,854.7,1139.2]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1325376000000,1354320000000]},
+        "y": {"type":"linear","time":false,"domain":[0,1139.2]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}

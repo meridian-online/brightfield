@@ -714,11 +714,13 @@ pub(super) fn draw_model_navigator_rail(
 }
 
 /// The model pane, framed with its header band, into the whole of `ui`: its empty state when
-/// the model names no table, its item's body otherwise.
+/// the model names no table, its item's body otherwise. While `adding` says sources are being added
+/// to its Protocol, the pane is drawn but writes nothing.
 pub(super) fn draw_model_pane(
     ui: &mut egui::Ui,
     model: &mut ModelDoc,
     mode: Mode,
+    adding: bool,
     requests: &mut Vec<Request>,
 ) {
     let key = PaneKey::new(crate::model_pane::MODEL);
@@ -737,6 +739,15 @@ pub(super) fn draw_model_pane(
         let mut cx = brightfield_workbench::ItemCtx::new(mode, key, tile, true, requests);
         pane.ui(doc, &mut body, &mut cx);
     }
+    // An add rewrites the model file and the silver steps on its own worker, and this pane still
+    // holds the model from before it, so an edit read or a pass folded in now would write over the
+    // add's files. Both wait: an add that lands opens a new pane, and one that fails leaves this
+    // one to take them up (`a_discovery_pass_waits_for_an_add_to_its_protocol`).
+    if adding {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
+        return;
+    }
     // The file view's pause, on the frame clock: a read that changed the model draws again at
     // once, and a pause still running draws again when it is out.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // seconds since start
@@ -748,7 +759,7 @@ pub(super) fn draw_model_pane(
         let pause = std::time::Duration::from_millis(crate::model_pane::FILE_PAUSE_MS);
         ui.ctx().request_repaint_after(pause);
     }
-    // Discovery's full pass, on its worker: a fold draws again at once, and a pass still running
+    // Discovery's running pass, on its worker: a fold draws again at once, and a pass still running
     // is looked for again shortly.
     if doc.poll_discovery(now_ms).is_some() {
         ui.ctx().request_repaint();
@@ -759,7 +770,7 @@ pub(super) fn draw_model_pane(
     }
 }
 
-/// How often a frame looks for discovery's full pass while it runs, in milliseconds.
+/// How often a frame looks for discovery's running pass, in milliseconds.
 const DISCOVERY_POLL_MS: u64 = 100;
 
 impl MeridianApp {

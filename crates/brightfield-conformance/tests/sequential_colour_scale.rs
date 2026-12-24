@@ -37,7 +37,7 @@ fn raster_colorscheme_parses_and_preflights_implemented() {
     // Preflight records only non-Implemented components. No *mark* is blocking —
     // the raster is Implemented. (A bare top-level `plot:` reports the Plot
     // *component* Unimplemented at the layout surface: pre-existing scaffolding,
-    // accounted for by DEV-0001, and orthogonal to this AC.)
+    // and orthogonal here.)
     let report = preflight(&parsed.spec);
     let blocking_marks: Vec<&_> = report
         .blocking()

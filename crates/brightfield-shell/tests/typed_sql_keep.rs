@@ -347,12 +347,18 @@ fn cmd_enter_keeps_a_statement_as_a_new_step_in_front() {
         Some((0, 0))
     );
     win.expand_spine();
+    // The step's row says no file records it, before its rows are counted and
+    // after.
+    win.until(|w| w.app.chart_doc().typed_steps()[0].rows == Some(52));
     win.until(|w| {
         w.app
-            .spine_rows()
+            .protocol_model()
+            .spine()
             .iter()
-            .any(|r| r.label == STEP && r.kind == "52 rows")
+            .any(|r| r.label == STEP && r.row_count == Some(52))
     });
+    let drawn = win.app.spine_rows().iter().find(|r| r.label == STEP);
+    assert_eq!(drawn.map(|r| r.kind.as_str()), Some("not recorded"));
     let at = |label: &str| {
         win.app
             .spine_rows()

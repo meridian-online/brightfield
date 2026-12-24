@@ -445,6 +445,7 @@ impl MeridianApp {
         self.protocol.doc.spine_filter_drawn = None;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
+        self.charts.shelf.held_label = self.held_label().map(str::to_string);
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_drawers.clear();
@@ -1238,6 +1239,10 @@ impl MeridianApp {
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
+            let adding = self
+                .model
+                .as_ref()
+                .is_some_and(|m| self.adding_to(&m.doc.protocol.dir));
             let model = self.model.as_mut().expect("checked shown above");
             model.doc.suppress_join_inspector = true;
             let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
@@ -1312,7 +1317,7 @@ impl MeridianApp {
                                         .layout(egui::Layout::top_down(egui::Align::Min)),
                                 );
                                 top_ui.shrink_clip_rect(top_rect);
-                                draw_model_pane(&mut top_ui, model, mode, &mut requests);
+                                draw_model_pane(&mut top_ui, model, mode, adding, &mut requests);
 
                                 let mut bottom_ui = ui.new_child(
                                     egui::UiBuilder::new()
@@ -1351,7 +1356,7 @@ impl MeridianApp {
                                     join_wb.drawn = Some(wb_drawn);
                                 }
                             } else {
-                                draw_model_pane(ui, model, mode, &mut requests);
+                                draw_model_pane(ui, model, mode, adding, &mut requests);
                             }
                         },
                     );
@@ -3214,6 +3219,8 @@ impl MeridianApp {
         }
         // An open held back for folders to grant, asked for now the frame is drawn.
         self.answer_grant_ask(&ctx);
+        // The panel a step's destination is picked in, and the modal it was raised from.
+        self.destination_frame(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
         self.answer_protocols_folder_ask(&ctx);
         // Refresh the published menu rows when a native folder sheet just opened or closed this

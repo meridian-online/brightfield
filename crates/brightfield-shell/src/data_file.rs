@@ -1536,13 +1536,13 @@ fn open_all_with_type_source(
         // pass runs dovetail again and says why in the status line if it fails too.
         let stand_in = crate::discovery::StandIn;
         let model = if one_part.is_none() {
-            crate::discovery::sample_pass(dovetail, &protocol, None).or_else(|e| {
+            crate::discovery::sample_pass(dovetail, &protocol).or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables open unclear: {e}");
-                crate::discovery::sample_pass(&stand_in, &protocol, None)
+                crate::discovery::sample_pass(&stand_in, &protocol)
             })?
         } else {
             // The stand-in is the discoverer here, so its failure is the open's, not one to retry.
-            crate::discovery::sample_pass(&stand_in, &protocol, None)?
+            crate::discovery::sample_pass(&stand_in, &protocol)?
         };
         // A single table has nothing to relate, so no model is written for it, and its folder is
         // not one the door lists as an own-files Protocol.
@@ -1603,7 +1603,7 @@ pub(crate) fn reload_one_table_in_mode(
     use crate::own_files as own;
     let protocol = own::reload_one_source(dir, runner)?;
     own::write_packages(&protocol)?;
-    let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol, None)?;
+    let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol)?;
     own::write_silver(&protocol, &model)?;
     own::drop_unmade_silver(&protocol, &model)?;
     own::add_countries_for_a_map(&protocol, runner);

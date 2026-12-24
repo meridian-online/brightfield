@@ -301,7 +301,9 @@ impl Grants {
         if edition::current().allows(Capability::UngrantedPaths) {
             return Vec::new();
         }
-        let downloads = std::env::home_dir().map(|h| canonical(&h.join("Downloads")));
+        let home = crate::protocols_dir::home();
+        // With no home directory, a relative `Downloads` would name one in the working folder.
+        let downloads = (!home.as_os_str().is_empty()).then(|| canonical(&home.join("Downloads")));
         let staging = canonical(&crate::protocols_dir::staging_root());
         self.needs_beside(paths, downloads.as_deref(), Some(staging.as_path()))
     }

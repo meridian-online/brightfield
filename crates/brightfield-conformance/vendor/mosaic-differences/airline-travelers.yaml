@@ -1,0 +1,40 @@
+- layer: 3
+  at: plot 1, mark 1 (ruleY)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (lineY), strokeOpacity
+  mosaic: '0.35'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 4 (text), text
+  mosaic: '[2019]'
+  brightfield: read, value unknown
+  cause: written-labels
+- layer: 3
+  at: plot 1, mark 4 (text), fillOpacity
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 4 (text), lineAnchor
+  mosaic: bottom
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 5 (text), text
+  mosaic: '[2020]'
+  brightfield: read, value unknown
+  cause: written-labels
+- layer: 3
+  at: plot 1, mark 5 (text), lineAnchor
+  mosaic: top
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 2882920
+  brightfield: linear 87534 to 2882920
+  cause: common-marks

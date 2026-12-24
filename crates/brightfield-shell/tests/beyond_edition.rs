@@ -616,7 +616,6 @@ fn a_manifest_arc_refuses_for_another_reason_is_still_refused() {
 #[test]
 fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine() {
     use brightfield_shell::design::Mode;
-    use brightfield_shell::protocol::SpineRole;
     use brightfield_shell::window::{Boot, MeridianApp};
     let dir = an_unknown_operator("window_unknown_operator");
     brightfield_shell::trust::Store::current()
@@ -652,9 +651,8 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
     let mut steps: Vec<String> = app
         .protocol_model()
         .spine()
-        .into_iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| row.label)
+        .iter()
+        .filter_map(|row| row.step_id().map(str::to_string))
         .collect();
     steps.dedup();
     assert_eq!(steps, ["places", "geocode_places", "summary"]);

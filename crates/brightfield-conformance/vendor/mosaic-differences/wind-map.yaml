@@ -1,0 +1,10 @@
+- layer: 3
+  at: example
+  mosaic: drawn
+  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: vector'
+  cause: specialist-marks
+- layer: 4
+  at: example
+  mosaic: 3 actions
+  brightfield: not drawn
+  cause: specialist-marks
