@@ -81,7 +81,7 @@ Each is a declarative `OperatorUi` with `OperatorStart::Protocol`, under Connect
 | `pdf_read` | `output: pdf_pages` | `read_<file stem>`, else `read_pdf` |
 | `evtx_read` | `output: events` | `read_<file stem>`, else `read_event_log` |
 
-`output` follows the file's stem, slugged, while it still equals the value last derived from the path (the default at first), through a hook on the slot that the shared form runs after each change; a name the analyst typed is left alone. So two PDF steps in one Protocol do not both write `pdf_pages`. On the graph the three readers carry the badge of a step that runs inside arc, not the shell's. The three readers run inside arc, so the managed edition runs them; `archive_extract` already does.
+`output` follows the file's stem, slugged, while it still equals the value last derived from the path (the default at first), through a hook on the slot that the shared form runs after each change; a name the analyst typed is left alone. So two PDF steps in one Protocol do not both write `pdf_pages`. On the graph the three readers carry the DuckDB badge, since each loads a table into the Protocol's database, and not the shell's. The three readers run inside arc, so the managed edition runs them; `archive_extract` already does.
 
 ### 5. Editions
 

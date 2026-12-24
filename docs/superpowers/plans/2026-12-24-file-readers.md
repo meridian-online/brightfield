@@ -62,11 +62,11 @@ Files: `operator_ui/{archive_extract,statistics_read,pdf_read,evtx_read}.rs`, `o
 
 `OperatorUi` gains an optional `follow` hook the shared form runs after a change. The three readers use it to keep `output` on the file's stem, slugged, while `output` still equals the value last derived (the default at first); a name the analyst typed is left alone. A test fills `path` and reads the new `output`, then types an `output` and checks a later path edit leaves it.
 
-In `stage.rs`, `statistics_read`, `pdf_read` and `evtx_read` take the badge the other in-process file loaders have, not `Shell`, and each other new operator takes the badge of the existing operator it is most like (`opendal_list` and `opendal_put` as `opendal_fetch`); a test holds a step of each built reader to its badge.
+In `stage.rs`, `statistics_read`, `pdf_read` and `evtx_read` take `KindBadge::DuckDb`, since each loads a table into the Protocol's database inside arc; `opendal_list` and `opendal_put` take `KindBadge::Http` beside `opendal_fetch`, and `archive_create` takes `KindBadge::Zip` beside `archive_extract`. The other new operators stay on `Shell`. A test in `brightfield-protocol` holds a step of each of the three readers to `DuckDb`.
 
 Each test: start the slot from the palette, fill `path` (or `archive` and `pattern`), keep with Cmd+Enter, Save, read `op: <name>@1` from the manifest, Run, and read the output table's rows (or the extracted files) back.
 
-Verify: `cargo nextest run -p brightfield-shell --test shell operator_reader_slots:: operator_form_flow:: palette_words:: operation_registry::` and `cargo nextest run -p brightfield-shell --lib operator_ui` pass.
+Verify: `cargo nextest run -p brightfield-shell --test shell operator_reader_slots:: operator_form_flow:: palette_words:: operation_registry::` `cargo nextest run -p brightfield-shell --lib operator_ui` and `cargo nextest run -p brightfield-protocol` pass.
 
 ## Task 7: Docs, changelog, and the fold
 
