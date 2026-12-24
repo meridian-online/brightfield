@@ -1010,6 +1010,7 @@ impl MeridianApp {
         self.step_values_revision = self.step_values_revision.wrapping_add(1);
         self.step_values_manifest_mark = None;
         self.step_values_mirrored = None;
+        self.manifest_facts = None;
     }
 
     /// Hand the Step section arc's answer for the selected operator step's

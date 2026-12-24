@@ -242,6 +242,25 @@ impl Window {
         assert_eq!(making.opened.step, step);
     }
 
+    /// Secondary-click the spine row of `step`.
+    fn open_menu_of(&mut self, step: &str) {
+        let rows = self.app.spine_rows();
+        let row = rows.iter().find(|row| row.matches_step(step));
+        let pos = row.expect("the step has a row").rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![
+            egui::Event::PointerMoved(pos),
+            press(true),
+            press(false),
+        ]);
+        self.settle();
+    }
+
     fn cmd_s(&mut self) {
         self.frame(vec![press(egui::Key::S, egui::Modifiers::COMMAND)]);
         self.settle();
@@ -372,7 +391,7 @@ fn a_condition_set_on_a_step_skips_it_and_the_step_says_why() {
     win.run_protocol();
     win.inspect("picked");
     assert!(
-        win.drew("Last run: skipped, because"),
+        win.drew("Last run: skipped, because its conditions for skipping held"),
         "{:?}",
         win.all_text()
     );
@@ -430,6 +449,53 @@ fn run_saves_open_settings_first_and_escape_discards_them() {
         "nothing is written under the run"
     );
     win.wait_for_run();
+}
+
+/// **A save the file's size and time do not show is drawn all the same.** Two
+/// saves inside one tick of the file system's clock leave the same time.
+#[test]
+fn a_saved_setting_of_the_same_length_is_drawn() {
+    let (_held, root) = isolate("same_length");
+    let manifest = working_manifest() + "    timeout_sec: 9\n";
+    let dir = protocol(&root, &manifest);
+    let mut win = Window::over(&root, &dir);
+    let ctx = win.ctx.clone();
+    win.open_settings("picked");
+    let file = dir.join(arc::spec::MANIFEST_FILENAME);
+    let before = std::fs::metadata(&file).and_then(|m| m.modified());
+    win.app.making_settings_mut().expect("form open").limit = "8".to_string();
+    assert!(win.app.save_step_settings(&ctx));
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(before.expect("a time")))
+        .expect("the time is put back");
+    assert_eq!(manifest_text(&dir).len(), manifest.len());
+    win.settle();
+    assert!(win.drew("Stopped after 8 s"), "{:?}", win.all_text());
+}
+
+/// **A step's menu offers its settings only while the Protocol has a file.**
+/// The inspector is closed here, so the words can only be the menu's.
+#[test]
+fn a_steps_menu_offers_settings_only_from_a_file() {
+    let (_held, root) = isolate("menu");
+    let dir = protocol(&root, &working_manifest());
+    let mut win = Window::over(&root, &dir);
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    win.open_menu_of("picked");
+    assert!(win.drew(STEP_SETTINGS), "{:?}", win.all_text());
+    win.click_text(STEP_SETTINGS);
+    assert!(win.app.making_settings().is_some(), "the menu opens it");
+    let ctx = win.ctx.clone();
+    win.app.drop_settings_form(&ctx);
+    win.settle();
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    std::fs::remove_file(dir.join(arc::spec::MANIFEST_FILENAME)).expect("file removed");
+    win.settle();
+    win.open_menu_of("picked");
+    assert!(!win.drew(STEP_SETTINGS), "{:?}", win.all_text());
 }
 
 /// **An untrusted Protocol's settings are read and not written.**

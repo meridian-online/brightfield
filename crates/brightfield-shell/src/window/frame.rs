@@ -1525,6 +1525,9 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            self.protocol.doc.holds_manifest = self
+                .step_values_dir()
+                .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
             // Read once this frame's keys have moved the selection, and before
             // the grid asks for the preview that follows the condition.
             self.sync_filter_condition();

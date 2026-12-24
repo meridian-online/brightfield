@@ -651,9 +651,11 @@ impl MakingSettings {
             return set(&step, "retry", self.opened.holds("retry"), None);
         };
         let mut edits = Vec::new();
-        if self.opened.holds("retry") == Held::Absent {
-            // A bare key, which the attempts then give its first child.
-            edits.extend(set(&step, "retry", Held::Absent, Some(String::new())));
+        let held = self.opened.holds("retry");
+        if held != Held::Set {
+            // A bare key, which the attempts then give its first child. One
+            // written `retry: null` has a value to take out first.
+            edits.extend(set(&step, "retry", held, Some(String::new())));
         }
         if wanted.attempts != was.attempts {
             let held = self.opened.retry_holds("max_attempts");
@@ -1158,6 +1160,21 @@ steps:
             ),
         ] {
             assert_eq!(last_run_lines(&view), [said]);
+        }
+    }
+
+    #[test]
+    fn a_retry_written_as_nothing_takes_attempts() {
+        for nothing in ["", " null", " ~"] {
+            let text = MANIFEST.replace(
+                "    sql: models/load.sql\n",
+                &format!("    sql: models/load.sql\n    retry:{nothing}\n"),
+            );
+            let mut making = form(&text, "load");
+            making.attempts = "2".to_string();
+            let after = saved(&making, &text);
+            let read = StepSettings::read(&after, "load").unwrap().unwrap();
+            assert_eq!(read.says.attempts, Some(2), "{after}");
         }
     }
 

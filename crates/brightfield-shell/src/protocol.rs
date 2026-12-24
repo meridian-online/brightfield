@@ -800,6 +800,9 @@ pub struct ProtocolDoc {
     /// place. Set by the window each frame, read by the Step section and the
     /// spine's step menu.
     pub edit_step_refusal: Option<String>,
+    /// Whether the Protocol has a file on disk for **Step settings** to read. A
+    /// data file opened and not saved has none. Set by the window each frame.
+    pub holds_manifest: bool,
     /// The saved operator step a reader asked to edit this frame, from the
     /// Step section's **Edit step** or a step row's menu. Taken by the window.
     edit_step_ask: Option<String>,
@@ -1531,6 +1534,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,
             step_settings_ask: None,
@@ -1586,6 +1590,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,
             step_settings_ask: None,

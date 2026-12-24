@@ -318,6 +318,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             && (doc.model.has_views() || !holds_graph || doc.returns_to.is_some());
         let mut ask: Option<SpineAsk> = None;
         let edit_refusal = doc.edit_step_refusal.clone();
+        let holds_manifest = doc.holds_manifest;
         // Each saved step, and whether it is an operator's.
         let saved_steps: std::collections::BTreeMap<String, bool> = spine
             .rows
@@ -381,9 +382,11 @@ impl Item<ProtocolDoc> for OutlinePane {
             step_menu: &|row| {
                 let operator = saved_steps
                     .get(row.step_id()?)
+                    .filter(|operator| **operator || holds_manifest)
                     .filter(|_| overridden.is_none() && picking.is_none())?;
                 Some(StepMenu {
                     operator: *operator,
+                    settings: holds_manifest,
                     refusal: edit_refusal.as_deref(),
                 })
             },
@@ -723,6 +726,8 @@ pub struct SpineListStyle<'a> {
 pub struct StepMenu<'a> {
     /// Whether the step is an operator's, which **Edit step** opens.
     pub operator: bool,
+    /// Whether the step is in a file, which **Step settings** reads.
+    pub settings: bool,
     /// Why the step may not be edited, or `None` where it may.
     pub refusal: Option<&'a str>,
 }
@@ -753,7 +758,9 @@ impl StepMenu<'_> {
             if self.operator {
                 item(ui, super::EDIT_STEP, StepAsk::Edit);
             }
-            item(ui, crate::step_settings::STEP_SETTINGS, StepAsk::Settings);
+            if self.settings {
+                item(ui, crate::step_settings::STEP_SETTINGS, StepAsk::Settings);
+            }
             if let Some(refusal) = self.refusal {
                 ui.label(refusal);
             }
