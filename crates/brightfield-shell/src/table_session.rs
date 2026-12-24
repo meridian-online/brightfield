@@ -8,9 +8,7 @@
 //! in-memory cache keyed by [`ProfileKey`] and keeps its temporary Parquet
 //! snapshots inside a per-process scratch directory outside Protocol folders.
 
-#[cfg(test)]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -106,7 +104,6 @@ pub struct TableSessions {
     run_probes: RefCell<BTreeMap<(PathBuf, String, bool), RunProbe>>,
     #[cfg(test)]
     manifest_loads: Cell<usize>,
-    #[cfg(test)]
     export_calls: Cell<usize>,
 }
 
@@ -147,7 +144,6 @@ impl TableSessions {
             run_probes: RefCell::new(BTreeMap::new()),
             #[cfg(test)]
             manifest_loads: Cell::new(0),
-            #[cfg(test)]
             export_calls: Cell::new(0),
         }
     }
@@ -394,6 +390,11 @@ impl TableSessions {
         }
     }
 
+    /// How many times a table was copied out of a Protocol's database.
+    pub(crate) fn exports(&self) -> usize {
+        self.export_calls.get()
+    }
+
     #[cfg(test)]
     pub(crate) fn entries_len(&self) -> usize {
         self.entries.len()
@@ -557,7 +558,6 @@ impl TableSessions {
             Ok(dir) => dir,
             Err(err) => return ProbeOutcome::Error(err),
         };
-        #[cfg(test)]
         self.export_calls.set(self.export_calls.get() + 1);
         let outcome = match crate::node_rows::rows_from_run(
             dir,

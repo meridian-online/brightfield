@@ -113,6 +113,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // folders the Protocol reads, by the folder it is given.
     crate::protocol_panels::wait_for_db_reads(dir);
     let _hold = crate::run::hold_for(dir);
+    let _values = crate::run_params::lend(dir, stand_in.folder());
     let mut finished = Run::finish_under(&lock, runner, stand_in.folder());
     if let Err(e) = stand_in.bring_back(dir) {
         eprintln!(

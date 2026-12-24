@@ -22,7 +22,7 @@
 //!   marked `degraded` so the relation it produces is drawn as INCOMPLETE — the
 //!   reads of a body that did not parse are unknowable, and a partial lineage
 //!   drawn as a clean one is a lie. A statement that recovers no relation is
-//!   not promoted at all — a graph that draws only produced nodes would drop it
+//!   not promoted at all — a graph that draws produced and filled nodes would drop it
 //!   entirely, and a silent skip is exactly what this module refuses;
 //! - reads are resolved against a **scope stack**, so a name declared in more
 //!   than one scope resolves to its INNERMOST declaration and a nested
@@ -45,8 +45,8 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, ObjectName, Query, Statement, TableFactor,
-    TableFunctionArgs, Value, Visit, Visitor,
+    Expr, FunctionArg, FunctionArgExpr, ObjectName, Query, SetExpr, Statement, TableFactor,
+    TableFunctionArgs, TableObject, Value, Visit, Visitor,
 };
 use sqlparser::dialect::DuckDbDialect;
 use sqlparser::keywords::Keyword;
@@ -73,7 +73,9 @@ pub enum StatementAssets {
         index: usize,
         /// Relation produced by `CREATE [OR REPLACE] TABLE|VIEW <name>`.
         produced: Option<String>,
-        /// Relations modified in place by `INSERT`, `MERGE`, `UPDATE`, or `DELETE`.
+        /// Relations modified in place by `INSERT`, `MERGE`, `UPDATE`, or
+        /// `DELETE`. [`extract_statement_assets`] fills this for an `INSERT`;
+        /// arc's reading covers the other three too.
         changed: BTreeSet<String>,
         /// Relations read (table factors), CTE-local names excluded.
         consumed_relations: BTreeSet<String>,
@@ -514,6 +516,22 @@ fn object_name_key(name: &ObjectName) -> String {
         .join(".")
 }
 
+/// The table `statement` fills when it is an `INSERT`, which the parser puts
+/// inside a query when a `WITH` clause comes first.
+fn insert_target(statement: &Statement) -> Option<String> {
+    match statement {
+        Statement::Insert(insert) => match &insert.table {
+            TableObject::TableName(name) => Some(object_name_key(name)),
+            _ => None,
+        },
+        Statement::Query(query) => match query.body.as_ref() {
+            SetExpr::Insert(inner) => insert_target(inner),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// File path argument names some DuckDB `read_*` functions accept in named
 /// form (`read_csv(path => 'p')`).
 fn is_path_arg(name: &str) -> bool {
@@ -830,12 +848,15 @@ fn split_with_clause(sql: &str) -> Option<WithClause> {
 }
 
 /// One statement's CTE view: the declared CTEs, the main body's reads, and the
-/// relation the statement produces — all derived from the statement with its
-/// `WITH` clause stripped, so one malformed CTE body costs only that CTE.
+/// relation the statement produces or fills. They are derived from the statement
+/// with its `WITH` clause stripped, so one malformed CTE body costs that CTE
+/// and not its siblings.
 struct CteView {
     ctes: Vec<CteAssets>,
     main: ScopedReads,
     produced: Option<String>,
+    /// The table an `INSERT` fills.
+    changed: BTreeSet<String>,
 }
 
 /// Derive the CTE view of one statement fragment. `None` when the fragment has
@@ -851,8 +872,10 @@ fn extract_ctes(stmt: &str) -> Option<CteView> {
     let stripped = format!("{}{}", &stmt[..with.start], &stmt[with.body_start..]);
     let parsed = brightfield_sql::conform::parse_and_normalise(&stripped).ok()?;
     let mut produced = None;
+    let mut changed = BTreeSet::new();
     let mut main = ScopedCollector::new(top);
     for statement in &parsed {
+        changed.extend(insert_target(statement));
         match statement {
             Statement::CreateTable(ct) => produced = Some(object_name_key(&ct.name)),
             Statement::CreateView(cv) => produced = Some(object_name_key(&cv.name)),
@@ -901,6 +924,7 @@ fn extract_ctes(stmt: &str) -> Option<CteView> {
         ctes,
         main: main.reads,
         produced,
+        changed,
     })
 }
 
@@ -909,12 +933,14 @@ fn extract_ctes(stmt: &str) -> Option<CteView> {
 /// Comment-only fragments contribute nothing.
 ///
 /// A statement whose only defect is a malformed CTE body stays
-/// [`StatementAssets::Parsed`] — it keeps the relation it produces and every
-/// CTE that did parse, and the bad body degrades alone (see the module docs).
+/// [`StatementAssets::Parsed`] — it keeps the relation it produces, or the
+/// table its `INSERT` fills, and every CTE that did parse, and the bad body
+/// degrades alone (see the module docs).
 /// Such a statement carries `degraded: Some(error)`, because its lineage is
 /// real but incomplete — the consumer badges what it draws and keeps a degraded
 /// chip in the picture. A statement that recovers NO relation is never promoted
-/// at all, so it cannot vanish from a graph that draws only produced nodes.
+/// at all, so it cannot vanish from a graph that draws produced and filled
+/// nodes.
 #[must_use]
 pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
     let mut out = Vec::new();
@@ -925,8 +951,10 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
             Ok(stmts) if stmts.is_empty() => {} // comment-only fragment
             Ok(stmts) => {
                 let mut produced = None;
+                let mut changed = BTreeSet::new();
                 let mut collector = RelationCollector::default();
                 for stmt in &stmts {
+                    changed.extend(insert_target(stmt));
                     match stmt {
                         Statement::CreateTable(ct) => produced = Some(object_name_key(&ct.name)),
                         Statement::CreateView(cv) => produced = Some(object_name_key(&cv.name)),
@@ -939,12 +967,12 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                     .difference(&collector.ctes)
                     .cloned()
                     .collect();
-                let mut changed = BTreeSet::new();
                 if let Some(p) = &produced {
                     if consumed_relations.remove(p) {
                         changed.insert(p.clone());
                     }
                 }
+                consumed_relations.retain(|rel| !changed.contains(rel));
                 let (ctes, main_reads) = view.map_or_else(Default::default, |v| (v.ctes, v.main));
                 out.push(StatementAssets::Parsed {
                     index,
@@ -960,12 +988,13 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
             }
             Err(e) => match view {
                 // The statement parses once its WITH clause is stripped AND
-                // that stripped parse recovered the relation it produces, so
-                // the defect is inside a CTE body: keep the target relation and
-                // every good CTE, and let the bad body be the only chip.
+                // that stripped parse recovered the relation it produces or
+                // fills, so the defect is inside a CTE body: keep the target
+                // relation and every good CTE, and let the bad body be the
+                // only chip.
                 //
                 // The recovered relation is the PRECONDITION, not a detail. A
-                // targetless statement (INSERT/COPY/UPDATE) draws no node at
+                // targetless statement (COPY/UPDATE) draws no node at
                 // all, so promoting one would delete it from the graph — no
                 // node, no chip, no badge — which is the silent skip this
                 // module exists to prevent. Refuse the promotion and keep the
@@ -977,7 +1006,7 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                 // is past the push, and the invariant has its own test), so
                 // `view.ctes` is never empty and re-checking it here would be a
                 // conjunct no test could hold.
-                Some(view) if view.produced.is_some() => {
+                Some(view) if view.produced.is_some() || !view.changed.is_empty() => {
                     let mut consumed_relations = view.main.relations.clone();
                     let mut consumed_files = view.main.files.clone();
                     for cte in &view.ctes {
@@ -986,12 +1015,13 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                             consumed_files.extend(reads.files.iter().cloned());
                         }
                     }
-                    let mut changed = BTreeSet::new();
+                    let mut changed = view.changed;
                     if let Some(p) = &view.produced {
                         if consumed_relations.remove(p) {
                             changed.insert(p.clone());
                         }
                     }
+                    consumed_relations.retain(|rel| !changed.contains(rel));
                     out.push(StatementAssets::Parsed {
                         index,
                         produced: view.produced,
@@ -1437,19 +1467,19 @@ mod tests {
     }
 
     /// A statement whose stripped form recovers NO relation is never promoted.
-    /// A graph that draws only produced nodes would drop it entirely, so the
-    /// promotion that saves a `CREATE … AS` would delete an `INSERT` — chip and
+    /// A graph that draws produced and filled nodes would drop it entirely, so the
+    /// promotion that saves a `CREATE … AS` would delete an `UPDATE` — chip and
     /// all. It stays opaque.
     #[test]
     fn pds_targetless_statement_with_bad_cte_body_stays_opaque() {
         for sql in [
-            "INSERT INTO sink WITH bad AS (SELEC every FORM here IS unparseable) SELECT * FROM bad",
+            "WITH bad AS (SELEC every FORM here IS unparseable) UPDATE sink SET n = 1",
             "WITH bad AS () SELECT 1",
         ] {
             let assets = extract_statement_assets(sql);
             assert!(
                 matches!(assets[0], StatementAssets::Opaque { index: 0, .. }),
-                "{sql} produces no relation, so it keeps its chip: {:?}",
+                "{sql} produces and fills no relation, so it keeps its chip: {:?}",
                 assets[0]
             );
         }

@@ -148,7 +148,10 @@ pub fn dotenv_files(dir: &Path) -> Vec<std::path::PathBuf> {
 ///
 /// What `arc` said, when it answered with no report.
 pub fn check_runnable(runner: &Runner, dir: &Path) -> Result<CheckReport, String> {
-    let out = crate::run::arc_with_args(runner, dir, &["secrets", "check", "--runnable", "--json"]);
+    let params = crate::run_params::args(dir);
+    let mut args = vec!["secrets", "check", "--runnable", "--json"];
+    args.extend(params.iter().map(String::as_str));
+    let out = crate::run::arc_with_args(runner, dir, &args);
     // `arc secrets check` exits 1 when a required secret is missing, with its report on stdout
     // all the same.
     match serde_json::from_str::<CheckReport>(&out.stdout) {
