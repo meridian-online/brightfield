@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 1 (heatmap), x cells
+  mosaic: 0.0730691 wide
+  brightfield: 0.239664 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (heatmap), y cells
+  mosaic: 1.08182 wide
+  brightfield: 2.38 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (contour), strokeOpacity
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (contour), x cells
+  mosaic: 0.0730691 wide
+  brightfield: 0.239664 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (contour), y cells
+  mosaic: 1.08182 wide
+  brightfield: 2.38 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 0 to 23.9833
+  brightfield: linear 0 to 23.9831
+  cause: cell-size
+- layer: 3
+  at: plot 1, color scale
+  mosaic: symlog 0 to 67.5416
+  brightfield: linear 0 to 545.608
+  cause: grid-colours

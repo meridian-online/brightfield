@@ -1,0 +1,29 @@
+# Runs each published Mosaic example in Brightfield and compares what it encodes
+# and selects with what Mosaic did. A crate of its own because it reads both
+# brightfield-shell, whose load path is the product's, and brightfield-conformance,
+# which the shell depends on.
+[package]
+name = "brightfield-side-by-side"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Compares Brightfield with Mosaic on each of Mosaic's published examples"
+
+[dependencies]
+arrow = { workspace = true }
+brightfield-conformance = { path = "../brightfield-conformance" }
+brightfield-engine = { workspace = true }
+brightfield-render = { workspace = true }
+brightfield-shell = { path = "../brightfield-shell" }
+brightfield-spec = { workspace = true }
+brightfield-sql = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

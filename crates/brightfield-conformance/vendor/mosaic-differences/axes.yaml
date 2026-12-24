@@ -1,0 +1,5 @@
+- layer: 3
+  at: example
+  mosaic: drawn
+  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: gridY; Mark 1 did not run: emit failed: unsupported mark kind: axisY; Mark 2 did not run: emit failed: unsupported mark kind: axisY; Mark 3 did not run: emit failed: unsupported mark kind: axisX; Mark 4 did not run: emit failed: unsupported mark kind: gridX; Mark 5 did not run: emit failed: unsupported mark kind: ruleY'
+  cause: common-marks

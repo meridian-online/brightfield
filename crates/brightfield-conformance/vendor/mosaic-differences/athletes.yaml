@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 3 (dot), stroke
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 1.21 to 2.22752
+  brightfield: linear 1.21 to 2.21
+  cause: fit-band
+- layer: 3
+  at: input 4 (table)
+  mosaic: drawn
+  brightfield: not drawn
+  cause: inputs
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $category is aquatics
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 2 (menu), choose
+  mosaic: $category is female
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 3 (search), type
+  mosaic: $query is a
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 4 (table), point at
+  mosaic: $hover is [[A Jesus Garcia, ESP, male, 1.72, 64, athletics]]
+  brightfield: no control drawn
+  cause: inputs

@@ -46,7 +46,7 @@ fn legend_as_binding_parses_and_preflights_implemented() {
     );
 
     // The ONLY blocking entries this fixture may report are the bare
-    // `plot:`/`hconcat:` layout scaffolding (DEV-0001) — anything else is a
+    // `plot:`/`hconcat:` layout scaffolding - anything else is a
     // regression hiding behind the Legend-only filter above.
     for entry in report.blocking() {
         assert!(
@@ -55,7 +55,7 @@ fn legend_as_binding_parses_and_preflights_implemented() {
                 ComponentIdentity::Component(ComponentKind::Plot)
                     | ComponentIdentity::Component(ComponentKind::HConcat)
             ) && entry.surface == Surface::Layout,
-            "unexpected blocking entry beyond DEV-0001 layout scaffolding: {entry:?}"
+            "unexpected blocking entry beyond the layout scaffolding: {entry:?}"
         );
     }
 }

@@ -1,0 +1,23 @@
+{
+  "example": "seattle-weather-pivot",
+  "mosaic": "0.36.0",
+  "plots": [],
+  "inputs": [
+    {
+      "kind": "table",
+      "as": null,
+      "data": {
+        "rows": 4,
+        "columns": {
+          "drizzle": {"type":"value","values":[0,7,15,31]},
+          "fog": {"type":"value","values":[28,52,16,5]},
+          "rain": {"type":"value","values":[148,144,158,191]},
+          "snow": {"type":"value","values":[2,0,3,21]},
+          "sun": {"type":"value","values":[187,162,173,118]},
+          "year": {"type":"value","values":[2014,2015,2013,2012]}
+        }
+      }
+    }
+  ],
+  "actions": []
+}
