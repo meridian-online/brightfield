@@ -11,10 +11,10 @@ The common marks work changes the shared paint code while this runs. Before task
 - `hexagon`, `rasterTile` and `spike` are known names. A name becomes Implemented in the task that draws it.
 - `ChannelMap` carries one `SpecialistOptions`, each `$param` read through its value.
 - The shelf leaves these kinds out of what it offers.
-- Tests that use `voronoi` or `denseLine` as the mark that is not drawn move to `rule`, a name the vocabulary holds and Mosaic's published format does not, so the "cannot draw this" paths stay covered: `vocab.rs`, `mark.rs`, `lower.rs`, the engine's `execute.rs` and `reactive.rs`, the conformance crate, and the shell's `load_diagnostics`.
+- Tests that use any of these 17 marks (`voronoi`, `denseLine` and `waffleY` among them) as the mark that is not drawn move to `rule`, a name the vocabulary holds and Mosaic's published format does not, so the "cannot draw this" paths stay covered: `vocab.rs`, `parse.rs` and `unconsumed_mark_options.rs`, `mark.rs`, `lower.rs` and `emit.rs`, the engine's `execute.rs` and `reactive.rs`, the conformance crate, and the shell's `load_diagnostics`, `export_cli` and `protocol_panels`.
 - The Observable Plot script and its reference files.
 
-Check: `cargo nextest run -p brightfield-spec -p brightfield-render -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, and `cargo nextest run -p brightfield-shell --test shell load_diagnostics:: shelf_mark_list::`.
+Check: `cargo nextest run -p brightfield-spec -p brightfield-render -p brightfield-sql -p brightfield-engine -p brightfield-conformance`, and `cargo nextest run -p brightfield-shell --test shell load_diagnostics:: shelf_mark_list:: export_cli:: protocol_panels::`, again after task 4.
 
 ## Task 2: the Delaunay family
 
@@ -38,7 +38,7 @@ Check: `cargo nextest run -p brightfield-sql -p brightfield-engine line_density 
 
 ## Task 6: `sphere` and `graticule`
 
-- A plot that holds a `graticule` mark strokes the 10 degree lines alone; one that does not keeps its automatic grid.
+- A plot that holds a `graticule` mark strokes the 10 degree lines alone, and each label at the frame's edges sits on one of them; one that does not keeps its automatic grid.
 
 Check: `cargo nextest run -p brightfield-render sphere graticule`, under each projection drawn.
 
