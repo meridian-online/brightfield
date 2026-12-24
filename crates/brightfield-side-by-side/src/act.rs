@@ -171,7 +171,9 @@ fn changes(
             }
             let at = format!("{at}, plot {} mark {} ({})", p + 1, m + 1, was.kind);
             let changed = action.changed.iter().find(|c| c.plot == p && c.mark == m);
-            let moved = was.columns != is.columns || was.constants != is.constants;
+            let moved = was.columns != is.columns
+                || was.constants != is.constants
+                || was.counts != is.counts;
             match changed {
                 None if moved => out.push(Difference::new(4, at, "as it opened", summed(is))),
                 None => {}

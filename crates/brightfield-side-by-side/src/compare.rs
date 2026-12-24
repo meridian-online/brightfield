@@ -416,13 +416,13 @@ pub(crate) fn cells(
         }
     }
     // Which cells hold rows depends on the size of both sides of a cell.
-    for (axis, kept, placed) in places {
-        if !sizes_differ && !kept.holds(&placed) {
+    for (axis, kept, placed) in &places {
+        if !sizes_differ && !kept.holds(placed) {
             out.push(Difference::new(
                 layer,
                 format!("{at}, {axis} cells"),
                 kept.describe(),
-                describe(&placed),
+                describe(placed),
             ));
         }
     }
@@ -444,6 +444,25 @@ pub(crate) fn cells(
                 if !kept.holds(mine) {
                     let at = format!("{at}, counts");
                     out.push(Difference::new(layer, at, kept.describe(), describe(mine)));
+                }
+                // The same cells and the same counts can still be paired
+                // otherwise. A summary does not hold the pairs to compare.
+                let both: Vec<(&[Value], &[Value])> = places
+                    .iter()
+                    .map(|(_, kept, placed)| (kept, placed.as_slice()))
+                    .chain([(&kept, mine.as_slice())])
+                    .filter_map(|(kept, mine)| match kept {
+                        Kept::Whole(values) if values.len() == mine.len() => Some((*values, mine)),
+                        _ => None,
+                    })
+                    .collect();
+                if kept.holds(mine) && both.len() == places.len() + 1 && !same_rows(&both) {
+                    out.push(Difference::new(
+                        layer,
+                        format!("{at}, rows"),
+                        "one pairing of its cells and counts",
+                        "another pairing",
+                    ));
                 }
             }
         }
@@ -555,4 +574,57 @@ fn described(s: &Scale) -> String {
     )
     .trim_end()
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The differences of a grid of three cells one unit wide, Mosaic's holding
+    /// the counts 1, 2 and 3 and ours holding `counts`.
+    fn grid_with(counts: [f64; 3]) -> Vec<String> {
+        let column = |v: [f64; 3]| json!({ "type": "value", "values": v });
+        let theirs: Mark = serde_json::from_value(json!({
+            "type": "image",
+            "channels": {},
+            "grid": { "bins": [3, 3], "x": [0, 3], "y": [0, 3] },
+            "data": { "rows": 3, "columns": {
+                "cell_x": column([0.0, 1.0, 2.0]),
+                "cell_y": column([0.0, 1.0, 2.0]),
+                "value": column([1.0, 2.0, 3.0]),
+            } },
+        }))
+        .expect("a mark reads");
+        let centres = vec![json!(0.5), json!(1.5), json!(2.5)];
+        let ours = Encoded {
+            kind: "raster".to_string(),
+            rows: 3,
+            columns: BTreeMap::from([
+                ("x".to_string(), centres.clone()),
+                ("y".to_string(), centres),
+            ]),
+            counts: Some(counts.map(|c| json!(c)).to_vec()),
+            ..Encoded::default()
+        };
+        let (grid, data) = (theirs.grid.as_ref(), theirs.data.as_ref());
+        let mut out = Vec::new();
+        cells(
+            3,
+            "a mark",
+            &theirs,
+            grid.expect("a grid"),
+            data.expect("its cells"),
+            &ours,
+            &mut out,
+        );
+        out.into_iter().map(|d| d.at).collect()
+    }
+
+    #[test]
+    fn cells_of_one_size_are_held_to_the_count_in_each() {
+        assert_eq!(grid_with([1.0, 2.0, 3.0]), Vec::<String>::new());
+        assert_eq!(grid_with([2.0, 2.0, 2.0]), ["a mark, counts"]);
+        assert_eq!(grid_with([2.0, 1.0, 3.0]), ["a mark, rows"]);
+        assert_eq!(grid_with([1.0, 2.0, 4.0]), ["a mark, total"]);
+    }
 }

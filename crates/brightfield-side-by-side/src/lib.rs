@@ -167,6 +167,9 @@ pub fn show(name: &str) -> Result<String, String> {
             for (channel, values) in &m.columns {
                 let _ = writeln!(out, "    {channel}: {}", output::describe(values));
             }
+            if let Some(counts) = &m.counts {
+                let _ = writeln!(out, "    counts: {}", output::describe(counts));
+            }
         }
     }
     Ok(out)
