@@ -1,58 +1,18 @@
 - layer: 3
-  at: plot 1, mark 1 (dot), x
-  mosaic: 342 values, 2700 to 6300, sum 1437000
-  brightfield: not read
-  cause: parameter-columns
-- layer: 3
-  at: plot 1, mark 1 (dot), y
-  mosaic: 342 values, 172 to 231, sum 68713
-  brightfield: not read
-  cause: parameter-columns
-- layer: 3
   at: plot 1, mark 1 (dot), symbol
   mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
   brightfield: not read
   cause: scale-types
-- layer: 3
-  at: plot 1, x scale
-  mosaic: linear 2700 to 6300
-  brightfield: none
-  cause: parameter-columns
-- layer: 3
-  at: plot 1, y scale
-  mosaic: linear 172 to 231
-  brightfield: none
-  cause: parameter-columns
 - layer: 3
   at: plot 1, symbol scale
   mosaic: ordinal Adelie to Chinstrap to Gentoo
   brightfield: none
   cause: scale-types
 - layer: 3
-  at: plot 2, mark 1 (dot), x
-  mosaic: 342 values, 2700 to 6300, sum 1437000
-  brightfield: not read
-  cause: parameter-columns
-- layer: 3
-  at: plot 2, mark 1 (dot), y
-  mosaic: 342 values, 172 to 231, sum 68713
-  brightfield: not read
-  cause: parameter-columns
-- layer: 3
   at: plot 2, mark 1 (dot), symbol
   mosaic: '342 values, 3 different: Adelie x151, Gentoo x123, Chinstrap x68'
   brightfield: not read
   cause: scale-types
-- layer: 3
-  at: plot 2, x scale
-  mosaic: linear 2700 to 6300
-  brightfield: none
-  cause: parameter-columns
-- layer: 3
-  at: plot 2, y scale
-  mosaic: linear 172 to 231
-  brightfield: none
-  cause: parameter-columns
 - layer: 3
   at: plot 2, symbol scale
   mosaic: ordinal Adelie to Chinstrap to Gentoo

@@ -378,6 +378,19 @@ impl ChannelExpr {
         }
     }
 
+    /// Whether the value is an outline as GeoJSON text, and not a shape one is
+    /// still to be written from.
+    #[must_use]
+    pub fn is_outline(&self) -> bool {
+        match self {
+            Self::Sql(sql) => calls(&sql.text)
+                .iter()
+                .any(|call| call.name == "st_asgeojson"),
+            Self::Call(call) => call.name == TransformName::GeoJson,
+            _ => false,
+        }
+    }
+
     /// Call `visit` for each param the value reads.
     pub fn for_each_param(&self, visit: &mut dyn FnMut(&ParamRef)) {
         match self {

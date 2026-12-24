@@ -4,32 +4,12 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 1 (dot), x
-  mosaic: 1461 values, 1325376000000 to 1356912000000, sum 1959443395200000
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, x scale
-  mosaic: utc 1325376000000 to 1356912000000
-  brightfield: none
-  cause: channel-expressions
-- layer: 3
   at: plot 2, mark 1 (barX), fillOpacity
   mosaic: '0.2'
   brightfield: not read
   cause: mark-options
 - layer: 4
-  at: plot 1, interactor 1, brush
-  mosaic: $range is [1333260000000, 1349028000000]
-  brightfield: the gesture has no column to filter by
-  cause: gesture-columns
-- layer: 4
   at: plot 1, legend 1, click
   mosaic: $click is [[sun]]
   brightfield: the legend selects nothing
   cause: legends
-- layer: 4
-  at: plot 2, interactor 1, click, plot 1 mark 1 (dot), x
-  mosaic: 53 values, 1325376000000 to 1356912000000, sum 71013369600000
-  brightfield: not read
-  cause: channel-expressions

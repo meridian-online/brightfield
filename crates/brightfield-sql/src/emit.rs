@@ -858,7 +858,14 @@ pub fn lower_mark_plan_keyed(
     };
 
     let lowerer = find_lowerer(mark.kind, &lowerers);
-    let plan = match crate::computed::lower_computed(mark, &ctx, lowerer)? {
+    // A kind nothing draws is refused by name, whatever its channels hold.
+    let drawn = lowerers.iter().any(|(kind, _)| *kind == mark.kind);
+    let computed = if drawn {
+        crate::computed::lower_computed(mark, &ctx, lowerer)?
+    } else {
+        None
+    };
+    let plan = match computed {
         Some(plan) => plan,
         None => lowerer.lower(mark, &ctx)?,
     };
@@ -1778,7 +1785,7 @@ pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {
             },
             Some(b'#') => brightfield_spec::transform::frame_bounds_of(value)
                 .map(|(from, to)| brightfield_spec::transform::frame_bounds_sql(&from, &to)),
-            _ => Some(spec_value_to_sql_literal(value)),
+            _ => Some(param_literal(value)),
         });
         match written {
             Some(value) => out.push_str(&value),
@@ -1787,6 +1794,22 @@ pub fn interpolate_params(sql: &str, params: &ParamValues) -> String {
         at = end;
     }
     out
+}
+
+/// A param's value as a literal. A param written `{ date: '2013-05-13' }` holds
+/// an instant, as it does in Mosaic, and not a struct with one field.
+fn param_literal(value: &SpecValue) -> String {
+    if let SpecValue::Object(map) = value {
+        if let (1, Some(SpecValue::String(written))) = (map.len(), map.get("date")) {
+            let kind = if written.len() > "2013-05-13".len() {
+                "TIMESTAMP"
+            } else {
+                "DATE"
+            };
+            return format!("{kind} {}", sql_string_literal(written));
+        }
+    }
+    spec_value_to_sql_literal(value)
 }
 
 /// The end of the quoted text that opens at `start`, one past its closing

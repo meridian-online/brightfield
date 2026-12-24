@@ -6,7 +6,7 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0).
 
 ## What a channel takes
 
-- **Expressions.** `{ sql: ..., label: ... }`. `$param` inside it is a value, and `$$param` is a column the param names. A struct's field is read with `{ sql: '"category"."name"' }`; the plain string `category.name` is one column of that name.
+- **Expressions.** `{ sql: ..., label: ... }`. `$param` inside it is a value (a param written `{ date: }` is an instant), and `$$param` is a column the param names. A struct's field is read with `{ sql: '"category"."name"' }`; the plain string `category.name` is one column of that name.
 - **Column transforms.** `bin`, `column`, `dateMonth`, `dateMonthDay`, `dateDay`, `centroid`, `centroidX`, `centroidY`, `geojson`, `hllEstimate`, `cpcEstimate` and `kllQuantile`.
 - **Aggregates.** The 25 Mosaic publishes, with `distinct`.
 - **Windows.** The 11 window functions, and any aggregate with `orderby`, `partitionby`, `rows`, `range`, `groups` or `exclude`. A frame may be a `$param` and may hold intervals (`{ days: 15 }`).
@@ -51,7 +51,7 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 
 ## Extensions
 
-- **`spatial`** is loaded for a centroid or an outline, as for a spatial source.
+- **`spatial`** is loaded for a centroid or an outline, as for a spatial source. A map writes a spatial source's shapes as outlines itself, so one already written with `geojson:` is taken as it is.
 - **`datasketches`** is loaded for a sketch, and installed the first time from its publisher's repository, Query.Farm. For DuckDB 2.0, DuckDB's own repositories hold only a copy that refuses to load. The repository is added under the name `query_farm` with the publisher's signing keys pinned, as `arc` adds it, and stays in the user's DuckDB folder, because DuckDB checks the keys at each load. That needs a DuckDB setting turned on, so the install runs on a connection of its own and the session's setting is left alone.
 - **Nothing is installed** in a session that is closed to the network, confined to the folders of a Protocol nobody has trusted, or loading extensions unsigned.
 - **The managed edition** may not download code, so it cannot run a sketch.

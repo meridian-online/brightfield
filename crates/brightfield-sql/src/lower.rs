@@ -223,11 +223,13 @@ impl MarkLower for GeoLowerer {
         if source_is_spatial(ctx, &source) {
             // GEOMETRY → GeoJSON VARCHAR, canonicalised to `geom`. The default
             // column keeps the `* REPLACE` form (preserves order, byte-identical);
-            // a custom `geometry:` column is EXCLUDEd and re-added under `geom`.
+            // a custom `geometry:` column is EXCLUDEd and added under `geom`, ahead
+            // of the rest: a source may hold a `geom` as well, and the first
+            // column of a name is the one read.
             let col = if src == canon {
                 format!("* REPLACE (ST_AsGeoJSON({src_q}) AS {canon_q})")
             } else {
-                format!("* EXCLUDE ({src_q}), ST_AsGeoJSON({src_q}) AS {canon_q}")
+                format!("ST_AsGeoJSON({src_q}) AS {canon_q}, * EXCLUDE ({src_q})")
             };
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
@@ -243,7 +245,7 @@ impl MarkLower for GeoLowerer {
             // it is already text).
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
-                columns: vec![format!("* EXCLUDE ({src_q}), {src_q} AS {canon_q}")],
+                columns: vec![format!("{src_q} AS {canon_q}, * EXCLUDE ({src_q})")],
             })
         }
     }
@@ -2480,7 +2482,7 @@ mod tests {
             QueryPlan::Projection { columns, .. } => {
                 assert_eq!(
                     columns[0],
-                    "* EXCLUDE (\"shape\"), ST_AsGeoJSON(\"shape\") AS \"geom\""
+                    "ST_AsGeoJSON(\"shape\") AS \"geom\", * EXCLUDE (\"shape\")"
                 );
             }
             other => panic!("expected Projection, got {other:?}"),
@@ -2496,7 +2498,7 @@ mod tests {
             QueryPlan::Projection { columns, .. } => {
                 assert_eq!(
                     columns[0],
-                    "* EXCLUDE (\"sh\"\"ape\"), ST_AsGeoJSON(\"sh\"\"ape\") AS \"geom\""
+                    "ST_AsGeoJSON(\"sh\"\"ape\") AS \"geom\", * EXCLUDE (\"sh\"\"ape\")"
                 );
             }
             other => panic!("expected Projection, got {other:?}"),
@@ -2521,7 +2523,7 @@ mod tests {
         let plan = GeoLowerer.lower(&mark, &ctx).expect("lowers");
         match plan {
             QueryPlan::Projection { columns, .. } => {
-                assert_eq!(columns[0], "* EXCLUDE (\"shape\"), \"shape\" AS \"geom\"");
+                assert_eq!(columns[0], "\"shape\" AS \"geom\", * EXCLUDE (\"shape\")");
             }
             other => panic!("expected Projection (custom inline rename), got {other:?}"),
         }
@@ -2642,7 +2644,7 @@ mod tests {
             (
                 inline_source(),
                 geo_mark_from("t", vec![("geometry", SpecValue::String("shape".into()))]),
-                "SELECT * EXCLUDE (\"shape\"), \"shape\" AS \"geom\" FROM (SELECT * FROM \"t\") AS _p",
+                "SELECT \"shape\" AS \"geom\", * EXCLUDE (\"shape\") FROM (SELECT * FROM \"t\") AS _p",
             ),
             (
                 spatial_source(),

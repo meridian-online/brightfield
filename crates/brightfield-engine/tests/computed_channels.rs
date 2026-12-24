@@ -930,3 +930,79 @@ plot:
     assert_eq!(still.len(), half.len());
     assert!(still.iter().zip(&half).all(|(a, b)| a < b));
 }
+
+/// A map whose outline is written `geojson:` over a spatial source writes it
+/// once, and reads it ahead of the source's own `geom`.
+#[test]
+fn an_outline_written_as_geojson_is_written_once() {
+    let sql = |geometry: &str| {
+        let spec = parse_spec(
+            &format!(
+                "
+data:
+  land: {{ type: spatial, file: land.json, layer: land }}
+plot:
+  - mark: geo
+    data: {{ from: land }}
+    geometry: {geometry}
+"
+            ),
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let written = emit_query(&spec, 0, None, None).expect("the map lowers");
+        written.sql.to_lowercase()
+    };
+    for geometry in ["{ geojson: geom }", "{ sql: 'ST_AsGeoJSON(geom)' }"] {
+        let sql = sql(geometry);
+        assert_eq!(sql.matches("st_asgeojson").count(), 1, "{sql}");
+        assert!(
+            sql.starts_with("select \"__bf_ch_geometry\" as \"geom\""),
+            "{sql}"
+        );
+    }
+    let centre = sql("{ centroid: geom }");
+    assert!(
+        centre.starts_with("select st_asgeojson(\"__bf_ch_geometry\") as \"geom\""),
+        "{centre}"
+    );
+}
+
+/// A param written `{ date: }` is an instant in an expression, whether it names
+/// a day or a time.
+#[test]
+fn a_date_param_is_an_instant_in_an_expression() {
+    for (param, matched) in [("2024-01-10", 1.0), ("2024-01-10T00:00:00", 1.0)] {
+        let mut session = session(&format!(
+            "
+params:
+  point: {{ date: '{param}' }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: v
+    y: {{ sql: 'CAST(day::TIMESTAMP = $point AS INTEGER)' }}
+"
+        ));
+        let drawn = session.execute_mark(0).expect("the dots draw");
+        assert_eq!(numbers(&drawn, "__bf_ch_y").iter().sum::<f64>(), matched);
+    }
+}
+
+/// A kind of mark nothing draws is refused by name when its channels are
+/// computed, as it is when they are columns.
+#[test]
+fn a_mark_nothing_draws_is_refused_by_name() {
+    let mut session = session(
+        "
+plot:
+  - mark: waffleY
+    data: { from: t }
+    x: { sql: 'v * 2' }
+    y: { count: }
+",
+    );
+    let refused = session.execute_mark(0).expect_err("nothing draws a waffle");
+    assert!(refused.to_string().contains("waffleY"), "{refused}");
+}

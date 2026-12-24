@@ -9,16 +9,6 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 2 (dot), x
-  mosaic: 56 values, -170.413 to 145.621, sum -4778.69 (#745c82a5)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 2 (dot), y
-  mosaic: 56 values, -14.2762 to 64.2018, sum 2071.22 (#9ac509a5)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
   at: plot 1, mark 2 (dot), title
   mosaic: '56 values, 56 different: Alabama x1, Alaska x1, American Samoa x1 (#2738e599)'
   brightfield: not read

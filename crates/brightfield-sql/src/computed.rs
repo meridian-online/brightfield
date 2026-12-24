@@ -201,7 +201,15 @@ fn row_by_row(
             DataSourceKind::InlineRows(_) => DataSourceKind::Opaque,
             kind => kind.clone(),
         };
-        let extras = known.extras.clone();
+        let mut extras = known.extras.clone();
+        // A map writes the shapes of a spatial source as outlines, and an
+        // outline already written is text.
+        let kind = if outlined(computed) {
+            extras.shift_remove("type");
+            DataSourceKind::Opaque
+        } else {
+            kind
+        };
         sources.insert(COMPUTED_SOURCE.to_string(), DataSource { kind, extras });
     }
     let geometry_keys = ctx
@@ -222,6 +230,13 @@ fn row_by_row(
     };
     let plan = lowerer.lower(&rewritten, &ctx)?;
     Ok(give_source(plan, &relation))
+}
+
+/// Whether the mark's `geometry` is computed as an outline.
+fn outlined(computed: &[(&str, &ComputedChannel)]) -> bool {
+    computed
+        .iter()
+        .any(|(key, channel)| *key == "geometry" && channel.expr.is_outline())
 }
 
 /// `plan` with `relation` in each place it reads [`COMPUTED_SOURCE`], as a

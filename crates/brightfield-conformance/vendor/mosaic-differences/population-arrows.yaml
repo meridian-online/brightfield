@@ -12,7 +12,7 @@
   at: plot 1, mark 2 (text), filter
   mosaic: 195 values, 1 to 1, sum 8, 187 empty (#9f3500c5)
   brightfield: not read
-  cause: channel-expressions
+  cause: mark-options
 - layer: 3
   at: plot 1, x scale
   mosaic: log 100900 to 20126100
