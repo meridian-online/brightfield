@@ -151,7 +151,7 @@ pub fn model_palette_verbs() -> Vec<&'static str> {
 }
 
 /// The verbs that change the model, each acting on the selection.
-pub const RESHAPE_VERBS: [&str; 10] = [
+pub const RESHAPE_VERBS: [&str; 11] = [
     "keep-join",
     "drop-join",
     "add-join",
@@ -159,6 +159,7 @@ pub const RESHAPE_VERBS: [&str; 10] = [
     "set-role",
     "fold-table",
     "unfold-table",
+    "split-combined-table",
     "leave-out-table",
     "include-table",
     "retype-column",
@@ -220,7 +221,8 @@ pub struct ListRowActionsDrawn {
 pub struct ModelDrawn {
     /// The view the body was drawn as.
     pub view: Option<ModelView>,
-    /// The summary line and, when files were passed over, the line naming them.
+    /// The summary line; what the model was found from, when discovery recorded it; when files
+    /// were passed over, the line naming them; and what came of the last action.
     pub header: Vec<String>,
     /// The header action buttons beside the view switch (`+ Add join`, `Rediscover`).
     pub header_buttons: Vec<HeaderButtonDrawn>,
@@ -816,6 +818,18 @@ impl ModelPane {
                     Err(format!("{name} is not folded into another table"))
                 }
             }),
+            "split-combined-table" => table().and_then(|name| {
+                let combined = self
+                    .model
+                    .datasets
+                    .iter()
+                    .any(|d| d.name == name && d.meta.combination.is_some());
+                if combined {
+                    Ok(ModelAction::Split(name))
+                } else {
+                    Err(format!("{name} is not combined from other tables"))
+                }
+            }),
             // Each of these two refuses a table already as it would leave it, so a stray key
             // changes nothing and marks nothing the analyst's.
             "leave-out-table" => table().and_then(|name| {
@@ -1073,6 +1087,7 @@ impl ModelPane {
             ModelAction::Drop(relationship) => Edit::DropJoin { relationship },
             ModelAction::ChangeRole { dataset, role } => Edit::SetRole { dataset, role },
             ModelAction::Unfold(dataset) => Edit::Unfold { dataset },
+            ModelAction::Split(dataset) => Edit::Split { dataset },
             ModelAction::LeaveOut(dataset) => Edit::Exclude { dataset },
             ModelAction::Include(dataset) => Edit::Include { dataset },
             ModelAction::Edit(edit) => edit,
@@ -1188,12 +1203,8 @@ impl ModelPane {
                 self.focus.selected = Some(Selection::Relationship(rel_name));
             }
         }
-        // A dropped join is gone from the model, and so is anything selected on it.
-        if let Some(Selection::Relationship(name)) = &self.focus.selected {
-            if !self.model.relationships.iter().any(|r| r.name == *name) {
-                self.focus.selected = None;
-            }
-        }
+        // A dropped join or a split table is gone from the model, and so is its selection.
+        self.let_go_of_what_is_gone();
         match saved {
             Ok(()) => {
                 if let Some(step) = drop_plan
@@ -1777,6 +1788,10 @@ impl ModelPane {
         let summary = self.summary_line();
         ui.label(egui::RichText::new(&summary).color(primary));
         drawn.header.push(summary);
+        if let Some(provenance) = model_inspector::provenance_line(&self.model) {
+            ui.label(egui::RichText::new(&provenance).color(secondary));
+            drawn.header.push(provenance);
+        }
         if let Some(skipped) = self.skipped_line() {
             ui.label(egui::RichText::new(&skipped).color(secondary));
             drawn.header.push(skipped);
@@ -2912,14 +2927,27 @@ fn list_line(row: &ListRow) -> String {
         } => format!("Possible join {relationship}: {edge_text}"),
         ListRow::Table {
             role,
+            marginal,
             name,
+            parts,
+            combined_into,
             rows,
             key,
             fields,
             folded,
             joins,
         } => {
-            let mut text = format!("{} · {name}", model_inspector::role_label(*role));
+            let mut text = format!(
+                "{}{} · {name}",
+                model_inspector::role_label(*role),
+                if *marginal { " (marginal)" } else { "" }
+            );
+            if let Some(combined) = combined_into {
+                text.push_str(&format!(" · part of {combined}"));
+            }
+            if !parts.is_empty() {
+                text.push_str(&format!(" · combines {}", parts.join(", ")));
+            }
             if let Some(rows) = rows {
                 text.push_str(&format!(
                     " · {} rows",
@@ -3020,6 +3048,7 @@ fn edit_said(edit: &Edit) -> String {
             format!("{dataset} is now {}", model_inspector::role_label(*role))
         }
         Edit::Unfold { dataset } => format!("Unfolded {dataset}"),
+        Edit::Split { dataset } => format!("Split {dataset} into its tables"),
         Edit::Exclude { dataset } => format!("Left {dataset} out of the model"),
         Edit::Include { dataset } => format!("Brought {dataset} back into the model"),
         Edit::AddJoin {

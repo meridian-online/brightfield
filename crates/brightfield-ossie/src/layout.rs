@@ -80,7 +80,13 @@ pub enum ListRow {
     /// A placed table. Its folded tables follow it as [`ListRow::Folded`] rows.
     Table {
         role: Role,
+        /// Whether discovery called the role by little ([`Dataset::role_is_marginal`]).
+        marginal: bool,
         name: String,
+        /// The tables this one is combined from.
+        parts: Vec<String>,
+        /// The combined table this one is a part of.
+        combined_into: Option<String>,
         rows: Option<u64>,
         key: Vec<String>,
         fields: usize,
@@ -234,7 +240,15 @@ pub fn list_rows(model: &Model) -> Vec<ListRow> {
         for d in group {
             rows.push(ListRow::Table {
                 role,
+                marginal: d.role_is_marginal(),
                 name: d.name.clone(),
+                parts: d
+                    .meta
+                    .combination
+                    .as_ref()
+                    .map(|c| c.parts.clone())
+                    .unwrap_or_default(),
+                combined_into: d.meta.combined_into.clone(),
                 rows: d.meta.rows,
                 key: d.primary_key.clone(),
                 fields: d.fields.len(),

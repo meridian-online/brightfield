@@ -15,8 +15,10 @@ pub(crate) fn same_join(a: &Relationship, b: &Relationship) -> bool {
 /// Whatever `current` holds as the analyst's stays exactly as it is, and a join the
 /// analyst dropped is not proposed back. What `current` holds as Dovetail's takes
 /// `proposed`'s value; a Dovetail join `proposed` no longer finds is removed. A
-/// dataset the analyst decided is kept whole, fields included. A dataset `proposed` doesn't mention stays: discovery never deletes the analyst's tables.
+/// dataset the analyst decided is kept whole, fields included. A combination of tables the analyst
+/// keeps apart is not proposed back either ([`without_split_combinations`]). A dataset `proposed` doesn't mention stays: discovery never deletes the analyst's tables.
 pub fn merge_discovery(current: &Model, proposed: &Model) -> Model {
+    let proposed = &without_split_combinations(current, proposed);
     let mut out = current.clone();
     out.meta.skipped_sources = proposed.meta.skipped_sources.clone();
     // The pass describes the data the proposal was measured on, so it replaces the model's.
@@ -81,6 +83,50 @@ pub fn merge_discovery(current: &Model, proposed: &Model) -> Model {
         }
     }
     out.relationships = relationships;
+    out
+}
+
+/// `proposed` without each combination `current` does not hold and has a part of standing alone by
+/// the analyst's decision, as [`crate::Edit::Split`] leaves them: taking it would read that part's
+/// rows into two tables. The joins to it go too, and what the proposal combined or folded into it
+/// stands alone.
+fn without_split_combinations(current: &Model, proposed: &Model) -> Model {
+    let apart = |part: &String| {
+        current.datasets.iter().any(|d| {
+            d.name == *part
+                && d.meta.decided_by == DecidedBy::Analyst
+                && d.meta.combined_into.is_none()
+        })
+    };
+    let split: Vec<String> = proposed
+        .datasets
+        .iter()
+        .filter(|d| !current.datasets.iter().any(|c| c.name == d.name))
+        .filter(|d| {
+            d.meta
+                .combination
+                .as_ref()
+                .is_some_and(|c| c.parts.iter().any(apart))
+        })
+        .map(|d| d.name.clone())
+        .collect();
+    let mut out = proposed.clone();
+    if split.is_empty() {
+        return out;
+    }
+    let gone = |name: &Option<String>| name.as_ref().is_some_and(|n| split.contains(n));
+    out.datasets.retain(|d| !split.contains(&d.name));
+    out.relationships
+        .retain(|r| !split.contains(&r.from) && !split.contains(&r.to));
+    for d in &mut out.datasets {
+        if gone(&d.meta.combined_into) {
+            d.meta.combined_into = None;
+        }
+        if gone(&d.meta.folded_into) {
+            d.meta.folded_into = None;
+            d.meta.fold_column = None;
+        }
+    }
     out
 }
 

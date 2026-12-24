@@ -15,7 +15,9 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_engine::semantic::SchemaCatalogue;
-use brightfield_ossie::{DecidedBy, Edit, Grade, Model, Role, Verified, LINEAGE};
+use brightfield_ossie::{
+    CombinationKind, Dataset, DecidedBy, Edit, Grade, Model, Role, Verified, LINEAGE,
+};
 use brightfield_protocol::silver::has_silver;
 use brightfield_render::model_scene::Selection;
 use brightfield_workbench::chrome;
@@ -60,6 +62,8 @@ pub enum ModelAction {
     FoldInto(String),
     /// Unfold a table from the one it is folded into.
     Unfold(String),
+    /// Split a combined table back into the tables it was made from.
+    Split(String),
     /// Leave a table out of the model.
     LeaveOut(String),
     /// Bring a table left out of the model back into it.
@@ -101,6 +105,7 @@ impl ModelAction {
             ModelAction::ChangeRole { .. } => "Change role".into(),
             ModelAction::FoldInto(_) => "Fold into\u{2026}".into(),
             ModelAction::Unfold(name) => format!("Unfold {name}"),
+            ModelAction::Split(name) => format!("Split {name}"),
             ModelAction::LeaveOut(_) => "Leave out".into(),
             ModelAction::Include(_) => "Include".into(),
             ModelAction::RetypeColumn(_) => "Retype column\u{2026}".into(),
@@ -126,6 +131,7 @@ impl ModelAction {
                 | Self::Drop(_)
                 | Self::ChangeRole { .. }
                 | Self::Unfold(_)
+                | Self::Split(_)
                 | Self::LeaveOut(_)
                 | Self::Include(_)
                 | Self::Rediscover
@@ -164,8 +170,8 @@ pub fn join_actions(model: &Model, relationship: &str) -> Vec<ModelAction> {
 }
 
 /// The buttons a table's inspector offers, in order, besides its role picker: a folded table's
-/// Unfold, or Fold into…; an Unfold for each table folded into this one and not left out; Leave
-/// out, or Include for a table already left out; then Retype column…, and for a table with a
+/// Unfold, or Fold into…; an Unfold for each table folded into this one and not left out; Split
+/// for a combined table; Leave out, or Include for a table already left out; then Retype column…, and for a table with a
 /// silver table of its own Add join…; Show in file; and, again for a table with a silver table of
 /// its own, Open in grid.
 #[must_use]
@@ -192,6 +198,9 @@ pub fn table_actions(model: &Model, dataset: &str) -> Vec<ModelAction> {
             .into_iter()
             .map(|f| ModelAction::Unfold(f.to_string())),
     );
+    if d.meta.combination.is_some() {
+        actions.push(ModelAction::Split(name.clone()));
+    }
     if d.meta.excluded {
         actions.push(ModelAction::Include(name.clone()));
     } else {
@@ -932,6 +941,10 @@ pub struct TableDetails {
     pub dataset: String,
     /// Its role.
     pub role: Role,
+    /// How sure discovery was of the role, a line each ([`role_score_lines`]).
+    pub role_scores: Vec<String>,
+    /// The combined table it is a part of, or what it is combined from ([`combination_line`]).
+    pub combination: Option<String>,
     /// The table it is folded into, if any.
     pub folded_into: Option<String>,
     /// Whether it is left out of the model.
@@ -981,6 +994,103 @@ pub fn verified_line(verified: Verified) -> &'static str {
         Verified::Sample => "Sample only",
         Verified::Unmeasured => "Added by hand: no discovery pass has verified it",
     }
+}
+
+/// What the inspector says of `d`'s role scores: whether the call was marginal, or why discovery
+/// made none, and then the scores themselves, highest first, with the roles that scored nothing
+/// left out. Empty with no scores, and for a part of a combined table, whose scores are the
+/// combined table's.
+#[must_use]
+pub fn role_score_lines(d: &Dataset) -> Vec<String> {
+    let Some(scores) = d
+        .meta
+        .role_scores
+        .as_ref()
+        .filter(|_| d.meta.combined_into.is_none())
+    else {
+        return Vec::new();
+    };
+    let ranked = scores.ranked();
+    let mut lines = Vec::new();
+    if d.role_is_marginal() {
+        lines.push("Marginal: check this role before relying on it".to_string());
+    } else if d.meta.role == Role::Unclear && d.meta.decided_by == DecidedBy::Dovetail {
+        lines.push("No role stood out: choose one if you know it".to_string());
+    }
+    let scored: Vec<String> = ranked
+        .iter()
+        .filter(|(_, score)| *score > 0.0)
+        .map(|(role, score)| format!("{} {score:.2}", role_label(*role)))
+        .collect();
+    if !scored.is_empty() {
+        lines.push(format!("Role scores: {}", scored.join(", ")));
+    }
+    lines
+}
+
+/// What the inspector says of the combination `d` is or is part of: the tables and how they
+/// relate, with the column that tells their rows apart. `None` for a table in no combination.
+#[must_use]
+pub fn combination_line(d: &Dataset) -> Option<String> {
+    if let Some(combined) = &d.meta.combined_into {
+        return Some(format!("Part of {combined}"));
+    }
+    let c = d.meta.combination.as_ref()?;
+    let parts = c.parts.join(", ");
+    let mut text = match &c.kind {
+        CombinationKind::Partition => {
+            format!("Combined from {parts}, each holding some of the rows")
+        }
+        CombinationKind::Snapshot => {
+            format!("Combined from {parts}, the same things at different dates")
+        }
+        CombinationKind::Duplicate => format!("Combined from {parts}, which hold the same rows"),
+        CombinationKind::Other(kind) => format!("Combined from {parts} ({kind})"),
+    };
+    if let Some(column) = &c.token_column {
+        text.push_str(&format!(
+            ". The {column} column says which table a row came from"
+        ));
+    }
+    Some(text)
+}
+
+/// What the model was found from: the rows its pass read and where the column types came from.
+/// `None` when no discovery pass is recorded, as for a model written by hand.
+#[must_use]
+pub fn provenance_line(model: &Model) -> Option<String> {
+    let meta = &model.meta;
+    let sample = meta.sample_rows.map(|n| {
+        format!(
+            "a sample of up to {} rows per table",
+            brightfield_model::profile_model::thousands(n)
+        )
+    });
+    let mut said = Vec::new();
+    match (meta.pass.as_deref(), sample) {
+        (Some("sample"), Some(sample)) => said.push(format!("Found from {sample}")),
+        (Some("sample"), None) => said.push("Found from a sample of the rows".to_string()),
+        // A full pass that checked a sample's proposal keeps the roles as the sample scored them.
+        (Some("full"), Some(sample)) => {
+            said.push(format!(
+                "Joins checked on every row, roles scored on {sample}"
+            ));
+        }
+        (Some("full"), None) => said.push("Found from every row".to_string()),
+        _ => return None,
+    }
+    let source = meta
+        .typing
+        .as_ref()
+        .and_then(|t| t.get("source"))
+        .and_then(serde_json::Value::as_str);
+    match source {
+        Some("packages") => said.push("column types from the data packages".to_string()),
+        Some("profiled") => said.push("column types from FineType".to_string()),
+        Some("floor") => said.push("column types from the database only".to_string()),
+        _ => {}
+    }
+    Some(said.join(" \u{b7} "))
 }
 
 /// Read what the inspector shows for `selection` from `model` and the Protocol's database in
@@ -1081,6 +1191,8 @@ pub fn inspect(
             Some(Inspected::Table(TableDetails {
                 dataset: d.name.clone(),
                 role: d.meta.role,
+                role_scores: role_score_lines(d),
+                combination: combination_line(d),
                 folded_into: d.meta.folded_into.clone(),
                 excluded: d.meta.excluded,
                 columns,
@@ -1190,6 +1302,12 @@ pub fn ui(
                 drawn.title = format!("Table {}", t.dataset);
                 heading(ui, &drawn.title, primary);
                 role_picker(ui, t, chosen, drawn);
+                for scores in &t.role_scores {
+                    line(ui, drawn, scores.clone(), secondary);
+                }
+                if let Some(combination) = &t.combination {
+                    line(ui, drawn, combination.clone(), secondary);
+                }
                 if let Some(host) = &t.folded_into {
                     line(ui, drawn, format!("Folded into {host}"), secondary);
                 }

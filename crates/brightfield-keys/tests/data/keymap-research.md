@@ -346,6 +346,7 @@ it takes the shifted form of the role key beside it.
 | `set-role` | `r` | 3 / 5 / 2 | `r` = role; reload keeps `cmd-r` |
 | `fold-table` | `z` | 2 / 3 / 4 | `z` = fold (vim's `z` fold family) |
 | `unfold-table` | `shift-z` | 2 / 3 / 3 | `shift-z` = the undoing sibling of `z` |
+| `split-combined-table` | `shift-s` | 1 / 4 / 2 | `shift-s` = split; the shift makes taking a table apart deliberate, as it does for leave out |
 | `leave-out-table` | `shift-x` | 2 / 4 / 3 | `shift-x` = cut it out (vim `X`); bare `x` is the chart's axis lock |
 | `include-table` | `i` | 1 / 4 / 2 | `i` = include (vim's insert) |
 | `retype-column` | `shift-t` | 2 / 4 / 2 | `shift-t` = type; bare `t` stays with the deferred point-select verb |
