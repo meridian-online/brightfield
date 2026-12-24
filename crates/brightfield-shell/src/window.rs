@@ -1161,6 +1161,8 @@ pub struct MeridianApp {
     clock: Option<std::time::Instant>,
     /// Where the last frame drew each ribbon tab, in the title band.
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
+    /// Whether the last frame's title band had less room than its tabs take.
+    ribbon_tabs_cut: bool,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
     /// Where the last frame drew a row dropped from a collapsed ribbon, over
@@ -1998,6 +2000,7 @@ impl MeridianApp {
             teaching: None,
             clock: None,
             ribbon_tab_rects: Vec::new(),
+            ribbon_tabs_cut: false,
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
             ribbon_overflow_tab: None,

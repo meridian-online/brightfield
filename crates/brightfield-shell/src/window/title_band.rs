@@ -89,6 +89,8 @@ pub(super) struct TopBar {
     pub(super) tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// What the tabs said and how wide they drew, on a frame that drew them.
     pub(super) tabs_measured: Option<(String, f32)>,
+    /// Whether the band had less room than the tabs take, so the last of them was cut.
+    pub(super) tabs_cut: bool,
 }
 
 /// How wide the top bar's right-hand group would be if it drew: the renderer
@@ -340,6 +342,9 @@ struct TitleTabs {
     collapsed: bool,
     /// The contextual tab's name, when the canvas holds something it is named for.
     contextual: Option<String>,
+    /// The contextual tab's name without its node, where it names one: what the tab says on a
+    /// band too narrow for the whole of it.
+    contextual_short: Option<String>,
     /// Each stage tab's key, in [`brightfield_keys::ribbon::Stage::ALL`]'s order, and then the
     /// contextual tab's, where it fires.
     keys: [Option<String>; 5],
@@ -348,6 +353,20 @@ struct TitleTabs {
 }
 
 impl TitleTabs {
+    /// These tabs with the contextual tab named for what the canvas holds alone, as `Grid`,
+    /// where it also names a node; `None` where it has no node's name to give up.
+    fn without_the_node(&self) -> Option<Self> {
+        let short = self.contextual_short.clone()?;
+        Some(Self {
+            selected: self.selected,
+            collapsed: self.collapsed,
+            contextual: Some(short),
+            contextual_short: None,
+            keys: self.keys.clone(),
+            key_tips: self.key_tips,
+        })
+    }
+
     /// What the tabs say, as their width depends on it: the selected tab is drawn heavier.
     fn said(&self) -> String {
         format!(
@@ -827,12 +846,17 @@ impl MeridianApp {
         // The fields are drawn only while one of them is open.
         let place = place.filter(|_| edit.is_some());
         // The ribbon's tabs, after the name, on every Protocol: the front door draws no ribbon.
+        let context = self.ribbon_context();
         let tabs = (!door).then(|| TitleTabs {
             selected: self.ribbon.selected,
             collapsed: self.ribbon.collapsed,
-            contextual: self
-                .ribbon_context()
-                .map(|(context, node)| contextual_label(context, &node)),
+            contextual: context
+                .as_ref()
+                .map(|(context, node)| contextual_label(*context, node)),
+            contextual_short: context
+                .as_ref()
+                .filter(|(_, node)| !node.is_empty())
+                .map(|(context, _)| context.label().to_owned()),
             keys: [
                 brightfield_keys::ribbon::SHOW_CONNECT_TAB,
                 brightfield_keys::ribbon::SHOW_SHAPE_TAB,
@@ -1050,8 +1074,19 @@ impl MeridianApp {
             if let Some(tabs) = &tabs {
                 let left = name.right() + spacing::SPACE_6;
                 let room = (right - left - keep).max(0.0);
-                let width = tabs_width.map_or(room, |w| w.min(room));
-                let drawn = title_tabs_ui(ui, band, left, width, tabs);
+                // On a band too narrow for the tabs the contextual tab gives up its node's
+                // name, which the pane's header says too, before any tab is cut. The width
+                // kept is still the whole tabs', so they come back whole when there is room.
+                let short = if tabs_width.is_some_and(|w| w > room) {
+                    tabs.without_the_node()
+                } else {
+                    None
+                };
+                let width = match &short {
+                    Some(_) => room,
+                    None => tabs_width.map_or(room, |w| w.min(room)),
+                };
+                let drawn = title_tabs_ui(ui, band, left, width, short.as_ref().unwrap_or(tabs));
                 for (_, label, rect) in &drawn.tabs {
                     bar.controls
                         .push(chrome::NamedControl::labelled(*rect, label.clone()));
@@ -1063,7 +1098,11 @@ impl MeridianApp {
                     .collect();
                 bar.tab_clicked = drawn.clicked;
                 bar.tab_double_clicked = drawn.double_clicked;
-                bar.tabs_measured = Some((tabs.said(), drawn.width));
+                bar.tabs_measured = match &short {
+                    Some(_) => tabs_width.map(|w| (tabs.said(), w)),
+                    None => Some((tabs.said(), drawn.width)),
+                };
+                bar.tabs_cut = drawn.width > room + 0.5;
                 lead_end = left + drawn.width.min(room);
             }
             let wanted = right_group_width(

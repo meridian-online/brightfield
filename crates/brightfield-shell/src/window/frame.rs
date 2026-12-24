@@ -810,6 +810,7 @@ impl MeridianApp {
         }
         self.activity_rect = bar.activity_rect;
         self.ribbon_tab_rects = std::mem::take(&mut bar.tab_rects);
+        self.ribbon_tabs_cut = bar.tabs_cut;
         if let Some((said, width)) = bar.tabs_measured.take() {
             if self.ribbon_tabs_width.as_ref().map(|(s, _)| s) != Some(&said) {
                 // Measured at the band's room: run the pass again with the width known, so the

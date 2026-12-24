@@ -819,6 +819,57 @@ fn on_a_narrow_window_the_name_share_and_run_stay_and_the_tabs_are_cut() {
     }
 }
 
+/// **On a band too narrow for its tabs the contextual tab gives up its node's name before any
+/// tab is cut**, and takes it back when the band has the room. The pane's header names the node
+/// too, so nothing is lost with it.
+#[test]
+fn the_contextual_tab_gives_up_its_nodes_name_before_a_tab_is_cut() {
+    let mut win = dropped_file("short-tab");
+    let contextual = |win: &Window| {
+        let (_, rect) = *win
+            .app
+            .ribbon_tab_rects()
+            .last()
+            .expect("the band drew its tabs");
+        win.app
+            .named_controls()
+            .iter()
+            .find(|c| c.rect == rect)
+            .map(|c| c.name.clone())
+            .expect("the contextual tab is a named control")
+    };
+    let whole = contextual(&win);
+    assert!(
+        whole.contains(" \u{b7} "),
+        "a roomy band's contextual tab names no node: {whole}"
+    );
+    assert!(!win.app.ribbon_tabs_cut(), "a roomy band cuts its tabs");
+
+    let wide = win.screen;
+    win.screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::Vec2::from(brightfield_workbench::MIN_WINDOW_SIZE),
+    );
+    win.settle();
+    let short = contextual(&win);
+    assert!(
+        short != whole && whole.starts_with(&short),
+        "at the smallest window the contextual tab reads {short:?}, of {whole:?}"
+    );
+    assert!(
+        !win.app.ribbon_tabs_cut(),
+        "the tabs are cut though the contextual tab gave up its node's name"
+    );
+
+    win.screen = wide;
+    win.settle();
+    assert_eq!(
+        contextual(&win),
+        whole,
+        "the node's name did not come back with the room"
+    );
+}
+
 /// The spec file a chart was composed from is offered on the hover of the
 /// title band's name, by its file name alone.
 #[test]

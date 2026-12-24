@@ -169,6 +169,22 @@ impl Default for WindowGeometry {
     }
 }
 
+/// The smallest inner size the window takes, in points. Every region holds its contents at this
+/// size: the title band its name, tabs, Share and Run, the grid four columns, the status band
+/// its count, run status and keys hint.
+pub const MIN_WINDOW_SIZE: [f32; 2] = [960.0, 640.0];
+
+/// `size` with each side no smaller than [`MIN_WINDOW_SIZE`]'s: what a saved size, or one a
+/// document asks for, is raised to before a window is made at it. A side that is not a number
+/// takes the minimum.
+#[must_use]
+pub fn at_least_min_window_size(size: [f32; 2]) -> [f32; 2] {
+    [
+        MIN_WINDOW_SIZE[0].max(size[0]),
+        MIN_WINDOW_SIZE[1].max(size[1]),
+    ]
+}
+
 /// The whole persisted envelope: the version, the window, the workspace
 /// (which carries the window's tile tree), and what the window was last
 /// opened on.
@@ -932,5 +948,36 @@ impl DirtyTracker {
         self.saved = snapshot;
         self.armed = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod min_size_tests {
+    use super::{at_least_min_window_size, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE};
+
+    #[test]
+    fn a_size_below_the_minimum_is_raised_one_side_at_a_time() {
+        assert_eq!(at_least_min_window_size([400.0, 300.0]), MIN_WINDOW_SIZE);
+        assert_eq!(at_least_min_window_size([1200.0, 300.0]), [1200.0, 640.0]);
+        assert_eq!(at_least_min_window_size([400.0, 900.0]), [960.0, 900.0]);
+    }
+
+    #[test]
+    fn a_size_at_or_over_the_minimum_is_kept() {
+        assert_eq!(at_least_min_window_size(MIN_WINDOW_SIZE), MIN_WINDOW_SIZE);
+        assert_eq!(at_least_min_window_size([1440.0, 900.0]), [1440.0, 900.0]);
+        assert_eq!(
+            at_least_min_window_size(DEFAULT_WINDOW_SIZE),
+            DEFAULT_WINDOW_SIZE,
+            "the size a window opens at by default is under the minimum"
+        );
+    }
+
+    #[test]
+    fn a_side_that_is_not_a_number_takes_the_minimum() {
+        assert_eq!(
+            at_least_min_window_size([f32::NAN, f32::NAN]),
+            MIN_WINDOW_SIZE
+        );
     }
 }

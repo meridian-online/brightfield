@@ -839,6 +839,13 @@ impl MeridianApp {
         &self.ribbon_tab_rects
     }
 
+    /// Whether the last frame's title band had less room than its tabs take, so the last of
+    /// them was drawn cut.
+    #[must_use]
+    pub const fn ribbon_tabs_cut(&self) -> bool {
+        self.ribbon_tabs_cut
+    }
+
     /// Where the last frame drew each command of the ribbon's row.
     #[must_use]
     pub fn ribbon_command_rects(&self) -> &[(&'static str, egui::Rect)] {
