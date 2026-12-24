@@ -22,7 +22,7 @@
 //!   marked `degraded` so the relation it produces is drawn as INCOMPLETE — the
 //!   reads of a body that did not parse are unknowable, and a partial lineage
 //!   drawn as a clean one is a lie. A statement that recovers no relation is
-//!   not promoted at all — a graph that draws only produced nodes would drop it
+//!   not promoted at all — a graph that draws produced and filled nodes would drop it
 //!   entirely, and a silent skip is exactly what this module refuses;
 //! - reads are resolved against a **scope stack**, so a name declared in more
 //!   than one scope resolves to its INNERMOST declaration and a nested
@@ -847,7 +847,8 @@ fn extract_ctes(stmt: &str) -> Option<CteView> {
 /// Such a statement carries `degraded: Some(error)`, because its lineage is
 /// real but incomplete — the consumer badges what it draws and keeps a degraded
 /// chip in the picture. A statement that recovers NO relation is never promoted
-/// at all, so it cannot vanish from a graph that draws only produced nodes.
+/// at all, so it cannot vanish from a graph that draws produced and filled
+/// nodes.
 #[must_use]
 pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
     let mut out = Vec::new();
@@ -1323,7 +1324,7 @@ mod tests {
     }
 
     /// A statement whose stripped form recovers NO relation is never promoted.
-    /// A graph that draws only produced nodes would drop it entirely, so the
+    /// A graph that draws produced and filled nodes would drop it entirely, so the
     /// promotion that saves a `CREATE … AS` would delete an `UPDATE` — chip and
     /// all. It stays opaque.
     #[test]
@@ -1335,7 +1336,7 @@ mod tests {
             let assets = extract_statement_assets(sql);
             assert!(
                 matches!(assets[0], StatementAssets::Opaque { index: 0, .. }),
-                "{sql} produces no relation, so it keeps its chip: {:?}",
+                "{sql} produces and fills no relation, so it keeps its chip: {:?}",
                 assets[0]
             );
         }

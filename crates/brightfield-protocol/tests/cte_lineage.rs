@@ -1,6 +1,6 @@
 //! CTE lineage: the joins INSIDE a SQL step, in graph form — no pixels.
 //!
-//! Seven claims:
+//! What the tests claim:
 //!
 //! 1. the two CTEs of the vendored `sec_entities.sql` become nodes under the
 //!    same ids whichever input path built the graph — the offline manifest, or
@@ -22,7 +22,7 @@
 //!    invisible until something is selected;
 //! 6. when two degraded statements produce the same relation the FIRST reason
 //!    is the one that sticks, and each statement still carries its own chip;
-//! 7. a statement that produces no relation is never promoted out of its chip;
+//! 7. a statement that neither produces nor fills a relation stays a chip;
 //! 8. an `INSERT` with a malformed CTE body keeps the table it fills, badged
 //!    and chipped as in 4 and 5.
 
