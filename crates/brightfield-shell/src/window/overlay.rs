@@ -43,7 +43,7 @@ pub(super) enum Overlay {
     /// The command palette (`space`): query + ranked corpus at the active
     /// altitude.
     Palette(Picker<CommandPalette>),
-    /// The keyboard help sheet (`?`): grouped, read-only.
+    /// The Keys sheet (`?`): grouped, read-only.
     Help(Picker<HelpSheet>),
     /// Quick open (`⌘P`): every table and view of the Protocol by its DuckDB
     /// name, from whatever holds the canvas.

@@ -1160,9 +1160,10 @@ impl MeridianApp {
             clicks.new_protocol = true;
         }
         ui.add_space(spacing::CONTROL_GAP);
+        // The button says the name of the sheet it opens.
         let help_label = match help_key {
-            Some(k) => format!("Keyboard help  {k}"),
-            None => "Keyboard help".to_string(),
+            Some(k) => format!("{}  {k}", super::KEYS_SHEET_TITLE),
+            None => super::KEYS_SHEET_TITLE.to_string(),
         };
         let help = ui.button(egui::RichText::new(help_label).font(ui_font()));
         self.door_help = Some(help.rect);

@@ -862,7 +862,7 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: None,
     },
     OverlayCase {
-        what: "the keyboard help sheet over the chart",
+        what: "the Keys sheet over the chart",
         area: "bf-overlay-help",
         key: egui::Key::Questionmark,
         command: false,
@@ -880,7 +880,7 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: None,
     },
     OverlayCase {
-        what: "the keyboard help sheet over the protocol graph",
+        what: "the Keys sheet over the protocol graph",
         area: "bf-overlay-help",
         key: egui::Key::Questionmark,
         command: false,

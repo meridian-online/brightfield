@@ -975,15 +975,38 @@ fn run_waits_for_active_sheet_download_without_duplicating_pull() {
     // the sheet download rather than popping a confirm sheet or spawning a
     // second `arc assets pull`.
     assert!(win.app.run_protocol(&win.ctx));
+    // While the run waits, the sheet's transfer holds it back as its own download would, so
+    // the readout stands in Run's place. A frame is read only where the run waited on a
+    // transfer still under way both before and after it, so the band it drew is the waiting
+    // one: once the transfer lands there is nothing to read out, and Run comes back.
+    let (mut waited_before, mut waiting_frames) = (false, 0);
     win.until("run completes after single download", |app| {
         assert_ne!(
             app.open_overlay(),
             Some("asset-confirm"),
             "Run must not ask to download a pack already downloading from the sheet"
         );
+        let waits = app.run_waits_on_sheet_download() && app.asset_download().is_some();
+        if waits && waited_before {
+            waiting_frames += 1;
+            assert_eq!(
+                app.run_control_rect(),
+                None,
+                "Run gives its place to the readout while its run waits on the transfer"
+            );
+            assert!(
+                app.activity_area_rect().is_some(),
+                "the readout is drawn while the run waits"
+            );
+        }
+        waited_before = waits;
         !app.asset_work_pending() && !app.downloaded_assets_work_pending() && !app.run_outstanding()
     });
 
+    assert!(
+        waiting_frames > 0,
+        "the run was seen waiting on the sheet's transfer"
+    );
     assert_eq!(
         server.requests(),
         1,

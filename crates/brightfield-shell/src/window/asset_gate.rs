@@ -478,6 +478,19 @@ impl MeridianApp {
             })
     }
 
+    /// Whether a run of the Protocol the window holds waits on a transfer started from the
+    /// Downloaded assets sheet: that transfer then holds the run back as its own download would
+    /// (`run_waits_for_active_sheet_download_without_duplicating_pull`).
+    #[must_use]
+    pub fn run_waits_on_sheet_download(&self) -> bool {
+        let Some(held) = self.step_values_dir() else {
+            return false;
+        };
+        self.asset_runs.iter().any(|gated| {
+            gated.dir == held && matches!(gated.stage, Stage::WaitingForSheetTransfer { .. })
+        })
+    }
+
     /// The download under way for the Protocol the window holds (or a
     /// sheet-initiated pack transfer), as the title band says it; `None` while
     /// no download is.

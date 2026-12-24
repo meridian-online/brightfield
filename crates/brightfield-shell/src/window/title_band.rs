@@ -1,7 +1,8 @@
 //! The title band: the mark that goes home and opens the menus, the document's
 //! name, which opens the Name and Location fields, the ribbon's tabs, Share
-//! and Run, the progress readout that stands in Run's place while a run or a
-//! download is under way, and where the last frame drew each.
+//! and Run, the progress readout that stands in Run's place while the Protocol's
+//! run or a download that run waits on is under way, and left of Run beside a
+//! download that holds no run back, and where the last frame drew each.
 
 use brightfield_protocol::layout::Flow;
 use brightfield_workbench::chrome;
@@ -75,7 +76,7 @@ pub(super) struct TopBar {
     pub(super) share_rect: Option<egui::Rect>,
     /// Whether the Share button was taken.
     pub(super) share: bool,
-    /// The progress readout's rect, on a frame that drew it in Run's place.
+    /// The progress readout's rect, on a frame that drew it: in Run's place or left of Run.
     pub(super) activity_rect: Option<egui::Rect>,
     /// Whether the progress readout was clicked.
     pub(super) activity: bool,
@@ -1195,8 +1196,9 @@ impl MeridianApp {
     }
 
     /// Where the title band drew Run on the last frame: `None` on the front door, which has no
-    /// Protocol to run, and while a run or a download is under way, when the progress readout
-    /// stands in Run's place ([`Self::activity_area_rect`]).
+    /// Protocol to run, and while the progress readout stands in Run's place
+    /// ([`Self::activity_area_rect`]): through the Protocol's own run, and through a download
+    /// that run waits on.
     #[must_use]
     pub fn run_control_rect(&self) -> Option<egui::Rect> {
         self.run_rect
@@ -1215,8 +1217,9 @@ impl MeridianApp {
         self.share_rect
     }
 
-    /// Where the title band drew the progress readout on the last frame, in Run's place: `None`
-    /// while no run and no download is under way, and on the front door.
+    /// Where the title band drew the progress readout on the last frame, in Run's place or left
+    /// of Run: `None` while no run and no download is under way, on the front door, and on a
+    /// band with no room for the readout's cue.
     #[must_use]
     pub fn activity_area_rect(&self) -> Option<egui::Rect> {
         self.activity_rect
@@ -1248,10 +1251,13 @@ impl MeridianApp {
     }
 
     /// Whether what is under way stands in Run's place: the Protocol's own run, or a download
-    /// its pending run waits on. A transfer started from the Downloaded assets sheet holds no
-    /// run back, so Run stays drawn beside its readout and can be taken.
+    /// its pending run waits on, which a transfer started from the Downloaded assets sheet is
+    /// once a run of this Protocol waits for its pack. Such a transfer with no run waiting on
+    /// it holds no run back, so Run stays drawn beside its readout and can be taken.
     fn progress_takes_runs_place(&self) -> bool {
-        self.held_protocol_asset_download().is_some() || self.run_progress().is_some()
+        self.held_protocol_asset_download().is_some()
+            || self.run_waits_on_sheet_download()
+            || self.run_progress().is_some()
     }
 
     /// What the title band's name offers on hover: where the document came
