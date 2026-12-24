@@ -30,6 +30,8 @@ pub const MIN_WORKBENCH_HEIGHT: f32 = 165.0;
 
 /// Maximum user-resized height of the expanded Join Profile workbench.
 pub const MAX_WORKBENCH_HEIGHT: f32 = 320.0;
+/// The room the Changes bar takes under the three columns.
+const CHANGES_BAR_HEIGHT: f32 = spacing::ROW_GRID + spacing::SPACE_2 + 1.0;
 
 /// Height of the collapsed 1-line Join Profile strip, in logical points.
 pub const COLLAPSED_STRIP_HEIGHT: f32 = 28.0;
@@ -116,6 +118,20 @@ pub struct JoinWorkbenchState {
 }
 
 impl JoinWorkbenchState {
+    /// The height the expanded workbench takes: the height the person set,
+    /// plus the Changes bar when a key fix is on. The bar adds to the panel,
+    /// so the columns above it keep what they showed.
+    pub(crate) fn expanded_height(&self) -> f32 {
+        let set = self
+            .height
+            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
+        if self.cleaning.is_empty() {
+            set
+        } else {
+            set + CHANGES_BAR_HEIGHT
+        }
+    }
+
     /// Construct a new expanded Join Profile workbench state with default height.
     #[must_use]
     pub fn new(
@@ -906,7 +922,7 @@ pub fn draw_workbench(
     state.height = state
         .height
         .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
-    let total_height = state.height;
+    let total_height = state.expanded_height();
     let ctx = WorkbenchCtx {
         mode_ctx,
         left_cols,
@@ -994,7 +1010,7 @@ pub fn draw_workbench(
                     let used_top = (ui.cursor().top() - content_top).max(0.0);
                     let had_changes_bar = !state.cleaning.is_empty();
                     let foot_budget = if had_changes_bar {
-                        spacing::ROW_GRID + spacing::SPACE_2 + 1.0
+                        CHANGES_BAR_HEIGHT
                     } else {
                         spacing::SPACE_0
                     };
@@ -3742,6 +3758,37 @@ mod tests {
             "missing Expand Join Profile button: {:?}",
             drawn_fanout.action_buttons
         );
+    }
+
+    /// The Changes bar is added below the columns, so it must not take their
+    /// room: a chip that slid out of view could not be clicked again.
+    #[test]
+    fn the_changes_bar_appearing_leaves_the_columns_where_they_were() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        state.profile = Some(unmatched_profile());
+        let cols = vec!["country".to_string(), "code".to_string()];
+        let mode_ctx = JoinWorkbenchMode::GridDraft;
+        let draw = |state: &mut JoinWorkbenchState| {
+            run_frame(&ctx, egui::vec2(1280.0, 600.0), |ui| {
+                draw_workbench(ui, state, &mode_ctx, &cols, &cols, Mode::Light)
+            })
+            .1
+        };
+
+        let before = draw(&mut state);
+        state.cleaning.normalise.trim_spaces = true;
+        let after = draw(&mut state);
+
+        assert!(after.changes_bar_text.is_some(), "the Changes bar drew");
+        assert_eq!(after.normalise_chips, before.normalise_chips);
+        assert_eq!(after.summary_bars.len(), before.summary_bars.len());
     }
 
     #[test]

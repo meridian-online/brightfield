@@ -1429,8 +1429,7 @@ pub(super) fn draw_grid_join_in_body(
     let wb_height = if overlay.state.expanded {
         overlay
             .state
-            .height
-            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT)
+            .expanded_height()
             .min((rest.height() * 0.55).max(COLLAPSED_STRIP_HEIGHT))
     } else {
         COLLAPSED_STRIP_HEIGHT
