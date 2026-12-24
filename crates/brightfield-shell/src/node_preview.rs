@@ -70,9 +70,10 @@ const SAMPLEABLE: &[(&str, &str)] = &[
 /// How a node no run has reached is run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewPlan {
-    /// The Protocol runs in its own folder: no step the node needs reads over
-    /// the network for a file that is not on disk already, and none is one
-    /// arc generated that writes a file.
+    /// The Protocol runs in its own folder: no step the node needs would read
+    /// over the network in a run, for a file not on disk or because arc runs
+    /// it on each run ([`READS_EVERY_RUN`]), and none is one arc generated
+    /// that writes a file.
     Run,
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },

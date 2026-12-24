@@ -190,7 +190,8 @@ fn seconds(value: f64) -> String {
 }
 
 /// Whether arc runs `step` every time, whatever conditions it holds: a check, a
-/// measure, or an operator whose effect lies outside the Protocol. arc keeps
+/// measure, an operator whose effect lies outside the Protocol, or one that
+/// reads what may have changed outside it, as a store's listing does. arc keeps
 /// the operators' rule to itself, so this repeats it for the pinned arc.
 ///
 /// The step alone does not tell of a child Protocol in a folder that arc finds

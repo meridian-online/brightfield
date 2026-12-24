@@ -198,7 +198,13 @@ const SENDS_AWAY: [&str; 2] = ["opendal_put", "google_sheets_write"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+const REFUSES_LINKS: [&str; 5] = [
+    "run_protocol",
+    "ydf",
+    "opendal_list",
+    "archive_create",
+    "stata_write",
+];
 
 /// The operator `op` names, with or without a version.
 fn op_name(op: &str) -> &str {
@@ -944,22 +950,18 @@ mod tests {
         );
     }
 
-    /// An archive and a Stata file inside a copy are the copy's own. A file sent to a store
-    /// and a table sent to a spreadsheet leave the machine, so no copy runs them, though a
-    /// spreadsheet's id has the look of a file in the folder.
+    /// A file sent to a store and a table sent to a spreadsheet leave the machine, so no copy
+    /// runs them, though a spreadsheet's id has the look of a file in the folder.
     #[test]
     fn a_copy_runs_no_operator_that_sends_to_a_service() {
-        let steps = "steps:\n  - name: pack\n    op: archive_create@1\n    with:\n      \
-                     files: [README.md]\n      dest: out/all.zip\n  \
-                     - name: stata\n    op: stata_write@1\n    with:\n      input: a\n      \
-                     dest: out/a.dta\n  \
+        let steps = "steps:\n  - name: export\n    op: parquet_export@1\n    with:\n      \
+                     input: a\n      dest: out/all.parquet\n  \
                      - name: send\n    op: opendal_put@1\n    with:\n      \
-                     from: out/all.zip\n      to: s3://bucket/all.zip\n  \
+                     from: out/all.parquet\n      to: s3://bucket/all.parquet\n  \
                      - name: sheet\n    op: google_sheets_write@1\n    with:\n      input: a\n      \
                      spreadsheet: 1AbCdEfGhIjKlMnOpQrStUvWxYz\n      sheet: Totals\n      \
                      credentials_env: GOOGLE_SHEETS_KEY\n";
         let dir = protocol(steps, &[]);
-        std::fs::write(dir.path().join("README.md"), "").unwrap();
         let in_a_copy = Without::of(dir.path(), true)
             .unwrap()
             .expect("it sends to a service");
@@ -967,14 +969,49 @@ mod tests {
             in_a_copy.left_out,
             BTreeSet::from(["send", "sheet"].map(String::from))
         );
-        // In the Protocol's own folder each of the four is the analyst's to run.
+        // In the Protocol's own folder each of the three is the analyst's to run.
         let in_place = Without::of(dir.path(), false)
             .unwrap()
             .expect("it writes files");
         assert_eq!(
             in_place.left_out,
-            BTreeSet::from(["pack", "stata", "send", "sheet"].map(String::from))
+            BTreeSet::from(["export", "send", "sheet"].map(String::from))
         );
+    }
+
+    /// An archive, a Stata file and a store's listing are each written through a folder arc
+    /// will not follow a link out of, so a preview that would run one over links is held.
+    #[test]
+    fn a_step_that_writes_through_a_folder_arc_checks_holds_the_preview() {
+        let export = "  - name: export\n    op: parquet_export@1\n    with:\n      \
+                      input: a\n      dest: /elsewhere/a.parquet\n";
+        for (name, step) in [
+            (
+                "listing",
+                "  - name: listing\n    op: opendal_list@1\n    with:\n      \
+                 from: s3://bucket/raw/\n      to: raw/listing.parquet\n",
+            ),
+            (
+                "pack",
+                "  - name: pack\n    op: archive_create@1\n    with:\n      \
+                 files: [README.md]\n      dest: out/all.zip\n",
+            ),
+            (
+                "stata",
+                "  - name: stata\n    op: stata_write@1\n    with:\n      input: a\n      \
+                 dest: out/a.dta\n",
+            ),
+        ] {
+            let dir = protocol(&format!("steps:\n{step}{export}"), &[]);
+            std::fs::write(dir.path().join("README.md"), "").unwrap();
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), true).err();
+            assert_eq!(
+                held,
+                Some(format!("{name} does not run over links")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

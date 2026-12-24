@@ -174,12 +174,15 @@ ignore = [
   # a second command. It arrives with arcform, whose opendal_fetch, opendal_list
   # and opendal_put steps reach an `ftp://` address through it, directly and
   # through OpenDAL's FTP service. Both ask for suppaftp 8, so the fixed 10.0.2
-  # cannot be chosen from here. The only arguments arc sends are the path in the
-  # step's URL, names made from that path, and the user name and password. arc
-  # refuses a store URL holding any control character before it connects, and
-  # decodes no percent escape in it, so no path carries a line break; the user
-  # name and password are the analyst's own, read from their environment, and
-  # answer no stranger's request. Drop this waiver when arcform and OpenDAL move
-  # to suppaftp 10.0.2 or later.
+  # cannot be chosen from here. arc refuses a store URL holding any control
+  # character before it connects, and decodes no percent escape in it, so the
+  # path a step names carries no line break; the user name and password are the
+  # analyst's own, read from their environment. One route stays open: a
+  # recursive opendal_list lists each folder the server named, by the name the
+  # server gave, so a folder made on that server with a carriage return in its
+  # name could add a command to the analyst's session on the same server.
+  # Accepted until the fix can be taken, since it needs write access to a
+  # server the analyst chose to list, and reaches that server only. Drop this
+  # waiver when arcform and OpenDAL move to suppaftp 10.0.2 or later.
   "RUSTSEC-2026-0271",
 ]
