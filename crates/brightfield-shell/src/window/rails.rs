@@ -307,6 +307,20 @@ pub(super) fn draw_inspector_sections(
             {
                 room /= 2.0;
             }
+            // A click on a chart also picks the column it draws, so what the
+            // chart could become leaves half the room to that column.
+            if *section == Section::Change
+                && sections[index + 1..].contains(&(Section::Column, true))
+            {
+                room /= 2.0;
+            }
+            // The Change section keeps its search box above its own scroll.
+            if *section == Section::Change {
+                if let Some(change) = charts.change.as_mut() {
+                    change.show(ui, room, mode, charts.doc.canvas_host());
+                }
+                return;
+            }
             // While the body scrolls its bar keeps its own strip, so it never
             // covers the right-hand ends of a row; the body's own widgets keep
             // the window's floating bars.
@@ -856,7 +870,7 @@ impl MeridianApp {
 
     /// Whether anything still holds the rail an ask opened: a field asking at
     /// the grid's foot, an operation's form, the check form, the by-example
-    /// form, or Retype's picker.
+    /// form, Retype's picker, or the Change section.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
             || self.charts.doc.making().is_some_and(|making| {
@@ -867,6 +881,7 @@ impl MeridianApp {
             || self.charts.doc.making_operator().is_some()
             || self.charts.doc.making_settings().is_some()
             || self.charts.inspector_retype.picker().is_some()
+            || self.charts.change.is_some()
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that

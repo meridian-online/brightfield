@@ -1,0 +1,269 @@
+//! The window's side of the Inspector's Change section
+//! ([`crate::change_pane`]): opening it on the part of the chart that was
+//! clicked, reading what that part could become, and drawing, keeping and
+//! putting back what is asked for.
+
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_workbench::PaneKey;
+
+use super::keys::consume_token;
+use super::shelf_host::{page_axis_settings, page_shelf_channels_for_layer, HERO_PLOT};
+use super::MeridianApp;
+use crate::app::{PartRequest, CHART};
+use crate::change_pane::{Asked, ChangePane};
+use crate::design::Mode;
+use crate::outcomes::{every_outcome, outcomes, Change, Facts, Part};
+
+/// The verb that opens the Change section from the keyboard.
+pub(super) const CHANGE_CHART: &str = "change-chart";
+
+impl MeridianApp {
+    /// The Change section, while it is open (a test hook).
+    #[must_use]
+    pub fn change_section(&self) -> Option<&ChangePane> {
+        self.charts.change.as_ref()
+    }
+
+    /// **Open the Change section on a part of the chart**, or turn the open
+    /// one to it. The shelf lets go of the keys, and the rail opens on the
+    /// Inspector, to be put back as it stood when the section closes.
+    pub(super) fn open_change(&mut self, request: PartRequest) {
+        let PartRequest { part, lead, keys } = request;
+        self.charts.doc.drop_shelf_preview();
+        self.shelf_release();
+        match self.charts.change.as_mut() {
+            Some(change) => change.go_to(part, lead, keys),
+            None => self.charts.change = Some(ChangePane::new(part, lead, keys)),
+        }
+        self.open_rail_for_ask(crate::inspector::Section::Change);
+    }
+
+    /// Close the Change section: what it was drawing and nobody kept goes, and
+    /// the rail and the keys go back.
+    pub(super) fn close_change(&mut self) {
+        if self.charts.change.take().is_none() {
+            return;
+        }
+        self.charts.change_worker.withdraw();
+        self.charts.doc.drop_shelf_preview();
+        self.restore_rail_after_ask();
+        self.ws_mut().set_focus(PaneKey::new(CHART));
+    }
+
+    /// The Change section's keys, ahead of the shelf's and the frame's, and the
+    /// key that opens it.
+    pub(super) fn change_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let Some(change) = self.charts.change.as_mut() else {
+            let token = brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == CHANGE_CHART)
+                .and_then(brightfield_keys::VerbEntry::primary_key);
+            if !graph_on_canvas
+                && self.hero_has_focus()
+                && !self.charts.shelf.holds
+                && !ctx.egui_wants_keyboard_input()
+                && token.is_some_and(|t| consume_token(ctx, t))
+            {
+                if self.change_chart() {
+                    self.answered(CHANGE_CHART);
+                } else {
+                    self.refuse_key(ctx, CHANGE_CHART);
+                }
+            }
+            return;
+        };
+        change.keys(ctx);
+        // With the keys on the chart, Esc clears its selection first and closes
+        // the section when there is none.
+        let bare = !change.has_keys(ctx) && !ctx.egui_wants_keyboard_input();
+        if bare
+            && !self.charts.doc.selection_active()
+            && !self.charts.shelf.holds
+            && self.hero_has_focus()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.close_change();
+        }
+    }
+
+    /// Open the Change section on the marks, from the keyboard or a menu.
+    /// Returns whether there is a chart on the canvas that takes changes.
+    pub(super) fn change_chart(&mut self) -> bool {
+        if !matches!(
+            self.availability_of(CHANGE_CHART),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        self.open_change(PartRequest {
+            part: Part::Marks,
+            lead: None,
+            keys: true,
+        });
+        true
+    }
+
+    /// Read `answer` from what the chart is, as it is kept.
+    fn with_change_facts<R>(&mut self, answer: impl FnOnce(&Facts<'_>) -> R) -> Option<R> {
+        let (table, _) = self.active_layer_profiles();
+        let layer = self.charts.shelf.active_layer;
+        let doc = &self.charts.doc;
+        let (live, composed) = doc.shelf_kept_page()?;
+        let channels = page_shelf_channels_for_layer(live, composed, layer)?;
+        let settings = page_axis_settings(doc, live, composed, layer, &channels, &table)?;
+        let path = ComponentPath(composed.plots.get(HERO_PLOT)?.path.clone());
+        Some(answer(&Facts {
+            spec: live.spec(),
+            path: &path,
+            layer,
+            channels: &channels,
+            settings: &settings,
+            table: &table,
+        }))
+    }
+
+    /// **Bring the open section up to date before it is drawn**: act on what
+    /// was asked for in the last frame, read what the part could become where
+    /// the chart or the part changed, and ask for the pictures in view.
+    pub(super) fn sync_change(&mut self, ctx: &egui::Context, mode: Mode) {
+        let Some(change) = self.charts.change.as_mut() else {
+            return;
+        };
+        let asked = change.take_asked();
+        for asked in asked {
+            self.answer_change(asked);
+            ctx.request_repaint();
+        }
+        let Some(change) = self.charts.change.as_ref() else {
+            return;
+        };
+        let part = change.part();
+        let Some((live, _)) = self.charts.doc.shelf_kept_page() else {
+            self.close_change();
+            return;
+        };
+        if !change.reads(live.spec()) {
+            let read = self.with_change_facts(|facts| {
+                (
+                    facts.spec.clone(),
+                    outcomes(facts, part),
+                    every_outcome(facts),
+                    facts.table.to_vec(),
+                )
+            });
+            match (read, self.charts.change.as_mut()) {
+                (Some((spec, listed, everything, table)), Some(change)) => {
+                    change.take_outcomes(spec, listed, everything, table);
+                }
+                _ => {
+                    self.close_change();
+                    return;
+                }
+            }
+        }
+        self.picture_changes(ctx, mode);
+    }
+
+    /// Ask the worker for the pictures of the rows in view that have none.
+    fn picture_changes(&mut self, ctx: &egui::Context, mode: Mode) {
+        let layer = self.charts.shelf.active_layer;
+        let Some(change) = self.charts.change.as_mut() else {
+            return;
+        };
+        let missing = change.unpictured();
+        if missing.is_empty() {
+            return;
+        }
+        let doc = &self.charts.doc;
+        let charts = missing
+            .into_iter()
+            .map(|id| {
+                let spec = change
+                    .outcome(&id)
+                    .and_then(|o| o.change())
+                    .and_then(|c| doc.changed_spec(HERO_PLOT, layer, c, change.table()));
+                (id, spec)
+            })
+            .collect();
+        let dir = doc
+            .shelf_kept_page()
+            .and_then(|(live, _)| live.base_dir().map(std::path::Path::to_path_buf));
+        change.make_pictures(charts, dir, mode, &self.charts.change_worker, ctx);
+    }
+
+    fn answer_change(&mut self, asked: Asked) {
+        let Some(change) = self.charts.change.as_ref() else {
+            return;
+        };
+        match asked {
+            Asked::Close => self.close_change(),
+            Asked::PutBack => {
+                self.charts.doc.drop_shelf_preview();
+            }
+            Asked::Preview(id) => {
+                if let Some(to) = change.outcome(&id).and_then(|o| o.change()).cloned() {
+                    self.preview_change(&id, &to);
+                }
+            }
+            Asked::PreviewTyped(id, text) => match self.typed_change(&id, &text) {
+                Some(Ok(to)) => self.preview_change(&format!("{id} {text}"), &to),
+                // Half a number is not yet wrong: it is refused on Enter.
+                Some(Err(_)) | None => {
+                    self.charts.doc.drop_shelf_preview();
+                }
+            },
+            Asked::Keep(id) => {
+                if let Some(to) = change.outcome(&id).and_then(|o| o.change()).cloned() {
+                    self.keep_change(&id, &id, &to);
+                }
+            }
+            Asked::KeepTyped(id, text) => match self.typed_change(&id, &text) {
+                Some(Ok(to)) => self.keep_change(&id, &format!("{id} {text}"), &to),
+                Some(Err(why)) => {
+                    if let Some(change) = self.charts.change.as_mut() {
+                        change.refuse(why);
+                    }
+                }
+                None => {}
+            },
+        }
+    }
+
+    /// The change `text` makes of the outcome `id`, or why it makes none.
+    fn typed_change(&mut self, id: &str, text: &str) -> Option<Result<Change, String>> {
+        let outcome = self.charts.change.as_ref()?.outcome(id)?.clone();
+        self.with_change_facts(|facts| outcome.answered(facts, text))
+    }
+
+    fn preview_change(&mut self, name: &str, to: &Change) {
+        let layer = self.charts.shelf.active_layer;
+        let (table, _) = self.active_layer_profiles();
+        self.charts
+            .doc
+            .preview_change(HERO_PLOT, layer, name, to, &table);
+    }
+
+    fn keep_change(&mut self, id: &str, name: &str, to: &Change) {
+        let layer = self.charts.shelf.active_layer;
+        let (table, _) = self.active_layer_profiles();
+        let label = self
+            .charts
+            .change
+            .as_ref()
+            .and_then(|c| c.outcome(id))
+            .map_or_else(|| id.to_string(), |o| o.label.clone());
+        if self
+            .charts
+            .doc
+            .keep_change(HERO_PLOT, layer, name, &label, to, &table)
+        {
+            if let Some(change) = self.charts.change.as_mut() {
+                change.kept();
+            }
+            self.rebind_shelf();
+        }
+    }
+}

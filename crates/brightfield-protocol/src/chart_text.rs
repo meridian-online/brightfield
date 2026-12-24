@@ -1221,6 +1221,18 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
             of => format!("{{ {}: {of} }}", func.wire_name()),
         });
     }
+    // A sort is a mapping too, and is written in braces for the same reason.
+    if let SpecValue::Sort {
+        channel,
+        by,
+        descending,
+        limit,
+    } = value
+    {
+        let sign = if *descending { "-" } else { "" };
+        let limit = limit.map_or_else(String::new, |n| format!(", limit: {n}"));
+        return Ok(format!("{{ {channel}: {sign}{by}{limit} }}"));
+    }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {
         Some(line) if !line.contains('\n') => Ok(line.to_string()),

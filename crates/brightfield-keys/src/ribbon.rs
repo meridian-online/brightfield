@@ -163,6 +163,7 @@ const GRID: &[Group] = &[
 ];
 const CHART: &[Group] = &[
     &[
+        entry("change-chart", "chart-dots"),
         entry("set-channel", "adjustments"),
         entry("put-column-on-x", "axis-x"),
         entry("put-column-on-y", "axis-y"),

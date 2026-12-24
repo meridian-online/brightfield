@@ -175,6 +175,13 @@ impl MeridianApp {
                         ctx.request_repaint();
                     }
                 }
+                // The Change section opens on the marks, as its key opens it.
+                Request::Verb(verb) if verb.as_str() == super::change_host::CHANGE_CHART => {
+                    taken = !graph_on_canvas && self.change_chart();
+                    if taken {
+                        ctx.request_repaint();
+                    }
+                }
                 // A step removed, a step picked, and an address copied are the
                 // Protocol model's whatever the canvas holds, as a column put
                 // on a channel is.

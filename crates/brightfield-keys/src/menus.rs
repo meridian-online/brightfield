@@ -195,6 +195,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 .concat()
                 .into_iter()
                 .chain([
+                    acts("change-chart"),
                     acts("set-channel"),
                     acts("put-column-on-x"),
                     acts("put-column-on-y"),

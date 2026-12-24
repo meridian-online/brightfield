@@ -285,7 +285,7 @@ pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
 
 /// [`hero_shelf_channels_for_layer`], read from the page `live` and `composed`
 /// draw: the page drawn, or the kept page a shelf preview replaced.
-fn page_shelf_channels_for_layer(
+pub(super) fn page_shelf_channels_for_layer(
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
     layer: usize,
@@ -327,7 +327,7 @@ fn hero_axis_settings(
 }
 
 /// [`hero_axis_settings`], read from the page `live` and `composed` draw.
-fn page_axis_settings(
+pub(super) fn page_axis_settings(
     doc: &ChartDoc,
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
@@ -551,7 +551,9 @@ impl MeridianApp {
     /// table's profiles when the active layer reads the held table (or has no
     /// named `from:` table), and the cached/lazily-profiled table profiles when
     /// the active layer reads another table.
-    fn active_layer_profiles(&mut self) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
+    pub(super) fn active_layer_profiles(
+        &mut self,
+    ) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
         let layers = hero_shelf_layers(&self.charts.doc);
         let active = self
             .charts
@@ -712,12 +714,12 @@ impl MeridianApp {
             self.charts.shelf.holds = true;
             self.shelf_sync_list();
         }
-        // A click on a part of an axis is the same way in again, on that part's
-        // row. It is taken whether or not a band was drawn, so a request made on
-        // a frame the band was not drawn on is not held for a later one.
-        if let Some(hit) = self.charts.doc.take_axis_request() {
+        // A click on a part of the chart opens the Change section on it. It is
+        // taken whether or not a band was drawn, so a request made on a frame
+        // the band was not drawn on is not held for a later one.
+        if let Some(request) = self.charts.doc.take_part_request() {
             if last.is_some() {
-                self.shelf_open_axis(hit);
+                self.open_change(request);
             }
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
@@ -824,49 +826,6 @@ impl MeridianApp {
             }
             ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, typing)));
         }
-    }
-
-    /// **Open the settings of the axis a click landed on, on the row its part
-    /// belongs to**: the title to `title`, the tick labels to `format`, the axis
-    /// line to `range`. It is the way `x` or `y`, `Tab` and the `j`s down to the
-    /// row would go: the pane is focused, the band holds the keys and has the
-    /// channel's cell open, and the list is turned to the settings with its
-    /// cursor on the row. A preview of a column belongs to the columns, so it is
-    /// backed out of, as `Tab` backs it out. The list is the card hung from the
-    /// cell.
-    fn shelf_open_axis(&mut self, hit: crate::pipeline::AxisHit) {
-        use brightfield_render::channel::Channel;
-        let channel = match hit.channel {
-            Channel::X => ShelfChannel::X,
-            Channel::Y => ShelfChannel::Y,
-            _ => return,
-        };
-        let row = match hit.part {
-            crate::pipeline::AxisPart::Title => crate::shelf::TITLE_ROW,
-            crate::pipeline::AxisPart::Labels => crate::shelf::FORMAT_ROW,
-            crate::pipeline::AxisPart::Line => crate::shelf::RANGE_ROW,
-        };
-        if !self.shelf_go_to(channel) {
-            return;
-        }
-        if self.protocol.doc.model.open_column_list_on_row(row) {
-            self.charts.doc.drop_shelf_preview();
-        }
-    }
-
-    /// **Open `channel`'s cell on the shelf**, as its key does from the band:
-    /// the hero pane is focused, the band holds the keys, and the cell's list
-    /// opens. `false` when no band has been drawn to open it on.
-    pub(super) fn shelf_go_to(&mut self, channel: ShelfChannel) -> bool {
-        let Some(band) = self.charts.shelf.band.as_mut() else {
-            return false;
-        };
-        band.activate(channel);
-        self.ws_mut().set_focus(PaneKey::new(CHART));
-        self.charts.shelf.holds = true;
-        self.charts.shelf.opened_this_frame = true;
-        self.shelf_sync_list();
-        true
     }
 
     /// A bare key while the band has the keys and no list is open.
@@ -1112,7 +1071,7 @@ impl MeridianApp {
 
     /// Hand every key back to the pane: the band's cell closes, its list closes,
     /// a column it was previewing is backed out of, and the band lets go.
-    fn shelf_release(&mut self) {
+    pub(super) fn shelf_release(&mut self) {
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.leave();
         }
@@ -1122,7 +1081,8 @@ impl MeridianApp {
         let pinned_by_bench = self.charts.doc.bench_preview_pinned();
         #[cfg(not(feature = "bench-hooks"))]
         let pinned_by_bench = false;
-        if !pinned_by_bench {
+        // …and so does one the Change section is drawing.
+        if !pinned_by_bench && self.charts.change.is_none() {
             self.charts.doc.drop_shelf_preview();
         }
         if self.charts.shelf.holds {

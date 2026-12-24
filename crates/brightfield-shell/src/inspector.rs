@@ -1349,6 +1349,8 @@ impl InspectorPane {
 pub enum Section {
     /// The operation a foot field or an operation form is asking.
     Operation,
+    /// What the part of the chart that was clicked could become.
+    Change,
     /// The selected column: what it is, its values, and what can be done
     /// with it.
     Column,
@@ -1370,6 +1372,7 @@ impl Section {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Operation => "Operation",
+            Self::Change => "Change",
             Self::Column => "Column",
             Self::Reads => "Reads",
             Self::Parameters => "Parameters",
@@ -1384,6 +1387,8 @@ impl Section {
 pub struct InspectorSelection {
     /// An operation is being asked: a foot field or an operation form is open.
     pub operation: bool,
+    /// A part of the chart was clicked, or the key for changing it was pressed.
+    pub change: bool,
     /// A column is selected, or a table a later step makes is on the canvas.
     pub column: bool,
     /// A chart document is open.
@@ -1393,13 +1398,16 @@ pub struct InspectorSelection {
 }
 
 /// The sections the inspector draws for `selection`, in the order they stack:
-/// Operation, then the column's, then the chart's Reads and Parameters, then
+/// Operation, then Change, then the column's, then the chart's Reads and Parameters, then
 /// the Protocol's Run parameters, then Step, which is always there and always last.
 #[must_use]
 pub fn sections_for(selection: &InspectorSelection) -> Vec<Section> {
     let mut sections = Vec::new();
     if selection.operation {
         sections.push(Section::Operation);
+    }
+    if selection.change {
+        sections.push(Section::Change);
     }
     if selection.chart {
         if selection.column {
@@ -1534,6 +1542,7 @@ mod tests {
     fn the_sections_stack_most_specific_first_with_step_last() {
         let all = InspectorSelection {
             operation: true,
+            change: true,
             column: true,
             chart: true,
             run_parameters: true,
@@ -1542,6 +1551,7 @@ mod tests {
             sections_for(&all),
             [
                 Section::Operation,
+                Section::Change,
                 Section::Column,
                 Section::Reads,
                 Section::Parameters,

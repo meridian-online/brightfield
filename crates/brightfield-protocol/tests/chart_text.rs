@@ -729,6 +729,37 @@ fn a_short_array_of_numbers_is_written_on_one_line() {
     );
 }
 
+/// A sort goes on one line in braces, with its limit where it has one, on a mark
+/// that lacks a sort and on one that carries one.
+#[test]
+fn a_sort_is_written_on_one_line() {
+    const BARS: &str = "data:\n  sales: { file: sales.parquet }\nplot:\n  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { sum: price }\nwidth: 300\n";
+    let sort = |descending, limit| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "sort".to_string(),
+        value: SpecValue::Sort {
+            channel: "x".to_string(),
+            by: "y".to_string(),
+            descending,
+            limit,
+        },
+    };
+    let ranked = write_chart_edit(BARS, &sort(true, Some(10))).expect("the edit is written");
+    assert_eq!(
+        changed_lines(BARS, &ranked),
+        vec![(None, Some("    sort: { x: -y, limit: 10 }".to_string()))]
+    );
+    let smallest = write_chart_edit(&ranked, &sort(false, None)).expect("the edit is written");
+    assert_eq!(
+        changed_lines(&ranked, &smallest),
+        vec![(
+            Some("    sort: { x: -y, limit: 10 }".to_string()),
+            Some("    sort: { x: y }".to_string()),
+        )]
+    );
+}
+
 /// An array of strings keeps each string quoted, so a hex colour keeps the `#`
 /// that would start a comment if it were bare.
 #[test]

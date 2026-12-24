@@ -2394,12 +2394,16 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
             .map(|(_, rect)| rect.center())
             .expect("the title band drew the chart's tab")
     };
-    let command = |win: &Window| {
-        win.app
-            .ribbon_command_rects()
+    // At this width the tab's last commands stand under `More (N)`.
+    let command = |win: &mut Window| {
+        let more = win.app.ribbon_overflow_rect().expect("the row has a More");
+        win.click(more.center());
+        win.settle();
+        let menu = win.app.ribbon_overflow_menu_rect().expect("More opened");
+        win.drawn
             .iter()
-            .find(|(name, _)| *name == VERB)
-            .map(|(_, rect)| rect.center())
+            .find(|(rect, text)| menu.contains(rect.center()) && text == "Put column on colour")
+            .map(|(rect, _)| rect.center())
             .expect("the chart's tab lists Put column on colour")
     };
     let fill = |win: &Window| {
@@ -2440,7 +2444,7 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
     let at = ribbon_tab(&win);
     win.click(at);
     win.applied.clear();
-    let at = command(&win);
+    let at = command(&mut win);
     win.click(at);
     assert!(
         win.applied.contains(&VERB),

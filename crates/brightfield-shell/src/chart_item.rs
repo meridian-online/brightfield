@@ -72,6 +72,7 @@ use meridian_design::chrome::{OverlayTokens, INK_DARK, INK_LIGHT, OVERLAY_DARK, 
 use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
+use crate::app::PartRequest;
 use crate::app::{
     AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, ChartDoc, HoverReadout, NormaliseSwitchDrawn,
     RegionsSwitchDrawn, ScaleSwitchDrawn, ShelfListState, UnmatchedNoteDrawn, CHART,
@@ -80,6 +81,7 @@ use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
+use crate::outcomes::Part;
 use crate::pipeline::{
     AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
@@ -352,7 +354,7 @@ pub struct ChartItem {
     /// The axis part a press landed on, until the button comes up. The press
     /// is the canvas's no longer (no brush starts from it), and the click is
     /// asked of the window on the release, if the pointer is still on the part.
-    axis_press: Option<crate::pipeline::AxisHit>,
+    part_press: Option<PartPress>,
     /// Whether the primary button was down over the raster last frame — the
     /// edge detector the drag state machine runs on.
     was_down: bool,
@@ -396,7 +398,7 @@ impl ChartItem {
     pub fn new() -> Self {
         Self {
             drag: None,
-            axis_press: None,
+            part_press: None,
             was_down: false,
             pan: None,
             was_secondary_down: false,
@@ -568,7 +570,9 @@ impl ChartItem {
             // together rather than unwrapped so the press cannot latch an
             // origin the page was not read in.
             if let Some((p, by)) = pointer.zip(frame_by) {
-                if let Some(plot) = plot_at(&doc.composed.plots, p) {
+                if on_hero_legend(doc, p) {
+                    self.part_press = Some(PartPress::Named(Part::Legend));
+                } else if let Some(plot) = plot_at(&doc.composed.plots, p) {
                     // Pressing on a tile selects the column it draws, whatever
                     // else the press goes on to do. It is here, on the press
                     // edge and outside the two conditions below, because
@@ -584,10 +588,13 @@ impl ChartItem {
                     // settings**, and the canvas under it never hears it: no
                     // brush starts from a title. Asked before the brush is,
                     // because a press that opened a row is not also a sweep.
-                    let axis = axis_target_under(doc, plot, p);
-                    self.axis_press = axis;
+                    let chrome = chrome_part_under(doc, plot, p);
+                    let on_chrome_part = chrome.is_some();
+                    self.part_press = chrome.or_else(|| {
+                        (doc.axis_targets_live && plot == HERO_PLOT).then_some(PartPress::Body(p))
+                    });
                     let handle = &doc.composed.plots[plot];
-                    if axis.is_none() && handle.gesture.is_some() && doc.is_live() {
+                    if !on_chrome_part && handle.gesture.is_some() && doc.is_live() {
                         // A press inside the plot's own committed rectangle
                         // moves it instead of starting a fresh sweep. Gated on
                         // `GestureClass::Interval`, so a point-toggle binding —
@@ -627,12 +634,9 @@ impl ChartItem {
         // would see this very click's release. The pointer must still be on the
         // part the press began on.
         if released {
-            if let Some(pressed) = self.axis_press.take() {
-                let still = pointer.and_then(|p| axis_target_under(doc, HERO_PLOT, p));
-                if still
-                    .is_some_and(|hit| (hit.channel, hit.part) == (pressed.channel, pressed.part))
-                {
-                    doc.request_axis(pressed);
+            if let Some(pressed) = self.part_press.take() {
+                if let Some(request) = pointer.and_then(|p| part_clicked(doc, pressed, p)) {
+                    doc.request_part(request);
                     repaint = true;
                 }
             }
@@ -907,6 +911,101 @@ fn axis_target_under(
         return None;
     }
     Some(hit)
+}
+
+/// What a press on the hero landed on, held until its release says whether it
+/// was a click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PartPress {
+    /// A part of an axis.
+    Axis(AxisHit),
+    /// The title, or the legend.
+    Named(Part),
+    /// Anywhere else on the plot, at this point.
+    Body(kurbo::Point),
+}
+
+/// How far the pointer may move between a press and its release for the two to
+/// be a click on the plot, in logical pixels: a sweep moves further.
+const CLICK_REACH: f64 = 3.0;
+
+/// **The part of the hero drawn outside its marks at `p`**: an axis part, the
+/// title or the legend, while the window draws the shelf band
+/// ([`ChartDoc::axis_targets_live`]).
+fn chrome_part_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> Option<PartPress> {
+    if let Some(hit) = axis_target_under(doc, plot, p) {
+        return Some(PartPress::Axis(hit));
+    }
+    if !doc.axis_targets_live || plot != HERO_PLOT {
+        return None;
+    }
+    let handle = doc.composed.plots.get(plot)?;
+    let local = kurbo::Point::new(p.x - handle.rect.x, p.y - handle.rect.y);
+    handle
+        .title_box
+        .is_some_and(|title| title.contains(local))
+        .then_some(PartPress::Named(Part::Title))
+}
+
+/// Whether `p` is on the hero's legend, which stands beside the plot's own box.
+fn on_hero_legend(doc: &ChartDoc, p: kurbo::Point) -> bool {
+    let Some(handle) = doc
+        .composed
+        .plots
+        .get(HERO_PLOT)
+        .filter(|_| doc.axis_targets_live)
+    else {
+        return false;
+    };
+    [handle.legend_right, handle.legend_below]
+        .into_iter()
+        .flatten()
+        .any(|r| p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height)
+}
+
+/// **The part a press and its release at `p` clicked**, or `None` when the
+/// pointer left what it pressed.
+///
+/// On the plot itself, a click is on the marks where one is under the pointer.
+/// A plot whose marks cannot be asked what is under a point, such as category
+/// bars, takes every click on it as one on its marks, since those are what
+/// fills it. The search box is given the keys unless the click was also a
+/// selection's, whose keys stay the chart's.
+fn part_clicked(doc: &mut ChartDoc, pressed: PartPress, p: kurbo::Point) -> Option<PartRequest> {
+    let request = |part, lead, keys| PartRequest { part, lead, keys };
+    match pressed {
+        PartPress::Axis(was) => {
+            let hit = axis_target_under(doc, HERO_PLOT, p)?;
+            let part = match hit.channel {
+                Channel::X => Part::X,
+                _ => Part::Y,
+            };
+            ((hit.channel, hit.part) == (was.channel, was.part))
+                .then(|| request(part, Some(hit.part), true))
+        }
+        PartPress::Named(Part::Legend) => {
+            on_hero_legend(doc, p).then(|| request(Part::Legend, None, true))
+        }
+        PartPress::Named(part) => (chrome_part_under(doc, HERO_PLOT, p) == Some(pressed))
+            .then(|| request(part, None, true)),
+        PartPress::Body(was) => {
+            if (p - was).hypot() > CLICK_REACH {
+                return None;
+            }
+            let handle = doc.composed.plots.get(HERO_PLOT)?;
+            let selects = handle
+                .gesture
+                .as_ref()
+                .is_some_and(|g| gesture_for(g.kind) == GestureClass::Point);
+            let answers = handle.hover.is_some() || handle.shapes.is_some();
+            let part = if !answers || mark_under(doc, HERO_PLOT, p) {
+                Part::Marks
+            } else {
+                Part::Space
+            };
+            Some(request(part, None, !selects))
+        }
+    }
 }
 
 /// Cheap, query-free mark checks at `p` (page-local logical pixels): a point

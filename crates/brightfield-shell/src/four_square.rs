@@ -270,7 +270,7 @@ impl Cell {
 }
 
 /// A cell's picture, composed into its body, or why it could not be.
-type Picture = Result<crate::pipeline::Composed, String>;
+pub(crate) type Picture = Result<crate::pipeline::Composed, String>;
 
 /// A cell's picture as the canvas host last rastered it.
 #[derive(Clone, Copy)]
@@ -282,17 +282,25 @@ struct Raster {
 }
 
 /// One cell picture returned by [`FourSquareWorker`].
-struct CellPicture {
+pub(crate) struct CellPicture {
     generation: u64,
-    index: usize,
-    picture: Picture,
+    pub(crate) index: usize,
+    pub(crate) picture: Picture,
+}
+
+/// The chart a picture is of.
+pub(crate) enum PictureOf {
+    /// A spec's text, its tables given as whole paths.
+    Text(String),
+    /// A spec already read, with the folder its relative files are under.
+    Spec(Box<brightfield_spec::ast::Spec>, Option<std::path::PathBuf>),
 }
 
 /// One cell specification handed to [`FourSquareWorker`].
-struct CellJob {
-    index: usize,
-    source: String,
-    viewport: brightfield_spec::layout::Rect,
+pub(crate) struct CellJob {
+    pub(crate) index: usize,
+    pub(crate) source: PictureOf,
+    pub(crate) viewport: brightfield_spec::layout::Rect,
 }
 
 /// A batch of cell compositions requested for one four-square generation.
@@ -306,11 +314,11 @@ struct ComposeJob {
 }
 
 /// Active background composition awaiting cell pictures on the UI thread.
-struct InFlight {
+pub(crate) struct InFlight {
     generation: u64,
     cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<CellPicture>,
-    remaining: usize,
+    pub(crate) rx: mpsc::Receiver<CellPicture>,
+    pub(crate) remaining: usize,
 }
 
 impl Drop for InFlight {
@@ -355,6 +363,39 @@ impl FourSquareWorker {
         {
             job.cancel.store(true, Ordering::Release);
         }
+    }
+
+    /// Ask for `cells`' pictures in `mode`, in order, in place of any batch
+    /// asked for before. Dropping what this returns stops the batch between
+    /// two pictures.
+    ///
+    /// # Errors
+    ///
+    /// When no thread could be started to draw on.
+    pub(crate) fn compose(
+        &self,
+        generation: u64,
+        cells: Vec<CellJob>,
+        mode: Mode,
+        wake: &egui::Context,
+    ) -> std::io::Result<InFlight> {
+        let remaining = cells.len();
+        let (send, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ask(ComposeJob {
+            generation,
+            cells,
+            mode,
+            cancel: Arc::clone(&cancel),
+            send,
+            wake: wake.clone(),
+        })?;
+        Ok(InFlight {
+            generation,
+            cancel,
+            rx,
+            remaining,
+        })
     }
 
     fn ask(&self, job: ComposeJob) -> std::io::Result<()> {
@@ -445,11 +486,23 @@ impl FourSquareWorker {
 /// small local files once per cell so multi-mark previews do not re-parse disk
 /// files on every mark query.
 fn compose_preview_cell(
-    source: &str,
+    source: &PictureOf,
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
 ) -> Picture {
-    let mut loaded = crate::pipeline::LiveDashboard::load_str_unsampled(source, None)?;
+    use crate::pipeline::LiveDashboard;
+    let mut loaded = match source {
+        PictureOf::Text(text) => LiveDashboard::load_str_unsampled(text, None)?,
+        PictureOf::Spec(spec, dir) => LiveDashboard::load_parsed_unsampled(
+            brightfield_spec::parse::ParseOutput {
+                spec: (**spec).clone(),
+                warnings: Vec::new(),
+                base_dir: dir.clone(),
+            },
+            None,
+            dir.as_deref(),
+        )?,
+    };
     loaded.materialise_small_files();
     let mut live = loaded.sampled();
     live.set_viewport(viewport);
@@ -727,7 +780,7 @@ impl FourSquare {
                 let vp = cell_viewport(&self.cells[index], body);
                 Some(CellJob {
                     index,
-                    source,
+                    source: PictureOf::Text(source),
                     viewport: vp,
                 })
             })
@@ -735,33 +788,18 @@ impl FourSquare {
         if jobs.is_empty() {
             return;
         }
-        let remaining = jobs.len();
-        let (send, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let job = ComposeJob {
-            generation,
-            cells: jobs,
-            mode,
-            cancel: Arc::clone(&cancel),
-            send,
-            wake: ctx.clone(),
-        };
-        if let Err(err) = worker.ask(job) {
-            for (index, source) in self.preview_sources.iter().enumerate() {
-                if source.is_some() {
-                    self.pictures[index] =
-                        Some(Err(format!("could not start preview worker: {err}")));
-                    self.picture_generations[index] += 1;
+        match worker.compose(generation, jobs, mode, ctx) {
+            Ok(in_flight) => self.in_flight = Some(in_flight),
+            Err(err) => {
+                for (index, source) in self.preview_sources.iter().enumerate() {
+                    if source.is_some() {
+                        self.pictures[index] =
+                            Some(Err(format!("could not start preview worker: {err}")));
+                        self.picture_generations[index] += 1;
+                    }
                 }
             }
-            return;
         }
-        self.in_flight = Some(InFlight {
-            generation,
-            cancel,
-            rx,
-            remaining,
-        });
     }
 }
 
