@@ -623,7 +623,7 @@ pub enum QueryPlan {
         modulus: u32,
         /// The column whose rows are kept or left out together, for an area
         /// whose series stack: `hash(_s."<column>")` stands in for `hash(_s)`,
-        /// so one value in `modulus` survives with every row that holds it.
+        /// so one value in `modulus` survives, with the rows that hold it.
         whole: Option<String>,
     },
 
