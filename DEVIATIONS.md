@@ -633,3 +633,25 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
+## DEV-0022 — transforms — a bin with `interval: number` or `interval: date` written
+
+**Mosaic behaviour.** Mosaic documents `number` as numeric binning, even over dates, and `date` as a unit of time picked from the data's extent. Its code passes either word to DuckDB as the unit of time itself, which DuckDB refuses, so the mark does not draw.
+
+
+**Brightfield behaviour.** Both do what Mosaic documents. `number` over a date column cuts the time in milliseconds, and `date` is the bin a date column has with no interval written.
+
+
+**Rationale.** The documentation says what an author who writes either word wants, and there is no picture of Mosaic's to match.
+
+
+## DEV-0023 — transforms — sketches (`hllSketch`, `cpcSketch`, `kllSketch` and those that read them) in the Mac App Store edition
+
+**Mosaic behaviour.** Mosaic writes the functions of DuckDB's `datasketches` extension, and leaves loading it to the author.
+
+
+**Brightfield behaviour.** The full edition loads the extension for a chart that uses a sketch and installs it the first time. The Mac App Store edition does not run sketches: the mark is refused with the extension's name, and the rest of the page draws.
+
+
+**Rationale.** An app from the Mac App Store may not download code to run.
+
+
