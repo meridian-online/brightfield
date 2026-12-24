@@ -9,9 +9,9 @@
 //! shelf and are written here: the order of the bars, turning them on their
 //! side, and a target line.
 //!
-//! Nothing here draws, and nothing here asks the engine: [`outcomes`] reads the
-//! spec, the profile of the chart's table and the shelf's rows, so opening the
-//! section costs no query.
+//! [`outcomes`] reads the spec, the profile of the chart's table and the shelf's
+//! rows, which the window already holds, so opening the section waits on no
+//! query.
 
 use brightfield_engine::ColumnProfile;
 use brightfield_spec::analysis::ComponentPath;

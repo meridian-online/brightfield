@@ -355,22 +355,28 @@ fn opening_the_section_over_a_million_rows_holds_no_frame() {
     ));
     win.settle();
 
+    // Each frame is timed by itself, so a slow one cannot hide among others.
+    let shift_e = crate::support::scenes::chord(egui::Modifiers::SHIFT, egui::Key::E);
     let began = Instant::now();
-    win.press("shift-e");
+    win.run(vec![vec![shift_e]]);
     let opened = began.elapsed();
+    let mut longest = opened;
+    let mut frame = |win: &mut Window| {
+        let began = Instant::now();
+        win.run(vec![Vec::new()]);
+        longest = longest.max(began.elapsed());
+    };
+    frame(&mut win);
     assert!(part(&win).is_some(), "{}", win.said());
 
-    let began = Instant::now();
-    let mut longest = std::time::Duration::ZERO;
-    let want = win.app.change_section().unwrap().drawn().rows.len();
-    while win.app.change_section().unwrap().pictures_ready() < want.min(3) {
-        let frame = Instant::now();
-        win.settle();
-        longest = longest.max(frame.elapsed() / 2);
+    let want = win.app.change_section().unwrap().drawn().rows.len().min(3);
+    assert!(want > 0, "the section lists nothing");
+    while win.app.change_section().unwrap().pictures_ready() < want {
+        frame(&mut win);
         assert!(began.elapsed().as_secs() < 60, "no pictures in a minute");
     }
     println!(
-        "open {opened:?} (3 frames); first pictures {:?}; longest frame {longest:?}",
+        "opening frame {opened:?}; {want} pictures after {:?}; longest frame {longest:?}",
         began.elapsed()
     );
     let _ = std::fs::remove_dir_all(&dir);

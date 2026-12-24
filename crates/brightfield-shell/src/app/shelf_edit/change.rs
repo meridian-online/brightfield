@@ -130,8 +130,8 @@ impl ChartDoc {
     }
 
     /// The spec `change` makes of the chart as it is kept, for a small picture
-    /// of it: nothing is loaded, drawn or kept. `None` where it changes nothing
-    /// or cannot be written.
+    /// of it, made without loading a page. `None` where the edit is refused or
+    /// leaves the chart as it is.
     #[must_use]
     pub fn changed_spec(
         &self,

@@ -849,7 +849,7 @@ pub fn put_colour_layer(
 }
 
 /// The marks a colour put on the layer at `layer_index` of `plot` paints: the
-/// ones that read the selection, or the layer's first where none does.
+/// ones that read the selection, or the layer's first in a layer without one.
 fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, ShelfRefusal> {
     let marks = marks_of(plot);
     if marks.is_empty() {
