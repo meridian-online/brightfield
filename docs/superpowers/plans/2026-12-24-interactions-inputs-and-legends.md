@@ -11,7 +11,7 @@ Spec: `docs/superpowers/specs/2026-12-24-interactions-inputs-and-legends-design.
 | Inputs | 6, 7 | when the first has merged |
 | Legends | 8 | when the first has merged |
 
-The last three do not depend on each other. Each pull request does its own share of Task 9. A name still waiting for a later one stays Unimplemented and is still reported, so each can merge alone.
+The last three do not depend on each other. Each pull request does its own share of Task 9. A name still waiting for a later one stays Unimplemented and is still reported. Two are marked as working today and are not: `input: menu`, which is never drawn, and `as` on a colour legend, which cannot be clicked. They stay as they are until the Inputs and Legends pull requests, so no pull request leaves a file worse off than `main` does, and each can merge alone.
 
 Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7.
 
@@ -70,6 +70,6 @@ Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for n
 
 ## Task 9: examples, docs and the gate, in each pull request
 
-- The walk over every published file, which starts in the first pull request with the names still to come listed as allowed. Each later one takes its names off the list, and the last leaves it empty. An example under `examples/`.
+- The walk over every published file, which starts in the first pull request with a list of temporary allowances. Each is a warning kind with the names or the file it covers, and the pull request that removes it: `Unimplemented` for the pan and zoom names (Pan and zoom); `Unimplemented` for `search` and `table`, and an incomplete slider in `athlete-height` (Inputs); `Unimplemented` for `opacity` and `symbol`, and `LegendBindingNonCrossfilter` in `weather` (Legends). An allowance nothing uses fails the walk, so none outlives its cause. The last to merge leaves only the limits the spec keeps. An example under `examples/`.
 - A `docs/` page with its line in `CLAUDE.md`; `docs/source-layout.md`; `deviations.yaml` and `DEVIATIONS.md`; a changelog entry. What a pull request builds moves from the spec into the docs page; the last to merge removes the spec and this plan.
 - `cargo xtask gate <pr>`: the whole gate, tens of minutes.
