@@ -777,7 +777,7 @@ impl MakingOperator {
     }
 
     /// The lines the slot says under the form's notice for the draft as it stands
-    /// ([`OperatorUi::notes`]): none for an operator with no slot, or a slot with no notes.
+    /// ([`OperatorUi::notes`]), empty for an operator with no slot or a slot with no notes.
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
         self.slot

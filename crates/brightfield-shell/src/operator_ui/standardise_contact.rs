@@ -20,8 +20,8 @@ enum Reads {
     Other,
 }
 
-/// The words of a column's name in lower case, split on anything that is not a
-/// letter or digit and on a change from lower to upper case, so `homeTel` and
+/// The words of a column's name in lower case, split at a character that is not a
+/// letter or digit and at a change from lower to upper case, so `homeTel` and
 /// `home_tel` both hold `tel` and `hotel` does not.
 fn words(column: &str) -> Vec<String> {
     let mut out = Vec::new();

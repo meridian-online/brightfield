@@ -309,7 +309,7 @@ pub const LIBPOSTAL_ASSETS_DIR: &str = "BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR";
 /// nights, each with the variable its step reads it from. The run's `HOME` is a scratch
 /// folder deleted when it ends, so whatever must outlive a night is named here: the managed
 /// DuckDB build, the parity check's two arc builds (one compiling DuckDB), and the 1.9 GB
-/// address model, which would otherwise be a 763 MB download every night.
+/// address model, which would otherwise be a 763 MB download each night.
 fn kept_folders(gate_dir: &Path) -> [(&'static str, PathBuf); 3] {
     [
         (
