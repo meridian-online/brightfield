@@ -101,6 +101,14 @@ DUCKDB_SKIP_DIRS = {
     ".git", "build", "test", "tests", "benchmark", "data", "catch", "imdb",
     "tpch", "tpcds", "delta", "demo_capi", "vcpkg_ports", "swift",
 }
+# Crates that vendor another project's C source below their top folder, with
+# the licence files that source carries there. `licence_files` reads a crate's
+# top folder only, so without these a crate such as libpostal-sys would be
+# given generic licence text and lose the copyright notices its licences ask
+# copies to carry. A file named here that is absent stops the build.
+VENDORED_LICENCES = {
+    "libpostal-sys": ["libpostal/LICENSE", "libpostal/src/sparkey/LICENSE"],
+}
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([.\-_].*)?$", re.I)
 
 
@@ -426,6 +434,13 @@ def licence_files(package):
     if package.get("license_file"):
         path = os.path.normpath(os.path.join(directory, package["license_file"]))
         if os.path.isfile(path) and path not in paths:
+            paths.append(path)
+    for inner in VENDORED_LICENCES.get(package["name"], []):
+        path = os.path.join(directory, inner)
+        if not os.path.isfile(path):
+            fail(f"{package['name']} {package['version']} has no {inner}; "
+                 "update VENDORED_LICENCES to where its vendored source's licences are")
+        if path not in paths:
             paths.append(path)
     return [(os.path.relpath(p, directory), p) for p in paths]
 

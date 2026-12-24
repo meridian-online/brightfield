@@ -417,6 +417,7 @@ static PARQUET_PICKED_SLOT: OperatorUi = OperatorUi {
     defaults: parquet_defaults,
     field_widget: Some(parquet_dest_field),
     name_rule: parquet_name,
+    notes: None,
 };
 
 #[test]

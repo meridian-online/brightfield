@@ -44,14 +44,16 @@ pub const NIGHTLY_MISSING: Flag = Flag {
 };
 
 /// Main's nightly network alarm failed: a shipped start that reads the open
-/// lake, the layer under it, or the tests over the pinned FineType bundle. A
-/// reader would see the first two fail, so it asks for a person, though a
+/// lake, the layer under it, the international address or Splink step run for
+/// real, the published Mosaic examples' comparison, or the tests over the
+/// pinned FineType bundle. A reader would see the first of these fail, so it
+/// asks for a person, though a
 /// host being down does not make main red. The nightly gate raises and
 /// clears it; the pull-request gate does not read the network tests.
 pub const NIGHTLY_NETWORK: Flag = Flag {
     label: "nightly-network",
     title: "main's nightly network tests failed",
-    body: "The nightly gate runs the network alarm tests on main and posts their verdict as the `nightly-network` commit status. They failed: a shipped start that reads the open lake, DuckDB's reading of the lake under it, or the grid's tests over the pinned FineType bundle. A reader opening that start would see it fail, or the bundle tests caught a regression. A host being down fails them too, so this does not make main red. The nightly closes this issue when they pass again.",
+    body: "The nightly gate runs the network alarm tests on main and posts their verdict as the `nightly-network` commit status. One of them failed: a shipped start that reads the open lake, DuckDB's reading of the lake under it, the international address step run with its downloaded model, the Splink step run through uv, the published Mosaic examples compared with Mosaic, or the grid's tests over the pinned FineType bundle. The nightly's log names the one. A reader opening that start or running that step would see it fail, or the comparison or the bundle tests caught a regression. A host being down fails them too, so this does not make main red. The nightly closes this issue when they pass again.",
     attention: "main's nightly network tests failed",
     asks_for_a_person: true,
 };

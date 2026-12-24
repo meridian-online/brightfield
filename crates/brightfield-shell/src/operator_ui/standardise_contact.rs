@@ -83,9 +83,9 @@ fn defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
     let name = match cursor_reads {
         Some(Reads::Phone) => first(Reads::Name),
         // The cursor's column is the name when it reads as one, and when it reads as
-        // neither and no column's name says it holds names.
+        // neither and no column's name says it holds names or phone numbers.
         Some(Reads::Name) => cursor,
-        Some(Reads::Other) => first(Reads::Name).or(cursor),
+        Some(Reads::Other) => first(Reads::Name).or(cursor.filter(|_| phone.is_none())),
         None => first(Reads::Name),
     };
     // With no cursor and no column that reads as either, the first column is proposed as
@@ -262,6 +262,14 @@ mod tests {
             checked.valid,
             "seeded defaults must pass check_operator_with: {:?}",
             checked.faults
+        );
+    }
+
+    #[test]
+    fn an_unrelated_cursor_column_is_no_name_beside_a_phone_column() {
+        assert_eq!(
+            proposed(&["id", "phone"], Some("id")),
+            (None, Some("phone".to_string()))
         );
     }
 
