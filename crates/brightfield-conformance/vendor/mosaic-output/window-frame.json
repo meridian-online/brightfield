@@ -1,0 +1,70 @@
+{
+  "example": "window-frame",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "stroke": {"value":"#ccc"},
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {"column":"Close","expression":"\"Close\""}
+          },
+          "data": {
+            "rows": 1260,
+            "summary": {
+              "Close": {"type":"value","nulls":0,"min":56.254284,"max":190.039993,"sum":144544.6485},
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":1823446339200000}
+            }
+          }
+        },
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "stroke": {"value":"black"},
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {
+              "column": "y",
+              "expression": "avg(\"Close\") OVER (ORDER BY \"Date\" RANGE BETWEEN INTERVAL 15 DAYS PRECEDING AND INTERVAL 15 DAYS FOLLOWING)"
+            }
+          },
+          "data": {
+            "rows": 1260,
+            "summary": {
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":1823446339200000},
+              "y": {"type":"value","nulls":0,"min":59.49768686,"max":177.9491678,"sum":144525.5234}
+            }
+          }
+        },
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "stroke": {"value":"firebrick"},
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {
+              "column": "y",
+              "expression": "avg(\"Close\") OVER (ORDER BY \"Date\" RANGE BETWEEN INTERVAL 3 MONTHS PRECEDING AND INTERVAL 3 MONTHS FOLLOWING)"
+            }
+          },
+          "data": {
+            "rows": 1260,
+            "summary": {
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":1823446339200000},
+              "y": {"type":"value","nulls":0,"min":62.28072528,"max":173.6630168,"sum":144547.4985}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1368403200000,1525996800000]},
+        "y": {"type":"linear","time":false,"domain":[56.254284,190.039993]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}

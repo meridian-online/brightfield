@@ -1,0 +1,129 @@
+{
+  "example": "linear-regression-10m",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "RasterMark",
+          "channels": {
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"delay","expression":"\"delay\""},
+            "imageRendering": {"value":"pixelated"}
+          },
+          "grid": {"counts":true,"bins":[145,88],"x":[0,24],"y":[-60,180]},
+          "data": {
+            "rows": 4137,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":144,"sum":366769},
+              "cell_y": {"type":"value","nulls":0,"min":1,"max":87,"sum":134095},
+              "value": {"type":"value","nulls":0,"min":1,"max":42,"sum":19869}
+            }
+          }
+        },
+        {
+          "type": "line",
+          "class": "RegressionMark",
+          "channels": {
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"delay","expression":"\"delay\""},
+            "stroke": {"value":"gray"},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
+          },
+          "data": {
+            "rows": 1,
+            "columns": {
+              "intercept": {"type":"value","values":[-10.72024414]},
+              "n": {"type":"value","values":[20000]},
+              "slope": {"type":"value","values":[1.389403993]},
+              "ssx": {"type":"value","values":[454418.9944]},
+              "ssy": {"type":"value","values":[19934049.34]},
+              "x0": {"type":"value","values":[0]},
+              "x1": {"type":"value","values":[23.98333359]},
+              "xm": {"type":"value","values":[13.55699583]}
+            }
+          }
+        },
+        {
+          "type": "line",
+          "class": "RegressionMark",
+          "channels": {
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"delay","expression":"\"delay\""},
+            "stroke": {"value":"firebrick"},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
+          },
+          "data": {
+            "rows": 1,
+            "columns": {
+              "intercept": {"type":"value","values":[-10.72024414]},
+              "n": {"type":"value","values":[20000]},
+              "slope": {"type":"value","values":[1.389403993]},
+              "ssx": {"type":"value","values":[454418.9944]},
+              "ssy": {"type":"value","values":[19934049.34]},
+              "x0": {"type":"value","values":[0]},
+              "x1": {"type":"value","values":[23.98333359]},
+              "xm": {"type":"value","values":[13.55699583]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,24]},
+        "y": {"type":"linear","time":false,"domain":[-60,180]},
+        "color": {"type":"symlog","time":false,"domain":[0,42]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"menu","as":"data","options":["flights10m","flights10p","flights5p","flights1p"]}],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "query",
+          "value": [[6,18],[0.3428571429,120.3428571]],
+          "predicate": "((\"time\" BETWEEN 6 AND 18) AND (\"delay\" BETWEEN 0.34285714285714874 AND 120.34285714285716))",
+          "rows": 6459
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 2,
+          "data": {
+            "rows": 1,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":7.364174429,"max":7.364174429,"sum":7.364174429},
+              "n": {"type":"value","nulls":0,"min":6459,"max":6459,"sum":6459},
+              "slope": {"type":"value","nulls":0,"min":1.109636486,"max":1.109636486,"sum":1.109636486},
+              "ssx": {"type":"value","nulls":0,"min":76165.36019,"max":76165.36019,"sum":76165.36019},
+              "ssy": {"type":"value","nulls":0,"min":3464955.749,"max":3464955.749,"sum":3464955.749},
+              "x0": {"type":"value","nulls":0,"min":6,"max":6,"sum":6},
+              "x1": {"type":"value","nulls":0,"min":18,"max":18,"sum":18},
+              "xm": {"type":"value","nulls":0,"min":12.4452392,"max":12.4452392,"sum":12.4452392}
+            }
+          }
+        }
+      ]
+    },
+    {"input":0,"left_out":"the other choices read tables the example samples at random"}
+  ]
+}
