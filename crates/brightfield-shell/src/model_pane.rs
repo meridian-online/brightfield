@@ -1254,7 +1254,8 @@ impl ModelPane {
     fn start_pass(&mut self, discovery: Box<dyn Discovery + Send>, pass: Pass) {
         self.landed = None;
         self.write_retry_due = None;
-        // The old pass is told to stop before the new one starts.
+        // The old pass is told to stop before the new one starts, so one whose worker is slow to
+        // begin never takes itself for the newer.
         self.running_pass = None;
         self.running_pass = Some(RunningPass::start(discovery, &self.protocol, pass));
     }
@@ -1304,8 +1305,8 @@ impl ModelPane {
         Some(self.fold_pass(pass, answer))
     }
 
-    /// [`Self::poll_discovery`], waiting for every pass to land, the full pass a sample pass starts
-    /// among them, and reading an edit still waiting out its pause rather than waiting for it.
+    /// [`Self::poll_discovery`], waiting for the running pass to land, and for the full pass when
+    /// that was a sample pass, and reading an edit still waiting out its pause rather than waiting for it.
     /// Answers what came of the last pass folded in: `None` when no pass is out, or the edit does
     /// not settle.
     pub fn finish_discovery(&mut self) -> Option<Dispatched> {

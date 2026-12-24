@@ -245,7 +245,9 @@ impl Discovery for Dovetail {
         cancel: &Cancel,
     ) -> Result<Model, String> {
         let dir = &protocol.dir;
-        let started = begin_pass(dir, pass);
+        let Some(started) = begin_pass(dir, pass, cancel) else {
+            return Err(SUPERSEDED.to_string());
+        };
         let answered = self.run_child(protocol, pass, started, cancel);
         if pass == Pass::Full {
             let passes = passes();
@@ -292,9 +294,14 @@ struct Started {
 }
 
 /// Take the next generation of `pass` for `dir` and remove the proposals it makes stale: its own,
-/// and for a sample pass the full one, which was folded from an older sample.
-fn begin_pass(dir: &Path, pass: Pass) -> Started {
+/// and for a sample pass the full one, which was folded from an older sample. `None`, with nothing
+/// touched, when `cancel` was requested before the pass got this far: its successor may have begun
+/// already, and is the latest (`a_pass_cancelled_before_it_begins_leaves_its_successors_proposals`).
+fn begin_pass(dir: &Path, pass: Pass, cancel: &Cancel) -> Option<Started> {
     let mut passes = passes();
+    if cancel.requested() {
+        return None;
+    }
     let own = passes.entry((dir.to_path_buf(), pass)).or_insert(0);
     *own += 1;
     let own = *own;
@@ -306,7 +313,7 @@ fn begin_pass(dir: &Path, pass: Pass) -> Started {
         .get(&(dir.to_path_buf(), Pass::Sample))
         .copied()
         .unwrap_or(0);
-    Started { own, sample }
+    Some(Started { own, sample })
 }
 
 /// A run's own files: the database copy and its `.wal`, the child's out file and the `.writing`

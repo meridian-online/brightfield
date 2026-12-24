@@ -658,6 +658,25 @@ fn a_failed_sample_pass_answers_its_stderr_and_leaves_no_proposal_to_verify() {
     );
 }
 
+/// A worker slow to start may reach its pass after a newer one has begun. Cancelled by then, it
+/// leaves the newer pass's proposals where they are and does not make itself the latest.
+#[test]
+fn a_pass_cancelled_before_it_begins_leaves_its_successors_proposals() {
+    let protocol = dovetail_protocol("dovetail-cancelled-early");
+    let dovetail = Dovetail::new(&runner());
+    dovetail
+        .discover(&protocol, Pass::Sample)
+        .expect("the newer pass answers");
+    let proposal = proposal_file(&protocol.dir, Pass::Sample);
+    assert!(proposal.is_file());
+    let cancel = Cancel::default();
+    cancel.request();
+    for pass in [Pass::Sample, Pass::Full] {
+        assert!(dovetail.discover_until(&protocol, pass, &cancel).is_err());
+        assert!(proposal.is_file(), "{pass:?} left the newer proposal");
+    }
+}
+
 #[test]
 fn full_pass_reads_the_file_the_sample_save_wrote() {
     let mut pane = retail_pane("reads-after-save");
