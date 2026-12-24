@@ -9,6 +9,7 @@ use brightfield_spec::ast::Spec;
 use brightfield_spec::parse::ParseWarning;
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::emit::{emit_sources, SourceKindTag};
+use brightfield_sql::lower::SourceFacts;
 
 use crate::error::EngineError;
 use crate::extensions::{self, Extensions};
@@ -719,7 +720,7 @@ impl Engine {
             })
             .collect();
 
-        let session = Session {
+        let mut session = Session {
             conn,
             spec,
             analysis,
@@ -742,10 +743,12 @@ impl Engine {
             scan_tally: RefCell::new(None),
             copy_budget_baseline,
             hidden_columns: BTreeSet::new(),
+            stored_row_order: false,
             materialised_plain: BTreeSet::new(),
-            geometry_keys: indexmap::IndexMap::new(),
+            source_facts: SourceFacts::default(),
             last_mark_query_ms: Vec::new(),
         };
+        session.read_source_facts();
 
         Ok(LoadResult {
             session,

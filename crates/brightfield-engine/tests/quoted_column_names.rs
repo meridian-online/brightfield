@@ -14,7 +14,7 @@ use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::cube::derive_cube;
 use brightfield_sql::emit::{emit_all_queries, emit_query_keyed, emit_sources, lower_mark_plan};
 use brightfield_sql::ir::{Predicate, ScalarValue};
-use brightfield_sql::lower::GeometryKey;
+use brightfield_sql::lower::{GeometryKey, SourceFacts};
 use duckdb::Connection;
 use indexmap::IndexMap;
 
@@ -294,7 +294,11 @@ fn geo_lowerer_escapes_quoted_column_names() {
             shapes_key: HOSTILE_X.to_string(),
         },
     );
-    let emitted = emit_query_keyed(&spec, 0, None, None, &[], None, &keys).expect("keyed lowers");
+    let facts = SourceFacts {
+        geometry_keys: keys,
+        ..SourceFacts::default()
+    };
+    let emitted = emit_query_keyed(&spec, 0, None, None, &[], None, &facts).expect("keyed lowers");
     let (rows, cols) = run_query(&conn, &emitted.sql, "keyed geo");
     assert_eq!(rows, 2);
     assert!(cols.iter().any(|c| c == HOSTILE_X));

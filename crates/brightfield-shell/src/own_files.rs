@@ -11,7 +11,7 @@
 //! Protocol so nothing later mistakes it for data the analyst gave. The data packages are the
 //! boundary file the model is built from; FineType will write them once it can.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -431,9 +431,9 @@ pub fn add_sources_with(
         let model = if next.sources.tables.len() > 1 {
             // When dovetail's sample pass fails, the tables are still added, each unclear with no
             // joins but those accepted, as an open of several tables does.
-            let mut model = crate::discovery::sample_pass(discovery, &next, None).or_else(|e| {
+            let mut model = crate::discovery::sample_pass(discovery, &next).or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables are added unclear: {e}");
-                crate::discovery::sample_pass(&stand_in, &next, None)
+                crate::discovery::sample_pass(&stand_in, &next)
             })?;
             for join in &joins {
                 model = accept_join(&model, join)?;
@@ -441,7 +441,7 @@ pub fn add_sources_with(
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;
             model
         } else {
-            crate::discovery::sample_pass(&stand_in, &next, None)?
+            crate::discovery::sample_pass(&stand_in, &next)?
         };
         write_silver(&next, &model)?;
         drop_unmade_silver(&next, &model)?;
@@ -1849,10 +1849,20 @@ pub(crate) fn forget_steps(db: &Path, names: &BTreeSet<String>) -> Result<(), St
 /// The steps arc's record says have run to the end, in the database at `db`, read without holding
 /// it from other readers; none when it is not there or arc has kept no record in it.
 pub(crate) fn recorded_steps(db: &Path) -> Result<BTreeSet<String>, String> {
+    let records = step_records(db)?.into_iter();
+    Ok(records
+        .filter(|(_, (status, _))| status == "success")
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// arc's record of each step in the database at `db`, by the step's name: how it last ended, and
+/// when. Read as [`recorded_steps`] is.
+pub(crate) fn step_records(db: &Path) -> Result<BTreeMap<String, (String, String)>, String> {
     if !db.is_file() {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
-    let read = || -> duckdb::Result<BTreeSet<String>> {
+    let read = || -> duckdb::Result<BTreeMap<String, (String, String)>> {
         let conn = duckdb::Connection::open_in_memory()?;
         conn.execute_batch(&format!(
             "ATTACH {} AS __run (READ_ONLY)",
@@ -1865,12 +1875,12 @@ pub(crate) fn recorded_steps(db: &Path) -> Result<BTreeSet<String>, String> {
             |row| row.get(0),
         )?;
         if state == 0 {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
-        let mut names =
-            conn.prepare("SELECT step_name FROM __run._arcform_state WHERE status = 'success'")?;
-        let names = names.query_map([], |row| row.get(0))?;
-        names.collect()
+        let mut records = conn
+            .prepare("SELECT step_name, status, last_run_at::VARCHAR FROM __run._arcform_state")?;
+        let records = records.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        records.collect()
     };
     read().map_err(|e| format!("{}: {e}", db.display()))
 }

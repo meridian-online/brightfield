@@ -38,9 +38,27 @@ pub struct Making {
     pub form_event: crate::operation_ui::FormEvent,
     /// Interactive grid-editing state while making `patch-rows`.
     pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// The destination the Destination modal last gave it, with the saved credential
+    /// set picked there. Its form may have changed the path since: ask
+    /// [`Making::credential_for`].
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl Making {
+    /// The saved credential set picked for `path`, by its id in the vault, when `path`
+    /// is still in the store it was picked for.
+    #[must_use]
+    pub fn credential_for(&self, path: &str) -> Option<&str> {
+        use crate::destination_picker::RemoteService;
+        let chosen = self.destination.as_ref()?;
+        let store = RemoteService::of_address(path)?;
+        (RemoteService::of_address(&chosen.path) == Some(store))
+            .then_some(chosen.credential.as_deref())
+            .flatten()
+    }
+
     /// **The form the operation asks with now**, when it has one: always for an
     /// operation kept on Enter, and for one kept at once only while it corrects its
     /// kept step. The first draft of an operation kept at once asks for nothing, so
@@ -392,6 +410,38 @@ impl ChartDoc {
     pub(crate) fn note_generated_text_saved(&mut self) {
         self.generated_text_saved = true;
         self.stepped_back = None;
+    }
+
+    /// Record that the editor saved its text into `path`, when that is the
+    /// generated file of the chart a draft took the place of: the text is that
+    /// chart's unsaved work while the draft is in view.
+    pub(crate) fn note_text_saved_behind_draft(&mut self, path: &std::path::Path) {
+        if let Some(behind) = self.behind_draft.as_mut().filter(|b| b.path == path) {
+            behind.text_saved = true;
+        }
+    }
+
+    /// Whether the editor saved text into the generated file of the chart a
+    /// draft took the place of, and no Save has written it to the Protocol.
+    pub(crate) fn text_saved_behind_draft(&self) -> bool {
+        self.behind_draft.as_ref().is_some_and(|b| b.text_saved)
+    }
+
+    /// The spec file of the chart a draft took the place of, which an editor
+    /// already open stays on.
+    pub(crate) fn behind_draft_path(&self) -> Option<&std::path::Path> {
+        self.behind_draft.as_ref().map(|b| b.path.as_path())
+    }
+
+    /// Take the record of the chart behind the draft, to put on the draft's
+    /// next page with [`Self::put_behind_draft`]: opening a page clears it.
+    pub(crate) fn take_behind_draft(&mut self) -> Option<super::BehindDraft> {
+        self.behind_draft.take()
+    }
+
+    /// Put back what [`Self::take_behind_draft`] took.
+    pub(crate) fn put_behind_draft(&mut self, behind: Option<super::BehindDraft>) {
+        self.behind_draft = behind;
     }
 
     /// Whether text the editor saved is only in a generated file, for the close
@@ -818,10 +868,11 @@ impl ChartDoc {
     }
 
     /// Hand the applied grid condition to the charts: for each conjunctive
-    /// selection the document declares (`select: crossfilter` or `select:
-    /// intersect`), publish it as a clause under [`GRID_CONTRIBUTOR`], or
-    /// retract it when the grid has no condition. A document that declares no
-    /// such selection keeps the grid's view to the grid alone.
+    /// selection the document has (one declared `select: crossfilter` or
+    /// `select: intersect`, or one it filters by and does not declare), publish
+    /// it as a clause under [`GRID_CONTRIBUTOR`], or retract it when the grid
+    /// has no condition. A document with no such selection keeps the grid's
+    /// view to the grid alone.
     ///
     /// The grid is not a plot, so no chart's own-clause exclusion matches its
     /// path: its clause narrows every chart, and only the grid retracts it.

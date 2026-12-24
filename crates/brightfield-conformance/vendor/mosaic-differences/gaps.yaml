@@ -1,0 +1,57 @@
+# What Brightfield does not do yet, each cited as the cause of recorded
+# differences. A gap is work still to do. A difference that is meant is a
+# deviation in deviations.yaml.
+- id: common-marks
+  missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
+- id: specialist-marks
+  missing: The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn.
+- id: marks-outside-a-plot
+  missing: A mark written outside a plot is not drawn.
+- id: mark-options
+  missing: An option written on the mark is not read, such as an opacity, a curve, a tip or a link.
+- id: inherited-colour
+  missing: '`currentColor` is drawn in the mark''s default colour.'
+- id: written-labels
+  missing: 'Labels listed in the spec itself, as `text: [''2019'']`, are not drawn.'
+- id: channel-expressions
+  missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
+- id: parameter-columns
+  missing: A channel whose column is named by a parameter is not read.
+- id: data-file-options
+  missing: A data file's `where` and `select` are not read, so every row and column loads.
+- id: inputs
+  missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
+- id: interactions
+  missing: Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing.
+- id: one-gesture-per-plot
+  missing: A plot keeps one brush or click, and any other selects nothing.
+- id: gesture-columns
+  missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
+- id: legends
+  missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
+- id: cell-size
+  missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
+- id: hexagons
+  missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
+- id: grid-colours
+  missing: 'The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for.'
+- id: grouping-column
+  missing: The column `z` that splits a line, or `null` to keep it whole, is not read.
+- id: scale-options
+  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
+- id: scale-types
+  missing: No size, opacity or symbol scale is made for the mark, because its channel is not read.
+- id: facet-of-one-side
+  missing: A split by `fy` on a map is not drawn.
+- id: composite-projection
+  missing: The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places.
+- id: fit-band
+  missing: The y axis does not reach over a fitted line's confidence band.
+- id: empty-bin
+  missing: Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing.
+- id: slider-density
+  missing: A slider that sets a mark's option does not change the mark.
+- id: category-order
+  missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
+- id: shared-counts
+  missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.

@@ -35,11 +35,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use brightfield_spec::analysis::{plot_node_path, ComponentPath};
-use brightfield_spec::ast::ParamNode;
 use brightfield_sql::cube;
 use brightfield_sql::emit::{
     emit_query_keyed, interpolate_sql, lower_mark_plan_keyed, mark_selection_name,
-    plan_for_mark_keyed,
+    plan_for_mark_keyed, selection_node,
 };
 use brightfield_sql::ir::{Predicate, SelectionPredicate, SelectionResolution};
 
@@ -213,10 +212,10 @@ impl Session {
         if cube::active_clauses(&active).is_none() {
             return;
         }
-        let resolution = match self.spec.params.get(name) {
-            Some(ParamNode::Selection(sel)) => SelectionResolution::from(sel.select),
-            _ => return,
+        let Some(node) = selection_node(&self.spec, name) else {
+            return;
         };
+        let resolution = SelectionResolution::from(node.select);
 
         for idx in target_marks {
             if let Some(serve) =
@@ -292,7 +291,7 @@ impl Session {
         };
 
         // Derive from the mark's pre-selection plan.
-        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.geometry_keys).ok()?;
+        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.source_facts).ok()?;
         let derivation = cube::derive_cube(&plan, active, rest.as_ref())?;
 
         // The exact direct SQL the dispatch will execute for this mark under
@@ -317,7 +316,7 @@ impl Session {
             selections_ref,
             &[],
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?
         .sql;
@@ -396,7 +395,7 @@ impl Session {
             mark_index,
             selections_ref,
             self.sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?;
         let mut clauses = pass.cube_active_clauses(&plan)?;

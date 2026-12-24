@@ -1,0 +1,90 @@
+- layer: 3
+  at: plot 1, mark 1 (barY)
+  mosaic: drawn
+  brightfield: 'not drawn: no plot draws it'
+  cause: marks-outside-a-plot
+- layer: 3
+  at: plot 2, mark 1 (lineY)
+  mosaic: drawn
+  brightfield: 'not drawn: no plot draws it'
+  cause: marks-outside-a-plot
+- layer: 3
+  at: plot 3, mark 1 (text)
+  mosaic: drawn
+  brightfield: 'not drawn: no plot draws it'
+  cause: marks-outside-a-plot
+- layer: 3
+  at: plot 4, mark 1 (tickY)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: tickY'
+  cause: common-marks
+- layer: 3
+  at: plot 5, mark 1 (areaY)
+  mosaic: drawn
+  brightfield: 'not drawn: no plot draws it'
+  cause: marks-outside-a-plot
+- layer: 3
+  at: plot 6, mark 1 (dot), fill
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 7, mark 1 (hexgrid), strokeOpacity
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 7, mark 2 (hexbin), r
+  mosaic: '10'
+  brightfield: nothing written, nothing set
+  cause: hexagons
+- layer: 3
+  at: plot 7, mark 2 (hexbin), clip
+  mosaic: 'true'
+  brightfield: nothing written, nothing set
+  cause: hexagons
+- layer: 3
+  at: plot 7, mark 2 (hexbin), x
+  mosaic: 8 values, -0.07 to 6.53, sum 27.64 (#11286113)
+  brightfield: 8 values, 0 to 7, sum 27.3 (#d2d19fb7)
+  cause: hexagons
+- layer: 3
+  at: plot 7, mark 2 (hexbin), y
+  mosaic: 8 values, 0.839746 to 7.76795, sum 36.1628 (#bd796b71)
+  brightfield: 8 values, 1 to 8.27461, sum 34.6736 (#5bbf6d47)
+  cause: hexagons
+- layer: 3
+  at: plot 7, color scale
+  mosaic: linear 1 to 1
+  brightfield: linear 0 to 1
+  cause: hexagons
+- layer: 3
+  at: plot 8, mark 1 (contour), x cells
+  mosaic: 0.12 wide
+  brightfield: 0.98 wide
+  cause: cell-size
+- layer: 3
+  at: plot 8, mark 1 (contour), y cells
+  mosaic: 0.2 wide
+  brightfield: 0.98 wide
+  cause: cell-size
+- layer: 3
+  at: plot 9, mark 1 (heatmap), x cells
+  mosaic: 0.12 wide
+  brightfield: 0.98 wide
+  cause: cell-size
+- layer: 3
+  at: plot 9, mark 1 (heatmap), y cells
+  mosaic: 0.2 wide
+  brightfield: 0.98 wide
+  cause: cell-size
+- layer: 3
+  at: plot 9, color scale
+  mosaic: linear 0.0000340484 to 0.00549089
+  brightfield: linear 0 to 0.170722
+  cause: grid-colours
+- layer: 3
+  at: plot 10, mark 1 (denseLine)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: denseLine'
+  cause: specialist-marks
