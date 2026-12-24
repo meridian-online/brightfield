@@ -93,7 +93,7 @@ All new sentences follow `docs/copy-standard.md`: "you", no YAML key in a window
 - "Step {step} runs the Protocol {child}, whose step {inner} runs {program}, which this edition cannot run."
 - "Step {step} runs a Protocol from the registry, which this edition cannot check before it runs."
 - Command form notice: "A command runs on your Mac outside Brightfield's checks. Use a SQL step or an operation where one does the work."
-- Programs hint: "Name each program the command starts, or Run refuses the step. A step that names its programs is skipped on a later run until its command, what it reads, what it produces or one of its programs changes."
+- Programs hint: "Name each program the command starts, apart from the shell's own commands and the basic file commands such as cp, mv and mkdir. Run refuses a step that starts a program it does not name, and a line the shell cannot read. A step that names its programs is skipped on a later run until its command, what it reads, what it produces or one of its programs changes."
 
 ## Calls made on the owner's behalf
 

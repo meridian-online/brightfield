@@ -10,7 +10,7 @@ Paths: `S/` is `crates/brightfield-shell/src/`, `T/` is `crates/brightfield-shel
 
 Depends on: nothing.
 
-1. `Cargo.toml`'s `arc` rev is `9bacb913e598ade4902fda637e0e6cd8ef1ca675`. Build so `Cargo.lock` follows; pin back any transitive crate the resolver floats above the toolchain, as the README's "The arcform dependency" says. If arc's `duckdb` or `sqlparser` moved, move the workspace's with it.
+1. `Move `Cargo.toml`'s `arc` rev to `9bacb913e598ade4902fda637e0e6cd8ef1ca675`, in this task's commit with `Cargo.lock`. Build so `Cargo.lock` follows; pin back any transitive crate the resolver floats above the toolchain, as the README's "The arcform dependency" says. If arc's `duckdb` or `sqlparser` moved, move the workspace's with it.
 2. Fix what no longer compiles against the newer arc.
 3. `K/operations.rs`: an unbuilt entry for each operator the catalogue gained (`archive_create`, `bun`, `google_sheets_write`, `opendal_list`, `opendal_put`, `parse_international_address`, `reconcile`, `standardise_contact`, `stata_write`, `uvr`), with arc's title and stage; follow `opendal_fetch`'s new title.
 4. `S/operation_ui/mod.rs`: an unbuilt slot for each new operation (`read-elements`, `parse-address`, `write-xlsx`, `write-xml`, `write-html-table`, `write-feed`, `write-map`).
