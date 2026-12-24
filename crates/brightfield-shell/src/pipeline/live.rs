@@ -1658,7 +1658,7 @@ impl LiveDashboard {
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
     /// clause ([`Self::selection_clauses`]), or one written `empty: true` that
-    /// nothing is selected in. A selection that only highlights,
+    /// is still unused. A selection that only highlights,
     /// or one the rows mark is not filtered by, leaves those rows as they are,
     /// so it is not a narrowing however much it holds.
     #[must_use]
@@ -1775,8 +1775,8 @@ impl LiveDashboard {
     }
 
     /// What the selection `name` lets through, without the clauses of the
-    /// contributors named in `skip`. `None` when that is every row, and when
-    /// each clause it holds is a skipped one.
+    /// contributors named in `skip`. `None` when it narrows no rows, and when
+    /// the clauses it holds are the skipped ones.
     ///
     /// One nobody has touched holds no clause and still lets no row through
     /// when it is written `empty: true`, so it is answered here and is absent
