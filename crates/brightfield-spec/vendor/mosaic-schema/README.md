@@ -1,14 +1,22 @@
 # Vendored Mosaic spec schema
 
-Mosaic's published JSON Schema for its declarative spec, copied byte for byte. It sits beside the example corpus in `../mosaic-specs/`, taken from the same upstream commit, so the schema describes the vocabulary the corpus is written in.
+Mosaic's published JSON Schema for its declarative spec, copied byte for byte. Two releases are here. `v0.24.2.json` is the one `build.rs` reads. `v0.36.0.json` is the one the example corpus in `../mosaic-specs/` is written against, taken from the same upstream commit.
 
-## Upstream
+## Upstream: v0.24.2
 
 - **Repo:** https://github.com/uwdata/mosaic
-- **Commit SHA:** `d4d41a3275dbd6bc7995e1d1a82b0be18769bbca` (tag `v0.24.2`), the commit `../mosaic-specs/README.md` names
+- **Commit SHA:** `d4d41a3275dbd6bc7995e1d1a82b0be18769bbca` (tag `v0.24.2`)
 - **Date:** 2026-04-12
 - **Path in upstream:** `docs/public/schema/v0.24.2.json`. At that commit `docs/public/schema/latest.json` is a symbolic link to the same file; the site serves it as the schema for Mosaic 0.24.2.
 - **SHA-256 of the copy:** `16f04664e577eb4f0f0c29e88c62b032899810493f4d20652c19034e97bdd5f4`
+
+## Upstream: v0.36.0
+
+- **Repo:** https://github.com/uwdata/mosaic
+- **Commit SHA:** `17bdd86f5b23ca4735dca4ca9f514b77e897db4e`, the commit `../mosaic-specs/README.md` names
+- **Date:** 2026-12-22
+- **Path in upstream:** `docs/public/schema/v0.36.0.json`
+- **SHA-256 of the copy:** `083fcc3d685771d3c33e3e81214bde5b8a376bdfa20dab4ae1d9686726116ea8`
 
 ## What reads it
 

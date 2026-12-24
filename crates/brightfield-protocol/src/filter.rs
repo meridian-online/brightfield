@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::collapse::FoldedGraph;
 use crate::contract_graph::SeamStatus;
-use crate::graph::{AssetGraph, AssetId, SeamKind, StepId};
+use crate::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use crate::stage::{KindBadge, ResolvedStage};
 
 /// Direction of lineage traversal from [`FilterState::lineage_anchor`].
@@ -51,8 +51,24 @@ pub struct FilterSignals<'a> {
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     /// Quarantine row counts keyed by asset id.
     pub quarantine_rows: &'a BTreeMap<AssetId, u64>,
-    /// Steps carrying non-fatal warnings or failed checks.
+    /// Steps carrying a warning about the whole step or a failed check, which
+    /// match with everything they make.
     pub warning_steps: &'a BTreeSet<StepId>,
+    /// Steps carrying a warning about one table or statement, with the nodes
+    /// it is about. Those nodes match by their own issue, and the step's other
+    /// nodes do not.
+    pub one_item_warnings: &'a BTreeMap<StepId, BTreeSet<AssetId>>,
+}
+
+impl FilterSignals<'_> {
+    /// The nodes `step`'s warnings are about, when it is warned and no warning
+    /// is about the whole step.
+    #[must_use]
+    pub fn only_one_item_warnings(&self, step: &str) -> Option<&BTreeSet<AssetId>> {
+        self.one_item_warnings
+            .get(step)
+            .filter(|_| !step_has_warning(step, self))
+    }
 }
 
 /// Result of evaluating a [`FilterState`] against the full and folded graphs.
@@ -372,10 +388,11 @@ pub fn evaluate_filter(
     }
 
     for (step_id, seam) in &eval_graph.seams {
-        if steps_with_nodes.contains(step_id.as_str()) {
+        let nodeless = !steps_with_nodes.contains(step_id.as_str());
+        if !nodeless && !filter.warnings_only {
             continue;
         }
-        if !nodeless_step_matches(
+        if !step_itself_matches(
             eval_graph,
             folded,
             signals,
@@ -384,6 +401,16 @@ pub fn evaluate_filter(
             lineage_set.as_ref(),
             step_id,
         ) {
+            continue;
+        }
+        if filter.warnings_only {
+            // The collapsed tile holding a warned step shows its badge, even
+            // when the warned table is drawn somewhere else.
+            visible_matches.extend(collapsed_tile_of(folded, step_id).cloned());
+        }
+        // A warning about one item is not about what the step reads.
+        if !nodeless || (filter.warnings_only && signals.only_one_item_warnings(step_id).is_some())
+        {
             continue;
         }
         let target = seam
@@ -415,13 +442,30 @@ pub fn evaluate_filter(
     }
 }
 
+/// The collapsed stage, group or family tile, or the closed plumbing drawer's
+/// anchor, that `step_id` is folded into.
+fn collapsed_tile_of<'a>(folded: &'a FoldedGraph, step_id: &str) -> Option<&'a AssetId> {
+    let visible = folded.step_to_visible.get(step_id)?;
+    let node = folded.graph.nodes.get(visible)?;
+    let is_tile = matches!(
+        node.kind,
+        AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family
+    );
+    // An open drawer's steps have rows and cards of their own.
+    let is_anchor = node.plumbing_drawer.is_some()
+        && folded.classification.step_to_drawer_anchor.get(step_id) == Some(visible);
+    (is_tile || is_anchor).then_some(visible)
+}
+
 /// Whether `step_id` matches the active `filter`, sharing the same predicate
 /// rules as [`evaluate_filter`] so Graph and Spine dimming stay aligned
 /// (`step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates`).
 ///
 /// Steps that produce nodes in the evaluation graph defer to
-/// `matches.matched_full_nodes`. Nodeless steps (such as publish-gate operators
-/// or standalone SQL checks/measures) evaluate lineage against
+/// `matches.matched_full_nodes`, unless the `Warnings` filter is on and the step
+/// has a warning about one item, which may be a node another step makes. Those
+/// steps, and nodeless steps (such as publish-gate operators
+/// or standalone SQL checks/measures), evaluate lineage against
 /// `matches.lineage_nodes`, warnings via `step_has_warning`, stage, kind, and
 /// query directly.
 #[must_use]
@@ -449,12 +493,13 @@ pub fn step_matches_filter(
             }
         }
     }
-    if produced_any {
+    let warned_itself = filter.warnings_only && signals.one_item_warnings.contains_key(step_id);
+    if produced_any && !warned_itself {
         return false;
     }
 
     let query = filter.query.trim().to_ascii_lowercase();
-    nodeless_step_matches(
+    step_itself_matches(
         eval_graph,
         folded,
         signals,
@@ -465,7 +510,9 @@ pub fn step_matches_filter(
     )
 }
 
-fn nodeless_step_matches(
+/// Whether the step meets every active predicate by its own name, stage, kinds,
+/// warnings and place in the graph, whatever its nodes match.
+fn step_itself_matches(
     eval_graph: &AssetGraph,
     folded: &FoldedGraph,
     signals: &FilterSignals<'_>,
@@ -474,27 +521,47 @@ fn nodeless_step_matches(
     lineage_nodes: Option<&BTreeSet<AssetId>>,
     step_id: &str,
 ) -> bool {
+    let warned_items = signals
+        .one_item_warnings
+        .get(step_id)
+        .filter(|_| filter.warnings_only);
+
     if let Some(lineage) = lineage_nodes {
-        let in_lineage = folded
-            .classification
-            .step_to_drawer_anchor
-            .get(step_id)
-            .is_some_and(|anchor| lineage.contains(anchor))
-            || eval_graph
-                .seams
-                .get(step_id)
-                .and_then(|seam| seam.gate_target.as_ref())
-                .is_some_and(|target| lineage.contains(target))
-            || eval_graph.edges.iter().any(|edge| {
-                edge.via.as_deref() == Some(step_id)
-                    && (lineage.contains(&edge.from) || lineage.contains(&edge.to))
-            });
+        let mut made = eval_graph
+            .nodes
+            .iter()
+            .filter(|(id, node)| {
+                node.step.as_deref() == Some(step_id)
+                    || eval_graph.earliest_producer(id) == Some(step_id)
+            })
+            .map(|(id, _)| id)
+            .peekable();
+        // A step is in the lineage by what it makes, changes or checks, not by
+        // a table it only reads.
+        let in_lineage = warned_items.is_some_and(|items| !items.is_disjoint(lineage))
+            || if made.peek().is_some() {
+                made.any(|id| lineage.contains(id))
+            } else {
+                folded
+                    .classification
+                    .step_to_drawer_anchor
+                    .get(step_id)
+                    .is_some_and(|anchor| lineage.contains(anchor))
+                    || eval_graph
+                        .seams
+                        .get(step_id)
+                        .and_then(|seam| seam.gate_target.as_ref())
+                        .is_some_and(|target| lineage.contains(target))
+                    || eval_graph.edges.iter().any(|edge| {
+                        edge.via.as_deref() == Some(step_id) && lineage.contains(&edge.to)
+                    })
+            };
         if !in_lineage {
             return false;
         }
     }
 
-    if filter.warnings_only && !step_has_warning(step_id, signals) {
+    if filter.warnings_only && warned_items.is_none() && !step_has_warning(step_id, signals) {
         return false;
     }
 
@@ -515,7 +582,14 @@ fn nodeless_step_matches(
         }
     }
 
-    if !query.is_empty() && !step_matches_query(eval_graph, folded, step_id, query) {
+    if !query.is_empty()
+        && !step_matches_query(eval_graph, folded, step_id, query)
+        && !warned_items.is_some_and(|items| {
+            items
+                .iter()
+                .any(|id| matches_query(eval_graph, folded, id, query))
+        })
+    {
         return false;
     }
 
@@ -579,6 +653,7 @@ mod tests {
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warnings: &BTreeMap::new(),
         };
 
         let filter = FilterState {
@@ -771,6 +846,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warnings: &BTreeMap::new(),
         };
         let filter = FilterState {
             warnings_only: true,
@@ -818,6 +894,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warnings: &BTreeMap::new(),
         };
 
         // Searching a fragment of the protocol name ("gleif") must match only
@@ -920,6 +997,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warnings: &BTreeMap::new(),
         };
 
         // Substring query on the CTE name matches the visible CTE node and dims unrelated nodes.
@@ -1062,6 +1140,7 @@ steps:
             statuses: &statuses,
             quarantine_rows: &quarantine_rows,
             warning_steps: &warning_steps,
+            one_item_warnings: &BTreeMap::new(),
         };
 
         // 1. Query match / non-match (step name and operator name).

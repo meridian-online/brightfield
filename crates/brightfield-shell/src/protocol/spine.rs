@@ -734,6 +734,28 @@ struct SpineEmitCtx<'a> {
     rows: Vec<SpineRow>,
 }
 
+/// The owned maps behind a [`FilterSignals`].
+#[derive(Debug, Default)]
+pub(super) struct FilterSignalMaps {
+    pub(super) quarantine_rows: BTreeMap<AssetId, u64>,
+    pub(super) warning_steps: BTreeSet<StepId>,
+    pub(super) one_item_warnings: BTreeMap<StepId, BTreeSet<AssetId>>,
+}
+
+impl FilterSignalMaps {
+    pub(super) fn signals<'a>(
+        &'a self,
+        statuses: &'a BTreeMap<StepId, SeamStatus>,
+    ) -> FilterSignals<'a> {
+        FilterSignals {
+            statuses,
+            quarantine_rows: &self.quarantine_rows,
+            warning_steps: &self.warning_steps,
+            one_item_warnings: &self.one_item_warnings,
+        }
+    }
+}
+
 /// What a [`Warning`] is about. The same words about two steps are two
 /// warnings; about one asset they are one, however many steps carry them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -778,10 +800,15 @@ fn warning_badge(failed_rows: u64, warnings: &BTreeSet<Warning<'_>>) -> Option<S
     (!warnings.is_empty()).then(|| format!("{} warn", warnings.len()))
 }
 
+/// Whether `mark` is about one table or statement and not the whole step.
+pub(super) fn is_about_one_item(mark: &StepMark) -> bool {
+    mark.asset().is_some() || matches!(mark, StepMark::UnreadStatement { .. })
+}
+
 /// Whether `step`'s `mark` is about `node`: the asset it names, the chip of
 /// the statement arc could not read, or else anything the step makes. These
 /// are the nodes the graph writes the mark's words on, and that chip.
-fn is_about(mark: &StepMark, step: &str, id: &str, node: &AssetNode) -> bool {
+pub(super) fn is_about(mark: &StepMark, step: &str, id: &str, node: &AssetNode) -> bool {
     let own_step = node.step.as_deref() == Some(step);
     if let StepMark::UnreadStatement { statement, .. } = mark {
         return own_step
@@ -999,16 +1026,12 @@ impl ProtocolModel {
             }
         }
 
-        let (quarantine_rows, warning_steps) = if self.filter_matches.active {
+        let signal_maps = if self.filter_matches.active {
             self.filter_signal_maps()
         } else {
-            (BTreeMap::new(), BTreeSet::new())
+            FilterSignalMaps::default()
         };
-        let filter_signals = FilterSignals {
-            statuses: &self.statuses,
-            quarantine_rows: &quarantine_rows,
-            warning_steps: &warning_steps,
-        };
+        let filter_signals = signal_maps.signals(&self.statuses);
 
         let mut ctx = SpineEmitCtx {
             fold_state,
@@ -1208,39 +1231,11 @@ impl ProtocolModel {
                 .copied()
                 .unwrap_or(0)
         };
-        let band_has_visible = (attach_model && self.model_matches_filter())
-            || band.node_ids.iter().any(|nid| {
-                let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
-                self.filter_matches.visible_matches.contains(vis)
-                    || self
-                        .filter_matches
-                        .hidden_match_counts
-                        .get(vis)
-                        .copied()
-                        .unwrap_or(0)
-                        > 0
-                    || ctx
-                        .folded
-                        .classification
-                        .drawers
-                        .get(nid)
-                        .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
-            })
-            || band
-                .step_ids
-                .iter()
-                .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
-        let dimmed = if self.filter_matches.active {
-            if band_open {
-                !band_has_visible
-            } else {
-                !self.filter_matches.visible_matches.contains(&band.id)
-                    && hidden_matches == 0
-                    && !(attach_model && self.model_matches_filter())
-            }
-        } else {
-            false
-        };
+        // An open header is set below, from the rows under it.
+        let dimmed = self.filter_matches.active
+            && !self.filter_matches.visible_matches.contains(&band.id)
+            && hidden_matches == 0
+            && !(attach_model && self.model_matches_filter());
 
         let quiet_summary = (!band_open).then(|| {
             if !band.groups.is_empty() {
@@ -1275,6 +1270,7 @@ impl ProtocolModel {
             folded: !band_open,
             members: count,
         });
+        let header_at = ctx.rows.len();
         ctx.rows.push(header);
 
         if !band_open {
@@ -1348,6 +1344,7 @@ impl ProtocolModel {
                 ctx.rows.push(model_row);
             }
         }
+        self.dim_open_header(header_at, ctx);
     }
 
     fn emit_group_band(
@@ -1372,35 +1369,10 @@ impl ProtocolModel {
                 .copied()
                 .unwrap_or(0)
         };
-        let group_has_visible = group.node_ids.iter().any(|nid| {
-            let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
-            self.filter_matches.visible_matches.contains(vis)
-                || self
-                    .filter_matches
-                    .hidden_match_counts
-                    .get(vis)
-                    .copied()
-                    .unwrap_or(0)
-                    > 0
-                || ctx
-                    .folded
-                    .classification
-                    .drawers
-                    .get(nid)
-                    .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
-        }) || group
-            .step_ids
-            .iter()
-            .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
-        let dimmed = if self.filter_matches.active {
-            if group_open {
-                !group_has_visible
-            } else {
-                !self.filter_matches.visible_matches.contains(&group.id) && hidden_matches == 0
-            }
-        } else {
-            false
-        };
+        // An open header is set below, from the rows under it.
+        let dimmed = self.filter_matches.active
+            && !self.filter_matches.visible_matches.contains(&group.id)
+            && hidden_matches == 0;
 
         let mut header = SpineRow::plain(PlainSpineRow {
             label: group.name.clone(),
@@ -1425,6 +1397,7 @@ impl ProtocolModel {
             folded: !group_open,
             members: count,
         });
+        let header_at = ctx.rows.len();
         ctx.rows.push(header);
 
         if !group_open {
@@ -1460,6 +1433,14 @@ impl ProtocolModel {
             let row = self.build_standalone_step_row(step_id, &band.stage, 2, ctx);
             ctx.rows.push(row);
         }
+        self.dim_open_header(header_at, ctx);
+    }
+
+    /// Dim the open stage or group header at `header_at` when the filter leaves
+    /// no lit row under it.
+    fn dim_open_header(&self, header_at: usize, ctx: &mut SpineEmitCtx<'_>) {
+        let all_dimmed = ctx.rows[header_at + 1..].iter().all(|row| row.dimmed);
+        ctx.rows[header_at].dimmed = self.filter_matches.active && all_dimmed;
     }
 
     fn emit_node_unit(
@@ -1519,7 +1500,9 @@ impl ProtocolModel {
                     let any_child_match = outputs
                         .iter()
                         .any(|oid| self.filter_matches.visible_matches.contains(oid));
-                    parent.dimmed = self.filter_matches.active && !any_child_match;
+                    // The step's own warning may be about a table another
+                    // step makes, which no child row here shows.
+                    parent.dimmed &= !any_child_match;
                     ctx.rows.push(parent);
 
                     for child_id in outputs {
@@ -1954,7 +1937,10 @@ impl ProtocolModel {
                 None => self.assets.get(node_id).and_then(|meta| meta.row_count),
             };
             row.row_count = rows_measured;
-            row.output = if typed.is_some() && rows_measured.is_none() {
+            // The row of a step no file records, merged with its table's, says
+            // so in place of its count: its mark alone reads as any step not
+            // run. The count stays in `row_count` and the row's kind.
+            row.output = if typed.is_some() && (merged_step.is_some() || rows_measured.is_none()) {
                 Some(NOT_RECORDED.to_string())
             } else {
                 rows_measured.map(rows_output)
@@ -2929,12 +2915,25 @@ steps:
         steps: &[(&str, &str)],
         edit: impl FnOnce(&mut arc::spec::ProtocolReading),
     ) -> ProtocolModel {
+        let placed: Vec<(&str, &str, &str)> = steps
+            .iter()
+            .map(|(name, sql)| (*name, "stage: shape", *sql))
+            .collect();
+        placed_model_read_through_arc(&placed, edit)
+    }
+
+    /// [`model_read_through_arc`] over `(step, stage and group, SQL)`, the
+    /// middle one a line of the step's YAML.
+    fn placed_model_read_through_arc(
+        steps: &[(&str, &str, &str)],
+        edit: impl FnOnce(&mut arc::spec::ProtocolReading),
+    ) -> ProtocolModel {
         let dir = tempfile::TempDir::new().expect("a folder for the Protocol");
         std::fs::create_dir(dir.path().join("models")).expect("models folder");
         let mut yaml = String::from("name: marked\nengine: duckdb\nsteps:\n");
-        for (name, sql) in steps {
+        for (name, place, sql) in steps {
             yaml.push_str(&format!(
-                "  - name: {name}\n    stage: shape\n    sql: models/{name}.sql\n"
+                "  - name: {name}\n    {place}\n    sql: models/{name}.sql\n"
             ));
             std::fs::write(dir.path().join(format!("models/{name}.sql")), sql).expect("model");
         }
@@ -3100,6 +3099,347 @@ steps:
         // The statement arc did read made `orders`, which has no warning.
         assert_eq!((graph.get("orders"), spine.get("orders")), (None, None));
         assert_eq!(tile.as_deref(), Some("1 warn"));
+    }
+
+    /// Turn the `Warnings` filter on, open the stages and groups not in
+    /// `closed`, and list the labels of the lit rows, sorted. A lit stage or group
+    /// header is listed too, and a table row merged with its step by the
+    /// table's name.
+    fn lit_rows(model: &mut ProtocolModel, closed: &[&str]) -> Vec<String> {
+        model.filter.warnings_only = true;
+        model.fold_state.open_stages.clear();
+        model.fold_state.open_groups.clear();
+        for band in model.folded.bands.clone() {
+            if !closed.contains(&&*band.stage.display_label()) {
+                model.fold_state.open_stages.insert(band.id.clone());
+            }
+            for group in band.groups {
+                if !closed.contains(&&*group.name) {
+                    model.fold_state.open_groups.insert(group.id);
+                }
+            }
+        }
+        model.rebuild_folded();
+        let mut lit: Vec<String> = model
+            .spine()
+            .into_iter()
+            .filter(|r| !r.dimmed)
+            .map(|r| r.label)
+            .collect();
+        lit.sort();
+        lit
+    }
+
+    /// The labels of the Graph's lit nodes and tiles, sorted.
+    fn lit_cards(model: &ProtocolModel) -> Vec<String> {
+        let mut lit: Vec<String> = model
+            .filter_matches
+            .visible_matches
+            .iter()
+            .map(|id| model.folded.graph.nodes[id].label.clone())
+            .collect();
+        lit.sort();
+        lit
+    }
+
+    const CUSTOMERS_AND_REGIONS_INTO_ORDERS: &str = "CREATE TABLE customers AS SELECT 1 AS id;\n\
+         CREATE TABLE regions AS SELECT 1 AS id;\n\
+         INSERT INTO orders VALUES (1);";
+
+    #[test]
+    fn the_warnings_filter_keeps_an_unread_statement_and_not_the_table_beside_it() {
+        let mut model = model_read_through_arc(
+            &[(
+                "weird",
+                "CREATE TABLE lost AS SELECT 1 AS id;\nCREATE TABLE orders AS SELECT 1 AS id;",
+            )],
+            |r| {
+                let statement = &mut r.steps[0].statements[0];
+                statement.read_by = "nothing".to_string();
+                statement.unread = Some("arc could not read it".to_string());
+                statement.creates.clear();
+            },
+        );
+        assert_eq!(lit_rows(&mut model, &[]), ["Shape", "statement 1", "weird"]);
+        assert_eq!(lit_cards(&model), ["statement 1"]);
+    }
+
+    #[test]
+    fn the_warnings_filter_keeps_a_step_whose_warning_is_about_a_table_it_does_not_make() {
+        // `load` makes two tables and changes `orders`, which nothing creates.
+        let mut model =
+            model_read_through_arc(&[("load", CUSTOMERS_AND_REGIONS_INTO_ORDERS)], |_| {});
+        let lit = lit_rows(&mut model, &[]);
+        assert!(lit.contains(&"load".to_string()), "{lit:?}");
+        assert!(lit.contains(&"orders".to_string()), "{lit:?}");
+        assert!(!lit.contains(&"customers".to_string()), "{lit:?}");
+        assert!(!lit.contains(&"regions".to_string()), "{lit:?}");
+        assert_eq!(lit_cards(&model), ["orders"]);
+
+        // A search for the warned table keeps the step's row with it.
+        model.filter.query = "orders".to_string();
+        assert!(lit_rows(&mut model, &[]).contains(&"load".to_string()));
+        model.filter.query = "customers".to_string();
+        assert!(!lit_rows(&mut model, &[]).contains(&"load".to_string()));
+    }
+
+    #[test]
+    fn the_warnings_filter_keeps_one_table_three_steps_create_and_not_their_others() {
+        let again = "CREATE OR REPLACE TABLE orders AS SELECT 2 AS id;";
+        let two = "CREATE OR REPLACE TABLE customers AS SELECT 1 AS id;\n\
+                   CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;";
+        let mut model = model_read_through_arc(&[("a", again), ("b", two), ("c", again)], |_| {});
+        // The graph records `orders` as the last step's, so `a` has a row of
+        // its own with the badge. `b` shares the row of `customers`, which has
+        // no warning.
+        assert_eq!(lit_rows(&mut model, &[]), ["Shape", "a", "orders"]);
+        assert_eq!(lit_cards(&model), ["orders"]);
+    }
+
+    #[test]
+    fn a_collapsed_stage_or_group_holding_a_warned_step_stays_lit() {
+        for (place, holder) in [
+            ("stage: shape", "Shape"),
+            ("stage: shape\n    group: tidy", "tidy"),
+        ] {
+            // `load` writes into `orders` before `make` creates it, in Publish.
+            let mut model = placed_model_read_through_arc(
+                &[
+                    ("load", place, CUSTOMERS_AND_REGIONS_INTO_ORDERS),
+                    (
+                        "make",
+                        "stage: publish",
+                        "CREATE TABLE orders AS SELECT 1 AS id;",
+                    ),
+                ],
+                |_| {},
+            );
+            let lit = lit_rows(&mut model, &[holder]);
+            assert!(lit.contains(&holder.to_string()), "{holder}: {lit:?}");
+            let mut cards = [holder, "orders"];
+            cards.sort_unstable();
+            assert_eq!(lit_cards(&model), cards);
+            let tile = model
+                .spine()
+                .into_iter()
+                .find(|r| r.label == holder)
+                .expect("the collapsed header");
+            assert_eq!(tile.badge_text.as_deref(), Some("1 warn"), "{holder}");
+        }
+    }
+
+    #[test]
+    fn an_open_stage_dims_with_every_row_under_it() {
+        // `load` makes only `customers`, so they share a row, which shows no
+        // badge: the warning is about `orders`, in Publish.
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "load",
+                    "stage: shape",
+                    "CREATE TABLE customers AS SELECT 1 AS id;\nINSERT INTO orders VALUES (1);",
+                ),
+                (
+                    "make",
+                    "stage: publish",
+                    "CREATE TABLE orders AS SELECT 1 AS id;",
+                ),
+            ],
+            |_| {},
+        );
+        assert_eq!(lit_rows(&mut model, &[]), ["Publish", "orders"]);
+        assert_eq!(
+            lit_rows(&mut model, &["Shape"]),
+            ["Publish", "Shape", "orders"]
+        );
+    }
+
+    #[test]
+    fn a_closed_drawer_holding_a_warned_step_stays_lit() {
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "load_raw",
+                    "stage: acquire\n    group: ingest/customers\n    tags: [plumbing]",
+                    "CREATE TABLE raw_customers AS SELECT 1 AS id;\n\
+                     INSERT INTO orders VALUES (1);",
+                ),
+                (
+                    "customers",
+                    "stage: acquire\n    group: ingest/customers\n    tags: [plumbing]",
+                    "CREATE TABLE customers AS SELECT * FROM raw_customers;",
+                ),
+                (
+                    "make",
+                    "stage: publish",
+                    "CREATE TABLE orders AS SELECT 1 AS id;",
+                ),
+            ],
+            |_| {},
+        );
+        assert!(
+            model
+                .folded
+                .classification
+                .step_to_drawer_anchor
+                .contains_key("load_raw"),
+            "load_raw is in a drawer"
+        );
+        lit_rows(&mut model, &[]);
+        let drawer = model
+            .spine()
+            .into_iter()
+            .find(|r| r.role == SpineRole::PlumbingDrawer)
+            .expect("the drawer's row");
+        assert_eq!(drawer.badge_text.as_deref(), Some("1 warn"));
+        assert!(!drawer.dimmed);
+        assert_eq!(lit_cards(&model), ["customers", "orders"]);
+    }
+
+    #[test]
+    fn an_open_drawer_lights_its_warned_step_and_not_the_table_it_hangs_from() {
+        // The drawer hangs from `customers`, whose own step also changes
+        // `orders`, in Publish.
+        let place = "stage: acquire\n    group: ingest/customers\n    tags: [plumbing]";
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "load_raw",
+                    place,
+                    "CREATE TABLE raw_customers AS SELECT 1 AS id;",
+                ),
+                (
+                    "clean",
+                    place,
+                    "CREATE TABLE customers AS SELECT * FROM raw_customers;\n\
+                     INSERT INTO orders VALUES (1);",
+                ),
+                (
+                    "make",
+                    "stage: publish",
+                    "CREATE TABLE orders AS SELECT 1 AS id;",
+                ),
+            ],
+            |_| {},
+        );
+        lit_rows(&mut model, &[]);
+        assert_eq!(lit_cards(&model), ["customers", "orders"], "closed");
+
+        let anchor = model.folded.classification.step_to_drawer_anchor["clean"].clone();
+        model.toggle_drawer_fold(&anchor);
+        assert!(model.fold_state.open_drawers.contains(&anchor));
+        assert_eq!(lit_cards(&model), ["orders"], "open");
+        let spine = model.spine();
+        let dimmed = |role: SpineRole, name: &str| {
+            spine
+                .iter()
+                .find(|r| r.role == role && (r.label == name || r.step.as_deref() == Some(name)))
+                .unwrap_or_else(|| panic!("{name} has a row"))
+                .dimmed
+        };
+        assert!(dimmed(SpineRole::Asset, "customers"));
+        assert!(!dimmed(SpineRole::DrawerStep, "clean"));
+        assert!(dimmed(SpineRole::DrawerStep, "load_raw"));
+    }
+
+    #[test]
+    fn a_warned_step_that_only_reads_the_focused_table_is_outside_its_upstream_lineage() {
+        let mut model = placed_model_read_through_arc(
+            &[
+                (
+                    "make",
+                    "stage: shape",
+                    "CREATE TABLE customers AS SELECT 1 AS id;",
+                ),
+                (
+                    "send",
+                    "stage: publish",
+                    "CREATE TABLE sent AS SELECT * FROM customers;",
+                ),
+            ],
+            |r| unknown_operator(r, "send"),
+        );
+        assert_lit_from_customers(&mut model, &["Publish"], &["Publish"]);
+    }
+
+    #[test]
+    fn a_warned_step_that_only_changes_a_table_is_outside_the_lineage_of_one_it_reads() {
+        let mut model = model_read_through_arc(
+            &[
+                ("make", "CREATE TABLE customers AS SELECT 1 AS id;"),
+                ("add", "INSERT INTO orders SELECT * FROM customers;"),
+            ],
+            |_| {},
+        );
+        // `add` makes no table, so it is listed beside the one it reads.
+        // Nothing creates `orders`, so it is in Acquire.
+        assert_lit_from_customers(&mut model, &[], &["Acquire", "Shape", "add", "orders"]);
+        assert_lit_from_customers(&mut model, &["Shape"], &["Acquire", "Shape", "orders"]);
+    }
+
+    /// Turn `Warnings` on, collapse the stages in `closed` and focus the lineage
+    /// on `customers`. Upstream, expect no lit row or card; downstream, expect
+    /// the lit rows to be `downstream`.
+    fn assert_lit_from_customers(model: &mut ProtocolModel, closed: &[&str], downstream: &[&str]) {
+        use brightfield_protocol::filter::LineageDirection;
+
+        let customers = model
+            .graph_full
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label == "customers")
+            .map(|(id, _)| id.clone())
+            .expect("customers");
+        model.filter.lineage_anchor = Some(customers);
+        model.filter.lineage_dir = Some(LineageDirection::Upstream);
+        assert!(lit_rows(model, closed).is_empty(), "upstream rows");
+        assert!(lit_cards(model).is_empty(), "upstream cards");
+        model.filter.lineage_dir = Some(LineageDirection::Downstream);
+        assert_eq!(lit_rows(model, closed), downstream);
+    }
+
+    #[test]
+    fn a_step_that_only_changes_a_table_does_not_light_the_table_it_reads() {
+        let mut model = model_read_through_arc(
+            &[
+                ("make", "CREATE TABLE customers AS SELECT 1 AS id;"),
+                ("add", "INSERT INTO orders SELECT * FROM customers;"),
+            ],
+            |_| {},
+        );
+        let lit = lit_rows(&mut model, &[]);
+        assert!(!lit.contains(&"customers".to_string()), "{lit:?}");
+        assert_eq!(lit_cards(&model), ["orders"]);
+    }
+
+    #[test]
+    fn a_warning_about_a_whole_step_keeps_everything_it_makes() {
+        let two = "CREATE TABLE customers AS SELECT 1 AS id;\n\
+                   CREATE TABLE orders AS SELECT 1 AS id;";
+        let mut model = model_read_through_arc(&[("a", two)], |r| unknown_operator(r, "a"));
+        assert_eq!(
+            lit_rows(&mut model, &[]),
+            ["Shape", "a", "customers", "orders"]
+        );
+        assert_eq!(lit_cards(&model), ["customers", "orders"]);
+    }
+
+    #[test]
+    fn the_warnings_chip_counts_each_warned_item_once() {
+        let count = |steps: &[(&str, &str)]| {
+            crate::protocol::filter_bar::warning_count(&model_read_through_arc(steps, |_| {}))
+        };
+        assert_eq!(count(&[("load", CUSTOMERS_AND_REGIONS_INTO_ORDERS)]), 1);
+        // `add` makes nothing, so it is not counted beside `orders`.
+        assert_eq!(
+            count(&[
+                ("make", "CREATE TABLE customers AS SELECT 1 AS id;"),
+                ("add", "INSERT INTO orders SELECT * FROM customers;"),
+            ]),
+            1
+        );
+        let twice = "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;";
+        assert_eq!(count(&[("a", twice), ("b", twice)]), 1);
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub struct Spec {
 /// Typed accessors for the `meta:` block: `title`, `description`, `version`.
 ///
 /// **Note:** spec constraint #4e narrowed `deny_unknown_fields` to Meta only,
-/// and corpus-totality evidence (20/54 specs declare `meta.credit`, one uses
+/// and corpus-totality evidence (20/57 specs declare `meta.credit`, one uses
 /// `meta.descriptions`) narrowed it further: unknown meta keys are now
 /// collected as [`crate::parse::ParseWarning::UnknownOption`] rather than
 /// producing a fatal error. The typed fields below are the contract we keep.
