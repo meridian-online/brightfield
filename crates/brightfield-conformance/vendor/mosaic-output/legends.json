@@ -1,0 +1,150 @@
+{
+  "example": "legends",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [],
+      "scales": {"color":{"type":"ordinal","time":false,"domain":["foo","bar","baz","bop","doh"]}}
+    },
+    {
+      "marks": [],
+      "scales": {"symbol":{"type":"ordinal","time":false,"domain":["foo","bar","baz","bop","doh"]}}
+    },
+    {"marks":[],"scales":{"opacity":{"type":"linear","time":false,"domain":[0,100]}}},
+    {"marks":[],"scales":{"opacity":{"type":"linear","time":false,"domain":[0,100]}}},
+    {"marks":[],"scales":{"color":{"type":"linear","time":false,"domain":[0,100]}}},
+    {"marks":[],"scales":{"color":{"type":"linear","time":false,"domain":[0,100]}}},
+    {"marks":[],"scales":{"color":{"type":"log","time":false,"domain":[1,100]}}},
+    {"marks":[],"scales":{"color":{"type":"diverging","time":false,"domain":[-100,100]}}},
+    {"marks":[],"scales":{"color":{"type":"diverging-symlog","time":false,"domain":[-100,100]}}},
+    {"marks":[],"scales":{"color":{"type":"threshold","time":false,"domain":[20,40,60,80]}}},
+    {"marks":[],"scales":{"color":{"type":"threshold","time":false,"domain":[0,10,20,40,80]}}}
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "legend": 0,
+      "channel": "color",
+      "action": "click",
+      "selections": [{"name":"toggle","value":[["foo"]],"predicate":"(\"value\" IN ('foo'))"}],
+      "changed": []
+    },
+    {
+      "plot": 0,
+      "legend": 1,
+      "channel": "color",
+      "action": "click",
+      "selections": [{"name":"toggle","value":[["foo"]],"predicate":"(\"value\" IN ('foo'))"}],
+      "changed": []
+    },
+    {
+      "plot": 1,
+      "legend": 0,
+      "channel": "symbol",
+      "action": "click",
+      "selections": [{"name":"toggle","value":[["foo"]],"predicate":"(\"value\" IN ('foo'))"}],
+      "changed": []
+    },
+    {
+      "plot": 1,
+      "legend": 1,
+      "channel": "symbol",
+      "action": "click",
+      "selections": [{"name":"toggle","value":[["foo"]],"predicate":"(\"value\" IN ('foo'))"}],
+      "changed": []
+    },
+    {
+      "plot": 2,
+      "legend": 0,
+      "channel": "opacity",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[25,75],"predicate":"(\"value\" BETWEEN 25 AND 75)"}],
+      "changed": []
+    },
+    {
+      "plot": 2,
+      "legend": 1,
+      "channel": "opacity",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[25,75],"predicate":"(\"value\" BETWEEN 25 AND 75)"}],
+      "changed": []
+    },
+    {
+      "plot": 4,
+      "legend": 0,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[25,75],"predicate":"(\"value\" BETWEEN 25 AND 75)"}],
+      "changed": []
+    },
+    {
+      "plot": 4,
+      "legend": 1,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[25,75],"predicate":"(\"value\" BETWEEN 25 AND 75)"}],
+      "changed": []
+    },
+    {
+      "plot": 6,
+      "legend": 0,
+      "channel": "color",
+      "action": "brush",
+      "selections": [
+        {
+          "name": "interval",
+          "value": [3.16227766,31.6227766],
+          "predicate": "(\"value\" BETWEEN 3.16227766016838 AND 31.622776601683803)"
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 6,
+      "legend": 1,
+      "channel": "color",
+      "action": "brush",
+      "selections": [
+        {
+          "name": "interval",
+          "value": [3.16227766,31.6227766],
+          "predicate": "(\"value\" BETWEEN 3.16227766016838 AND 31.622776601683803)"
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 7,
+      "legend": 0,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[-50,50],"predicate":"(\"value\" BETWEEN -50 AND 50)"}],
+      "changed": []
+    },
+    {
+      "plot": 7,
+      "legend": 1,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[-50,50],"predicate":"(\"value\" BETWEEN -50 AND 50)"}],
+      "changed": []
+    },
+    {
+      "plot": 8,
+      "legend": 0,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[-50,50],"predicate":"(\"value\" BETWEEN -50 AND 50)"}],
+      "changed": []
+    },
+    {
+      "plot": 8,
+      "legend": 1,
+      "channel": "color",
+      "action": "brush",
+      "selections": [{"name":"interval","value":[-50,50],"predicate":"(\"value\" BETWEEN -50 AND 50)"}],
+      "changed": []
+    }
+  ]
+}

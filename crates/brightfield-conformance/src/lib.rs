@@ -33,6 +33,7 @@ pub mod diagnostics;
 pub mod expectations;
 pub mod identity;
 pub mod layer;
+pub mod mosaic_support;
 pub mod report;
 pub mod support;
 
@@ -50,7 +51,7 @@ pub use crate::layer::{
     LayerCheck, LayerOutcome, SqlEquivalenceCheck,
 };
 pub use crate::report::{
-    run_conformance, suppressing_deviation, ConformanceReport, LayerCells, LayerRecord,
-    ReportSummary,
+    run_conformance, run_conformance_with, suppressing_deviation, ConformanceReport, LayerCells,
+    LayerRecord, ReportSummary,
 };
 pub use crate::support::{preflight, SupportEntry, SupportReport};

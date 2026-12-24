@@ -1,0 +1,128 @@
+{
+  "example": "line-density",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "DenseLineMark",
+          "channels": {
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {"column":"Close","expression":"\"Close\""},
+            "z": {"column":"Symbol","expression":"\"Symbol\""}
+          },
+          "grid": {"counts":true,"bins":[325,95]},
+          "data": {
+            "rows": 29359,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":324,"sum":4844036},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":93,"sum":1337915},
+              "value": {"type":"value","nulls":0,"min":0.0625,"max":298.0833333,"sum":689971}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1138665600000,1499731200000]},
+        "y": {"type":"linear","time":false,"domain":[0,100]},
+        "color": {"type":"pow","time":false,"domain":[0,298.0833333]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "DenseLineMark",
+          "channels": {
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {"column":"Close","expression":"\"Close\""},
+            "z": {"column":"Symbol","expression":"\"Symbol\""}
+          },
+          "grid": {"counts":true,"bins":[325,95]},
+          "data": {
+            "rows": 29359,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":324,"sum":4844036},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":93,"sum":1337915},
+              "value": {"type":"value","nulls":0,"min":1,"max":307,"sum":775768}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1138665600000,1499731200000]},
+        "y": {"type":"linear","time":false,"domain":[0,100]},
+        "color": {"type":"pow","time":false,"domain":[0,307]}
+      }
+    }
+  ],
+  "inputs": [
+    {"kind":"slider","as":"bandwidth","min":0,"max":10,"step":0.1},
+    {"kind":"menu","as":"pixelSize","options":[0.5,1,2]}
+  ],
+  "actions": [
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[1228654257231,1409187057231],[25.26315789,75.26315789]],
+          "predicate": "((\"Date\" BETWEEN epoch_ms(1228654257231) AND epoch_ms(1409187057231)) AND (\"Close\" BETWEEN 25.263157894736842 AND 75.26315789473685))",
+          "rows": 33298
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "grid": {"counts":true,"bins":[325,95]},
+          "data": {
+            "rows": 29788,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":324,"sum":4929979},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":94,"sum":1367241},
+              "value": {"type":"value","nulls":0,"min":0.07142857143,"max":35,"sum":194015}
+            }
+          }
+        }
+      ]
+    },
+    {"input":0,"action":"move to","selections":[{"name":"bandwidth","value":5}],"changed":[]},
+    {
+      "input": 1,
+      "action": "choose",
+      "selections": [{"name":"pixelSize","value":0.5}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "grid": {"counts":true,"bins":[1300,380]},
+          "data": {
+            "rows": 416891,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":1299,"sum":285956044},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":378,"sum":71032351},
+              "value": {"type":"value","nulls":0,"min":0.03333333333,"max":117.8333333,"sum":2755410}
+            }
+          }
+        },
+        {
+          "plot": 1,
+          "mark": 0,
+          "grid": {"counts":true,"bins":[1300,380]},
+          "data": {
+            "rows": 416891,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":1299,"sum":285956044},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":378,"sum":71032351},
+              "value": {"type":"value","nulls":0,"min":1,"max":121,"sum":3089090}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

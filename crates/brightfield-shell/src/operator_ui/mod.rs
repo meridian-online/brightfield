@@ -144,6 +144,11 @@ pub struct OperatorFieldCx<'a> {
     pub secret_picks: &'a mut BTreeMap<String, crate::secrets_picker::SecretPick>,
     /// Credentials sheet action raised this frame (`New secret…`, `Manage credentials…`).
     pub picker_action: &'a mut Option<crate::secrets_picker::PickerAction>,
+    /// The Destination modal asked for this frame, with the field it is for.
+    pub destination_ask: &'a mut Option<(String, crate::destination_picker::DestinationAsk)>,
+    /// Why the widget will not let the form keep its value, when it will not
+    /// (`an_operators_destination_is_browsed_for_and_stays_on_this_computer`).
+    pub refused: Option<&'static str>,
     /// Set to `true` by the widget when it mutates `draft.with`.
     pub changed: bool,
     /// Active theme mode.

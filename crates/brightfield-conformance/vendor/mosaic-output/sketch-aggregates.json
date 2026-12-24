@@ -1,0 +1,137 @@
+{
+  "example": "sketch-aggregates",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "rectY",
+          "class": "Mark",
+          "channels": {
+            "x1": {
+              "column": "x1",
+              "expression": "(1.2000000000000002 + (0.04999999999999999 * floor(((\"height\" - 1.2000000000000002) / (0.04999999999999999)::DOUBLE))))"
+            },
+            "x2": {
+              "column": "x2",
+              "expression": "(1.2000000000000002 + (0.04999999999999999 * (1 + floor(((\"height\" - 1.2000000000000002) / (0.04999999999999999)::DOUBLE)))))"
+            },
+            "y": {"column":"y","expression":"count(*)"},
+            "fill": {"value":"steelblue"},
+            "inset": {"value":0.5}
+          },
+          "data": {
+            "rows": 21,
+            "columns": {
+              "x1": {"type":"value","values":[1.2,1.3,1.35,1.4,1.45,1.5,1.55,1.6,1.65,1.7,1.75,1.8,1.85,1.9,1.95,2,2.05,2.1,2.15,2.2,null]},
+              "x2": {"type":"value","values":[1.25,1.35,1.4,1.45,1.5,1.55,1.6,1.65,1.7,1.75,1.8,1.85,1.9,1.95,2,2.05,2.1,2.15,2.2,2.25,null]},
+              "y": {"type":"value","values":[1,3,4,15,45,185,312,1320,1713,1826,1275,1749,1488,677,310,203,50,27,4,1,330]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[1.2,2.25]},
+        "y": {"type":"linear","time":false,"domain":[0,1826]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "barX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"median(\"weight\")"},
+            "y": {"column":"sport","expression":"\"sport\""},
+            "fill": {"value":"steelblue"},
+            "sort": {"value":"{\"y\":\"-x\"}"}
+          },
+          "data": {
+            "rows": 28,
+            "columns": {
+              "sport": {"type":"value","values":["aquatics","archery","athletics","badminton","basketball","boxing","canoe","cycling","equestrian","fencing","football","golf","gymnastics","handball","hockey","judo","modern pentathlon","rowing","rugby sevens","sailing","shooting","table tennis","taekwondo","tennis","triathlon","volleyball","weightlifting","wrestling"]},
+              "x": {"type":"value","values":[70,73.5,64,68,87,null,77,67,68,71,68,70,54,82,69,73,65.5,76,76,70,73,65,67,72,60,79,69,74]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,87]},
+        "y": {
+          "type": "band",
+          "time": false,
+          "domain": ["basketball","handball","volleyball","canoe","rowing","rugby sevens","wrestling","archery","judo","shooting","tennis","fencing","aquatics","golf","sailing","hockey","weightlifting","badminton","equestrian","football","cycling","taekwondo","modern pentathlon","table tennis","athletics","triathlon","gymnastics","boxing"]
+        }
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "barX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"count(DISTINCT \"nationality\")"},
+            "y": {"column":"sport","expression":"\"sport\""},
+            "fill": {"value":"steelblue"},
+            "sort": {"value":"{\"y\":\"-x\"}"}
+          },
+          "data": {
+            "rows": 28,
+            "columns": {
+              "sport": {"type":"value","values":["aquatics","archery","athletics","badminton","basketball","boxing","canoe","cycling","equestrian","fencing","football","golf","gymnastics","handball","hockey","judo","modern pentathlon","rowing","rugby sevens","sailing","shooting","table tennis","taekwondo","tennis","triathlon","volleyball","weightlifting","wrestling"]},
+              "x": {"type":"value","values":[174,56,200,46,17,76,54,79,43,47,23,41,64,20,16,137,28,69,14,66,97,56,63,56,42,31,93,68]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,200]},
+        "y": {
+          "type": "band",
+          "time": false,
+          "domain": ["athletics","aquatics","judo","shooting","weightlifting","cycling","boxing","rowing","wrestling","sailing","gymnastics","taekwondo","archery","table tennis","tennis","canoe","fencing","badminton","equestrian","triathlon","golf","volleyball","modern pentathlon","football","handball","basketball","hockey","rugby sevens"]
+        }
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [1.4625,1.9875],
+          "predicate": "(\"height\" BETWEEN 1.4625000000000001 AND 1.9875)",
+          "rows": 10860
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 28,
+            "summary": {
+              "sport": {"type":"value","nulls":0,"distinct":28,"common":{"aquatics":1,"archery":1,"athletics":1,"badminton":1,"basketball":1}},
+              "x": {"type":"value","nulls":1,"min":54,"max":80,"sum":1892}
+            }
+          }
+        },
+        {
+          "plot": 2,
+          "mark": 0,
+          "data": {
+            "rows": 28,
+            "summary": {
+              "sport": {"type":"value","nulls":0,"distinct":28,"common":{"aquatics":1,"archery":1,"athletics":1,"badminton":1,"basketball":1}},
+              "x": {"type":"value","nulls":0,"min":14,"max":182,"sum":1697}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

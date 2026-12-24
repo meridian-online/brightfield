@@ -1219,6 +1219,7 @@ dependencies = [
  "brightfield-sql",
  "indexmap",
  "serde",
+ "serde_json",
  "serde_yaml",
  "thiserror 2.0.24",
 ]
@@ -1378,6 +1379,24 @@ dependencies = [
  "vello",
  "zeroize",
  "zip 6.0.0",
+]
+
+[[package]]
+name = "brightfield-side-by-side"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "brightfield-conformance",
+ "brightfield-engine",
+ "brightfield-render",
+ "brightfield-shell",
+ "brightfield-spec",
+ "brightfield-sql",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -27,8 +27,9 @@
 //!   under a `data:` block without knowing which kind built it;
 //! - it **loads clean**: the composed document's diagnostics carry nothing
 //!   advisory, because the window raises those as a banner over the picture. A
-//!   block whose interactor binds an undeclared param draws a chart and tells
-//!   the reader, in the same frame, that one of its instructions had no effect.
+//!   block whose interactor binds a name it neither declares nor reads draws a
+//!   chart and tells the reader, in the same frame, that one of its
+//!   instructions had no effect.
 //!   `no_kinds_block_asks_for_something_the_load_says_had_no_effect` is what
 //!   says so;
 //! - it reads the source named [`crate::data_file::SOURCE`], because this
@@ -166,12 +167,10 @@ const GHOST_INK: meridian_design::colour::Rgba = meridian_design::scales::GRAY_L
 /// nothing at all.
 ///
 /// The name is arbitrary and the **declaration** is not: a block writing `as:
-/// $sel` on an interactor has to declare `sel` under `params:`, because an
-/// interactor binding a name no `params:` entry declares raises
-/// [`brightfield_spec::ParseWarning::InteractorBindingMissing`] — which the
-/// window puts on screen as an amber notes banner over the picture it has
-/// just drawn. [`crate::ranked_bars::Dashboard::to_spec`] declares the same
-/// entry for the same reason.
+/// $sel` on an interactor has to declare `sel` a `crossfilter` under `params:`,
+/// because an undeclared selection is an `intersect`, under which a brushed
+/// tile filters itself. [`crate::ranked_bars::Dashboard::to_spec`] declares the
+/// same entry for the same reason.
 const SELECTION: &str = "sel";
 
 /// The two axes a count grid crosses. Both required: one category is a bar

@@ -1,0 +1,130 @@
+{
+  "example": "wnba-shots",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"strokeOpacity":{"value":0.5}}},
+        {
+          "type": "hexgrid",
+          "class": "Mark",
+          "channels": {"binWidth":{"value":18},"strokeOpacity":{"value":0.05}}
+        },
+        {
+          "type": "hexagon",
+          "class": "HexbinMark",
+          "channels": {
+            "r": {"column":"r","expression":"count(*)"},
+            "clip": {"value":true},
+            "x": {"column":"x_position","expression":"\"x_position\""},
+            "y": {"column":"y_position","expression":"\"y_position\""},
+            "fill": {"column":"fill","expression":"avg(\"score_value\")"},
+            "tip": {"value":"{\"format\":{\"x\":false,\"y\":false}}"}
+          },
+          "data": {
+            "rows": 663,
+            "summary": {
+              "fill": {"type":"value","nulls":0,"min":0,"max":3,"sum":491.4999084},
+              "r": {"type":"value","nulls":0,"min":1,"max":1745,"sum":32943},
+              "x_position": {"type":"value","nulls":0,"min":-0.45,"max":50.85,"sum":16602.75},
+              "y_position": {"type":"value","nulls":0,"min":-0.02998889711,"max":85.70652608,"sum":14497.64762}
+            }
+          }
+        },
+        {
+          "type": "line",
+          "class": "ConnectedMark",
+          "channels": {
+            "strokeLinecap": {"value":"butt"},
+            "strokeOpacity": {"value":0.5},
+            "x": {"column":"x","expression":"\"x\""},
+            "y": {"column":"y","expression":"\"y\""},
+            "z": {"column":"z","expression":"\"z\""}
+          },
+          "data": {
+            "rows": 1005,
+            "summary": {
+              "x": {"type":"value","nulls":0,"min":3,"max":47,"sum":25125},
+              "y": {"type":"value","nulls":0,"min":0,"max":27.2710226,"sum":20263.72056},
+              "z": {"type":"value","nulls":0,"min":0,"max":1,"sum":2}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,50]},
+        "y": {"type":"linear","time":false,"domain":[0,40]},
+        "color": {"type":"linear","time":false,"domain":[0,3]},
+        "r": {"type":"log","time":false,"domain":[1,1745]}
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "kind": "menu",
+      "as": "filter",
+      "options": ["","Atlanta Dream","Chicago Sky","Connecticut Sun","Dallas Wings","Indiana Fever","Las Vegas Aces","Los Angeles Sparks","Minnesota Lynx","New York Liberty","Phoenix Mercury","Seattle Storm","Washington Mystics"]
+    },
+    {
+      "kind": "menu",
+      "as": "filter",
+      "options": ["","A'ja Wilson","AD Durr","Aari McDonald","Abby Meyers","Aerial Powers","Alaina Coates","Alanna Smith","Aliyah Boston","Allisha Gray","Alysha Clark","Alyssa Thomas","Amanda Zahui B.","Arella Guirantes","Ariel Atkins","Arike Ogunbowale","Ashley Joens","Awak Kuier","Azura Stevens","Bernadett Hatar","Betnijah Laney","Breanna Stewart","Brianna Turner","Bridget Carleton","Brionna Jones","Brittney Griner","Brittney Sykes","Candace Parker","Cayla George","Chelsea Gray","Cheyenne Parker","Chiney Ogwumike","Courtney Vandersloot","Courtney Williams","Crystal Dangerfield","Cyesha Damian Goree","Dana Evans","Danielle Robinson","DeWanna Bonner","Dearica Hamby","Destanni Henderson","DiJonai Carrington","Diamond Miller","Diana Taurasi","Dorka Juhasz","Dulcy Fankam Mendjiadeu","Elena Delle Donne","Elizabeth Williams","Emily Engstler","Emma Cannon","Epiphanny Prince","Erica Wheeler","Evina Westbrook","Ezi Magbegor","Gabby Williams","Grace Berger","Haley Jones","Han Xu","Iliana Rupert","Ivana Dojkic","Jackie Young","Jade Melbourne","Jasmine Dickey","Jasmine Thomas","Jennie Simms","Jessica Shepard","Jewell Loyd","Jocelyn Willoughby","Jonquel Jones","Jordan Horston","Jordin Canada","Joyner Holmes","Kadi Sissoko","Kahleah Copper","Kaila Charles","Kalani Brown","Karlie Samuelson","Kayana Traylor","Kayla McBride","Kayla Thornton","Kelsey Mitchell","Kelsey Plum","Kia Nurse","Kiah Stokes","Kierstan Bell","Kristi Toliver","Kristine Anigwe","Kristy Wallace","Laeticia Amihere","Layshia Clarendon","Leigha Brown","Lexie Brown","Lexie Hull","Li Meng","Lindsay Allen","Linnae Harper","Liz Dixon","Lorela Cubaj","Maddy Siegrist","Madi Williams","Marina Mabrey","Marine Johannes","Maya Caldwell","Megan Gustafson","Mercedes Russell","Michaela Onyenwere","Monique Billings","Morgan Bertsch","Moriah Jefferson","Myisha Hines-Allen","NaLyssa Smith","Napheesa Collier","Natasha Cloud","Natasha Howard","Natisha Hiedeman","Naz Hillmon","Nia Clouden","Nia Coffey","Nikolina Milic","Nneka Ogwumike","Nyara Sabally","Odyssey Sims","Olivia Nelson-Ododa","Queen Egbo","Rachel Banham","Rae Burrell","Rebecca Allen","Rebekah Gardner","Rhyne Howard","Robyn Parks","Ruthy Hebard","Sabrina Ionescu","Sam Thomas","Sami Whitcomb","Satou Sabally","Shakira Austin","Shatori Walker-Kimbrough","Shey Peddy","Sika Kone","Sophie Cunningham","Stefanie Dolson","Sug Sutton","Sydney Colson","Taylor Mikesell","Taylor Soule","Teaira McCowan","Tianna Hawkins","Tiffany Hayes","Tiffany Mitchell","Tyasha Harris","Veronica Burton","Victaria Saxton","Victoria Vivians","Yvonne Turner","Zia Cooke"]
+    }
+  ],
+  "actions": [
+    {
+      "input": 0,
+      "action": "choose",
+      "selections": [
+        {
+          "name": "filter",
+          "value": "Atlanta Dream",
+          "predicate": "(\"team_name\" IN ('Atlanta Dream'))",
+          "rows": 2747
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 2,
+          "data": {
+            "rows": 392,
+            "summary": {
+              "fill": {"type":"value","nulls":0,"min":0,"max":3,"sum":312.7098474},
+              "r": {"type":"value","nulls":0,"min":1,"max":156,"sum":2747},
+              "x_position": {"type":"value","nulls":0,"min":0.45,"max":50.85,"sum":9849.6},
+              "y_position": {"type":"value","nulls":0,"min":1.52885683,"max":76.35345172,"sum":6666.339446}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 1,
+      "action": "choose",
+      "selections": [
+        {
+          "name": "filter",
+          "value": "A'ja Wilson",
+          "predicate": "(\"athlete_name\" IN ('A''ja Wilson'))",
+          "rows": 612
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 2,
+          "data": {
+            "rows": 172,
+            "summary": {
+              "fill": {"type":"value","nulls":0,"min":0,"max":3,"sum":178.136822},
+              "r": {"type":"value","nulls":0,"min":1,"max":35,"sum":612},
+              "x_position": {"type":"value","nulls":0,"min":1.35,"max":49.05,"sum":4338},
+              "y_position": {"type":"value","nulls":0,"min":1.52885683,"max":34.26461709,"sum":2445.347392}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

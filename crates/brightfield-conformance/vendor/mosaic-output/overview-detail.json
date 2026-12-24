@@ -1,0 +1,76 @@
+{
+  "example": "overview-detail",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"t","expression":"\"t\""},
+            "y": {"column":"v","expression":"\"v\""},
+            "fill": {"value":"steelblue"}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "t": {"type":"value","nulls":0,"min":0,"max":50000,"sum":1250025000},
+              "v": {"type":"value","nulls":0,"min":-114.4239635,"max":36.68711471,"sum":-1398623.811}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,50000]},
+        "y": {"type":"linear","time":false,"domain":[-114.4239635,36.68711471]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"t","expression":"\"t\""},
+            "y": {"column":"v","expression":"\"v\""},
+            "fill": {"value":"steelblue"}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "t": {"type":"value","nulls":0,"min":0,"max":50000,"sum":1250025000},
+              "v": {"type":"value","nulls":0,"min":-114.4239635,"max":36.68711471,"sum":-1398623.811}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,50000]},
+        "y": {"type":"linear","time":false,"domain":[-114.4239635,36.68711471]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [{"name":"brush","value":[12500,37500],"predicate":"(\"t\" BETWEEN 12500 AND 37500)","rows":25001}],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 25001,
+            "summary": {
+              "t": {"type":"value","nulls":0,"min":12500,"max":37500,"sum":625025000},
+              "v": {"type":"value","nulls":0,"min":-114.4239635,"max":34.09558781,"sum":-619173.3644}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
