@@ -563,7 +563,7 @@ impl ChartDoc {
     }
 
     /// [`Self::grid_read_view`] with any diagnostic join slice, which is kept
-    /// outside the band and never recorded.
+    /// outside the band and is not recorded.
     #[must_use]
     pub(crate) fn grid_unmarked_view(&self) -> RowsView {
         narrowed_by(
@@ -725,7 +725,7 @@ impl ChartDoc {
         let at = self.grid_cursor?;
         let name = self.grid_foot.columns.get(at.col)?.clone();
         let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
-        let view = self.grid_read_view().clone();
+        let view = self.grid_shown_view();
         let session = self.live_coordinator()?.session();
         let literal = session
             .cell_literal(mark, RowsAudience::Reader, &view, at.row, &name)

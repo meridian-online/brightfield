@@ -1184,7 +1184,7 @@ impl MeridianApp {
 
     /// **Copy from the grid**: put what `verb`, one of
     /// [`crate::grid_copy::COPY_VERBS`], names on the clipboard and say so in a
-    /// toast, or say why nothing was copied. Answers whether it copied.
+    /// toast, or say why it was not copied. Answers whether it copied.
     pub(super) fn copy_from_grid(&mut self, ctx: &egui::Context, verb: &str) -> bool {
         let copied = match self.availability_of(verb) {
             Some(brightfield_keys::Availability::Missing(sentence)) => Err(sentence),

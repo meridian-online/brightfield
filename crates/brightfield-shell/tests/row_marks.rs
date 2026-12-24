@@ -131,6 +131,36 @@ fn every_row_a_filter_shows_is_marked_then_shown_alone() {
     assert_eq!(rows(&win), all);
 }
 
+/// The value in the cell the cursor is on, as the grid holds it.
+fn under_the_cursor(win: &scenes::Window) -> String {
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid");
+    let cursor = drawn.cursor.as_ref().expect("a cursor");
+    cursor.value.clone().expect("a value")
+}
+
+#[test]
+fn a_filter_asked_for_over_marked_rows_reads_the_cell_under_the_cursor() {
+    let mut win = grid();
+    let first = under_the_cursor(&win);
+    win.press("j");
+    win.press("2");
+    win.settle();
+    let marked = under_the_cursor(&win);
+    assert_ne!(
+        marked, first,
+        "the two rows hold one value, so prove nothing"
+    );
+    win.press("5");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(rows(&win), 1);
+    assert!(scenes::click_a_grid_cell(&mut win));
+    assert_eq!(under_the_cursor(&win), marked);
+    win.press("w");
+    let (_, text) = win.app.chart_doc().foot_asking().expect("the where field");
+    assert!(text.ends_with(&format!("= {marked}")), "{text}");
+}
+
 #[test]
 fn a_mark_follows_its_row_through_a_sort() {
     let mut win = grid();

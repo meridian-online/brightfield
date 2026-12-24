@@ -239,7 +239,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
             i.events.retain(|e| !matches!(e, egui::Event::Copy));
             i.events.len() != before || i.consume_key(Modifiers::COMMAND, Key::C)
         }),
-        // The clipboard's own text takes this key's place on every platform
+        // The clipboard's own text takes this key's place wherever
         // egui turns ⌘V into a paste on (`MeridianApp::paste_table_key`).
         "cmd-v" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V)),
         "cmd-shift-e" => {
@@ -1217,8 +1217,8 @@ impl MeridianApp {
         }
     }
 
-    /// [`Self::versions_keys`] over the Protocol's versions: the cursor draws
-    /// nothing, and Enter steps the Protocol back
+    /// [`Self::versions_keys`] over the Protocol's versions: the cursor leaves
+    /// the canvas as it is, and Enter steps the Protocol back
     /// ([`Self::step_protocol_back`]).
     fn protocol_versions_keys(&mut self, ctx: &egui::Context) {
         for (token, longname) in versions_bindings() {

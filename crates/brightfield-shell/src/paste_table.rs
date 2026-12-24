@@ -134,7 +134,7 @@ fn is_number(value: &str) -> bool {
 }
 
 /// Whether `rows`' first row reads as the columns' names: a different, filled
-/// value for each column, none of them a number.
+/// value for each column, and no number among them.
 fn names_first(rows: &[Vec<String>]) -> bool {
     let Some(first) = rows.first() else {
         return false;

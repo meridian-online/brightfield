@@ -1144,7 +1144,7 @@ pub struct MeridianApp {
     /// The registry's `paste-table` keystroke, read once.
     paste_table_binding: Option<&'static str>,
     /// How many more frames to wait for the clipboard text a click asked for;
-    /// `None` when none is awaited.
+    /// `None` when no paste is awaited.
     paste_awaited: Option<u8>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].

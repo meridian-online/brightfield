@@ -10,16 +10,20 @@
 //! does not hold it, so an older version read against today's files could name a
 //! file since deleted, or run a statement since rewritten. The store keeps a
 //! file's text each time arc rewrites it, and [`HistoryStore::keep_step_sql`]
-//! keeps it before a removal deletes it, so each file is put back as it stood
-//! when the version was recorded ([`text_at`]).
+//! keeps it before a removal deletes it, so each file can be put back
+//! ([`text_at`]).
 //!
-//! **Nothing is lost by a step back.** What it replaces is recorded first, the
-//! steps before the SQL, so stepping back again to that version undoes it.
+//! **A version's SQL is what it last held**, just before the next version. A
+//! step's SQL can be rewritten with no change to `arcform.yaml`, which records
+//! no version, so the SQL as the version began would leave that edit in none.
+//!
+//! **A step back can be undone.** What it replaces is recorded first, SQL and
+//! steps, and the Protocol stepped back to is recorded as a version after it.
 
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use arc::spec::MANIFEST_FILENAME;
+use arc::spec::{HistoryEntry, MANIFEST_FILENAME};
 use serde_yaml::Value;
 
 use crate::chart_history::{HistoryKind, HistoryStore, LocalHistory};
@@ -118,30 +122,90 @@ fn sql_files(text: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// How long before a version its own writes of a step's SQL may land: arc
+/// rewrites the SQL first and the step's settings straight after.
+const ONE_WRITE: Duration = Duration::from_secs(1);
+
+/// When a version stops being the Protocol: the version after it, or `None` for
+/// the newest, which still is.
+struct Until {
+    /// The Protocol text the next version holds.
+    next: String,
+    /// When the next version was recorded.
+    at: SystemTime,
+    /// The versions after, oldest first, the next one among them.
+    later: Vec<(SystemTime, String)>,
+}
+
+impl Until {
+    /// What ends the version at `entries[i]`.
+    fn of(
+        history: &LocalHistory,
+        dir: &Path,
+        entries: &[HistoryEntry],
+        i: usize,
+    ) -> Result<Option<Self>, String> {
+        let mut later = Vec::new();
+        for entry in &entries[i + 1..] {
+            let text = history.read(dir, &entry.id).map_err(|e| e.to_string())?;
+            later.push((entry.at, text));
+        }
+        Ok(later
+            .first()
+            .cloned()
+            .map(|(at, next)| Self { next, at, later }))
+    }
+
+    /// When the version's `step` stops reading `inside` as the version has it.
+    /// A write that changes the step's settings too is the next version's.
+    fn ends(&self, text: &str, step: &str) -> SystemTime {
+        let settings = |text: &str| {
+            let mut manifest: Value = serde_yaml::from_str(text).ok()?;
+            take_steps(&mut manifest)
+                .into_iter()
+                .find_map(|(name, settings)| (name == step).then_some(settings))
+        };
+        match (settings(text), settings(&self.next)) {
+            (Some(was), Some(is)) if was != is => self.at.checked_sub(ONE_WRITE).unwrap_or(self.at),
+            _ => self.at,
+        }
+    }
+
+    /// When a later version stops naming the SQL file `inside`, if one does. A
+    /// file of that name after it is another step's.
+    fn gone(&self, inside: &Path) -> Option<SystemTime> {
+        self.later.iter().find_map(|(at, text)| {
+            let named = sql_files(text).iter().any(|(_, file)| file == inside);
+            (!named).then_some(*at)
+        })
+    }
+}
+
 /// **The text `file` held at `at`**, as far as the store tells, or `None` when
-/// the store holds none of it.
+/// the store holds none of it. With `gone`, the file was deleted then, and what
+/// is recorded or on disk since is not its.
 ///
 /// The store records what a write replaces and what it writes. So the first
-/// entry after `at` is, when it is a text replaced, the text held at `at`;
-/// otherwise it is the newest one recorded by then. With no entry after `at` the
+/// entry from `at` is, when it is a text replaced, the text held at `at`;
+/// otherwise it is the newest one recorded before. With no entry from `at` the
 /// file has not been written since, and it holds the text itself (`now`); a file
 /// since deleted held the last text recorded.
 fn text_at(
     history: &LocalHistory,
     file: &Path,
     at: SystemTime,
+    gone: Option<SystemTime>,
     now: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let entries = match history.entries_for_file(file) {
+    let now = now.filter(|_| gone.is_none());
+    let mut entries = match history.entries_for_file(file) {
         Ok(entries) => entries,
         // Its folder is gone, so the store cannot say which file it is.
         Err(_) if now.is_none() => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let after = entries
-        .iter()
-        .position(|e| e.at > at || (e.at == at && e.kind == HistoryKind::Checkpoint));
-    let entry = match after {
+    entries.retain(|e| gone.is_none_or(|gone| e.at <= gone));
+    let entry = match entries.iter().position(|e| e.at >= at) {
         Some(i) if entries[i].kind == HistoryKind::Checkpoint => Some(&entries[i]),
         Some(i) => i.checked_sub(1).map(|i| &entries[i]),
         None if now.is_none() => entries.last(),
@@ -154,6 +218,12 @@ fn text_at(
             .map_err(|e| e.to_string()),
         None => Ok(now.map(str::to_owned)),
     }
+}
+
+/// Let the store's clock, which counts milliseconds, move on, so what is
+/// recorded next is dated after what was recorded before.
+fn next_moment() {
+    std::thread::sleep(Duration::from_millis(2));
 }
 
 /// Write `text` as `file`, whole or not at all.
@@ -201,33 +271,40 @@ impl HistoryStore {
     /// as the version holds it, and each step's SQL file as it stood then.
     ///
     /// Everything is read and checked before anything is written. What is
-    /// replaced is recorded as a version first, so this can be undone the same
-    /// way. A SQL file only the replaced steps named is deleted, as removing its
-    /// step deletes it.
+    /// replaced is recorded first and what is put back is recorded after it, so
+    /// this can be undone the same way. A SQL file only the replaced steps named
+    /// is deleted, as removing its step deletes it.
     ///
     /// # Errors
     ///
     /// Why it was not stepped back, in a sentence: the version cannot be read or
-    /// no longer loads, a step's SQL is no longer kept, or a file cannot be
-    /// written.
+    /// no longer loads, a step's SQL is no longer kept, only the SQL differs from
+    /// now, or a file cannot be written.
     pub fn step_protocol_back(&self, dir: &Path, id: &str) -> Result<(), String> {
         let history = self.open().map_err(|e| e.reason().to_owned())?;
         let said = |e: arc::spec::Error| e.to_string();
         let entries = history.entries(dir).map_err(said)?;
-        let at = entries
+        let i = entries
             .iter()
-            .find(|entry| entry.id == id)
-            .ok_or("This version's text is not kept on this machine.")?
-            .at;
+            .position(|entry| entry.id == id)
+            .ok_or("This version's text is not kept on this machine.")?;
         let text = history.read(dir, id).map_err(said)?;
         crate::parse_manifest_str(&text)
             .map_err(|e| format!("This version's steps can no longer be read: {e}"))?;
+        let manifest = dir.join(MANIFEST_FILENAME);
+        let replaced = std::fs::read_to_string(&manifest)
+            .map_err(|e| format!("{} cannot be read: {e}", manifest.display()))?;
+        let until = Until::of(&history, dir, &entries, i)?;
 
         let mut writes: Vec<(PathBuf, Option<String>, String)> = Vec::new();
         for (step, inside) in sql_files(&text) {
             let file = dir.join(&inside);
             let now = std::fs::read_to_string(&file).ok();
-            let then = text_at(&history, &file, at, now.as_deref())?.ok_or_else(|| {
+            let (at, gone) = match &until {
+                Some(until) => (until.ends(&text, &step), until.gone(&inside)),
+                None => (SystemTime::now(), None),
+            };
+            let then = text_at(&history, &file, at, gone, now.as_deref())?.ok_or_else(|| {
                 format!(
                     "The SQL of its step {step}, {}, is gone and no copy of it was kept.",
                     inside.display()
@@ -237,39 +314,68 @@ impl HistoryStore {
                 writes.push((file, now, then));
             }
         }
+        // The store does not record a text the same as its newest, so the SQL
+        // replaced here would be in no version.
+        if text == replaced && writes.iter().any(|(_, now, _)| now.is_some()) {
+            return Err(
+                "Only the SQL differs between this version and now, so stepping back to it could not be undone."
+                    .to_owned(),
+            );
+        }
 
-        let manifest = dir.join(MANIFEST_FILENAME);
-        let replaced = std::fs::read_to_string(&manifest)
-            .map_err(|e| format!("{} cannot be read: {e}", manifest.display()))?;
-        // The steps are recorded before any SQL is, so the SQL replaced here is
-        // what a step back to them finds first after them.
+        // What is replaced, all of it before the version put back.
         history.record_checkpoint(dir, &replaced).map_err(said)?;
-        for (file, now, then) in &writes {
+        for (file, now, _) in &writes {
             if let Some(now) = now {
                 history
                     .record_checkpoint_for_file(file, now)
                     .map_err(said)?;
             }
-            write_whole(file, then)?;
-            history
-                .record_save_unmerged_for_file(file, then)
-                .map_err(said)?;
         }
-        history.restore(dir, id).map_err(said)?;
-
         let kept: Vec<PathBuf> = sql_files(&text).into_iter().map(|(_, f)| f).collect();
+        let mut dropped = Vec::new();
         for (_, inside) in sql_files(&replaced) {
-            if kept.contains(&inside) {
+            let file = dir.join(&inside);
+            if kept.contains(&inside) || dropped.contains(&file) {
                 continue;
             }
-            let file = dir.join(&inside);
             let Ok(now) = std::fs::read_to_string(&file) else {
                 continue;
             };
             // One the store cannot keep is left where it is.
             if history.record_checkpoint_for_file(&file, &now).is_ok() {
-                let _ = std::fs::remove_file(&file);
+                dropped.push(file);
             }
+        }
+        next_moment();
+
+        let put_back = |upto: usize| {
+            for (file, now, _) in &writes[..upto] {
+                let _ = match now {
+                    Some(now) => write_whole(file, now),
+                    None => std::fs::remove_file(file).map_err(|e| e.to_string()),
+                };
+            }
+        };
+        for (n, (file, _, then)) in writes.iter().enumerate() {
+            if let Err(why) = write_whole(file, then) {
+                put_back(n);
+                return Err(why);
+            }
+        }
+        if let Err(e) = history.restore(dir, id) {
+            put_back(writes.len());
+            return Err(said(e));
+        }
+        history.record_save_unmerged(dir, &text).map_err(said)?;
+        next_moment();
+        for (file, _, then) in &writes {
+            history
+                .record_save_unmerged_for_file(file, then)
+                .map_err(said)?;
+        }
+        for file in dropped {
+            let _ = std::fs::remove_file(file);
         }
         Ok(())
     }
@@ -373,28 +479,84 @@ mod tests {
         assert!(!s.sql("b").exists(), "a file no step names was left behind");
     }
 
+    /// Rewrite `step`'s SQL as arc does: what it replaces is recorded, then
+    /// what it writes, and `arcform.yaml` is not touched.
+    fn rewrite(s: &Scratch, step: &str, sql: &str) {
+        let (file, history) = (s.sql(step), s.store().open().unwrap());
+        let now = std::fs::read_to_string(&file).unwrap();
+        history.record_checkpoint_for_file(&file, &now).unwrap();
+        std::fs::write(&file, sql).unwrap();
+        history.record_save_unmerged_for_file(&file, sql).unwrap();
+        next_moment();
+    }
+
+    fn read(file: PathBuf) -> String {
+        std::fs::read_to_string(file).unwrap()
+    }
+
     #[test]
     fn a_rewritten_steps_sql_goes_back_to_what_it_was_then_and_forward_again() {
         let s = Scratch::new();
         std::fs::write(s.sql("a"), "SELECT 1").unwrap();
         let first = s.save(&["a"]);
-        let history = s.store().open().unwrap();
-        history
-            .record_checkpoint_for_file(&s.sql("a"), "SELECT 1")
-            .unwrap();
-        std::fs::write(s.sql("a"), "SELECT 10").unwrap();
-        history
-            .record_save_unmerged_for_file(&s.sql("a"), "SELECT 10")
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(3));
         std::fs::write(s.sql("b"), "SELECT 2").unwrap();
-        let second = s.save(&["a", "b"]);
+        s.save(&["a", "b"]);
+        rewrite(&s, "a", "SELECT 10");
+        std::fs::write(s.sql("c"), "SELECT 3").unwrap();
+        let third = s.save(&["a", "b", "c"]);
 
         s.store().step_protocol_back(&s.dir(), &first).unwrap();
-        assert_eq!(std::fs::read_to_string(s.sql("a")).unwrap(), "SELECT 1");
-        s.store().step_protocol_back(&s.dir(), &second).unwrap();
-        assert_eq!(std::fs::read_to_string(s.sql("a")).unwrap(), "SELECT 10");
-        assert_eq!(std::fs::read_to_string(s.sql("b")).unwrap(), "SELECT 2");
+        assert_eq!(read(s.sql("a")), "SELECT 1");
+        s.store().step_protocol_back(&s.dir(), &third).unwrap();
+        assert_eq!(read(s.sql("a")), "SELECT 10");
+        assert_eq!(read(s.sql("b")), "SELECT 2");
+        assert_eq!(read(s.sql("c")), "SELECT 3");
+    }
+
+    #[test]
+    fn a_rewrite_with_no_version_of_its_own_survives_a_removal_and_a_step_back() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("a"), "SELECT 1").unwrap();
+        let one = s.save(&["a"]);
+        std::fs::write(s.sql("b"), "SELECT 2").unwrap();
+        let both = s.save(&["a", "b"]);
+        rewrite(&s, "b", "SELECT 20");
+
+        // Back past the step and forward again.
+        s.store().step_protocol_back(&s.dir(), &one).unwrap();
+        assert!(!s.sql("b").exists());
+        s.store().step_protocol_back(&s.dir(), &both).unwrap();
+        assert_eq!(read(s.sql("b")), "SELECT 20");
+
+        // The step removed, and one of its name made since with other SQL.
+        s.store().keep_step_sql(&s.dir(), "b").unwrap();
+        next_moment();
+        std::fs::remove_file(s.sql("b")).unwrap();
+        s.save(&["a"]);
+        std::fs::write(s.sql("b"), "SELECT 99").unwrap();
+        s.save(&["a", "b"]);
+        rewrite(&s, "b", "SELECT 100");
+        s.store().step_protocol_back(&s.dir(), &both).unwrap_err();
+        std::fs::write(s.sql("c"), "SELECT 3").unwrap();
+        s.save(&["a", "b", "c"]);
+        s.store().step_protocol_back(&s.dir(), &both).unwrap();
+        assert_eq!(read(s.sql("b")), "SELECT 20", "another step's SQL");
+    }
+
+    #[test]
+    fn a_rewrite_that_changes_the_steps_settings_is_the_next_versions() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("a"), "SELECT 1").unwrap();
+        let plain = s.save(&["a"]);
+        rewrite(&s, "a", "SELECT 10");
+        let history = s.store().open().unwrap();
+        let text = format!("{}    extensions: [spatial]\n", manifest(&["a"]));
+        std::fs::write(s.dir().join(MANIFEST_FILENAME), &text).unwrap();
+        history.record_save_unmerged(&s.dir(), &text).unwrap();
+        next_moment();
+
+        s.store().step_protocol_back(&s.dir(), &plain).unwrap();
+        assert_eq!(read(s.sql("a")), "SELECT 1");
     }
 
     #[test]

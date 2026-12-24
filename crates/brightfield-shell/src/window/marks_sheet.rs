@@ -14,7 +14,7 @@ use crate::row_marks::{Mark, Showing, MARK_ROWS, SHOW_MARKED};
 enum Act {
     /// Mark the rows shown, or with `None` take their marks off.
     Mark(Option<Mark>),
-    /// Show these rows, or with `None` every row.
+    /// Show these rows, or with `None` the unmarked beside them.
     Show(Option<Showing>),
 }
 

@@ -698,6 +698,8 @@ fn clean_step_removal_failure_or_not_put_back_retains_metadata_without_desync() 
 #[test]
 fn drop_model_join_plan_and_removal_guards_downstream_and_prunes_unshared_clean_steps() {
     let tmp = tempfile::tempdir().expect("tempdir");
+    let kept = tempfile::tempdir().expect("a history folder");
+    std::env::set_var("ARCFORM_HISTORY_DIR", kept.path());
     let runner = test_runner();
     let model = seed_world_cities_protocol(tmp.path(), &runner);
 
@@ -745,6 +747,10 @@ fn drop_model_join_plan_and_removal_guards_downstream_and_prunes_unshared_clean_
         plan.clean_steps,
         vec![left_clean.clone(), right_clean.clone()]
     );
+    // The join's SQL, and the version that holds it, to step back to once it is dropped.
+    let history = brightfield_protocol::HistoryStore::Arcform;
+    let join_sql = tmp.path().join("models/world_cities_joined_countries.sql");
+    let sql_before = std::fs::read_to_string(&join_sql).expect("the join's SQL");
     remove_materialised_join_steps(&runner, tmp.path(), &plan)
         .expect("remove materialised join and clean steps");
 
@@ -755,6 +761,29 @@ fn drop_model_join_plan_and_removal_guards_downstream_and_prunes_unshared_clean_
         .any(|s| s.name == "world_cities_joined_countries"));
     assert!(!manifest.steps.iter().any(|s| s.name == left_clean));
     assert!(!manifest.steps.iter().any(|s| s.name == right_clean));
+
+    // A dropped join comes back whole with the version that held it.
+    assert!(!join_sql.exists());
+    let versions = history
+        .versions(&tmp.path().join("arcform.yaml"))
+        .expect("the Protocol's versions")
+        .versions;
+    let held = versions
+        .iter()
+        .filter(|v| {
+            history
+                .read_version(&tmp.path().join("arcform.yaml"), &v.id)
+                .is_ok_and(|text| text.contains("name: world_cities_joined_countries"))
+        })
+        .max_by_key(|v| v.at)
+        .expect("a version with the join");
+    history
+        .step_protocol_back(tmp.path(), &held.id)
+        .expect("step back to the join");
+    assert_eq!(
+        std::fs::read_to_string(&join_sql).expect("the join's SQL is back"),
+        sql_before
+    );
 }
 
 #[test]

@@ -18,8 +18,8 @@
 //! Protocol do not drop each other's marks, and one that does not read as marks
 //! is left as it is and said, never written over.
 //!
-//! **Showing the marked rows alone** narrows what the grid reads and nothing
-//! else ([`RowMarks::condition`]). It is held for as long as the window is on
+//! **Showing the marked rows alone** narrows what the grid reads, and leaves
+//! the table as it is ([`RowMarks::condition`]). It is held for as long as the window is on
 //! the table and is not text in the `where` field, so Save does not record it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -267,8 +267,8 @@ fn read_file(dir: &Path) -> Result<FileMarks, String> {
     }
 }
 
-/// Write `marks` as `dir`'s file, whole or not at all; with no marks left the
-/// file goes.
+/// Write `marks` as `dir`'s file, through a second file put in its place, so
+/// a write that fails leaves the old one; with no marks left the file goes.
 fn write_file(dir: &Path, marks: &FileMarks) -> Result<(), String> {
     let file = dir.join(MARKS_FILE);
     let said = |e: std::io::Error| format!("{MARKS_FILE} cannot be written: {e}");
@@ -429,7 +429,7 @@ impl RowMarks {
                 .is_some_and(|((_, revision), _)| revision == self.revision)
     }
 
-    /// The condition that keeps the rows shown alone, `None` when every row is.
+    /// The condition that keeps the rows shown alone, `None` when the marks narrow no rows.
     pub(crate) fn condition(&self) -> Option<&str> {
         self.condition.as_deref()
     }
@@ -516,14 +516,14 @@ impl RowMarks {
         });
     }
 
-    /// Show only the rows `showing` names, or every row.
+    /// Show the rows `showing` names alone, or with `None` the unmarked beside them.
     pub(crate) fn show(&mut self, showing: Option<Showing>) {
         self.showing = showing;
         self.make_condition();
     }
 
     /// **Change the marks of `keys`** and save them: put `mark` on or take it
-    /// off, or with no mark take every mark off.
+    /// off, or with no mark clear them.
     fn change(&mut self, keys: &[u64], mark: Option<Mark>, on: bool) -> Result<(), String> {
         let (dir, table) = self
             .on
@@ -646,8 +646,8 @@ impl ChartDoc {
         })
     }
 
-    /// **Mark every row the grid shows**, on screen or not, or with no `mark`
-    /// take every mark off them, and answer the toast's words.
+    /// **Mark the rows the grid shows**, on screen or not, or with no `mark`
+    /// clear their marks, and answer the toast's words.
     ///
     /// # Errors
     ///
@@ -668,7 +668,7 @@ impl ChartDoc {
         })
     }
 
-    /// Show only the rows `showing` names, or every row, with the cursor off
+    /// Show the rows `showing` names alone, or with `None` the unmarked beside them, with the cursor off
     /// the rows, since they are others.
     pub fn show_marked_rows(&mut self, showing: Option<Showing>) {
         if self.row_marks.showing != showing {

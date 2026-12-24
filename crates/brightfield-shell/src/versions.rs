@@ -11,8 +11,8 @@
 //! **The Protocol's own versions** are listed in the same panel, in place of the
 //! chart's, by a switch at the head line's end and its verb
 //! ([`OPEN_PROTOCOL_VERSIONS`]). A version there says which steps it added,
-//! changed or removed. The cursor over them draws nothing, since a Protocol's
-//! tables are made by a run, and a step back writes the Protocol's folder and
+//! changed or removed. The cursor over them leaves the canvas as it is, since a
+//! Protocol's tables are made by a run, and a step back writes the Protocol's folder and
 //! opens it again ([`crate::window::MeridianApp`]'s `step_protocol_back`), where
 //! a chart's is an unsaved edit.
 //!
