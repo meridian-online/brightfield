@@ -7,7 +7,7 @@ use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pipeline::{Composed, GestureBinding, LiveDashboard, PlotHandle};
 use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
-use brightfield_spec::ast::{MarkData, SpecValue};
+use brightfield_spec::ast::{declared_table, MarkData, SpecValue};
 use brightfield_sql::collect_marks;
 use brightfield_sql::ir::ScalarValue;
 use serde_json::Value;
@@ -479,7 +479,9 @@ fn undone(dash: &LiveDashboard, step: &Interaction) -> Option<Interaction> {
 fn table(dash: &LiveDashboard, marks: &[usize]) -> Option<String> {
     let all = collect_marks(dash.spec());
     marks.iter().find_map(|i| match &all[*i].data {
-        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        Some(MarkData::From { source, .. }) => {
+            Some(declared_table(source, &dash.spec().params).to_string())
+        }
         _ => None,
     })
 }

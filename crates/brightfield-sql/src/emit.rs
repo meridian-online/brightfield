@@ -19,8 +19,8 @@ use crate::ir::{
     SelectionPredicate,
 };
 use crate::lower::{
-    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, GeometryKey,
-    LowerCtx,
+    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, LowerCtx,
+    SourceFacts,
 };
 use crate::passes::apply_passes;
 use crate::render::render_query;
@@ -814,12 +814,15 @@ pub fn emit_query(
 /// [`EmitError::InvariantViolation`] if `mark_index` is out of bounds;
 /// otherwise whatever the mark's lowerer returns.
 pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, String), EmitError> {
-    lower_mark_plan_keyed(spec, mark_index, &IndexMap::new())
+    lower_mark_plan_keyed(spec, mark_index, &SourceFacts::default())
 }
 
-/// [`lower_mark_plan`], with the tables whose geometry comes from another
-/// table through a key ([`LowerCtx::geometry_keys`]). An empty map lowers
-/// exactly as [`lower_mark_plan`] does.
+/// [`lower_mark_plan`], with what the spec's tables hold ([`SourceFacts`]).
+/// The default lowers exactly as [`lower_mark_plan`] does.
+///
+/// A mark that reads `from: $param` is lowered as one that names the table
+/// itself, so the plan holds the table's name and a change of table is a
+/// change of plan.
 ///
 /// # Errors
 ///
@@ -827,7 +830,7 @@ pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, Str
 pub fn lower_mark_plan_keyed(
     spec: &Spec,
     mark_index: usize,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
 ) -> Result<(QueryPlan, String), EmitError> {
     // Use the path-aware mark walker so we can compute the parent plot
     // identity for selection self-exclusion (v2 decision 4).
@@ -851,12 +854,36 @@ pub fn lower_mark_plan_keyed(
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
-        geometry_keys,
+        geometry_keys: &facts.geometry_keys,
+        dates: &facts.dates,
+        zoned: &facts.zoned,
     };
 
+    let read = reading_its_table(mark, spec, facts);
     let lowerer = find_lowerer(mark.kind, &lowerers);
-    let plan = lowerer.lower(mark, &ctx)?;
+    let plan = lowerer.lower(&read, &ctx)?;
     Ok((plan, (*mark_path).to_string()))
+}
+
+/// `mark` with the table its `from: $param` names now in place of the
+/// parameter, or `mark` itself when it names its table.
+fn reading_its_table<'a>(
+    mark: &'a Mark,
+    spec: &Spec,
+    facts: &SourceFacts,
+) -> std::borrow::Cow<'a, Mark> {
+    use brightfield_spec::ast::{table_param, MarkData};
+    match &mark.data {
+        Some(MarkData::From { source, .. }) if table_param(source).is_some() => {
+            let table = facts.table(source, &spec.params).to_string();
+            let mut read = mark.clone();
+            if let Some(MarkData::From { source, .. }) = &mut read.data {
+                *source = table;
+            }
+            std::borrow::Cow::Owned(read)
+        }
+        _ => std::borrow::Cow::Borrowed(mark),
+    }
 }
 
 /// Whether `plan` ranks a bar's bands, whole or panel by panel. A selection
@@ -1089,13 +1116,12 @@ pub fn emit_query_sampled(
         selection_predicates,
         extra_passes,
         sample,
-        &IndexMap::new(),
+        &SourceFacts::default(),
     )
 }
 
-/// [`emit_query_sampled`], with the tables whose geometry comes from another
-/// table through a key ([`LowerCtx::geometry_keys`]). An empty map emits
-/// exactly what [`emit_query_sampled`] does.
+/// [`emit_query_sampled`], with what the spec's tables hold ([`SourceFacts`]).
+/// The default emits exactly what [`emit_query_sampled`] does.
 ///
 /// # Errors
 ///
@@ -1107,15 +1133,9 @@ pub fn emit_query_keyed(
     selection_predicates: Option<&[SelectionPredicate]>,
     extra_passes: &[Box<dyn crate::passes::Pass>],
     sample: Option<SampleRate>,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark_keyed(
-        spec,
-        mark_index,
-        selection_predicates,
-        sample,
-        geometry_keys,
-    )?;
+    let plan = plan_for_mark_keyed(spec, mark_index, selection_predicates, sample, facts)?;
 
     // Apply optimisation passes (built-in + caller-provided).
     let plan = apply_passes(plan, extra_passes);
@@ -1178,13 +1198,12 @@ pub fn plan_for_mark(
         mark_index,
         selection_predicates,
         sample,
-        &IndexMap::new(),
+        &SourceFacts::default(),
     )
 }
 
-/// [`plan_for_mark`], with the tables whose geometry comes from another table
-/// through a key ([`LowerCtx::geometry_keys`]). An empty map plans exactly as
-/// [`plan_for_mark`] does.
+/// [`plan_for_mark`], with what the spec's tables hold ([`SourceFacts`]). The
+/// default plans exactly as [`plan_for_mark`] does.
 ///
 /// # Errors
 ///
@@ -1194,9 +1213,9 @@ pub fn plan_for_mark_keyed(
     mark_index: usize,
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
-    geometry_keys: &IndexMap<String, GeometryKey>,
+    facts: &SourceFacts,
 ) -> Result<QueryPlan, EmitError> {
-    let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, geometry_keys)?;
+    let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, facts)?;
     let marks_with_paths = collect_marks_with_paths(spec);
     let (mark, _) = marks_with_paths
         .get(mark_index)
@@ -1575,7 +1594,7 @@ pub fn emit_rows_query(
     // SELECT * FROM <source>, plus the step's static `data.filter` — the row
     // shape of the materialisation before any channel projection or aggregation.
     let base = QueryPlan::Source {
-        table: source.clone(),
+        table: table_read(spec, source, param_values).to_string(),
     };
     let plan = crate::lower::apply_data_filter(extras, base);
 
@@ -1594,15 +1613,32 @@ pub fn emit_rows_query(
 
 /// The source [`emit_rows_query`] reads the rows at `mark_index` from: the
 /// mark's own, or a page of rows alone's at index 0. `None` where that function
-/// refuses the index.
+/// refuses the index. `params` holds the values a `from: $param` is read by,
+/// and the file's own stand in for one it leaves out.
 #[must_use]
-pub fn rows_source(spec: &Spec, mark_index: usize) -> Option<&str> {
+pub fn rows_source<'a>(
+    spec: &'a Spec,
+    mark_index: usize,
+    params: Option<&'a ParamValues>,
+) -> Option<&'a str> {
     if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
         return Some(page.source);
     }
     match collect_marks(spec).get(mark_index)?.data.as_ref()? {
-        brightfield_spec::ast::MarkData::From { source, .. } => Some(source),
+        brightfield_spec::ast::MarkData::From { source, .. } => {
+            Some(table_read(spec, source, params))
+        }
         brightfield_spec::ast::MarkData::Inline(_) => None,
+    }
+}
+
+/// The table a mark's `from` reads under `params`, or under the file's own
+/// values for a parameter `params` leaves out.
+fn table_read<'a>(spec: &'a Spec, from: &'a str, params: Option<&'a ParamValues>) -> &'a str {
+    use brightfield_spec::ast::{declared_table, table_named, table_param};
+    match table_param(from).filter(|name| params.is_some_and(|p| p.contains_key(*name))) {
+        Some(_) => table_named(from, |name| params?.get(name)),
+        None => declared_table(from, &spec.params),
     }
 }
 
@@ -1949,6 +1985,8 @@ mod query_tests {
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
+            dates: &std::collections::BTreeSet::new(),
+            zoned: &std::collections::BTreeSet::new(),
         };
         let plan = GeoLowerer.lower(marks[0].0, &ctx).expect("lowers");
         assert!(plan_aggregates(&plan));

@@ -259,7 +259,7 @@ impl Session {
                     index,
                     selections_ref,
                     self.sample,
-                    &self.geometry_keys,
+                    &self.source_facts,
                 )
                 .ok()?;
                 let axes = pass.declined(&plan);

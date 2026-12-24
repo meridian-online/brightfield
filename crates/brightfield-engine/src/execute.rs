@@ -203,7 +203,7 @@ impl Session {
             selections,
             &passes,
             sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .map_err(|cause| EngineError::EmitFailed { cause })
     }
@@ -275,7 +275,7 @@ impl Session {
                 None,
                 passes,
                 None,
-                &self.geometry_keys,
+                &self.source_facts,
             )
         };
         let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
@@ -427,7 +427,7 @@ impl Session {
             selections_ref,
             &nav,
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         ) {
             Ok(eq) => eq,
             Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
@@ -656,7 +656,7 @@ impl Session {
                     selections_ref,
                     &nav,
                     rate,
-                    &self.geometry_keys,
+                    &self.source_facts,
                 )
                 .map_err(|cause| EngineError::EmitFailed { cause })
             };

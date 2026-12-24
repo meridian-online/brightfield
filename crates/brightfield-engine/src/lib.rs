@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
-use brightfield_spec::ast::{Component, MarkData, Spec};
+use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_spec::vocab::MarkKind;
 #[cfg(test)]
@@ -45,7 +45,7 @@ use brightfield_sql::emit::collect_marks;
 pub use brightfield_sql::emit::RowsAudience;
 pub use brightfield_sql::ir::Predicate as SqlPredicate;
 use brightfield_sql::ir::{Predicate, SampleRate};
-use brightfield_sql::lower::GeometryKey;
+use brightfield_sql::lower::{GeometryKey, SourceFacts};
 // Re-export duckdb's Arrow types so consumers don't need a separate arrow dep.
 pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
@@ -376,8 +376,10 @@ pub struct Session {
     /// [`Session::materialise_source`] and cleared by
     /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
     materialised_plain: BTreeSet<String>,
-    /// See [`Session::set_geometry_keys`].
-    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
+    /// What the spec's tables hold that its text does not say: the keys
+    /// [`Session::set_geometry_keys`] names, and what
+    /// [`Session::read_source_facts`] reads.
+    source_facts: SourceFacts,
     /// Accumulated per-mark query durations (ms) recorded across chart mark
     /// queries (`execute_mark` and reactive re-queries), excluding row-table
     /// reads (`execute_step_rows`), since the last `clear_mark_query_timings` /
@@ -589,6 +591,7 @@ impl Session {
         // every pre-aggregation cube and serve, which were derived from the
         // old spec's plans (a cube never survives the state it came from).
         self.invalidate_derived_state();
+        self.read_source_facts();
     }
 
     /// Drop every artifact derived from the current (spec, data) pair: the
@@ -747,19 +750,71 @@ impl Session {
     /// session emits after the call reads them. Empty, the default, emits
     /// every query as it was before keys could be named.
     pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
-        if self.geometry_keys != keys {
+        if self.source_facts.geometry_keys != keys {
             // As for a new sample rate: the cached SQL was emitted under the
             // old keys.
             self.cache.clear();
             self.sql_cache = SqlCache::default();
         }
-        self.geometry_keys = keys;
+        self.source_facts.geometry_keys = keys;
+    }
+
+    /// Read the table each `from: $param` names now, and ask DuckDB which
+    /// columns a grid is cut over are dates, which decides how each is cut
+    /// ([`SourceFacts`]). A column DuckDB cannot describe is left out, and its
+    /// mark's own query then says why. Everything derived from the old answer
+    /// is dropped when the answer changes.
+    pub(crate) fn read_source_facts(&mut self) {
+        let mut facts = SourceFacts {
+            geometry_keys: self.source_facts.geometry_keys.clone(),
+            ..SourceFacts::default()
+        };
+        for mark in collect_marks(&self.spec) {
+            let Some(MarkData::From { source, .. }) = &mark.data else {
+                continue;
+            };
+            let Some(name) = brightfield_spec::ast::table_param(source) else {
+                continue;
+            };
+            if let Some(SpecValue::String(table)) = self.param_state.get(name) {
+                facts.tables.insert(name.to_string(), table.clone());
+            }
+        }
+        for operand in brightfield_sql::lower::grid_operands(&self.spec, &facts) {
+            let (table, value) = &operand;
+            let kind = self.conn.query_row(
+                &format!(
+                    "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\")",
+                    table.replace('"', "\"\"")
+                ),
+                [],
+                |row| row.get::<_, String>(0),
+            );
+            let Ok(kind) = kind else { continue };
+            if kind == "DATE" || kind.starts_with("TIMESTAMP") {
+                if kind.contains("TIME ZONE") || kind.starts_with("TIMESTAMPTZ") {
+                    facts.zoned.insert(operand.clone());
+                }
+                facts.dates.insert(operand);
+            }
+        }
+        if self.source_facts != facts {
+            self.source_facts = facts;
+            self.invalidate_derived_state();
+        }
+    }
+
+    /// The table a mark's `from` reads now: the one its parameter names, or
+    /// `from` itself.
+    #[must_use]
+    pub fn table_read<'a>(&'a self, from: &'a str) -> &'a str {
+        self.source_facts.table(from, &self.spec.params)
     }
 
     /// The tables [`Session::set_geometry_keys`] named.
     #[must_use]
     pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
-        &self.geometry_keys
+        &self.source_facts.geometry_keys
     }
 
     /// The rate this session is sampling at, if any.
@@ -947,8 +1002,8 @@ impl Session {
         if let Some(MarkData::From { source, .. }) = &mark.data {
             return self
                 .remote_sources
-                .get(source)
-                .map(|loc| (source.clone(), loc.clone()));
+                .get(self.table_read(source))
+                .map(|loc| (self.table_read(source).to_string(), loc.clone()));
         }
         None
     }
