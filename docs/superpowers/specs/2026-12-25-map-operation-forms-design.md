@@ -27,7 +27,7 @@ Nine of the ten ask the same way: pick the column of shapes, pick a kind, give t
 - **`Field`**: one row of the form. Its kinds are a column of the table in front, a column of the table read under a role, a list of columns of that table, one word of a few (chips), a number, a line of text, and a new column's name. Each carries its draft key, its caption, and an optional condition `when: (key, values)` naming the choice it is shown under.
 - **`form(draft, ui, cx, fields)`**: draws each field whose condition holds, inside `scroll_form`, with the pickers `form.rs` already has (`column_single_select`, `column_checklist`, `choice_row`, `text_field`).
 - **`switch(draft, fields, key, value)`**: sets a choice and empties every field whose condition no longer holds, so a value arc refuses under the new kind never stays in the draft. A choice set to arc's default is stored empty, as the other forms store it.
-- **`shape_columns(begin)`**: the table's columns stored as `GEOMETRY`, from `ColumnFacts::storage`, in the table's order.
+- **`shape_columns(begin)`**: the table's columns whose storage type's base is `GEOMETRY`, from `ColumnFacts::storage` read through `chart_kinds::type_base`, in the table's order. A shape column that carries a coordinate system is stored as `GEOMETRY('EPSG:4326')`, so the type is never compared whole.
 - **`shape_or_refuse(begin, title)`**: the column a draft opens on: the cursor's column when it is a shape, else the first shape column. When every column's storage is known and none is a shape it refuses with "`<title>` needs a column of map shapes. Make one first with `<make-geometry's title>`." When storage is unknown (a step's preview with no profile) it opens on the cursor's column and lets arc or DuckDB refuse.
 
 Each operation's own file (`operation_ui/<op>.rs`) holds its `static FIELDS`, its `begin`, a three-line `form` that calls the driver, and its `OperationUi`, so the registry's one-file-per-operation rule holds and the operations can be built side by side.
@@ -52,8 +52,8 @@ All ten are `Stage::Model` (arc's stage), `Keeps::OnEnter`, with a form in the O
 Notes on particular rows:
 
 - **A taken table's shape column.** The spine hands `begin` a taken table's column names and not their types. `other_geometry` is left empty when the taken table has a column of the same name as `geometry` (arc's default), and otherwise is the first of its columns named `geometry`, `geom`, `shape`, `wkb_geometry` or `the_geom`, compared without case; with none of those it is left empty and arc's refusal names the column.
-- **`test-geometry-relation` needs two shape columns** and refuses to begin with one, saying it compares two shapes in the same row and that Join tables by place compares two tables.
-- **`geocode-address` and `route-network` do not preview until a required value is typed** (`address_columns` and `address_geometry`; `start` and `end`). The form opens, the status band says what the draft needs, and the grid keeps the table's rows. Guessing a start place or an address table's columns would preview a wrong answer.
+- **`test-geometry-relation` needs two shape columns.** It refuses to begin only when every column's storage is known and fewer than two are shapes, saying it compares two shapes in the same row and that Join tables by place compares two tables. When storage is unknown, as over a kept step's preview, it opens on the cursor's column, takes as `other_geometry` another column named like a shape when there is one, and otherwise leaves it for the analyst to pick.
+- **`geocode-address` and `route-network` open without an answer** until their required values are given (`address_columns` and `address_geometry`; `start`, and `end` for a path). The shared path sends every draft to arc as it does today, and no gate is added: the grid keeps the table's rows, and the status band carries arc's own sentence naming the value it needs. Guessing a start place or an address table's columns would preview a wrong answer.
 - **Units are said where a number is asked.** Under `distance` and `tolerance` the form says the number is in the unit of the coordinates, or in metres when `surface` is `earth`. The words are Brightfield's own, written to `docs/copy-standard.md`.
 - **A new column's name is offered, not required.** Each `into` shows arc's default as its hint.
 
@@ -63,16 +63,16 @@ Notes on particular rows:
 
 ## Keys and needs
 
-Every bare and shifted grid letter is an operation's already, and the free Control letters are too few for ten. The ten take Control with Shift, each by a letter of its own word: `ctrl-shift-g` make shapes (geometry), `ctrl-shift-m` measure, `ctrl-shift-b` buffer, `ctrl-shift-t` transform, `ctrl-shift-o` overlay, `ctrl-shift-r` relation, `ctrl-shift-a` geocode (address), `ctrl-shift-h` grid cell (hexagon), `ctrl-shift-w` route (way), `ctrl-shift-j` join by place. The key-collision test in `brightfield-keys` decides whether each is free; a chord it refuses is replaced by another Control-Shift letter of the operation's words.
+Every bare and shifted grid letter is an operation's already, and the free Control letters are too few for ten. The ten take Control with Shift. On Linux and Windows the window's Cmd chords are Control chords, so a letter a global `cmd-shift-` command holds (`b`, `c`, `d`, `e`, `h`, `l`, `m`, `p`, `r`, `u`, `y`) is not free, and the clipboard's and the usual window letters (`c`, `v`, `z`, `q`, `s`, `w`) are left alone. The chords are `ctrl-shift-g` make shapes (geometry), `ctrl-shift-a` measure (area), `ctrl-shift-f` buffer (fatten), `ctrl-shift-t` transform, `ctrl-shift-o` overlay, `ctrl-shift-i` relation (intersects), `ctrl-shift-k` geocode (look up), `ctrl-shift-x` grid cell (hexagon), `ctrl-shift-n` route (network) and `ctrl-shift-j` join by place. The key-collision test is extended to read a Global `cmd-` chord as the `ctrl-` chord it is off the Mac and to check Grid bindings against it, so it fails on a taken letter; and a new test holds that the window answers every Grid keystroke the registry lists, since the grid's key reader maps each chord by hand and has no Control-Shift arm today.
 
-Needs are declared on each verb's registry entry: `NEEDS_COLUMN` for the seven one-table forms, and the same with `Condition::AnotherTable` for `overlay-geometry`, `geocode-address` and `join-spatial`. That a column is a shape is asked by `begin`, not by a new condition, because a step's preview has no storage types to check a condition against.
+All ten are filed under Model in `operation_stage` and in the registry test's list, which otherwise file an unlisted operation under Shape. Needs are declared on each verb's registry entry: `NEEDS_COLUMN` for the seven one-table forms, and the same with `Condition::AnotherTable` for `overlay-geometry`, `geocode-address` and `join-spatial`. That a column is a shape is asked by `begin`, not by a new condition, because a step's preview has no storage types to check a condition against.
 
 ## Preview and extensions
 
-Each of the ten declares DuckDB's `spatial` extension on its step, `grid-cell` declares the community `h3` beside it, and `route-network` declares the community `onager` alone; a step that measures on the earth sets `geometry_always_xy` first. The preview path already reads a step's declared extensions and any leading `LOAD` and `SET` statements, and loads verified extensions before it locks the connection, installing a vetted one on a trusted Protocol in the download edition. Two things are checked and fixed only if they fail:
+Each of the ten declares DuckDB's `spatial` extension on its step, `grid-cell` declares the community `h3` beside it, and `route-network` declares the community `onager` alone; a step that measures on the earth sets `geometry_always_xy` first. The preview path already reads a step's declared extensions and any leading `LOAD` and `SET` statements, and loads verified extensions before it locks the connection, installing a vetted one on a trusted Protocol in the download edition. Two things change:
 
-1. `generated::parse_any_generated` accepts each of the ten models, including a `SET geometry_always_xy = true;` line before the table is made.
-2. A shape cell in the grid reads as its well-known text, cut to the cell's width. If the preview's page hands the grid bytes, the page's query casts a `GEOMETRY` column to text for display only; the step's own table is untouched.
+1. `generated::parse_any_generated` accepts arc's `SET geometry_always_xy = true;` line after the `LOAD` lines, exactly as arc writes it, and still refuses any other `SET`. Today it accepts only `SET VARIABLE`, so a saved step that measures on the earth (a `measure-geometry` on `earth`, a reverse `geocode-address`, an earth `within_distance`) would not open again.
+2. A shape cell in the grid reads as its well-known text, cut to the cell's width. This one is checked first and fixed only if it fails: if the preview's page hands the grid bytes, the page's query casts a column whose type's base is `GEOMETRY` to text for display only; the step's own table is untouched.
 
 ## Tests
 
@@ -91,11 +91,11 @@ Each of the ten declares DuckDB's `spatial` extension on its step, `grid-cell` d
 Each is reversible and leaves the ten operations and what they record unchanged.
 
 1. One table-driven form for all ten, in place of ten hand-written ones.
-2. Control-Shift chords, since no bare, shifted or Control letter is left for ten operations.
+2. Control-Shift chords on letters no global command holds on any platform, since no bare, shifted or Control letter is left for ten operations.
 3. "Is this a shape" is asked by `begin` with a sentence that names the fix, not by a new registry condition.
 4. `transform-geometry` opens on `centroid` and `buffer-geometry` on distance `1`, so each previews at once; `grid-cell` opens on resolution `7` (cells of about 5 square kilometres).
 5. `make-geometry` proposes `EPSG:4326` only when FineType found a longitude and latitude pair.
-6. `geocode-address` and `route-network` open without a preview until their required values are given.
+6. `geocode-address` and `route-network` open with nothing guessed for their required values, and arc's sentence says what is missing.
 7. A taken table's shape column is guessed from its name alone, and left to arc when no name fits.
 8. A shape cell is shown as well-known text in the grid.
 9. Step names as listed above.

@@ -8,12 +8,12 @@ Spec: `docs/superpowers/specs/2026-12-25-map-operation-forms-design.md`. Read `d
 
 ## Tasks
 
-Tasks 3 to 12 each touch three files of their own plus one line in three shared lists, so they may be built side by side after Task 2. Each cargo command is one build slot; run one at a time.
+Tasks 3 to 12 each touch three files of their own plus one line in shared lists (`OPERATIONS`, the `*_BUILT` flag, `tests/shell.rs`), so they may be built side by side after Task 2. Each cargo command is one build slot; run one at a time.
 
 | # | Task | Depends on |
 |---|---|---|
-| 1 | Bring `main` in; move the arc pin if it is short of `90531700`; add `unbuilt` slots and unbuilt key entries for the ten | none |
-| 2 | The shared driver, `operation_ui/map_shapes.rs`, with its unit tests | 1 |
+| 1 | Bring `main` in; move the arc pin if it is short of `90531700`; add `unbuilt` slots, unbuilt key entries, the Control-Shift key arms and the Model stage for the ten | none |
+| 2 | The shared driver, `operation_ui/map_shapes.rs`, with its unit tests; reopening a step that sets `geometry_always_xy` | 1 |
 | 3 | `measure-geometry` | 2 |
 | 4 | `buffer-geometry` | 2 |
 | 5 | `transform-geometry` | 2 |
@@ -24,7 +24,7 @@ Tasks 3 to 12 each touch three files of their own plus one line in three shared 
 | 10 | `overlay-geometry` | 2 |
 | 11 | `join-spatial` | 2 |
 | 12 | `geocode-address` | 2 |
-| 13 | Preview checks: generated-step reopen of all ten models; a shape cell reads as text | 3, 8 |
+| 13 | Preview checks: every one of the ten reopens from a folder arc wrote; a shape cell reads as text | 3 to 12 |
 | 14 | Docs, changelog entry, delete the spec and plan | 3 to 13 |
 
 ### Task 1: pin and slots
@@ -32,13 +32,18 @@ Tasks 3 to 12 each touch three files of their own plus one line in three shared 
 - Merge `origin/main`. If its arcform `rev` already holds `90531700`, leave `Cargo.toml` alone. Otherwise set `rev` to arcform `main`'s head, run `cargo update -p arcform`, and follow README's "The arcform dependency".
 - In `operation_ui/mod.rs`, add each of the ten to `OPERATIONS` in arc's order as `unbuilt`, with any other operation arc holds that has no slot, and correct the array's length.
 - In `brightfield-keys/src/operations.rs`, add an entry per operation with `*_BUILT = false` and its Control-Shift chord from the spec, and list it in `all_operation_entries` and the order test.
-- Verify: `cargo xtask ci --step fmt`, `--step clippy`, `cargo nextest run -p brightfield-keys`, and `cargo nextest run -p brightfield-shell --test shell operation_registry::`. Expected: pass, with `every_operation_arc_holds_has_one_slot` green and no key collision. A chord the collision test refuses is swapped for another Control-Shift letter here, once, for all later tasks.
+- Add the ten names to the Model arm of `operation_stage` and to the matching list in `tests/operation_registry.rs` (`each_built_operation_is_filed_under_its_stage`).
+- Extend `no_operation_key_is_taken_in_its_context` so a Global `cmd-` chord counts as its `ctrl-` chord and a Grid binding is checked against it. Write it first and see it fail on a Grid `ctrl-shift-h` entry, then pass on the spec's list.
+- In `window/keys.rs`, give `consume_token` `ctrl-shift-<letter>` arms that require Shift and refuse Alt and the Mac's Cmd, as its `ctrl-` arms do, and add a test that every Grid keystroke in the registry, built or not, is one `consume_token` answers.
+- Verify: `cargo xtask ci --step fmt`, `--step clippy`, `cargo nextest run -p brightfield-keys`, and `cargo nextest run -p brightfield-shell --test shell operation_registry::` plus the new key test. Expected: pass, with `every_operation_arc_holds_has_one_slot` green and no key collision.
 
 ### Task 2: the driver
 
 - Write `map_shapes.rs` as the spec's "The shared form" says: `Field`, `form`, `switch`, `shape_columns`, `shape_or_refuse`, and `named_like_a_shape` for a taken table's columns.
 - Unit tests in the file: a field is offered only under its condition; `switch` empties each field whose condition stopped holding and stores arc's default as empty; `shape_or_refuse` prefers the cursor's shape column, falls back to the first, refuses when storage is known and holds no shape, and opens on the cursor's column when storage is unknown.
-- Verify: `cargo nextest run -p brightfield-shell map_shapes::`. Expected: pass.
+- A shape is told by its type's base (`chart_kinds::type_base`): a unit test lists a column stored as `GEOMETRY('EPSG:4326')` as a shape and a `VARCHAR` column as none.
+- In `generated.rs`, accept exactly `SET geometry_always_xy = true;` after the `LOAD` lines and keep refusing any other `SET`. Test first: record through arc a `measure-geometry` with `surface=earth` and a `geocode-address` with `mode=reverse` into a folder, and assert the folder opens, lays out and previews each; and that a model with another `SET` line is still refused.
+- Verify: `cargo nextest run -p brightfield-shell map_shapes:: generated`. Expected: pass.
 
 ### Tasks 3 to 12: one operation each
 
@@ -52,14 +57,15 @@ Per-task particulars are the spec's table row for the operation. Beyond it:
 
 - **Task 3** also asserts the header-menu start and the key start give the palette's draft, for the one-table kind.
 - **Task 8** adds a test to the `managed` suite (declared as `docs/shell-tests.md` says): in the managed edition, `grid-cell`'s preview says the edition cannot load `h3` and Enter keeps nothing. Verify with `cargo nextest run -p brightfield-shell --features managed-edition --test managed grid_cell::`.
-- **Task 9** asserts no preview is asked for until `start` and `end` are typed, then the path's rows for a four-link network with a known cheapest route.
+- **Task 7** unit-tests both storage cases: known storage with one shape refuses, and unknown storage opens on the cursor's column. Its end-to-end test opens the form over a kept `make-geometry` step's preview.
+- **Task 9** asserts that before `start` and `end` are typed the grid keeps the table's rows, nothing can be kept, and the status band names the missing value in arc's words; then the path's rows for a four-link network with a known cheapest route, and `reach` with `start` alone.
 - **Task 10** also asserts the header-menu and key starts open the spine's pick, and the sentence said with no second table.
-- **Task 12** asserts no preview until `address_columns` and `address_geometry` are picked, then a forward match on a written address and on a postcode alone.
+- **Task 12** asserts the same of `address_columns` and `address_geometry` before they are picked, then a forward match on a written address and on a postcode alone.
 
 ### Task 13: preview checks
 
-- A test in `tests/generated_any_operation.rs` (or beside it) records each of the ten through arc into a folder and asserts the folder opens, lays out and previews each step. Fix `generated::parse_any_generated` only for a model it refuses.
-- A test asserts a `GEOMETRY` cell in a preview's grid reads as well-known text (`POINT (1 2)`). If it reads as bytes, cast `GEOMETRY` columns to text in the page query the grid reads, for display only, and re-run.
+- A test in `tests/generated_any_operation.rs` (or beside it) records each of the ten through arc into a folder, with its defaults and with each earth or reverse variant, and asserts the folder opens, lays out and previews each step.
+- A test asserts a `GEOMETRY` cell in a preview's grid reads as well-known text (`POINT (1 2)`). If it reads as bytes, cast columns whose type's base is `GEOMETRY` to text in the page query the grid reads, for display only, and re-run.
 - Verify: `cargo nextest run -p brightfield-shell --test shell generated_any_operation:: operation_measure_geometry::`. Expected: pass.
 
 ### Task 14: docs
