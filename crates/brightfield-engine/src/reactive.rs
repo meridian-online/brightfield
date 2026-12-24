@@ -200,11 +200,27 @@ impl Session {
         contributor: ComponentPath,
         predicate: Predicate,
     ) {
-        // A selection that includes this one is given each of its clauses.
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || path != &contributor);
+        self.contributions
+            .push((name.to_string(), contributor, predicate));
+        self.refresh_holders(name);
+    }
+
+    /// Work out again what `name` and each selection that includes it hold: the
+    /// clauses given to it and to each selection it includes, the newest last.
+    /// One plot may hold a clause in two of them, and each is kept.
+    fn refresh_holders(&mut self, name: &str) {
         for holder in selections_holding(&self.spec.params, name) {
-            let entries = self.selection_state.entry(holder).or_default();
-            entries.retain(|(p, _)| p != &contributor);
-            entries.push((contributor.clone(), predicate.clone()));
+            let entries: Vec<(ComponentPath, Predicate)> = self
+                .contributions
+                .iter()
+                .filter(|(origin, _, _)| {
+                    selections_holding(&self.spec.params, origin).contains(&holder)
+                })
+                .map(|(_, path, predicate)| (path.clone(), predicate.clone()))
+                .collect();
+            self.selection_state.insert(holder, entries);
         }
     }
 
@@ -225,15 +241,12 @@ impl Session {
     /// Retract a contributor's predicate from `selection_state[name]` without
     /// immediately executing subscriber marks.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
-        let mut held = false;
-        for holder in selections_holding(&self.spec.params, name) {
-            let Some(entries) = self.selection_state.get_mut(&holder) else {
-                continue;
-            };
-            if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-                entries.remove(idx);
-                held |= holder == name;
-            }
+        let before = self.contributions.len();
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || path != &contributor);
+        let held = self.contributions.len() < before;
+        if held {
+            self.refresh_holders(name);
         }
         held
     }

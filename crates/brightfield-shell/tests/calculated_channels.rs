@@ -6,13 +6,16 @@
 //! Mosaic's own SQL. This file holds the page drawn from them, through the real
 //! pipeline: spec text, DuckDB, scales, composition.
 
+use brightfield_engine::coordinator::Interaction;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale;
 use brightfield_render::title::resolve_titles;
 use brightfield_shell::legend::legend_name;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::{compose_spec_str, Composed, LiveDashboard};
+use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::Component;
 use brightfield_spec::{parse_spec, Format};
+use brightfield_sql::ir::{Predicate, ScalarValue};
 
 fn spec(mark: &str) -> String {
     format!(
@@ -127,4 +130,51 @@ fn no_part_of_a_page_shows_the_internal_name() {
             assert!(!name.contains("__bf"), "{mark} is titled {name}");
         }
     }
+}
+
+/// The rows read beneath a page are its first chart's rows. Under a selection
+/// written `empty: true` that is none until something is selected, and the
+/// chart is drawn once something is.
+#[test]
+fn an_untouched_empty_selection_reads_no_rows_and_a_gesture_brings_its_chart_back() {
+    let page = |written: &str| {
+        let page = format!(
+            "params:
+  picked: {{ select: intersect{written} }}
+data:
+  t:
+    - {{ v: 1, w: 10 }}
+    - {{ v: 2, w: 40 }}
+hconcat:
+  - plot:
+      - {{ mark: dot, data: {{ from: t, filterBy: $picked }}, x: v, y: w }}
+  - plot:
+      - {{ mark: dot, data: {{ from: t }}, x: v, y: w }}
+      - {{ select: intervalX, as: $picked }}
+"
+        );
+        LiveDashboard::load_str(&page, None).expect("the page loads")
+    };
+    let mut plain = page("");
+    plain.present().expect("the page draws");
+    assert_eq!(plain.rows_selection_sql(&[]), None);
+
+    let mut live = page(", empty: true");
+    live.present().expect("the page draws");
+    assert_eq!(live.rows_selection_sql(&[]).as_deref(), Some("FALSE"));
+    let after = live
+        .apply(Interaction::Select {
+            name: "picked".to_string(),
+            contributor: ComponentPath("root/hconcat[1]".to_string()),
+            predicate: Predicate::Interval {
+                column: "v".to_string(),
+                lo: ScalarValue::Float(0.0),
+                hi: ScalarValue::Float(5.0),
+                meta: None,
+            },
+        })
+        .expect("the brush draws");
+    assert_eq!(after.plots.len(), 2);
+    let read = live.rows_selection_sql(&[]).expect("the brush's clause");
+    assert_ne!(read, "FALSE");
 }

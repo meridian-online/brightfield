@@ -39,7 +39,7 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 
 - **`empty: true`**: with no clause, the selection holds no rows. A plot left out of the only clause still draws every row, since the selection is not empty.
 - **`cross: true`**: any resolution leaves a plot out of the clause it made. A `crossfilter` always does, and `cross: false` on one is ignored, as in Mosaic.
-- **`include`**: each clause given to an included selection is given to the one that includes it, through a chain too. Selections that include each other are refused when the file is read.
+- **`include`**: each clause given to an included selection is given to the one that includes it, through a chain too. One plot may hold a clause in two selections that a third includes; the third holds both, and clearing one leaves the other. Selections that include each other are refused when the file is read.
 
 ## In the window
 
@@ -53,6 +53,7 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 
 - **`spatial`** is loaded for a centroid or an outline, as for a spatial source.
 - **`datasketches`** is loaded for a sketch, and installed the first time from its publisher's repository, Query.Farm. For DuckDB 2.0, DuckDB's own repositories hold only a copy that refuses to load. The repository is added under the name `query_farm` with the publisher's signing keys pinned, as `arc` adds it, and stays in the user's DuckDB folder, because DuckDB checks the keys at each load. That needs a DuckDB setting turned on, so the install runs on a connection of its own and the session's setting is left alone.
+- **Nothing is installed** in a session that is closed to the network, confined to the folders of a Protocol nobody has trusted, or loading extensions unsigned.
 - **The managed edition** may not download code, so it cannot run a sketch.
 - **A missing extension** refuses the marks that need it and names it (`EngineError::TransformUnavailable`). The rest of the page draws.
 

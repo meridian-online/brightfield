@@ -206,7 +206,11 @@ impl Session {
             return;
         };
         let entries: Vec<(ComponentPath, Predicate)> = entries.clone();
-        let Some((_, active)) = entries.iter().find(|(p, _)| p == contributor) else {
+        // One plot may hold a clause in two selections this one includes. No
+        // single clause is then the one being dragged, so the marks are
+        // queried directly.
+        let mut own = entries.iter().filter(|(p, _)| p == contributor);
+        let (Some((_, active)), None) = (own.next(), own.next()) else {
             return;
         };
         let active = active.clone();

@@ -1211,7 +1211,9 @@ impl ChannelMap {
             };
             let measures = match mark.options.get(count_key) {
                 Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => true,
-                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => t.expr.aggregates(),
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.expr.aggregates() && !t.expr.has_window()
+                }
                 _ => false,
             };
             if bins && measures {

@@ -3,15 +3,19 @@
 //! session over DuckDB.
 
 use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
-use brightfield_engine::{Engine, RecordBatch, Session};
+use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
+use brightfield_engine::{Engine, LoadOptions, NetworkPolicy, RecordBatch, Session};
 use brightfield_spec::analysis::{
     analyse_spec, build_brushable_bindings, ChannelField, ComponentPath,
 };
 use brightfield_spec::{parse_spec, Format};
+use brightfield_sql::emit::emit_query;
 use brightfield_sql::ir::{Predicate, ScalarValue};
+use brightfield_sql::lower::GeometryKey;
 use duckdb::arrow::array::{Array, Float64Array, StringArray};
 use duckdb::arrow::compute::cast;
 use duckdb::arrow::datatypes::DataType;
+use indexmap::IndexMap;
 
 /// Six rows: two of each `kind`, a value that doubles, and a day in each of
 /// three months.
@@ -611,4 +615,238 @@ plot:
     );
     let drawn = session.execute_mark(0).expect("the dots draw");
     assert_eq!(numbers(&drawn, "__bf_ch_y"), [1.5, 3.5, 5.5]);
+}
+
+/// Rows with a missing and a non-positive value, and dates with a missing one.
+const GAPS: &str = "
+data:
+  g:
+    query: >-
+      SELECT v, w, d::DATE AS d FROM (VALUES
+      (1, 1, '2024-01-10'), (10, 2, '2024-02-10'), (100, 3, '2024-03-10'),
+      (NULL, 4, NULL), (NULL, 5, NULL), (-5, 6, '2024-03-11')) AS rows(v, w, d)
+";
+
+fn over_gaps(plot: &str) -> Vec<RecordBatch> {
+    let spec = parse_spec(&format!("{GAPS}{plot}"), Format::Yaml)
+        .expect("the spec parses")
+        .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    let mut session = Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("the spec loads")
+        .session;
+    session.execute_mark(0).expect("the histogram draws")
+}
+
+/// A row with no place on a histogram's axis is left out of its bins, whether
+/// or not another channel measures them, so it cannot stretch the count axis.
+#[test]
+fn a_histogram_leaves_out_the_rows_its_axis_has_no_place_for() {
+    let bars = |more: &str, scale: &str| {
+        let drawn = over_gaps(&format!(
+            "plot:\n  - mark: rectY\n    data: {{ from: g }}\n    x: {{ bin: v }}\n    \
+             y: {{ count: }}\n{more}{scale}"
+        ));
+        (rows(&drawn), numbers(&drawn, "__bf_count"))
+    };
+    let measured = "    opacity: { avg: w }\n";
+    for scale in ["", "xScale: log\n"] {
+        let plain = bars("", scale);
+        assert_eq!(bars(measured, scale), plain, "{scale}");
+        let held: f64 = plain.1.iter().sum();
+        assert_eq!(held, if scale.is_empty() { 4.0 } else { 3.0 }, "{scale}");
+    }
+    let dates = over_gaps(
+        "plot:\n  - mark: rectY\n    data: { from: g }\n    x: { bin: d }\n    \
+         y: { count: }\n",
+    );
+    assert_eq!(numbers(&dates, "__bf_count").iter().sum::<f64>(), 4.0);
+}
+
+/// A histogram split by a bin of another column stacks its segments: each
+/// bin's topmost ends at the count of the whole bin.
+#[test]
+fn a_histogram_is_stacked_by_a_bin_of_another_column() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v, steps: 1 }
+    y: { count: }
+    fill: { bin: { sql: 'v % 2' }, step: 1 }
+",
+    );
+    let drawn = session.execute_mark(0).expect("the stack draws");
+    let tops = numbers(&drawn, "__bf_stack_y2");
+    assert!(rows(&drawn) > 1, "one segment is no stack");
+    assert_eq!(tops.last(), Some(&max_bin(&drawn)));
+}
+
+/// The most rows any one bin of `drawn` holds, over all its segments.
+fn max_bin(drawn: &[RecordBatch]) -> f64 {
+    let mut held = std::collections::BTreeMap::new();
+    for batch in drawn {
+        let batch = std::slice::from_ref(batch);
+        for row in 0..rows(batch) {
+            let one = [batch[0].slice(row, 1)];
+            let low = numbers(&one, "__bf_ch_x")[0].to_bits();
+            let count = numbers(&one, "__bf_ch_y")[0];
+            *held.entry(low).or_insert(0.0) += count;
+        }
+    }
+    held.into_values().fold(0.0, f64::max)
+}
+
+/// One plot may hold a clause in two selections that a third includes. The
+/// third holds both, and taking one away leaves the other.
+#[test]
+fn a_selection_keeps_each_clause_one_plot_gives_the_selections_it_includes() {
+    let mut session = session(
+        "
+params:
+  one: { select: intersect }
+  two: { select: intersect }
+  all: { select: intersect, include: [$one, $two] }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: v
+        y: v
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $all }
+        x: v
+        y: v
+",
+    );
+    let source = || plot("root/hconcat[0]");
+    let at_most = |hi: f64| Predicate::Interval {
+        column: "v".to_string(),
+        lo: ScalarValue::Float(-1e9),
+        hi: ScalarValue::Float(hi),
+        meta: None,
+    };
+    session.propagate_selection("one", source(), at_least("v", 3.0));
+    session.propagate_selection("two", source(), at_most(5.0));
+    let drawn = |session: &mut Session| numbers(&session.execute_mark(1).unwrap(), "v");
+    assert_eq!(drawn(&mut session), [3.0, 4.0, 5.0]);
+    let given = session.selection_contributions().to_vec();
+    session.clear_selection("one", source());
+    assert_eq!(drawn(&mut session), [1.0, 2.0, 3.0, 4.0, 5.0]);
+
+    // Given again in the order they came, the clauses are what they were.
+    session.clear_selection("two", source());
+    for (name, contributor, predicate) in given {
+        session.set_selection_state(&name, contributor, predicate);
+    }
+    assert_eq!(drawn(&mut session), [3.0, 4.0, 5.0]);
+}
+
+/// A session that may fetch nothing fetches no extension for a transform
+/// either: one closed to the network, one confined to a folder, and one that
+/// loads extensions unsigned.
+#[test]
+#[cfg_attr(
+    feature = "managed-duckdb",
+    ignore = "the managed library installs nothing in any session"
+)]
+fn a_session_closed_to_the_network_installs_nothing_for_a_transform() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let closed = [
+        LoadOptions {
+            network: NetworkPolicy::Disabled,
+            ..LoadOptions::default()
+        },
+        LoadOptions {
+            confined_to: Some(vec![folder.path().to_path_buf()]),
+            ..LoadOptions::default()
+        },
+        LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(std::sync::Arc::new(Unsigned))),
+            ..LoadOptions::default()
+        },
+    ];
+    for (at, options) in closed.into_iter().enumerate() {
+        let extensions = folder.path().join(at.to_string());
+        std::fs::create_dir(&extensions).expect("a folder for extensions");
+        let options = LoadOptions {
+            extension_directory: Some(extensions.clone()),
+            ..options
+        };
+        let spec = parse_spec(
+            &format!(
+                "{ROWS}plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: {{ count: }}\n    \
+                 y: {{ hllEstimate: {{ hllSketch: v }} }}\n"
+            ),
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let analysis = analyse_spec(&spec).expect("the spec is analysed");
+        let mut session = Engine::new()
+            .load_spec_with(spec, analysis, None, &options)
+            .expect("the page loads without the mark")
+            .session;
+        assert!(session.execute_mark(0).is_err(), "case {at} drew a sketch");
+        let left = std::fs::read_dir(&extensions).unwrap().count();
+        assert_eq!(left, 0, "case {at} installed an extension");
+    }
+}
+
+/// A type source that would load an unsigned extension, and opens none.
+struct Unsigned;
+
+impl OpenTypeSource for Unsigned {
+    fn open(&self, _conn: &duckdb::Connection) -> Result<Box<dyn TypeSource>, String> {
+        Err("it has none".to_string())
+    }
+    fn needs_unsigned_extensions(&self) -> bool {
+        true
+    }
+}
+
+/// A map that takes its shapes by a key, or reads them from a spatial file,
+/// still does with another channel calculated.
+#[test]
+fn a_map_keeps_its_shapes_beside_a_calculated_channel() {
+    let mut keyed = session(
+        "  shapes:
+    - { geom: '{\"type\":\"Point\",\"coordinates\":[0,0]}', id: a, name: Alpha }
+    - { geom: '{\"type\":\"Point\",\"coordinates\":[1,1]}', id: b, name: Beta }
+plot:
+  - mark: geo
+    data: { from: t }
+    fill: { sum: v }
+    opacity: { sql: 'v / 10' }
+",
+    );
+    keyed.set_geometry_keys(IndexMap::from([(
+        "t".to_string(),
+        GeometryKey {
+            key: "kind".to_string(),
+            shapes: "shapes".to_string(),
+            shapes_key: "id".to_string(),
+        },
+    )]));
+    let drawn = keyed.execute_mark(0).expect("the map draws");
+    assert_eq!(texts(&drawn, "name"), ["Alpha", "Beta"]);
+
+    let spec = parse_spec(
+        "
+data:
+  shapes: { type: spatial, file: shapes.geojson }
+plot:
+  - mark: geo
+    data: { from: shapes }
+    fill: { sql: 'upper(name)' }
+",
+        Format::Yaml,
+    )
+    .expect("the spec parses")
+    .spec;
+    let written = emit_query(&spec, 0, None, None).expect("the map lowers");
+    assert!(written.sql.contains("ST_AsGeoJSON"), "{}", written.sql);
 }

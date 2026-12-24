@@ -279,7 +279,13 @@ pub struct Session {
     /// the parent plot path of the contributing component (v2
     /// decision 4 — string equality with subscriber's parent plot path
     /// drives crossfilter self-exclusion in compile_selection).
+    ///
+    /// A selection holds the clauses of those it includes too, so this is
+    /// worked out from `contributions` (`Session::set_selection_state`).
     selection_state: HashMap<String, Vec<(ComponentPath, Predicate)>>,
+    /// Each clause as it was given: the selection, the contributor and the
+    /// clause, the newest last.
+    contributions: Vec<(String, ComponentPath, Predicate)>,
     /// The automatic pre-aggregation layer's session state: prepared cube
     /// serves, materialised TEMP cubes, and the executed-SQL log. See
     /// [`preagg`].
@@ -345,7 +351,7 @@ pub struct Session {
     /// Where the session's extensions come from, and whether one may be
     /// fetched: what [`Session::load_transform_extensions`] goes by.
     extensions: Extensions,
-    network: NetworkPolicy,
+    may_install: bool,
     /// Each extension a channel's transform has asked for, and why it is not
     /// here when it is not.
     transform_extensions: BTreeMap<&'static str, Result<(), String>>,
@@ -584,6 +590,13 @@ impl Session {
         &self.selection_state
     }
 
+    /// Each clause as it was given, the newest last: what to give a session
+    /// again to put its selections back. [`Self::current_selections`] also
+    /// lists a clause under each selection that includes its own.
+    pub fn selection_contributions(&self) -> &[(String, ComponentPath, Predicate)] {
+        &self.contributions
+    }
+
     /// The predicate `contributor` currently holds in selection `name`, if
     /// any — a read-only lookup into the live per-contributor store.
     /// `contributor` is the `ComponentPath` payload string (the parent
@@ -594,12 +607,22 @@ impl Session {
     /// brush/point interactors (same `(selection, contributor)` identity), so
     /// any gesture that replaces or removes it is observed here instead of
     /// silently desynchronising a mirror.
+    ///
+    /// A clause held through a selection `name` includes is given only when
+    /// `contributor` holds none in `name` itself.
     pub fn contributor_predicate(&self, name: &str, contributor: &str) -> Option<&Predicate> {
-        self.selection_state
-            .get(name)?
+        let own = self
+            .contributions
             .iter()
-            .find(|(path, _)| path.0 == contributor)
-            .map(|(_, predicate)| predicate)
+            .find(|(selection, path, _)| selection == name && path.0 == contributor)
+            .map(|(_, _, predicate)| predicate);
+        own.or_else(|| {
+            self.selection_state
+                .get(name)?
+                .iter()
+                .find(|(path, _)| path.0 == contributor)
+                .map(|(_, predicate)| predicate)
+        })
     }
 
     /// Swap the session's `spec` / `analysis` / `mark_index_map` IN PLACE while
@@ -827,7 +850,7 @@ impl Session {
                 // Loaded before it is installed, so the network is asked once
                 // on a machine and not once a session.
                 let mut loaded = self.conn.execute_batch(&load);
-                if loaded.is_err() && self.network == NetworkPolicy::Auto {
+                if loaded.is_err() && self.may_install {
                     loaded = install_extension(&self.conn, name)
                         .and_then(|()| self.conn.execute_batch(&load));
                 }

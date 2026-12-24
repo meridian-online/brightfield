@@ -22,6 +22,8 @@
 //! instead of quietly passing.
 
 use crate::support::harness::example;
+use brightfield_render::channel::Channel;
+use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_vello_only;
 use brightfield_shell::pipeline::compose_spec;
 use std::path::{Path, PathBuf};
@@ -265,6 +267,11 @@ fn a_histogram_over_dates_draws_a_bar_a_month() {
                 height: 400\n";
     let composed = brightfield_shell::pipeline::compose_spec_str(spec, None)
         .expect("a histogram over dates composes");
+    // The last bar ends on 1 May, past the last low edge, and so does the axis.
+    let Some(Scale::Time { domain_max_us, .. }) = composed.plots[0].scales.get(Channel::X) else {
+        panic!("dates are on a time axis");
+    };
+    assert_eq!(*domain_max_us, 18_383 * 86_400_000_000);
     let dir = std::env::temp_dir().join(format!("bf-binned-histogram-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let png = dir.join("dates.png");

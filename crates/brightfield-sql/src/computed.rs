@@ -16,13 +16,17 @@
 //! (`sum(sum(v)) OVER (ORDER BY month(d))`), and that binds only against a key
 //! written in place.
 
-use brightfield_spec::ast::{Mark, MarkData, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{
+    DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
+};
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::transform::{
     bin_high_column, computed_column, draws_bin_span, takes_aggregate, BinOptions, ChannelExpr,
     ComputedChannel, TransformCall, TransformKind, TransformName,
 };
 use brightfield_spec::vocab::is_colour_literal;
+
+use indexmap::IndexMap;
 
 use crate::bins::{bin, lifted_bin, lifted_date_bin, Bin, Binned};
 use crate::error::EmitError;
@@ -158,7 +162,9 @@ fn row_by_row(
     if columns.is_empty() {
         return lowerer.lower(mark, ctx);
     }
-    let Some(MarkData::From { source, extras, .. }) = &mut rewritten.data else {
+    let (Some(MarkData::From { source: table, .. }), Some(MarkData::From { source, extras, .. })) =
+        (&mark.data, &mut rewritten.data)
+    else {
         return lowerer.lower(mark, ctx);
     };
     let mut rows = QueryPlan::Source {
@@ -187,7 +193,34 @@ fn row_by_row(
         columns,
         windowed,
     };
-    let plan = lowerer.lower(&rewritten, ctx)?;
+    // What a lowerer asks about its source by name holds of the computed one.
+    let mut sources = IndexMap::new();
+    if let Some(known) = ctx.data_sources.get(table) {
+        let kind = match &known.kind {
+            // Rows are not asked about, and may be many.
+            DataSourceKind::InlineRows(_) => DataSourceKind::Opaque,
+            kind => kind.clone(),
+        };
+        let extras = known.extras.clone();
+        sources.insert(COMPUTED_SOURCE.to_string(), DataSource { kind, extras });
+    }
+    let geometry_keys = ctx
+        .geometry_keys
+        .get(table)
+        .map(|key| (COMPUTED_SOURCE.to_string(), key.clone()))
+        .into_iter()
+        .collect();
+    let ctx = LowerCtx {
+        data_sources: &sources,
+        params: ctx.params,
+        plot_px: ctx.plot_px,
+        scales: ctx.scales,
+        stack_offset: ctx.stack_offset,
+        facets: ctx.facets.clone(),
+        geometry_keys: &geometry_keys,
+        dates: ctx.dates,
+    };
+    let plan = lowerer.lower(&rewritten, &ctx)?;
     Ok(give_source(plan, &relation))
 }
 
@@ -268,6 +301,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
     let mut aggregates: Vec<AggregateExpr> = Vec::new();
     let mut below: Vec<String> = Vec::new();
     let mut binned: Vec<(BinAxis, String)> = Vec::new();
+    let mut held: Vec<String> = Vec::new();
     let windowed = mark.options.values().any(|value| {
         matches!(value, ValueOrParamRef::Value(SpecValue::Transform(t)) if t.expr.has_window())
     });
@@ -290,8 +324,18 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 )),
                 None => None,
             },
-            _ => lifted_bin(mark, key)
-                .map(|(operand, options)| (operand.sql(), quoted_name(operand.name()), options)),
+            // A plain histogram leaves out the rows with no place on its axis,
+            // and so does this one.
+            _ => lifted_bin(mark, key).map(|(operand, options)| {
+                let value = operand.sql();
+                held.push(format!("{value} IS NOT NULL"));
+                let axis = if key == "x" { PlotAxis::X } else { PlotAxis::Y };
+                let dated = lifted_date_bin(mark, key, ctx.dates).is_some();
+                if !dated && ctx.scales.axis(axis).drops_nonpositive() {
+                    held.push(format!("{value} > 0"));
+                }
+                (value, quoted_name(operand.name()), options)
+            }),
         };
         if let Some((value, column, options)) = bin {
             let cut = cut(mark, ctx, key, &value, &column, &options);
@@ -372,14 +416,15 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
     let mut rows = QueryPlan::Source {
         table: source.clone(),
     };
-    if let Some(filter) = data_filter_sql(extras) {
+    held.extend(data_filter_sql(extras).map(|filter| format!("({filter})")));
+    if !held.is_empty() {
         rows = QueryPlan::Filter {
             input: Box::new(rows),
-            predicate: Predicate::Expr(filter),
+            predicate: Predicate::Expr(held.join(" AND ")),
         };
     }
     if let [(axis, low)] = binned.as_slice() {
-        let stack = stacked(mark, ctx, *axis, low, &aggregates);
+        let stack = stacked(mark, ctx, *axis, low, &keys, &aggregates);
         aggregates.extend(stack);
     }
     if !below.is_empty() {
@@ -435,12 +480,20 @@ fn stacked(
     ctx: &LowerCtx<'_>,
     axis: BinAxis,
     low: &str,
+    keys: &[Key],
     aggregates: &[AggregateExpr],
 ) -> Vec<AggregateExpr> {
     let grows_on = match axis {
         BinAxis::X => "y",
         BinAxis::Y => "x",
     };
+    // A stack is itself a window, which cannot hold another.
+    if matches!(
+        mark.options.get(grows_on),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.has_window()
+    ) {
+        return Vec::new();
+    }
     let Some(measured) = opt_aggregate(&mark.options, grows_on) else {
         return Vec::new();
     };
@@ -448,8 +501,17 @@ fn stacked(
         return Vec::new();
     }
     let order = match mark.options.get("fill") {
+        // As the group key is written: a key worked out in the `GROUP BY` has
+        // no column of its own beneath it for a window to name.
         Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
-            Some(quoted_name(&computed_column("fill")))
+            let column = quoted_name(&computed_column("fill"));
+            keys.iter().find(|key| key.column == column).map(|key| {
+                if key.in_place {
+                    key.sql.clone()
+                } else {
+                    column
+                }
+            })
         }
         _ => grouping_fill(&mark.options).map(quoted_name),
     };

@@ -885,12 +885,11 @@ impl LiveDashboard {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
-        for (name, contribs) in self.coordinator.session().current_selections() {
-            for (contrib, pred) in contribs {
-                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
-            }
-        }
+        let saved_selections = self
+            .coordinator
+            .session()
+            .selection_contributions()
+            .to_vec();
         for (old_k, _) in &saved_nav {
             self.coordinator
                 .session_mut()
@@ -1768,11 +1767,19 @@ impl LiveDashboard {
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
         let as_bound = as_bound_selection_default();
-        let mut held: Vec<(String, Predicate)> = self
-            .coordinator
-            .session()
-            .current_selections()
+        let live = self.coordinator.session().current_selections();
+        // A selection nobody has touched holds no clause and may still hold no
+        // rows, when it is written `empty: true`.
+        let untouched = self
+            .spec
+            .params
+            .keys()
+            .filter(|name| !live.contains_key(*name))
+            .map(|name| (name, &[][..]));
+        let mut held: Vec<(String, Predicate)> = live
             .iter()
+            .map(|(name, contributors)| (name, contributors.as_slice()))
+            .chain(untouched)
             .filter_map(|(name, contributors)| {
                 let node = match self.spec.params.get(name) {
                     Some(ParamNode::Selection(node)) => node,

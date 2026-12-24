@@ -24,6 +24,7 @@ pub use colour::{
 };
 #[cfg(test)]
 pub(crate) use infer::decimal_twin_batch;
+pub(crate) use infer::merge_edges;
 pub use infer::{
     as_scale_type, infer_scales, infer_scales_in, infer_scales_multi, infer_scales_multi_in,
     merge_linear_scale, positional_axis_class, AxisClass,

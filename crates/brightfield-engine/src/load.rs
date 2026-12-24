@@ -730,6 +730,7 @@ impl Engine {
             ddl_warnings: emit_output.warnings.clone(),
             param_state,
             selection_state: HashMap::new(),
+            contributions: Vec::new(),
             preagg: preagg::PreAgg::default(),
             data_fingerprint: None,
             remote_sources,
@@ -748,7 +749,13 @@ impl Engine {
             source_facts: SourceFacts::default(),
             last_mark_query_ms: Vec::new(),
             extensions: options.extensions,
-            network: options.network,
+            // The install runs on a connection of its own, which none of the
+            // limits set on this one reach. So it is asked here: not for a
+            // session closed to the network or confined to folders, and not
+            // for one that would load what it fetched unsigned.
+            may_install: options.network == NetworkPolicy::Auto
+                && options.confined_to.is_none()
+                && !relax_signatures,
             transform_extensions: BTreeMap::new(),
         };
         session.load_transform_extensions();

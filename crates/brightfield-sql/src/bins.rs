@@ -26,7 +26,8 @@ pub(crate) struct Bin {
     pub scheme: Vec<String>,
     /// The low edge, moved along by the spec's `offset`.
     pub low: String,
-    /// The low edge of the bin after it.
+    /// The low edge of the bin after it. `offset` does not move it: Mosaic
+    /// writes this edge as offset 1 whatever the spec's own is.
     pub high: String,
 }
 
