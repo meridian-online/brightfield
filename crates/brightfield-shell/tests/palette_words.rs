@@ -914,6 +914,7 @@ static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_op_defaults,
         field_widget: None,
         name_rule: op_step_name,
+        notes: None,
     };
 
 static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
@@ -928,6 +929,7 @@ static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_op_defaults,
         field_widget: None,
         name_rule: op_step_name,
+        notes: None,
     };
 
 #[test]
@@ -939,13 +941,23 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots (convert_charset, encrypt_column) are present;
-    // unbuilt slots (parquet_export, http_fetch) stay off until registered.
+    // Built production slots are present; unbuilt slots (parquet_export, http_fetch) stay
+    // off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
         .collect();
-    assert_eq!(baseline, vec!["convert_charset", "encrypt_column"]);
+    assert_eq!(
+        baseline,
+        vec![
+            "convert_charset",
+            "encrypt_column",
+            "standardise_contact",
+            "parse_international_address",
+            "reconcile",
+            "splink",
+        ]
+    );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
     assert!(operator_ui::by_op_name("http_fetch").is_none());
 
@@ -971,6 +983,30 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         prod.candidate(0).map(|c| c.longname),
         Some("op-encrypt-column")
     );
+    for verb in ["op-standardise-contact", "op-parse-international-address"] {
+        assert!(
+            shape_rows.contains(&verb),
+            "{verb} should sit under Shape: {shape_rows:?}"
+        );
+    }
+    prod.update_query("");
+    let model_rows = rows_under_heading(&prod, "Model");
+    for verb in ["op-reconcile", "op-splink"] {
+        assert!(
+            model_rows.contains(&verb),
+            "{verb} should sit under Model: {model_rows:?}"
+        );
+    }
+    // Each is found by a word of arc's for it that no other command holds.
+    for (words, verb) in [
+        ("E.164", "op-standardise-contact"),
+        ("libpostal", "op-parse-international-address"),
+        ("Wikidata", "op-reconcile"),
+        ("Fellegi-Sunter", "op-splink"),
+    ] {
+        prod.update_query(words);
+        assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
+    }
 
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {

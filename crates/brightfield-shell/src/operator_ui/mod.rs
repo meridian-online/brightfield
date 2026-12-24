@@ -10,6 +10,10 @@
 
 pub mod convert_charset;
 pub mod encrypt_column;
+pub mod parse_international_address;
+pub mod reconcile;
+pub mod splink;
+pub mod standardise_contact;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -169,6 +173,9 @@ pub struct OperatorUi {
     pub field_widget: Option<fn(&str, &mut OperatorFieldCx<'_>, &mut egui::Ui) -> bool>,
     /// Default slugged lower-case step name derived from the draft.
     pub name_rule: fn(&OperatorDraft) -> String,
+    /// Optional lines the form says under its notice, read from the draft at each draw: what
+    /// leaves the machine, or what a Run will ask to download. An empty list draws nothing.
+    pub notes: Option<fn(&OperatorDraft) -> Vec<String>>,
 }
 
 impl std::fmt::Debug for OperatorUi {
@@ -190,6 +197,13 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 pub const OPERATORS: &[(&str, Slot)] = &[
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
+    ("standardise_contact", standardise_contact::slot),
+    (
+        "parse_international_address",
+        parse_international_address::slot,
+    ),
+    ("reconcile", reconcile::slot),
+    ("splink", splink::slot),
 ];
 
 thread_local! {
@@ -397,12 +411,34 @@ mod tests {
         defaults: empty_defaults,
         field_widget: None,
         name_rule: export_name,
+        notes: None,
     };
 
     #[test]
     fn default_production_built_slots_match_registered_operators() {
         let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
-        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            names,
+            vec![
+                "convert_charset",
+                "encrypt_column",
+                "standardise_contact",
+                "parse_international_address",
+                "reconcile",
+                "splink",
+            ]
+        );
+        for (verb, name) in [
+            ("op-standardise-contact", "standardise_contact"),
+            (
+                "op-parse-international-address",
+                "parse_international_address",
+            ),
+            ("op-reconcile", "reconcile"),
+            ("op-splink", "splink"),
+        ] {
+            assert_eq!(by_verb(verb).map(|u| u.op_name), Some(name));
+        }
         assert_eq!(
             by_verb("op-convert-charset").map(|u| u.op_name),
             Some("convert_charset")
