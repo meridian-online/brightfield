@@ -298,25 +298,60 @@ fn model_table_in_the_grid() -> scenes::Window {
     win
 }
 
-/// Over a folder's model, its tables' rows show no chart node of the graph:
-/// Chart is greyed there, and its key says why rather than doing nothing.
+/// The rows of a folder's model table open on their grid with the chart
+/// generated for them a press of Chart away, and Grid goes back to the rows.
 #[test]
-fn chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why() {
+fn chart_over_a_models_table_in_the_grid_shows_its_generated_chart() {
     use brightfield_keys::Availability;
     let mut win = model_table_in_the_grid();
+    let CanvasHolds::View { node: table, .. } = win.app.canvas_holds().clone() else {
+        panic!(
+            "the rows are not on the canvas: {:?}",
+            win.app.canvas_holds()
+        );
+    };
+    assert_eq!(
+        win.app.availability_of(SHOW_CHART),
+        Some(Availability::Available)
+    );
+    win.press("cmd-alt-c");
+    assert_eq!(win.answered, [SHOW_CHART]);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: brightfield_protocol::graph::generated_dashboard_id(&table),
+            table: table.clone(),
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "its chart is not drawn");
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    win.press("cmd-alt-g");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::View { node, .. } if *node == table),
+        "Grid did not go back to the rows: {:?}",
+        win.app.canvas_holds()
+    );
+}
+
+/// Over the model itself there is no table to chart: Chart is greyed, and its
+/// key says why rather than doing nothing.
+#[test]
+fn chart_over_the_model_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = scenes::own_files();
     let Some(Availability::Missing(sentence)) = win.app.availability_of(SHOW_CHART) else {
         panic!(
-            "Chart reads {:?} over the model's table",
+            "Chart reads {:?} over the model",
             win.app.availability_of(SHOW_CHART)
         );
     };
-    assert!(sentence.contains("Protocol's own"), "{sentence}");
     let before = win.app.canvas_holds().clone();
-    let toasts = win.app.toasts().len();
     win.press("cmd-alt-c");
     assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
     assert_eq!(win.app.canvas_holds(), &before);
-    assert!(win.app.toasts().len() > toasts, "nothing said why");
+    assert_eq!(win.app.menu_said(), Some(sentence.as_str()));
 }
 
 #[test]
