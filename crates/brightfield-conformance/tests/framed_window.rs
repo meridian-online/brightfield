@@ -31,7 +31,7 @@ fn legend_color_preflights_clean() {
 
     // No Legend component entry at all — preflight records only components
     // that are not Implemented. (The bare `plot:`/`hconcat:` layout entries
-    // are pre-existing DEV-0001 scaffolding, orthogonal to this AC.)
+    // are pre-existing scaffolding, orthogonal here.)
     let report = preflight(&parsed.spec);
     let legend_entries: Vec<&_> = report
         .entries
@@ -49,7 +49,7 @@ fn legend_color_preflights_clean() {
     );
 
     // Post-review hardening: the ONLY blocking entries this fixture may report
-    // are the bare `plot:`/`hconcat:` layout scaffolding (DEV-0001). Anything
+    // are the bare `plot:`/`hconcat:` layout scaffolding. Anything
     // else — a regressed legend channel, a demoted mark — must fail here
     // instead of hiding behind the Legend-only filter above.
     for entry in report.blocking() {
@@ -59,7 +59,7 @@ fn legend_color_preflights_clean() {
                 ComponentIdentity::Component(ComponentKind::Plot)
                     | ComponentIdentity::Component(ComponentKind::HConcat)
             ) && entry.surface == Surface::Layout,
-            "unexpected blocking entry beyond DEV-0001 layout scaffolding: {entry:?}"
+            "unexpected blocking entry beyond the layout scaffolding: {entry:?}"
         );
     }
 

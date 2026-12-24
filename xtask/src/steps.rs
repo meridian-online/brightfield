@@ -906,7 +906,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "conformance",
-        runs: "cargo run --locked --bin conformance -- --layers 1,2,3,4 --corpus curated",
+        runs: "cargo run --locked --bin conformance -- --layers 1,2,3,4 --corpus curated, then --layers 1,3,4 --corpus observed",
         only_in_ci: None,
         only_at_night: None,
         run: conformance,
@@ -1907,17 +1907,21 @@ fn conformance(ctx: &Ctx) -> Result<(), String> {
         println!("the conformance scoreboard runs on the last default-threads shard, not this one");
         return Ok(());
     }
-    ctx.run_cargo(&[
-        "run",
-        "--locked",
-        "--bin",
-        "conformance",
-        "--",
-        "--layers",
-        "1,2,3,4",
-        "--corpus",
-        "curated",
-    ])
+    // Layer 2 compares with SQL fixtures only the curated examples have.
+    for (layers, corpus) in [("1,2,3,4", "curated"), ("1,3,4", "observed")] {
+        ctx.run_cargo(&[
+            "run",
+            "--locked",
+            "--bin",
+            "conformance",
+            "--",
+            "--layers",
+            layers,
+            "--corpus",
+            corpus,
+        ])?;
+    }
+    Ok(())
 }
 
 /// The managed edition's own tests, in a build with its feature on: the

@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 1 (ruleX)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleX'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (textX)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: textX'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 3 (text), textAnchor
+  mosaic: start
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 3 (text), y
+  mosaic: 4 values, 0.711908 to 6.05992, sum 12.1942 (#b847ecb0)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 4 (lineY), y
+  mosaic: 5040 values, 0.582062 to 6.08325, sum 8331.15
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, y scale
+  mosaic: log 0.2 to 6
+  brightfield: none
+  cause: channel-expressions
+- layer: 4
+  at: plot 1, interactor 1, point at
+  mosaic: $point is 1368400000000
+  brightfield: no gesture on the plot
+  cause: interactions

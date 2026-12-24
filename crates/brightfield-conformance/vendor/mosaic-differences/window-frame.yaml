@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 1 (lineY), x
+  mosaic: 1260 values, 1368400000000 to 1526000000000, sum 1823450000000000
+  brightfield: 5040 values, 1368400000000 to 1526000000000, sum 7293790000000000 (#d7e3e8fb)
+  cause: data-file-options
+- layer: 3
+  at: plot 1, mark 1 (lineY), y
+  mosaic: 1260 values, 56.2543 to 190.04, sum 144545
+  brightfield: 5040 values, 56.2543 to 1609.08, sum 2044150 (#1cae08e1)
+  cause: data-file-options
+- layer: 3
+  at: plot 1, mark 2 (lineY), x
+  mosaic: 1260 values, 1368400000000 to 1526000000000, sum 1823450000000000
+  brightfield: 5040 values, 1368400000000 to 1526000000000, sum 7293790000000000 (#d7e3e8fb)
+  cause: data-file-options
+- layer: 3
+  at: plot 1, mark 2 (lineY), y
+  mosaic: 1260 values, 59.4977 to 177.949, sum 144526
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 3 (lineY), x
+  mosaic: 1260 values, 1368400000000 to 1526000000000, sum 1823450000000000
+  brightfield: 5040 values, 1368400000000 to 1526000000000, sum 7293790000000000 (#d7e3e8fb)
+  cause: data-file-options
+- layer: 3
+  at: plot 1, mark 3 (lineY), y
+  mosaic: 1260 values, 62.2807 to 173.663, sum 144547
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 56.2543 to 190.04
+  brightfield: linear 56.2543 to 1609.08
+  cause: data-file-options

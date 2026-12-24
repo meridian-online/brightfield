@@ -1,0 +1,518 @@
+//! Where Brightfield's side of an example differs from Mosaic's.
+
+use std::collections::BTreeMap;
+
+use brightfield_render::mark::parse_colour_literal;
+use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_spec::vocab::is_colour_literal;
+use brightfield_spec::{ImplStatus, InputKind, ParseWarning};
+use indexmap::IndexMap;
+use serde_json::{json, Value};
+
+use crate::encode::{self, Encoded};
+use crate::output::{
+    self, describe, number, same_rows, same_value, text, Data, Grid, Kept, Mark, Output, Scale,
+};
+
+/// One thing the two sides do not agree on.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Difference {
+    /// 3 for what is encoded, 4 for what an interaction selects.
+    pub layer: u8,
+    /// Which plot, mark and channel, counted from one.
+    pub at: String,
+    pub mosaic: String,
+    pub brightfield: String,
+}
+
+impl Difference {
+    #[must_use]
+    pub fn new(
+        layer: u8,
+        at: impl Into<String>,
+        mosaic: impl Into<String>,
+        ours: impl Into<String>,
+    ) -> Self {
+        Self {
+            layer,
+            at: at.into(),
+            mosaic: mosaic.into(),
+            brightfield: ours.into(),
+        }
+    }
+}
+
+/// Channel names the two sides give one thing.
+const ALIASES: &[(&str, &[&str])] = &[
+    ("fillOpacity", &["opacity"]),
+    ("strokeOpacity", &["opacity"]),
+    ("insetLeft", &["inset"]),
+    ("insetRight", &["inset"]),
+    ("insetTop", &["inset"]),
+    ("insetBottom", &["inset"]),
+];
+
+fn aliased<'a, T>(map: &'a BTreeMap<String, T>, channel: &str) -> Option<&'a T> {
+    map.get(channel).or_else(|| {
+        let (_, others) = ALIASES.iter().find(|(name, _)| *name == channel)?;
+        others.iter().find_map(|o| map.get(*o))
+    })
+}
+
+/// Everything a composed example encodes, against Mosaic's file.
+#[must_use]
+pub fn encoding(
+    dash: &mut LiveDashboard,
+    composed: &Composed,
+    warnings: &[ParseWarning],
+    mosaic: &Output,
+) -> Vec<Difference> {
+    let mut out = Vec::new();
+    let plots = encode::marks_by_plot(dash.spec());
+    if plots.len() != mosaic.plots.len() {
+        out.push(Difference::new(
+            3,
+            "plots",
+            mosaic.plots.len().to_string(),
+            plots.len().to_string(),
+        ));
+    }
+    for (p, (theirs, (path, marks))) in mosaic.plots.iter().zip(&plots).enumerate() {
+        let plot = format!("plot {}", p + 1);
+        if theirs.marks.len() != marks.len() {
+            out.push(Difference::new(
+                3,
+                format!("{plot}, marks"),
+                theirs.marks.len().to_string(),
+                marks.len().to_string(),
+            ));
+        }
+        let mut drawn = false;
+        let mut split: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        let scales_of = &theirs.scales;
+        for (m, (theirs, index)) in theirs.marks.iter().zip(marks).enumerate() {
+            let ours = encode::mark(dash, composed, *index);
+            drawn |= ours.not_drawn.is_none();
+            for side in ["fx", "fy"] {
+                let column = ours.columns.get(side).into_iter().flatten();
+                split
+                    .entry(side)
+                    .or_insert_with(Vec::new)
+                    .extend(column.cloned());
+            }
+            mark(
+                &format!("{plot}, mark {} ({})", m + 1, ours.kind),
+                &in_view(theirs, scales_of),
+                &ours,
+                warnings,
+                &mut out,
+            );
+        }
+        // With no mark drawn, the marks above say so and there are no scales.
+        if drawn || theirs.marks.is_empty() {
+            let handle = composed.plots.iter().find(|h| h.path == *path);
+            let mut ours = handle.map(encode::scales).unwrap_or_default();
+            if handle.is_some_and(|h| h.scales.is_split()) {
+                for (side, values) in split {
+                    if let Some(scale) = panels(&values) {
+                        ours.insert(side.to_string(), scale);
+                    }
+                }
+            }
+            scales(&plot, theirs, &ours, &mut out);
+        }
+    }
+    tables(mosaic, &mut out);
+    out
+}
+
+/// A split plot draws a panel for each value its marks hold, in ascending order
+/// with the rows that have none last, and keeps no scale of its own for them.
+fn panels(values: &[Value]) -> Option<Scale> {
+    let mut domain: Vec<Value> = output::sorted(values).into_iter().cloned().collect();
+    domain.dedup();
+    let nothing = domain.len();
+    domain.retain(|v| !v.is_null());
+    if domain.len() < nothing {
+        domain.push(Value::Null);
+    }
+    (!domain.is_empty()).then(|| Scale {
+        kind: "band".to_string(),
+        domain,
+    })
+}
+
+/// The mark without the rows a band scale has no place for. Mosaic returns every
+/// category of a bar sorted to its top ten and draws the ten.
+fn in_view(mark: &Mark, scales: &IndexMap<String, Scale>) -> Mark {
+    let mut mark = mark.clone();
+    let Some(data) = mark.data.as_mut() else {
+        return mark;
+    };
+    for axis in ["x", "y"] {
+        let banded = scales
+            .get(axis)
+            .filter(|s| matches!(s.kind.as_str(), "band" | "point"));
+        let column = mark.channels.get(axis).and_then(|c| c.column.as_ref());
+        let (Some(scale), Some(column)) = (banded, column) else {
+            continue;
+        };
+        let Some(held) = data.columns.get(column) else {
+            continue;
+        };
+        let keep: Vec<bool> = held
+            .values
+            .iter()
+            .map(|v| scale.domain.iter().any(|d| same_value(d, v)))
+            .collect();
+        for column in data.columns.values_mut() {
+            let mut kept = keep.iter();
+            column
+                .values
+                .retain(|_| kept.next().copied().unwrap_or(true));
+        }
+        data.rows = keep.iter().filter(|k| **k).count();
+    }
+    mark
+}
+
+/// An example Brightfield composes no page for because it holds no mark: what
+/// Mosaic made of it, none of which Brightfield drew.
+pub fn without_a_page(mosaic: &Output, out: &mut Vec<Difference>) {
+    for (p, plot) in mosaic.plots.iter().enumerate() {
+        for (name, scale) in &plot.scales {
+            out.push(Difference::new(
+                3,
+                format!("plot {}, {name} scale", p + 1),
+                described(scale),
+                "none",
+            ));
+        }
+    }
+    tables(mosaic, out);
+    let actions = mosaic
+        .actions
+        .iter()
+        .filter(|a| a.left_out.is_none())
+        .count();
+    if actions > 0 {
+        out.push(Difference::new(
+            4,
+            "example",
+            format!("{actions} actions"),
+            "not drawn",
+        ));
+    }
+}
+
+/// The window draws no table widget: `InputKind::Table` is unimplemented.
+fn tables(mosaic: &Output, out: &mut Vec<Difference>) {
+    for (i, input) in mosaic.inputs.iter().enumerate() {
+        if input.kind == "table" && InputKind::Table.status() != ImplStatus::Implemented {
+            let at = format!("input {} (table)", i + 1);
+            out.push(Difference::new(3, at, "drawn", "not drawn"));
+        }
+    }
+}
+
+/// Compare one mark: whether it is drawn, then each channel, then how the
+/// channels pair up into rows.
+pub fn mark(
+    at: &str,
+    theirs: &Mark,
+    ours: &Encoded,
+    warnings: &[ParseWarning],
+    out: &mut Vec<Difference>,
+) {
+    if let Some(why) = &ours.not_drawn {
+        out.push(Difference::new(3, at, "drawn", format!("not drawn: {why}")));
+        return;
+    }
+    for (channel, held) in &theirs.channels {
+        let Some(value) = held.column.is_none().then_some(&held.value) else {
+            continue;
+        };
+        if let Some((mosaic, ours)) = constant(channel, value, ours, warnings) {
+            out.push(Difference::new(3, format!("{at}, {channel}"), mosaic, ours));
+        }
+    }
+    let Some(data) = &theirs.data else { return };
+    if let Some(grid) = &theirs.grid {
+        cells(at, theirs, grid, data, ours, out);
+        return;
+    }
+    let before = out.len();
+    out.extend(columns(3, at, theirs, data, ours));
+    if out.len() == before {
+        pairs(at, theirs, data, ours, out);
+    }
+}
+
+/// Each channel of `theirs` that reads a column, against ours.
+#[must_use]
+pub fn columns(layer: u8, at: &str, theirs: &Mark, data: &Data, ours: &Encoded) -> Vec<Difference> {
+    let mut out = Vec::new();
+    for (channel, held) in &theirs.channels {
+        let Some(kept) = held.column.as_ref().and_then(|c| data.column(c)) else {
+            continue;
+        };
+        match aliased(&ours.columns, channel) {
+            Some(values) if kept.holds(values) => {}
+            Some(values) => out.push(Difference::new(
+                layer,
+                format!("{at}, {channel}"),
+                kept.describe(),
+                describe(values),
+            )),
+            None => out.push(Difference::new(
+                layer,
+                format!("{at}, {channel}"),
+                kept.describe(),
+                "not read",
+            )),
+        }
+    }
+    out
+}
+
+/// Two marks can hold the same x values and the same y values and still pair
+/// them differently.
+fn pairs(at: &str, theirs: &Mark, data: &Data, ours: &Encoded, out: &mut Vec<Difference>) {
+    let both: Vec<(&[Value], &[Value])> = theirs
+        .channels
+        .iter()
+        .filter_map(
+            |(channel, held)| match data.column(held.column.as_ref()?)? {
+                Kept::Whole(values) => Some((values, aliased(&ours.columns, channel)?.as_slice())),
+                Kept::Summed(..) => None,
+            },
+        )
+        .collect();
+    if !same_rows(&both) {
+        out.push(Difference::new(
+            3,
+            format!("{at}, rows"),
+            "one pairing of its channels",
+            "another pairing",
+        ));
+    }
+}
+
+/// A channel Mosaic holds at one value.
+fn constant(
+    channel: &str,
+    theirs: &Value,
+    ours: &Encoded,
+    warnings: &[ParseWarning],
+) -> Option<(String, String)> {
+    if let Some(mine) = aliased(&ours.constants, channel) {
+        let written = text(theirs);
+        let same = same_value(theirs, mine)
+            || parse_colour_literal(&written)
+                .is_some_and(|c| json!(encode::hex(c.components)) == *mine);
+        return (!same).then(|| (written, text(mine)));
+    }
+    if let Some(column) = aliased(&ours.columns, channel) {
+        return Some((text(theirs), describe(column)));
+    }
+    // No value of its own to compare: Brightfield says when it does not read one.
+    let written = ours.written.iter().any(|w| w == channel);
+    let ignored = warnings.iter().any(|w| match w {
+        ParseWarning::UnconsumedMarkOption { mark, key } => *mark == ours.kind && key == channel,
+        ParseWarning::UnconsumedSort { mark } => *mark == ours.kind && channel == "sort",
+        _ => false,
+    });
+    // A sort that is read puts the names of a band scale in order, and the
+    // order of those names is compared with the scale.
+    if channel == "sort" && !ignored {
+        return None;
+    }
+    let colour = matches!(channel, "fill" | "stroke");
+    let said = if ignored {
+        "not read"
+    } else if !written {
+        "nothing written, nothing set"
+    } else if colour && theirs.as_str().is_some_and(is_colour_literal) {
+        "the mark's default colour"
+    } else {
+        "read, value unknown"
+    };
+    Some((text(theirs), said.to_string()))
+}
+
+/// A mark that counts its rows in a grid of cells. The cells are the same only
+/// when they are the same size, so a different size is one difference and the
+/// total still has to agree.
+fn cells(
+    at: &str,
+    theirs: &Mark,
+    grid: &Grid,
+    data: &Data,
+    ours: &Encoded,
+    out: &mut Vec<Difference>,
+) {
+    let mut counts: Option<&Vec<Value>> = None;
+    let mut sizes_differ = false;
+    let mut places = Vec::new();
+    for (axis, name, extent, bins) in [
+        ("x", "cell_x", grid.x, grid.bins[0]),
+        ("y", "cell_y", grid.y, grid.bins[1]),
+    ] {
+        let Some(centres) = ours.columns.get(axis) else {
+            out.push(Difference::new(
+                3,
+                format!("{at}, {axis}"),
+                "read",
+                "not read",
+            ));
+            continue;
+        };
+        let Some([lo, hi]) = extent else { continue };
+        let width = (hi - lo) / bins;
+        let Some(mine) = step(centres) else { continue };
+        if (mine - width).abs() > 1e-6 * width.abs() {
+            sizes_differ = true;
+            out.push(Difference::new(
+                3,
+                format!("{at}, {axis} cells"),
+                format!("{} wide", number(width)),
+                format!("{} wide", number(mine)),
+            ));
+        } else if let Some(kept) = data.column(name) {
+            let placed: Vec<Value> = centres
+                .iter()
+                .map(|c| {
+                    c.as_f64()
+                        .map_or(Value::Null, |c| json!(((c - lo) / width).floor()))
+                })
+                .collect();
+            places.push((axis, kept, placed));
+        }
+    }
+    // Which cells hold rows depends on the size of both sides of a cell.
+    for (axis, kept, placed) in places {
+        if !sizes_differ && !kept.holds(&placed) {
+            out.push(Difference::new(
+                3,
+                format!("{at}, {axis} cells"),
+                kept.describe(),
+                describe(&placed),
+            ));
+        }
+    }
+    for (channel, column) in &ours.columns {
+        if channel != "x" && channel != "y" && ours.returned.iter().any(|c| c == "__bf_count") {
+            counts = Some(column);
+        }
+    }
+    let theirs_total = data.column("value").and_then(|k| total(&k));
+    // Only counts add up to the same total whatever the size of a cell. A dense
+    // line's cells are shares of a line, and a mark that keeps the largest value
+    // in each cell returns no count.
+    let ours_total = counts
+        .filter(|_| ours.kind != "denseLine")
+        .and_then(|c| output::summary(c).sum);
+    if let (Some(a), Some(b)) = (theirs_total, ours_total) {
+        if (a - b).abs() > 1e-6 * a.abs().max(b.abs()) {
+            out.push(Difference::new(
+                3,
+                format!("{at}, total"),
+                number(a),
+                number(b),
+            ));
+        }
+    }
+    for (channel, held) in &theirs.channels {
+        let Some(kept) = held.column.as_ref().and_then(|c| data.column(c)) else {
+            continue;
+        };
+        if !ours.columns.contains_key(channel) {
+            out.push(Difference::new(
+                3,
+                format!("{at}, {channel}"),
+                kept.describe(),
+                "not read",
+            ));
+        }
+    }
+}
+
+fn total(kept: &Kept<'_>) -> Option<f64> {
+    match kept {
+        Kept::Whole(values) => output::summary(values).sum,
+        Kept::Summed(s, _) => s.sum,
+    }
+}
+
+/// The smallest gap between two different values: the width of a cell when any
+/// two cells that hold rows touch.
+fn step(values: &[Value]) -> Option<f64> {
+    let mut held: Vec<f64> = values.iter().filter_map(Value::as_f64).collect();
+    held.sort_by(f64::total_cmp);
+    let span = held.last()? - held.first()?;
+    held.windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|d| *d > 1e-9 * span)
+        .reduce(f64::min)
+}
+
+/// Each scale Mosaic made, against ours.
+fn scales(
+    plot: &str,
+    theirs: &output::Plot,
+    ours: &BTreeMap<String, Scale>,
+    out: &mut Vec<Difference>,
+) {
+    for (name, scale) in &theirs.scales {
+        let at = format!("{plot}, {name} scale");
+        let Some(mine) = ours.get(name) else {
+            out.push(Difference::new(3, at, described(scale), "none"));
+            continue;
+        };
+        if !same_scale(scale, mine) {
+            out.push(Difference::new(3, at, described(scale), described(mine)));
+        }
+    }
+    for (name, scale) in ours {
+        if !theirs.scales.contains_key(name) {
+            out.push(Difference::new(
+                3,
+                format!("{plot}, {name} scale"),
+                "none",
+                described(scale),
+            ));
+        }
+    }
+}
+
+/// Whether two scales are of one kind over one domain. Mosaic has two names for
+/// a scale of instants and two for a scale of names.
+#[must_use]
+pub fn same_scale(a: &Scale, b: &Scale) -> bool {
+    let kind = |k: &str| match k {
+        "utc" => "time".to_string(),
+        "point" => "band".to_string(),
+        other => other.replace('-', ""),
+    };
+    kind(&a.kind) == kind(&b.kind)
+        && a.domain.len() == b.domain.len()
+        && a.domain
+            .iter()
+            .zip(&b.domain)
+            .all(|(a, b)| same_value(a, b))
+}
+
+fn described(s: &Scale) -> String {
+    if s.domain.len() > 3 {
+        let digest = describe(&s.domain);
+        let ends = [&s.domain[0], &s.domain[s.domain.len() - 1]].map(text);
+        return format!("{}, {} first, {} last, {digest}", s.kind, ends[0], ends[1]);
+    }
+    format!(
+        "{} {}",
+        s.kind,
+        s.domain.iter().map(text).collect::<Vec<_>>().join(" to ")
+    )
+    .trim_end()
+    .to_string()
+}

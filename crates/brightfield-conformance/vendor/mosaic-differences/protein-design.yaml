@@ -1,0 +1,235 @@
+- layer: 3
+  at: plot 1, mark 1 (rectY), order
+  mosaic: z
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (rectY), reverse
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (rectY), insetLeft
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (rectY), insetRight
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (rectY), x1
+  mosaic: 159 values, 67.5 to 94, sum 12877 (#a1f68860)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (rectY), x2
+  mosaic: 159 values, 68 to 94.5, sum 12956.5 (#b49d5fe7)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (rectY), y
+  mosaic: 159 values, 1 to 1406, sum 48000 (#b2e24b98)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (rectY), z
+  mosaic: '159 values, 3 different: v2 x54, v1 x53, v3 x52 (#7843f596)'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (rectY), fill
+  mosaic: '159 values, 3 different: v2 x54, v1 x53, v3 x52 (#7843f596)'
+  brightfield: '48000 values, 3 different: v1 x19200, v3 x19200, v2 x9600 (#32c9d099)'
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 67 to 94.5
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 2928
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: plot 2, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 2, mark 2 (raster), x cells
+  mosaic: 0.0491071 wide
+  brightfield: 0.2671 wide
+  cause: cell-size
+- layer: 3
+  at: plot 2, mark 2 (raster), y cells
+  mosaic: 0.0571429 wide
+  brightfield: 0.23011 wide
+  cause: cell-size
+- layer: 3
+  at: plot 2, mark 2 (raster), fill
+  mosaic: '31849 values, 3 different: v1 x13081, v3 x11238, v2 x7530'
+  brightfield: not read
+  cause: grid-colours
+- layer: 3
+  at: plot 2, mark 3 (dot), stroke
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 2, opacity scale
+  mosaic: linear 0 to 2
+  brightfield: none
+  cause: grid-colours
+- layer: 3
+  at: plot 3, mark 1 (rectX), order
+  mosaic: z
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 3, mark 1 (rectX), reverse
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 3, mark 1 (rectX), insetTop
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 3, mark 1 (rectX), insetBottom
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 3, mark 1 (rectX), x
+  mosaic: 139 values, 1 to 5308, sum 48000 (#2dd75bc0)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, mark 1 (rectX), y1
+  mosaic: 139 values, 5.5 to 28.5, sum 2363 (#c47a2ced)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, mark 1 (rectX), y2
+  mosaic: 139 values, 6 to 29, sum 2432.5 (#ad3967ad)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, mark 1 (rectX), z
+  mosaic: '139 values, 3 different: v2 x47, v1 x46, v3 x46 (#5414a2b3)'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, mark 1 (rectX), fill
+  mosaic: '139 values, 3 different: v2 x47, v1 x46, v3 x46 (#5414a2b3)'
+  brightfield: '48000 values, 3 different: v1 x19200, v3 x19200, v2 x9600 (#32c9d099)'
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, x scale
+  mosaic: linear 0 to 10745
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: plot 3, y scale
+  mosaic: linear 5 to 29
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: input 5 (table)
+  mosaic: drawn
+  brightfield: not drawn
+  cause: inputs
+- layer: 4
+  at: plot 2, interactor 1, brush
+  mosaic: $query is [[73.875, 87.625], [11, 23]]
+  brightfield: the gesture has no column to filter by
+  cause: gesture-columns
+- layer: 4
+  at: plot 2, legend 1, click, rows selected
+  mosaic: '19200'
+  brightfield: 'Binder Error: Referenced column "#ccc" not found in FROM clause!'
+  cause: failing-queries
+- layer: 4
+  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x1
+  mosaic: 53 values, 68 to 94, sum 4293
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x2
+  mosaic: 53 values, 68.5 to 94.5, sum 4319.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), y
+  mosaic: 53 values, 1 to 1406, sum 19200
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), z
+  mosaic: '53 values, 1 different: v1 x53'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 1 mark 1 (rectY), fill
+  mosaic: '53 values, 1 different: v1 x53'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 2 mark 2 (raster)
+  mosaic: changed
+  brightfield: as it opened
+  cause: failing-queries
+- layer: 4
+  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), x
+  mosaic: 46 values, 1 to 3847, sum 19200
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y1
+  mosaic: 46 values, 5.5 to 28, sum 770.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y2
+  mosaic: 46 values, 6 to 28.5, sum 793.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), z
+  mosaic: '46 values, 1 different: v1 x46'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: plot 2, legend 1, click, plot 3 mark 1 (rectX), fill
+  mosaic: '46 values, 1 different: v1 x46'
+  brightfield: not read
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $query is 10
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 2 (menu), choose
+  mosaic: $query is 0
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 3 (menu), choose
+  mosaic: $query is gdcubic
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 4 (menu), choose
+  mosaic: $query is 0.01
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 5 (table), point at
+  mosaic: $point is [[v2, 27.342, 91.988, 0.1, gdcubic, 4, og]]
+  brightfield: no control drawn
+  cause: inputs
