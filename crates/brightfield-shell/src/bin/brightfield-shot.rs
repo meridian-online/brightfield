@@ -67,9 +67,10 @@
 //! A band axis keeps its order the same way, and a linear, logarithmic or
 //! stepped colour scale runs between the ends of the unsampled rows.
 //!
-//! It still **refuses** a plot when one of those could not be measured, or when
-//! a sampled mark feeds a quantile colour scale, and says which channel. The
-//! sampled render would place or colour a value differently from the complete
+//! It still **refuses** a plot when one of those could not be measured, when a
+//! sampled mark feeds a quantile colour scale, or when it has an opacity column
+//! or a radius column without both `rDomain` and `rRange`, and says which
+//! channel. The sampled render would draw a value differently from the complete
 //! one, under a notice that mentions only the dropped rows.
 //!
 //! # A degraded protocol render says so, on stderr

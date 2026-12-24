@@ -893,7 +893,9 @@ impl Session {
     /// read, the colour ramp's extent read, the band order read, the count behind a summed bar, the cube
     /// build, `query_arrow_raw`, and the copy [`Session::materialise_source`]
     /// makes. Each of those ten is driven once, and its contribution to the tally asserted, by
-    /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. Nobody is
+    /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. The read of a
+    /// split column's values for small multiples calls it too, and that file
+    /// does not drive it. Nobody is
     /// counting unless [`Session::profile_sources_counting_scans`] or
     /// [`Session::begin_scan_tally`] is the enclosing caller; when one of them
     /// is, a statement is counted whether or not whoever wrote it knew about
