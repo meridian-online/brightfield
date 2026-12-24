@@ -24,6 +24,10 @@ use super::{CanvasHolds, MeridianApp, Notification, NotificationId, Severity, To
 /// The banner that says a new chart could not be saved.
 const DRAFT_SAVE_BANNER: &str = "save-draft";
 
+/// The banner naming YAML text a draft's Save could only keep in Versions. Its
+/// own id, so the draft's successful save does not take it down.
+pub(super) const TEXT_KEPT_BANNER: &str = "draft-text-kept";
+
 /// `name`, or the first of `name_2`, `name_3` and so on that no file of
 /// `folder` holds: a name another file took since the draft was named is not
 /// written over.
@@ -117,6 +121,17 @@ impl MeridianApp {
         let draft = self.charts.draft.clone().filter(|d| d.picked)?;
         let target = self.draft_target()?;
         let banner = NotificationId::new(DRAFT_SAVE_BANNER);
+        // Saving the draft drops the chart behind it, so text the Protocol's
+        // Save could not write for that chart is kept in Versions first
+        // (`saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version`).
+        let text_kept = match self.keep_text_behind_the_draft() {
+            Ok(kept) => kept,
+            Err(why) => {
+                self.say_unsaved_not_kept(&why);
+                ctx.request_repaint();
+                return Some(Err(why));
+            }
+        };
         let has_countries_backdrop = self.charts.doc.live_spec().is_some_and(|spec| {
             brightfield_sql::emit::collect_marks(spec)
                 .into_iter()
@@ -195,6 +210,24 @@ impl MeridianApp {
         };
         self.notifications.dismiss(banner);
         let _ = self.say_chart_saved(Ok(not_recorded));
+        let kept_banner = NotificationId::new(TEXT_KEPT_BANNER);
+        match text_kept.as_deref().and_then(Path::file_name) {
+            Some(file) => self.notifications.raise(
+                Notification::new(
+                    kept_banner,
+                    Severity::Warning,
+                    "Your YAML edits were not saved to the dashboard",
+                )
+                .body(format!(
+                    "{name} was saved, but the edits to {} were not. You can recover them from \
+                     Versions, where they are listed as closed unsaved.",
+                    file.to_string_lossy()
+                )),
+            ),
+            None => {
+                self.notifications.dismiss(kept_banner);
+            }
+        }
         // The draft is a chart of the Protocol's now: the chart it took the
         // place of is not put back.
         self.charts.draft = None;

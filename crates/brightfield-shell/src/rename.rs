@@ -98,16 +98,15 @@ impl FolderOps<'static> {
 }
 
 /// Where a Location typed as `typed` names, read from the folder the Protocol is in now,
-/// `parent`: a leading `~` is the person's own home folder, not an App Sandbox container
-/// (`sources_browser::home`), and a relative path is read from `parent`.
+/// `parent`: a leading `~` is the analyst's own home folder ([`crate::protocols_dir::home`]), and a
+/// relative path is read from `parent`.
 #[must_use]
 pub fn resolve_location(typed: &str, parent: &Path) -> PathBuf {
     let typed = typed.trim();
-    let home = crate::sources_browser::home;
     let named = if typed == "~" {
-        home()
+        crate::protocols_dir::home()
     } else if let Some(rest) = typed.strip_prefix("~/") {
-        home().join(rest)
+        crate::protocols_dir::home().join(rest)
     } else {
         PathBuf::from(typed)
     };
@@ -1392,9 +1391,23 @@ mod tests {
         );
         assert_eq!(resolve_location("../other", parent), Path::new("/p/other"));
         assert_eq!(resolve_location(" /q/abs ", parent), Path::new("/q/abs"));
-        let home = std::env::home_dir().unwrap_or_default();
-        assert_eq!(resolve_location("~/Work", parent), home.join("Work"));
-        assert_eq!(resolve_location("~", parent), home);
+    }
+
+    #[test]
+    fn a_location_from_the_home_folder_is_not_in_the_apps_container() {
+        let parent = Path::new("/p/protocols");
+        let own = Path::new("/Users/ana");
+        let container = own.join("Library/Containers/online.example.app/Data");
+        for home in [own, &container] {
+            crate::protocols_dir::with_home(home, || {
+                assert_eq!(resolve_location("~/Work", parent), own.join("Work"));
+                assert_eq!(
+                    resolve_location("~/Downloads", parent),
+                    own.join("Downloads")
+                );
+                assert_eq!(resolve_location("~", parent), own);
+            });
+        }
     }
 
     #[test]
