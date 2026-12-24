@@ -217,25 +217,6 @@ pub struct AxisHit {
 }
 
 impl PlotHandle {
-    /// The range `lo` to `hi` in view on `channel`'s axis, as the engine
-    /// filters by it. `None` for an axis with no column of its own, whose bound
-    /// would have no column to compare.
-    #[must_use]
-    pub fn axis_extent(
-        &self,
-        channel: Channel,
-        lo: f64,
-        hi: f64,
-    ) -> Option<brightfield_engine::AxisExtent> {
-        let column = match channel {
-            Channel::X => self.x_column.as_ref(),
-            Channel::Y => self.y_column.as_ref(),
-            _ => None,
-        }?;
-        let time = matches!(self.scales.get(channel), Some(Scale::Time { .. }));
-        Some(brightfield_engine::AxisExtent::new(column, lo, hi).over_time(time))
-    }
-
     /// What a person calls `column`: a computed channel's label, or the name of
     /// a column of the author's.
     #[must_use]

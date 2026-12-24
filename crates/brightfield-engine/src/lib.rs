@@ -314,6 +314,10 @@ pub struct Session {
     /// what it counted, `None` where DuckDB refused it. See
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
+    /// What a navigated axis holds, by the mark's query at full extent and the
+    /// axis's column, so a drag describes each query once.
+    axis_kinds:
+        RefCell<HashMap<(String, String), brightfield_sql::navigation_filter_pass::AxisKind>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -678,6 +682,7 @@ impl Session {
     fn invalidate_derived_state(&mut self) {
         self.cache.clear();
         self.sql_cache.invalidate();
+        self.axis_kinds.get_mut().clear();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
         self.preagg_retire_all();

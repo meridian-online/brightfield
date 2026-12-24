@@ -949,14 +949,14 @@ fn a_pan_over_dates_reads_the_days_in_view() {
             "  - {{ mark: rectY, data: {{ from: $chosen }}, x: {x}, y: {{ count: }} }}\n"
         ));
         let units = if time { 1.0 } else { 1000.0 };
-        let extent = AxisExtent::new(column, lo / units, hi / units).over_time(time);
-        let drawn = session.navigate(
-            "root",
-            NavigationExtent {
-                x: Some(extent),
-                y: None,
-            },
-        );
+        let mut to = |lo: f64, hi: f64| {
+            let x = Some(AxisExtent::new(column, lo / units, hi / units));
+            session.navigate("root", NavigationExtent { x, y: None })
+        };
+        // Past the last day and back again: the axis holds dates throughout.
+        let past = to(2.0 * hi, 3.0 * hi).remove(0).1;
+        assert_eq!(rows(&past.expect("no days")), 0, "{x}");
+        let drawn = to(lo, hi);
         assert_eq!(drawn.len(), 1, "{x}");
         for (_, result) in drawn {
             let bars = result.unwrap_or_else(|e| panic!("{x}: {e}"));
@@ -982,7 +982,7 @@ fn a_pan_leaves_a_running_total_as_it_was() {
         ));
         let whole = numbers(&session.execute_mark(0).expect("the line"), "__bf_ch_y");
         let extent = NavigationExtent {
-            x: Some(AxisExtent::new("d", lo, hi).over_time(true)),
+            x: Some(AxisExtent::new("d", lo, hi)),
             y: None,
         };
         let (_, panned) = session.navigate("root", extent).remove(0);

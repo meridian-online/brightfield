@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use brightfield_sql::ir::SelectionPredicate;
-use brightfield_sql::navigation_filter_pass::{AxisFilter, NavigationFilterPass};
+use brightfield_sql::navigation_filter_pass::{AxisFilter, AxisKind, NavigationFilterPass};
 use brightfield_sql::passes::Pass;
 
 use crate::facts::positional_columns;
@@ -21,8 +21,6 @@ pub struct AxisExtent {
     pub min: f64,
     /// Inclusive upper bound in data units.
     pub max: f64,
-    /// Whether the axis is drawn as time, its bounds then in microseconds.
-    pub time: bool,
 }
 
 impl AxisExtent {
@@ -33,14 +31,7 @@ impl AxisExtent {
             column: column.into(),
             min,
             max,
-            time: false,
         }
-    }
-
-    /// The same extent on an axis drawn as time, when `time` says it is.
-    #[must_use]
-    pub fn over_time(self, time: bool) -> Self {
-        Self { time, ..self }
     }
 }
 
@@ -223,11 +214,56 @@ impl Session {
                     column: axis.column.clone(),
                     min: axis.min,
                     max: axis.max,
-                    time: axis.time,
+                    kind: self.axis_kind(index, &axis.column),
                 })
             })
             .collect();
         (!filters.is_empty()).then(|| NavigationFilterPass::new(filters))
+    }
+
+    /// What `column` of the mark at `index` holds, as DuckDB describes the
+    /// mark's own query at full extent. The drawn scale is not asked: it does
+    /// not say whether a time carries a zone, and a plot panned past its rows
+    /// draws a plain number axis. A query DuckDB refuses is taken as numbers,
+    /// and says why when it runs.
+    fn axis_kind(&self, index: usize, column: &str) -> AxisKind {
+        let Ok(query) = brightfield_sql::emit::emit_query_keyed(
+            &self.spec,
+            index,
+            Some(&self.param_state),
+            None,
+            &[],
+            None,
+            &self.source_facts,
+        ) else {
+            return AxisKind::Number;
+        };
+        let key = (query.sql, column.to_string());
+        if let Some(kind) = self.axis_kinds.borrow().get(&key) {
+            return *kind;
+        }
+        let held = self.conn.query_row(
+            &format!(
+                "SELECT column_type FROM (DESCRIBE {}) WHERE column_name = ?",
+                key.0
+            ),
+            [column],
+            |row| row.get::<_, String>(0),
+        );
+        let kind = match held {
+            Ok(held) if held == "DATE" || held.starts_with("TIMESTAMP") => AxisKind::Time {
+                zoned: held.contains("TIME ZONE"),
+            },
+            _ => AxisKind::Number,
+        };
+        let mut known = self.axis_kinds.borrow_mut();
+        // A param moved while a plot is held in view writes a query of its own
+        // each time.
+        if known.len() >= 64 {
+            known.clear();
+        }
+        known.insert(key, kind);
+        kind
     }
 
     /// The marks of `plot` whose navigation extent could not be applied, and
@@ -325,6 +361,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use duckdb::arrow::array::Int64Array;
+
     use crate::tests::parse_and_analyse;
     use crate::Engine;
 
@@ -381,6 +419,40 @@ plot:
         let (idx, result) = &results[0];
         assert_eq!(*idx, 0);
         assert!(result.is_ok(), "dot mark should succeed via SimpleLowerer");
+    }
+
+    /// The frame is in UTC, so the rows under it are too, wherever the reader
+    /// is.
+    #[test]
+    fn a_pan_over_times_with_a_zone_reads_the_hours_in_view() {
+        let yaml = "
+data:
+  t:
+    query: SELECT TIMESTAMPTZ '2024-01-01 00:00:00+00' + INTERVAL (i) HOUR AS at, i AS v FROM range(48) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: at, y: v }
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        session
+            .conn
+            .execute_batch("SET TimeZone = 'Australia/Sydney'")
+            .unwrap();
+        let hour = |h: f64| 1_704_067_200_000_000.0 + h * 3_600_000_000.0;
+        let results = session.update_extent(Some(("at", hour(10.0), hour(14.0))), None);
+        let batches = results[0].1.as_ref().expect("the dots draw");
+        let hours: Vec<i64> = batches
+            .iter()
+            .flat_map(|batch| {
+                let held = batch.column_by_name("v").unwrap();
+                let held = held.as_any().downcast_ref::<Int64Array>().unwrap();
+                held.values().to_vec()
+            })
+            .collect();
+        assert_eq!(hours, [10, 11, 12, 13, 14]);
     }
 
     #[test]

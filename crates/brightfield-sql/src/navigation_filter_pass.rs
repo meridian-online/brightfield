@@ -69,21 +69,39 @@ pub struct AxisFilter {
     pub min: f64,
     /// Inclusive upper bound.
     pub max: f64,
-    /// Whether the axis is one of time, its bounds in microseconds: DuckDB
-    /// compares no date with a number.
-    pub time: bool,
+    /// What the column holds, which decides how the bounds are written.
+    pub kind: AxisKind,
+}
+
+/// What a navigated axis's column holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AxisKind {
+    /// Numbers, compared as they are.
+    #[default]
+    Number,
+    /// Dates or times, whose bounds are microseconds: DuckDB compares no date
+    /// with a number.
+    Time {
+        /// Whether they carry a time zone. A bound without one would be read in
+        /// the session's own zone.
+        zoned: bool,
+    },
 }
 
 impl AxisFilter {
     /// The bounds as the axis's own column is compared with them.
     fn bounds(&self) -> (ScalarValue, ScalarValue) {
-        if self.time {
-            (
-                ScalarValue::TimestampMicros(self.min.floor() as i64),
-                ScalarValue::TimestampMicros(self.max.ceil() as i64),
-            )
-        } else {
-            (ScalarValue::Float(self.min), ScalarValue::Float(self.max))
+        let (lo, hi) = (self.min.floor() as i64, self.max.ceil() as i64);
+        match self.kind {
+            AxisKind::Number => (ScalarValue::Float(self.min), ScalarValue::Float(self.max)),
+            AxisKind::Time { zoned: false } => (
+                ScalarValue::TimestampMicros(lo),
+                ScalarValue::TimestampMicros(hi),
+            ),
+            AxisKind::Time { zoned: true } => (
+                ScalarValue::TimestampTzMicros(lo),
+                ScalarValue::TimestampTzMicros(hi),
+            ),
         }
     }
 }
@@ -266,7 +284,7 @@ impl NavigationFilterPass {
     /// Create a pass from optional x/y axis specifications.
     ///
     /// Both axes are taken as numbers. The engine layer builds its filters with
-    /// [`Self::new`], which says which axis is one of time.
+    /// [`Self::new`], which says what each axis holds.
     pub fn from_extents(x: Option<(&str, f64, f64)>, y: Option<(&str, f64, f64)>) -> Self {
         let mut filters = Vec::new();
         if let Some((col, min, max)) = x {
@@ -274,7 +292,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
-                time: false,
+                kind: AxisKind::Number,
             });
         }
         if let Some((col, min, max)) = y {
@@ -282,7 +300,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
-                time: false,
+                kind: AxisKind::Number,
             });
         }
         Self { filters }
@@ -709,17 +727,18 @@ mod tests {
     /// would give no sign of it. So they are compared as rendered SQL.
     #[test]
     fn a_cube_clause_renders_exactly_what_the_pass_emits() {
-        for (min, max, time) in [
-            (2.0_f64, 4.0_f64, false),
-            (0.1, 0.30000000000000004, false),
-            (-1.5e-7, 12345.678901234567, false),
-            (1_704_067_200_000_000.4, 1_704_153_600_000_000.0, true),
+        for (min, max, kind) in [
+            (2.0_f64, 4.0_f64, AxisKind::Number),
+            (0.1, 0.30000000000000004, AxisKind::Number),
+            (-1.5e-7, 12345.678901234567, AxisKind::Number),
+            (1.5e15, 1.6e15, AxisKind::Time { zoned: false }),
+            (1.5e15, 1.6e15, AxisKind::Time { zoned: true }),
         ] {
             let pass = NavigationFilterPass::new(vec![AxisFilter {
                 column: "latency".to_string(),
                 min,
                 max,
-                time,
+                kind,
             }]);
             let plan = binned_density_plan();
 
