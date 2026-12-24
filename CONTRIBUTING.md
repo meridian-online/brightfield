@@ -48,6 +48,7 @@ You need:
 
 - **Rust**, through [rustup](https://rustup.rs). [`rust-toolchain.toml`](rust-toolchain.toml) picks the version.
 - **A C++ compiler**, for DuckDB, which is built from source. On macOS, `xcode-select --install` provides it. The first build takes a while.
+- **A C compiler and `make`**, for libpostal, the address parser arc's `parse_international_address` operator runs, which is also built from source. On macOS, `xcode-select --install` provides both. GCC 14 and later refuse one line of libpostal's source unless the build is started with `CFLAGS=-Wno-incompatible-pointer-types`; Apple's compiler needs nothing.
 - **For the window's end-to-end tests:** [cargo-nextest](https://nexte.st), and the pinned DuckDB command line tool for those that run a Protocol.
 - **For the full run of checks:** cargo-nextest, Python 3, [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and the pinned DuckDB command line tool.
 

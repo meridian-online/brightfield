@@ -100,7 +100,7 @@ brightfield-ossie = { workspace = true }
 # What `cli` adds to the build is clap; `http-fetch`, the other half of it, was
 # already on. The rev is on `arc` in the workspace root's `[workspace.dependencies]`,
 # and BUMPING is README §"The arcform dependency".
-arc = { workspace = true, features = ["cli", "opendal"] }
+arc = { workspace = true, features = ["cli", "opendal", "libpostal"] }
 # The own-files discoverer, `crate::discovery`. Its `cli_main` is dovetail's binary entry point:
 # it reads the calling process's argv, which the window's process has its own use for, so nothing
 # here calls it on a thread of the window. `main` hands a child process of this same binary to it, started with

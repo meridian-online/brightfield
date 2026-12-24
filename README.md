@@ -528,7 +528,7 @@ under `crates/brightfield-protocol/tests/corpus/`).
 default-features = false }` — the default `cli` feature is a binary entry point that parses
 the caller's argv, so it is switched off). `brightfield-protocol` and `brightfield-shell`
 both inherit that one entry; the shell adds the `cli` feature to run a Protocol as a child
-process, and `opendal` so that process can fetch from and list remote storage. Treat every bump as potentially breaking and move deliberately.
+process, `opendal` so that process can fetch from and list remote storage, and `libpostal` so it can run `parse_international_address`, the operator that splits addresses from any country. `libpostal` compiles libpostal's C source and links it statically, which needs `make` and a C compiler, and for GCC 14 and later `CFLAGS=-Wno-incompatible-pointer-types` in the environment of the build (arc sets that in its own `.cargo/config.toml`, which Cargo does not apply to a dependency). Treat every bump as potentially breaking and move deliberately.
 
 **One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
 
