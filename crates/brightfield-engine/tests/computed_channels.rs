@@ -4,7 +4,9 @@
 
 use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
 use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
-use brightfield_engine::{Engine, LoadOptions, NetworkPolicy, RecordBatch, Session};
+use brightfield_engine::{
+    AxisExtent, Engine, LoadOptions, NavigationExtent, NetworkPolicy, RecordBatch, Session,
+};
 use brightfield_spec::analysis::{
     analyse_spec, build_brushable_bindings, ChannelField, ComponentPath,
 };
@@ -882,9 +884,9 @@ params:
   chosen: early
 data:
   early:
-    query: SELECT DATE '2024-01-01' + INTERVAL (i) DAY AS d, i AS v FROM range(60) r(i)
+    query: SELECT CAST(DATE '2024-01-01' + INTERVAL (i) DAY AS DATE) AS d, i AS v FROM range(60) r(i)
   late:
-    query: SELECT DATE '2025-01-01' + INTERVAL (i) DAY AS d, i AS v FROM range(90) r(i)
+    query: SELECT CAST(DATE '2025-01-01' + INTERVAL (i) DAY AS DATE) AS d, i AS v FROM range(90) r(i)
 plot:
 {plot}"
         ),
@@ -928,6 +930,84 @@ fn a_grid_over_calculated_dates_is_cut_in_time() {
         drawn[0].column_by_name("d").expect("d").data_type(),
         DataType::Timestamp(..)
     ));
+}
+
+/// 11 to 20 January 2024 in microseconds: ten of the early days.
+const TEN_DAYS: (f64, f64) = (1_704_931_200_000_000.0, 1_705_708_800_000_000.0);
+
+/// A pan or a zoom reads the rows again over the range in view, whether the
+/// axis is drawn as time or in the milliseconds of a numeric bin.
+#[test]
+fn a_pan_over_dates_reads_the_days_in_view() {
+    let (lo, hi) = TEN_DAYS;
+    for (x, column, time) in [
+        ("{ bin: d }", "d", true),
+        ("{ bin: d, interval: day }", "__bf_ch_x", true),
+        ("{ bin: d, interval: number }", "__bf_ch_x", false),
+    ] {
+        let mut session = days(&format!(
+            "  - {{ mark: rectY, data: {{ from: $chosen }}, x: {x}, y: {{ count: }} }}\n"
+        ));
+        let units = if time { 1.0 } else { 1000.0 };
+        let extent = AxisExtent::new(column, lo / units, hi / units).over_time(time);
+        let drawn = session.navigate(
+            "root",
+            NavigationExtent {
+                x: Some(extent),
+                y: None,
+            },
+        );
+        assert_eq!(drawn.len(), 1, "{x}");
+        for (_, result) in drawn {
+            let bars = result.unwrap_or_else(|e| panic!("{x}: {e}"));
+            let count = ["__bf_count", "__bf_ch_y"]
+                .into_iter()
+                .find(|name| bars[0].column_by_name(name).is_some())
+                .expect("a count");
+            let counted: f64 = numbers(&bars, count).iter().sum();
+            assert_eq!(counted, 10.0, "{x}");
+        }
+    }
+}
+
+/// A brush over dates binned as numbers compares the numbers, so the chart it
+/// filters keeps the days under it.
+#[test]
+fn a_brush_over_dates_binned_as_numbers_keeps_the_days_under_it() {
+    let (lo, hi) = TEN_DAYS;
+    let spec = parse_spec(
+        "
+params:
+  sel: { select: crossfilter }
+data:
+  t:
+    query: SELECT CAST(DATE '2024-01-01' + INTERVAL (i) DAY AS DATE) AS d, i AS v FROM range(60) r(i)
+hconcat:
+  - plot:
+      - { mark: rectY, data: { from: t }, x: { bin: d, interval: number }, y: { count: } }
+      - { select: intervalX, as: $sel }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $sel }, x: v, y: v }
+",
+        Format::Yaml,
+    )
+    .expect("parses")
+    .spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    let mut session = Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("loads")
+        .session;
+    let swept = session.brushable_bindings()[0].channels.x.clone();
+    let clause = Predicate::Interval {
+        column: swept.expect("a brush").clause(|name| format!("\"{name}\"")),
+        lo: ScalarValue::Float(lo / 1000.0),
+        hi: ScalarValue::Float(hi / 1000.0),
+        meta: None,
+    };
+    session.propagate_selection("sel", plot("root/hconcat[0]"), clause);
+    let kept = numbers(&session.execute_mark(1).expect("the dots"), "v");
+    assert_eq!(kept, (10..20).map(f64::from).collect::<Vec<_>>());
 }
 
 /// A raster coloured by a measure of the column on one of its axes returns the

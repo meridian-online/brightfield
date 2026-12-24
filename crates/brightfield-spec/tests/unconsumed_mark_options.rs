@@ -259,3 +259,25 @@ fn dot_channels_mapping_stays_silent_while_unreadable_shapes_warn() {
         "non-string channel value on dot must warn: {non_string:?}"
     );
 }
+
+/// An aggregate on `opacity` is read by a mark that groups its rows. Any other
+/// draws at full opacity, and says the setting was not used.
+#[test]
+fn an_aggregate_on_opacity_is_named_where_no_mark_reads_it() {
+    let said = |mark: &str, opacity: &str| {
+        let yaml = format!(
+            "data:\n  t: [{{ x: 1, y: 2, v: 3 }}]\nplot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: x, y: y, opacity: {opacity} }}\n"
+        );
+        parse_spec(&yaml, Format::Yaml)
+            .expect("parses")
+            .warnings
+            .iter()
+            .filter(|w| w.to_string().contains("opacity"))
+            .count()
+    };
+    for mark in ["hexbin", "raster"] {
+        assert_eq!(said(mark, "{ avg: v }"), 1, "{mark}");
+    }
+    assert_eq!(said("dot", "{ avg: v }"), 0);
+    assert_eq!(said("dot", "{ sql: v / 10 }"), 0);
+}

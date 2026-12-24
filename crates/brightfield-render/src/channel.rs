@@ -923,10 +923,15 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
-                                Some(c) => (*ch == Channel::Fill)
-                                    .then(|| brightfield_spec::transform::measured_apart(mark))
-                                    .flatten()
-                                    .unwrap_or_else(|| c.clone()),
+                                Some(c) => {
+                                    let apart = (*ch == Channel::Fill)
+                                        .then(|| brightfield_spec::transform::measured_apart(mark))
+                                        .flatten();
+                                    if apart.is_some() {
+                                        cm.computed_labels.insert(*ch, c.clone());
+                                    }
+                                    apart.unwrap_or_else(|| c.clone())
+                                }
                                 None => continue,
                             },
                         };

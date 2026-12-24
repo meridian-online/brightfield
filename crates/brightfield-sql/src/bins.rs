@@ -89,16 +89,11 @@ fn numbers(of: &Binned<'_>, offset: f64) -> Bin {
     let lo = quoted_name(&format!("__bf_bin_lo_{}", of.channel));
     let step = quoted_name(&format!("__bf_bin_step_{}", of.channel));
     let number = |value: &str| {
-        let value = if of.is_date {
-            format!("epoch_ms({value})")
-        } else {
-            value.to_string()
-        };
         // A log axis has no place for a value at or below zero.
         if of.scale.drops_nonpositive() {
             format!("(CASE WHEN {value} > 0 THEN {value} END)")
         } else {
-            value
+            value.to_string()
         }
     };
     let scheme = NumberScheme {

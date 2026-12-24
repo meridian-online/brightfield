@@ -138,7 +138,7 @@ fn row_by_row(
         }
         let name = computed_column(key);
         if let Some((operand, options)) = channel.as_bin() {
-            let value = operand_sql(key, operand)?;
+            let value = operand_sql(mark, ctx, key, operand, options)?;
             let raw = quoted_name(&format!("__bf_bin_value_{key}"));
             let cut = cut(mark, ctx, key, &value, &raw, options);
             let interval = options.interval.as_deref();
@@ -289,10 +289,27 @@ fn give_source(plan: QueryPlan, relation: &QueryPlan) -> QueryPlan {
     )
 }
 
-/// The SQL of what a bin on `key` cuts.
-fn operand_sql(key: &str, operand: &ChannelExpr) -> Result<String, EmitError> {
-    operand.to_sql().ok_or_else(|| EmitError::UnsupportedMark {
+/// The SQL of what a bin on `key` cuts. A date cut as a number is its time in
+/// milliseconds from here on, so what a pan, a brush or a scale reads of the
+/// value is in the units the axis is drawn in.
+fn operand_sql(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    key: &str,
+    operand: &ChannelExpr,
+    options: &BinOptions,
+) -> Result<String, EmitError> {
+    let value = operand.to_sql().ok_or_else(|| EmitError::UnsupportedMark {
         kind: format!("a bin of a bin on `{key}`"),
+    })?;
+    let Some(MarkData::From { source, .. }) = &mark.data else {
+        return Ok(value);
+    };
+    let counted = options.counts_time(|| ctx.dates.contains(&(source.clone(), value.clone())));
+    Ok(if counted {
+        brightfield_spec::transform::time_as_number(&value)
+    } else {
+        value
     })
 }
 
@@ -365,7 +382,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         let bin = match mark.options.get(key) {
             Some(ValueOrParamRef::Value(SpecValue::Transform(channel))) => match channel.as_bin() {
                 Some((operand, options)) => Some((
-                    operand_sql(key, operand)?,
+                    operand_sql(mark, ctx, key, operand, options)?,
                     quoted_name(&computed_column(key)),
                     options.clone(),
                 )),

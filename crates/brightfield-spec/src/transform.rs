@@ -685,6 +685,20 @@ pub fn is_computed_column(column: &str) -> bool {
     column.starts_with(COMPUTED_PREFIX)
 }
 
+impl BinOptions {
+    /// Whether the bin cuts a date as a number: `interval: number` over a value
+    /// `is_date` says is one.
+    pub fn counts_time(&self, is_date: impl FnOnce() -> bool) -> bool {
+        self.interval.as_deref() == Some("number") && is_date()
+    }
+}
+
+/// The SQL of a date or a time as the number a numeric bin cuts: milliseconds.
+#[must_use]
+pub fn time_as_number(sql: &str) -> String {
+    format!("epoch_ms({sql})")
+}
+
 /// The column a raster's `fill: { avg: v }` is returned in when `v` is also
 /// what one of its axes is cut over: the axis already returns the centre of
 /// each cell under that name. `None` for any other mark or fill, which keep the

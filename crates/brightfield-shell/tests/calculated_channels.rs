@@ -120,6 +120,7 @@ fn no_part_of_a_page_shows_the_internal_name() {
         DOTS,
         "{ mark: rectY, data: { from: t }, x: { bin: v, step: 2 }, y: { median: w } }",
         "{ mark: raster, data: { from: t }, x: v, y: w, bins: 2, fill: { argmax: [g, w] } }",
+        "{ mark: raster, data: { from: t }, x: v, y: w, bins: 2, fill: { max: v } }",
         "{ mark: hexbin, data: { from: t }, x: v, y: w, fill: { mode: g } }",
         "{ mark: cell, data: { from: t }, x: g, y: { sql: 'v % 2' }, fill: { median: w } }",
     ] {
@@ -129,6 +130,27 @@ fn no_part_of_a_page_shows_the_internal_name() {
         for name in [x, y, legend].into_iter().flatten() {
             assert!(!name.contains("__bf"), "{mark} is titled {name}");
         }
+    }
+}
+
+/// A pan's range is handed on in the units its axis is drawn in.
+#[test]
+fn a_pan_says_when_its_axis_is_time() {
+    for (x, time) in [
+        ("{ sql: \"DATE '2024-01-01' + CAST(v AS INTEGER)\" }", true),
+        ("{ sql: 'v * 2' }", false),
+    ] {
+        let composed = compose(&format!(
+            "{{ mark: dot, data: {{ from: t }}, x: {x}, y: w }}"
+        ));
+        let extent = composed.plots[0]
+            .axis_extent(Channel::X, 1.0, 2.0)
+            .expect("an axis to pan");
+        assert_eq!(
+            (extent.column.as_str(), extent.time),
+            ("__bf_ch_x", time),
+            "{x}"
+        );
     }
 }
 

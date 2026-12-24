@@ -1768,6 +1768,7 @@ plot:
                         column: "v".to_string(),
                         min: 100.0,
                         max: 900.0,
+                        time: false,
                     }),
                 },
             );

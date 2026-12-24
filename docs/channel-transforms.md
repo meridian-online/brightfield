@@ -32,7 +32,7 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0).
 
 ### Bins
 
-`interval: number` cuts numbers, over a date column by the time in milliseconds. A named unit such as `month` uses `time_bucket`, with `step` as the count of units. `interval: date`, or no interval over a date column, picks its unit from Mosaic's 17 steps. The engine asks DuckDB once per load, and again when a param inside the value moves, which binned values are dates (`Session::read_dates`).
+`interval: number` cuts numbers, over a date column by the time in milliseconds. A named unit such as `month` uses `time_bucket`, with `step` as the count of units. `interval: date`, or no interval over a date column, picks its unit from Mosaic's 17 steps. The engine asks DuckDB once per load which binned values are dates, and which x and y values of a raster, heatmap, contour or density are (`Session::read_source_facts`). It asks again when a param inside a value moves, or one that names the table a mark reads (`Session::facts_follow`).
 
 Mosaic's own code passes `number` and `date` on as time units, which DuckDB refuses. Those two follow its documentation instead, over a number or a date, and `tests/computed_channels.rs` checks them.
 
@@ -45,6 +45,7 @@ Mosaic's own code passes `number` and `date` on as time units, which DuckDB refu
 ## In the window
 
 - **Brush and click.** A channel with a value for each row publishes its expression as the clause, with params written in when the query runs. One of a group of rows, or over a window, publishes nothing: another chart's `WHERE` could not work it out.
+- **Pan and zoom.** The rows are read again over the range in view, compared in the units the axis is drawn in: a time on an axis of time, and milliseconds on one of dates binned with `interval: number`. A brush compares the same units.
 - **Hover.** The nearest row is read from the mark's own query when a channel is computed, so the tip names the computed value. A bar over dates is found by time.
 - **Highlight.** A mark with a transform that groups its rows is not dimmed: its rows are groups, with no row to dim.
 - **Pre-aggregation.** `count`, `sum`, `avg`, `min` and `max` decompose over an expression as over a column. Every other aggregate stays on the direct query: right, and slower.

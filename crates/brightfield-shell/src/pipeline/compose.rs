@@ -386,7 +386,10 @@ pub(super) fn compose_from_results(
     };
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
-    let brushable = build_brushable_bindings(spec);
+    let brushable = session.map_or_else(
+        || build_brushable_bindings(spec),
+        Session::brushable_bindings,
+    );
 
     // **The plots that give up the right of their box to a legend.** A legend
     // at a plot's right stands beside that plot and nowhere else, so the plot

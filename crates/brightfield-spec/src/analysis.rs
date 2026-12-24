@@ -1890,10 +1890,23 @@ pub struct BrushableBinding {
 /// Walk the spec tree and build the list of brushable interactor bindings.
 /// Each `(Plot, brushable Interactor)` pair produces one entry; the parent
 /// plot's first child Mark's `x:` and `y:` options become the channels.
+///
+/// Read from the text alone, so no value is known to be a date. A session knows,
+/// and calls [`build_brushable_bindings_over`].
 pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
+    build_brushable_bindings_over(spec, &|_, _| false)
+}
+
+/// [`build_brushable_bindings`], where `is_date` says whether a value, its SQL,
+/// is a date or a time in the table a mark's `from` names. A brush over a date
+/// binned as a number compares the number the axis is drawn in.
+pub fn build_brushable_bindings_over(
+    spec: &Spec,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Vec<BrushableBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
-        collect_brushable_bindings(root, "root", &mut bindings);
+        collect_brushable_bindings(root, "root", is_date, &mut bindings);
     }
     bindings
 }
@@ -1901,6 +1914,7 @@ pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
 fn collect_brushable_bindings(
     component: &Component,
     path: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
     bindings: &mut Vec<BrushableBinding>,
 ) {
     match component {
@@ -1908,7 +1922,7 @@ fn collect_brushable_bindings(
             // Resolve channels once per plot from the first child Mark.
             // Channels are shared across all brushable interactors in this
             // plot — they describe the plot's data axes, not the interactor's.
-            let channels = first_mark_channels(&p.items);
+            let channels = first_mark_channels(&p.items, is_date);
             // A projection whose two axes do not invert separately gets no
             // interval brush. `axis_interval` (brightfield-shell) inverts each
             // axis's pixel independently to build `column BETWEEN lo AND hi`;
@@ -1978,7 +1992,7 @@ fn collect_brushable_bindings(
                         });
                     }
                     Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
-                        collect_brushable_bindings(item, &item_path, bindings);
+                        collect_brushable_bindings(item, &item_path, is_date, bindings);
                     }
                     _ => {}
                 }
@@ -1986,12 +2000,22 @@ fn collect_brushable_bindings(
         }
         Component::HConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, &format!("{path}/hconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    &format!("{path}/hconcat[{i}]"),
+                    is_date,
+                    bindings,
+                );
             }
         }
         Component::VConcat(c) => {
             for (i, item) in c.items.iter().enumerate() {
-                collect_brushable_bindings(item, &format!("{path}/vconcat[{i}]"), bindings);
+                collect_brushable_bindings(
+                    item,
+                    &format!("{path}/vconcat[{i}]"),
+                    is_date,
+                    bindings,
+                );
             }
         }
         _ => {}
@@ -2005,15 +2029,18 @@ fn collect_brushable_bindings(
 /// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
 /// Returns empty `ChannelColumns` when there is no such mark, or when neither
 /// positional channel resolves to a column (see [`positional_column`]).
-fn first_mark_channels(items: &[Component]) -> ChannelColumns {
+fn first_mark_channels(
+    items: &[Component],
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> ChannelColumns {
     for item in items {
         if let Component::Mark(m) = item {
             if m.kind == MarkKind::Geo {
                 continue;
             }
             return ChannelColumns {
-                x: positional_column(m, "x"),
-                y: positional_column(m, "y"),
+                x: positional_column(m, "x", is_date),
+                y: positional_column(m, "y", is_date),
             };
         }
     }
@@ -2045,11 +2072,27 @@ fn first_mark_channels(items: &[Component]) -> ChannelColumns {
 /// each row has a value of it. One of a group of rows, or of the rows around a
 /// row, is left out for the reason an aggregate is: another chart's `WHERE`
 /// could not work it out. A literal or a `$param` is nothing to compare with.
-fn positional_column(mark: &Mark, key: &str) -> Option<ChannelField> {
+fn positional_column(
+    mark: &Mark,
+    key: &str,
+    is_date: &dyn Fn(&str, &str) -> bool,
+) -> Option<ChannelField> {
     match mark.options.get(key)? {
         ValueOrParamRef::Value(SpecValue::String(s)) => Some(ChannelField::Column(s.clone())),
         ValueOrParamRef::Value(SpecValue::Bin { operand, .. }) => Some(operand.into()),
         ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+            if let (Some((operand, options)), Some(crate::ast::MarkData::From { source, .. })) =
+                (computed.as_bin(), &mark.data)
+            {
+                let value = operand.to_sql().filter(|_| operand.is_row_level());
+                if let Some(value) =
+                    value.filter(|value| options.counts_time(|| is_date(source, value)))
+                {
+                    return Some(ChannelField::Expression(crate::transform::time_as_number(
+                        &value,
+                    )));
+                }
+            }
             let swept = computed
                 .as_bin()
                 .map_or(&computed.expr, |(operand, _)| operand);

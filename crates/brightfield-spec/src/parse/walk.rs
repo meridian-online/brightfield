@@ -1061,7 +1061,7 @@ impl Walker {
             options.insert(key.clone(), lifted);
         }
         if status == ImplStatus::Implemented {
-            self.warn_unconsumed_mark_options(name, parent);
+            self.warn_unconsumed_mark_options(name, parent, &options);
             if sort.is_none() && parent.contains_key(serde_yaml::Value::String("sort".into())) {
                 self.warnings
                     .push(ParseWarning::UnconsumedSort { mark: name.into() });
@@ -1254,9 +1254,28 @@ impl Walker {
     /// reads "`sort` has no effect" still does not know that the `limit: 10`
     /// they wrote is gone too. One level of nesting only — deeper than that
     /// and the path stops being something a person can find by eye.
-    fn warn_unconsumed_mark_options(&mut self, mark_name: &str, parent: &serde_yaml::Mapping) {
+    ///
+    /// An aggregate on `opacity` is read by a mark that groups its rows, and
+    /// said here for one that does not.
+    fn warn_unconsumed_mark_options(
+        &mut self,
+        mark_name: &str,
+        parent: &serde_yaml::Mapping,
+        options: &IndexMap<String, ValueOrParamRef<SpecValue>>,
+    ) {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
+            let aggregates = matches!(options.get(key),
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.aggregates());
+            let grouped =
+                MarkKind::from_wire(mark_name).is_none_or(|kind| takes_aggregate(kind, key));
+            if key == "opacity" && aggregates && !grouped {
+                self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                    mark: mark_name.to_string(),
+                    key: key.to_string(),
+                });
+                continue;
+            }
             // `mark` is the discriminator and `data` is lifted into MarkData;
             // neither is an option. A consumed option written in a shape the
             // renderer drops (for example `dot` `r: {radius: 4}`, `fontSize: large`,

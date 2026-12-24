@@ -66,6 +66,23 @@ pub struct AxisFilter {
     pub min: f64,
     /// Inclusive upper bound.
     pub max: f64,
+    /// Whether the axis is one of time, its bounds in microseconds: DuckDB
+    /// compares no date with a number.
+    pub time: bool,
+}
+
+impl AxisFilter {
+    /// The bounds as the axis's own column is compared with them.
+    fn bounds(&self) -> (ScalarValue, ScalarValue) {
+        if self.time {
+            (
+                ScalarValue::TimestampMicros(self.min.floor() as i64),
+                ScalarValue::TimestampMicros(self.max.ceil() as i64),
+            )
+        } else {
+            (ScalarValue::Float(self.min), ScalarValue::Float(self.max))
+        }
+    }
 }
 
 /// Where one axis's navigation predicate can honestly go in a lowered plan.
@@ -225,8 +242,8 @@ impl NavigationFilterPass {
 
     /// Create a pass from optional x/y axis specifications.
     ///
-    /// This is the primary constructor used by the engine layer, translating
-    /// ViewExtent's `Option<(f64, f64)>` per axis into filter specs.
+    /// Both axes are taken as numbers. The engine layer builds its filters with
+    /// [`Self::new`], which says which axis is one of time.
     pub fn from_extents(x: Option<(&str, f64, f64)>, y: Option<(&str, f64, f64)>) -> Self {
         let mut filters = Vec::new();
         if let Some((col, min, max)) = x {
@@ -234,6 +251,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
+                time: false,
             });
         }
         if let Some((col, min, max)) = y {
@@ -241,6 +259,7 @@ impl NavigationFilterPass {
                 column: col.to_string(),
                 min,
                 max,
+                time: false,
             });
         }
         Self { filters }
@@ -302,17 +321,19 @@ impl NavigationFilterPass {
         let mut out = Vec::with_capacity(self.filters.len());
         for f in &self.filters {
             match axis_pushdown(plan, &f.column) {
-                // The quoting matches `Pass::apply`'s predicate exactly, and
-                // `ScalarValue::Float`'s literal is `f64::to_string` — the same
-                // text the `{}` in `apply` writes. The two forms render
+                // The quoting matches `Pass::apply`'s predicate exactly, and both
+                // write the bounds `AxisFilter::bounds` gives. The two forms render
                 // byte-identically; `a_cube_clause_renders_exactly_what_the_pass_emits`
                 // holds them to it.
-                Pushdown::UnderGroupBy => out.push(Predicate::Interval {
-                    column: quoted_name(&f.column),
-                    lo: ScalarValue::Float(f.min),
-                    hi: ScalarValue::Float(f.max),
-                    meta: None,
-                }),
+                Pushdown::UnderGroupBy => {
+                    let (lo, hi) = f.bounds();
+                    out.push(Predicate::Interval {
+                        column: quoted_name(&f.column),
+                        lo,
+                        hi,
+                        meta: None,
+                    });
+                }
                 Pushdown::Decline => {}
                 Pushdown::Top => return None,
             }
@@ -330,9 +351,10 @@ impl Pass for NavigationFilterPass {
         let mut result = plan;
         for filter in &self.filters {
             let quoted = quoted_name(&filter.column);
+            let (lo, hi) = filter.bounds();
             let predicate = Predicate::And(vec![
-                Predicate::Expr(format!("{quoted} >= {}", filter.min)),
-                Predicate::Expr(format!("{quoted} <= {}", filter.max)),
+                Predicate::Expr(format!("{quoted} >= {}", lo.to_sql_literal())),
+                Predicate::Expr(format!("{quoted} <= {}", hi.to_sql_literal())),
             ]);
             result = match axis_pushdown(&result, &filter.column) {
                 Pushdown::Top => QueryPlan::Filter {
@@ -664,12 +686,18 @@ mod tests {
     /// would give no sign of it. So they are compared as rendered SQL.
     #[test]
     fn a_cube_clause_renders_exactly_what_the_pass_emits() {
-        for (lo, hi) in [
-            (2.0_f64, 4.0_f64),
-            (0.1, 0.30000000000000004),
-            (-1.5e-7, 12345.678901234567),
+        for (min, max, time) in [
+            (2.0_f64, 4.0_f64, false),
+            (0.1, 0.30000000000000004, false),
+            (-1.5e-7, 12345.678901234567, false),
+            (1_704_067_200_000_000.4, 1_704_153_600_000_000.0, true),
         ] {
-            let pass = NavigationFilterPass::from_extents(Some(("latency", lo, hi)), None);
+            let pass = NavigationFilterPass::new(vec![AxisFilter {
+                column: "latency".to_string(),
+                min,
+                max,
+                time,
+            }]);
             let plan = binned_density_plan();
 
             // What `apply` lands, extracted from the plan it built.
@@ -689,7 +717,7 @@ mod tests {
                 rendered(clauses[0].clone()),
                 rendered(predicate.clone()),
                 "the cube's active clause and the emitted predicate must be the \
-                 same filter over [{lo}, {hi}]"
+                 same filter over [{min}, {max}]"
             );
         }
     }

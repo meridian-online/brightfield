@@ -1,7 +1,8 @@
 //! Continuous plot pan/zoom navigation, axis lock, dense-region polling, and parameter updates.
 
 use brightfield_engine::coordinator::Interaction;
-use brightfield_engine::{AxisExtent, NavigationExtent};
+use brightfield_engine::NavigationExtent;
+use brightfield_render::channel::Channel;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 
@@ -163,20 +164,14 @@ impl ChartDoc {
         let Some(handle) = self.composed.plots.get(plot) else {
             return false;
         };
-        let (path, x_col, y_col) = (
-            handle.path.clone(),
-            handle.x_column.clone(),
-            handle.y_column.clone(),
-        );
+        let path = handle.path.clone();
         let engine_extent = NavigationExtent {
             x: extent
                 .x
-                .zip(x_col)
-                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+                .and_then(|(lo, hi)| handle.axis_extent(Channel::X, lo, hi)),
             y: extent
                 .y
-                .zip(y_col)
-                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+                .and_then(|(lo, hi)| handle.axis_extent(Channel::Y, lo, hi)),
         };
         let applied = self.apply_interaction(Interaction::Navigate {
             plot: ComponentPath(path),

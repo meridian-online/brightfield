@@ -949,6 +949,16 @@ impl Session {
         self.source_facts.table(from, &self.spec.params)
     }
 
+    /// The spec's brushes, each with what it compares on its plot's axes in the
+    /// units those axes are drawn in.
+    #[must_use]
+    pub fn brushable_bindings(&self) -> Vec<brightfield_spec::analysis::BrushableBinding> {
+        brightfield_spec::analysis::build_brushable_bindings_over(&self.spec, &|from, value| {
+            let read = (self.table_read(from).to_string(), value.to_string());
+            self.source_facts.dates.contains(&read)
+        })
+    }
+
     /// The tables [`Session::set_geometry_keys`] named.
     #[must_use]
     pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {

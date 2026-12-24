@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use brightfield_sql::ir::SelectionPredicate;
-use brightfield_sql::navigation_filter_pass::NavigationFilterPass;
+use brightfield_sql::navigation_filter_pass::{AxisFilter, NavigationFilterPass};
 use brightfield_sql::passes::Pass;
 
 use crate::facts::positional_columns;
@@ -21,6 +21,8 @@ pub struct AxisExtent {
     pub min: f64,
     /// Inclusive upper bound in data units.
     pub max: f64,
+    /// Whether the axis is drawn as time, its bounds then in microseconds.
+    pub time: bool,
 }
 
 impl AxisExtent {
@@ -31,7 +33,14 @@ impl AxisExtent {
             column: column.into(),
             min,
             max,
+            time: false,
         }
+    }
+
+    /// The same extent on an axis drawn as time, when `time` says it is.
+    #[must_use]
+    pub fn over_time(self, time: bool) -> Self {
+        Self { time, ..self }
     }
 }
 
@@ -206,19 +215,19 @@ impl Session {
                 }
             }
         }
-        fn axis<'a>(
-            a: Option<&'a AxisExtent>,
-            col: Option<&String>,
-        ) -> Option<(&'a str, f64, f64)> {
-            a.filter(|a| col.is_some_and(|c| *c == a.column))
-                .map(|a| (a.column.as_str(), a.min, a.max))
-        }
-        let x = axis(extent.x.as_ref(), x_col.as_ref());
-        let y = axis(extent.y.as_ref(), y_col.as_ref());
-        if x.is_none() && y.is_none() {
-            return None;
-        }
-        Some(NavigationFilterPass::from_extents(x, y))
+        let filters: Vec<AxisFilter> = [(extent.x.as_ref(), x_col), (extent.y.as_ref(), y_col)]
+            .into_iter()
+            .filter_map(|(axis, column)| {
+                let axis = axis.filter(|axis| column.is_some_and(|c| c == axis.column))?;
+                Some(AxisFilter {
+                    column: axis.column.clone(),
+                    min: axis.min,
+                    max: axis.max,
+                    time: axis.time,
+                })
+            })
+            .collect();
+        (!filters.is_empty()).then(|| NavigationFilterPass::new(filters))
     }
 
     /// The marks of `plot` whose navigation extent could not be applied, and
