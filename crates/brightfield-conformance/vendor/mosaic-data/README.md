@@ -41,7 +41,7 @@ Each file below is a byte-for-byte copy.
 
 ## Extracts of the large remote files
 
-Four examples read files of 225 MB in all over the network. `remote/` holds a small extract of each: every n-th row in file order, with only the columns the examples name. Mosaic and Brightfield both read the extract, so the comparison is like for like, but neither side is drawing the whole file. `scripts/mosaic-capture/extract-remote.sh` cuts them.
+Five examples read four files, 225 MB in all, over the network. `remote/` holds a small extract of each: every n-th row in file order, with only the columns the examples name. Mosaic and Brightfield both read the extract, so the comparison is like for like, but neither side is drawing the whole file. `scripts/mosaic-capture/extract-remote.sh` cuts them.
 
 | File | Rows kept | Bytes | SHA-256 |
 | --- | --- | ---: | --- |

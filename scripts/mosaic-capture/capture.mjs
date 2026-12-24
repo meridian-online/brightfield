@@ -32,6 +32,9 @@ const SCALES = ['x', 'y', 'fx', 'fy', 'color', 'opacity', 'r', 'symbol', 'length
 const LEFT_OUT = {
   'linear-regression-10m': { 0: 'the other choices read tables the example samples at random' }
 };
+/** What a regression's query returns of each line it fits. */
+const FIT = ['intercept', 'slope', 'n', 'xm', 'ssx', 'ssy', 'x0', 'x1'];
+
 /** Marks whose own rows are a pixel grid. */
 const isGrid = mark => mark.grids0 != null;
 
@@ -177,9 +180,11 @@ function encodedMark(mark, whole) {
     });
   } else if (mark.modelFit) {
     // A regression draws from the fit the database returned, one row for each line.
-    const fits = Array.from(mark.modelFit, f => ({ ...f }));
-    const columns = Object.fromEntries(Object.keys(fits[0] ?? {}).map(k => [k, fits.map(f => f[k])]));
-    out.data = table(columns, fits.length, whole);
+    // Each figure of the fit is a channel, so the check compares it as one.
+    const { numRows, columns } = mark.modelFit;
+    if (!numRows) throw new Error('a regression returned no fit');
+    for (const name of FIT) out.channels[name] = { column: name };
+    out.data = table(columns, numRows, whole);
   } else if (mark.data) {
     const { numRows, columns, values } = mark.data;
     out.data = columns

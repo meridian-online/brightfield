@@ -46,10 +46,10 @@ An option is counted once for each mark that takes it, and those not supported a
 | `failing-queries` | 4 | 7 | The mark's query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
+| `undeclared-selections` | 4 | 6 | A selection the spec uses without declaring it under `params` filters nothing. |
 | `data-file-options` | 3 | 10 | A data file's `where` and `select` are not read, so every row and column loads. |
 | `gesture-columns` | 3 | 18 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
-| `undeclared-selections` | 3 | 5 | A selection the spec uses without declaring it under `params` filters nothing. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
 | `legends` | 2 | 13 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
@@ -92,7 +92,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | line | 3 | no interaction |
 | line-density | 1 | 1 |
 | line-multi-series | 10 | 1 |
-| linear-regression | 1 | 0 |
+| linear-regression | 1 | 1 |
 | linear-regression-10m | 1 | 1 |
 | mark-types | 19 | no interaction |
 | moving-average | 6 | 1 |

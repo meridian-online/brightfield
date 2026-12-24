@@ -147,9 +147,29 @@
           "channels": {
             "x": {"column":"i","expression":"\"i\""},
             "y": {"column":"v","expression":"\"v\""},
-            "stroke": {"value":"steelblue"}
+            "stroke": {"value":"steelblue"},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
           },
-          "data": {"rows":0,"columns":{}}
+          "data": {
+            "rows": 1,
+            "columns": {
+              "intercept": {"type":"value","values":[5.166666667]},
+              "n": {"type":"value","values":[8]},
+              "slope": {"type":"value","values":[-0.1904761905]},
+              "ssx": {"type":"value","values":[42]},
+              "ssy": {"type":"value","values":[42]},
+              "x0": {"type":"value","values":[0]},
+              "x1": {"type":"value","values":[7]},
+              "xm": {"type":"value","values":[3.5]}
+            }
+          }
         }
       ],
       "scales": {

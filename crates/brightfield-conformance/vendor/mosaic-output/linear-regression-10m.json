@@ -28,9 +28,29 @@
           "channels": {
             "x": {"column":"time","expression":"\"time\""},
             "y": {"column":"delay","expression":"\"delay\""},
-            "stroke": {"value":"gray"}
+            "stroke": {"value":"gray"},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
           },
-          "data": {"rows":0,"columns":{}}
+          "data": {
+            "rows": 1,
+            "columns": {
+              "intercept": {"type":"value","values":[-10.72024414]},
+              "n": {"type":"value","values":[20000]},
+              "slope": {"type":"value","values":[1.389403993]},
+              "ssx": {"type":"value","values":[454418.9944]},
+              "ssy": {"type":"value","values":[19934049.34]},
+              "x0": {"type":"value","values":[0]},
+              "x1": {"type":"value","values":[23.98333359]},
+              "xm": {"type":"value","values":[13.55699583]}
+            }
+          }
         },
         {
           "type": "line",
@@ -38,9 +58,29 @@
           "channels": {
             "x": {"column":"time","expression":"\"time\""},
             "y": {"column":"delay","expression":"\"delay\""},
-            "stroke": {"value":"firebrick"}
+            "stroke": {"value":"firebrick"},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
           },
-          "data": {"rows":0,"columns":{}}
+          "data": {
+            "rows": 1,
+            "columns": {
+              "intercept": {"type":"value","values":[-10.72024414]},
+              "n": {"type":"value","values":[20000]},
+              "slope": {"type":"value","values":[1.389403993]},
+              "ssx": {"type":"value","values":[454418.9944]},
+              "ssy": {"type":"value","values":[19934049.34]},
+              "x0": {"type":"value","values":[0]},
+              "x1": {"type":"value","values":[23.98333359]},
+              "xm": {"type":"value","values":[13.55699583]}
+            }
+          }
         }
       ],
       "scales": {
@@ -64,7 +104,25 @@
           "rows": 6459
         }
       ],
-      "changed": []
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 2,
+          "data": {
+            "rows": 1,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":7.364174429,"max":7.364174429,"sum":7.364174429},
+              "n": {"type":"value","nulls":0,"min":6459,"max":6459,"sum":6459},
+              "slope": {"type":"value","nulls":0,"min":1.109636486,"max":1.109636486,"sum":1.109636486},
+              "ssx": {"type":"value","nulls":0,"min":76165.36019,"max":76165.36019,"sum":76165.36019},
+              "ssy": {"type":"value","nulls":0,"min":3464955.749,"max":3464955.749,"sum":3464955.749},
+              "x0": {"type":"value","nulls":0,"min":6,"max":6,"sum":6},
+              "x1": {"type":"value","nulls":0,"min":18,"max":18,"sum":18},
+              "xm": {"type":"value","nulls":0,"min":12.4452392,"max":12.4452392,"sum":12.4452392}
+            }
+          }
+        }
+      ]
     },
     {"input":0,"left_out":"the other choices read tables the example samples at random"}
   ]

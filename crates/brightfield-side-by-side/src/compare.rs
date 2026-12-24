@@ -362,7 +362,6 @@ pub(crate) fn cells(
     out: &mut Vec<Difference>,
 ) {
     let drawn = layer == 3;
-    let mut counts: Option<&Vec<Value>> = None;
     let mut sizes_differ = false;
     let mut places = Vec::new();
     for (axis, name, extent, bins) in [
@@ -382,7 +381,19 @@ pub(crate) fn cells(
         };
         let Some([lo, hi]) = extent else { continue };
         let width = (hi - lo) / bins;
-        let Some(mine) = step(centres) else { continue };
+        let Some(mine) = step(centres) else {
+            // One place on this axis has no width to measure.
+            if drawn && !data.column(name).is_some_and(|k| k.one_value()) {
+                out.push(Difference::new(
+                    3,
+                    format!("{at}, {axis} cells"),
+                    format!("{} wide", number(width)),
+                    "no two cells",
+                ));
+            }
+            sizes_differ = true;
+            continue;
+        };
         if (mine - width).abs() > 1e-6 * width.abs() {
             sizes_differ = true;
             if drawn {
@@ -415,22 +426,26 @@ pub(crate) fn cells(
             ));
         }
     }
-    for (channel, column) in &ours.columns {
-        if channel != "x" && channel != "y" && ours.returned.iter().any(|c| c == "__bf_count") {
-            counts = Some(column);
-        }
-    }
-    let theirs_total = data.column("value").and_then(|k| total(&k));
+    let theirs_counts = data.column("value");
+    let theirs_total = theirs_counts.as_ref().and_then(total);
     // Only counts add up to the same total whatever the size of a cell. A dense
     // line's cells are shares of a line, and a mark that keeps the largest value
     // in each cell returns no count.
-    let ours_total = counts
-        .filter(|_| ours.kind != "denseLine")
-        .and_then(|c| output::summary(c).sum.or(c.is_empty().then_some(0.0)));
+    let ours_counts = ours.counts.as_ref().filter(|_| ours.kind != "denseLine");
+    let ours_total =
+        ours_counts.and_then(|c| output::summary(c).sum.or(c.is_empty().then_some(0.0)));
     let at_total = format!("{at}, total");
     match (theirs_total, ours_total) {
         (Some(a), Some(b)) if (a - b).abs() > 1e-6 * a.abs().max(b.abs()) => {
             out.push(Difference::new(layer, at_total, number(a), number(b)));
+        }
+        (Some(_), Some(_)) if !sizes_differ => {
+            if let (Some(kept), Some(mine)) = (theirs_counts, ours_counts) {
+                if !kept.holds(mine) {
+                    let at = format!("{at}, counts");
+                    out.push(Difference::new(layer, at, kept.describe(), describe(mine)));
+                }
+            }
         }
         // What is drawn already differs in its colours. That it changed is not
         // enough to say it holds the rows selected.

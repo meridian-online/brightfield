@@ -3,3 +3,8 @@
   mosaic: linear 1.21 to 2.22752
   brightfield: linear 1.21 to 2.21
   cause: fit-band
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 1 mark 2 (regressionY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: undeclared-selections

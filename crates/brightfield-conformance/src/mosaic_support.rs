@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use brightfield_spec::axis_vocabulary::{READ_AXIS_ATTRIBUTES, SCHEMA_AXIS_ATTRIBUTES};
+use brightfield_spec::axis_vocabulary::{schema_axis_attribute_names, READ_AXIS_ATTRIBUTES};
 use brightfield_spec::vocab::{mark_option_is_consumed_by, LegendChannel, SelectionResolution};
 use brightfield_spec::{
     parse_spec, Format, ImplStatus, InputKind, InteractorKind, MarkKind, ParseWarning,
@@ -101,7 +101,7 @@ fn transform_is_computed(name: &str) -> bool {
     })
 }
 
-fn groups(schema: &Value) -> Vec<Group> {
+fn groups(schema: &Value) -> Result<Vec<Group>, String> {
     let done = |status: Option<ImplStatus>| status == Some(ImplStatus::Implemented);
     let mut transforms = BTreeSet::new();
     for kind in ["ColumnTransform", "AggregateTransform", "WindowTransform"] {
@@ -130,11 +130,8 @@ fn groups(schema: &Value) -> Vec<Group> {
             }
         }
     }
-    let axis: BTreeSet<String> = SCHEMA_AXIS_ATTRIBUTES
-        .iter()
-        .map(|n| (*n).to_string())
-        .collect();
-    vec![
+    let axis: BTreeSet<String> = schema_axis_attribute_names(schema)?.into_iter().collect();
+    Ok(vec![
         Group::new("Marks", &names(schema, "PlotMark", "mark"), |n| {
             done(MarkKind::from_wire(n).map(MarkKind::status))
         }),
@@ -162,7 +159,7 @@ fn groups(schema: &Value) -> Vec<Group> {
             n.split_once('.')
                 .is_some_and(|(mark, key)| mark_option_is_consumed_by(mark, key))
         }),
-    ]
+    ])
 }
 
 /// A line of a differences file, as far as the count needs it.
@@ -201,7 +198,7 @@ pub fn render(
          ## Names\n\n\
          | Kind | Supported | Published |\n| --- | ---: | ---: |\n",
     );
-    let groups = groups(&schema);
+    let groups = groups(&schema)?;
     for g in &groups {
         if g.published == 0 {
             return Err(format!(

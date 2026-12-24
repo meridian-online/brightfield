@@ -29,9 +29,30 @@
           "channels": {
             "x": {"column":"weight","expression":"\"weight\""},
             "y": {"column":"height","expression":"\"height\""},
-            "stroke": {"column":"sex","expression":"\"sex\""}
+            "stroke": {"column":"sex","expression":"\"sex\""},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
           },
-          "data": {"rows":0,"columns":{}}
+          "data": {
+            "rows": 2,
+            "columns": {
+              "intercept": {"type":"value","values":[1.381575506,1.474111753]},
+              "n": {"type":"value","values":[4996,5862]},
+              "sex": {"type":"value","values":["female","male"]},
+              "slope": {"type":"value","values":[0.005086799744,0.004365443866]},
+              "ssx": {"type":"value","values":[624513.0144,1386429.363]},
+              "ssy": {"type":"value","values":[38.82268439,58.80240607]},
+              "x0": {"type":"value","values":[31,39]},
+              "x1": {"type":"value","values":[150,170]},
+              "xm": {"type":"value","values":[62.62810248,80.11873081]}
+            }
+          }
         },
         {
           "type": "dot",
@@ -121,6 +142,24 @@
               "weight": {"type":"value","nulls":0,"min":66,"max":135,"sum":491726}
             }
           }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.567650472,"max":1.626426162,"sum":3.194076634},
+              "n": {"type":"value","nulls":0,"min":1651,"max":4510,"sum":6161},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.001929366188,"max":0.003200599406,"sum":0.005129965594},
+              "ssx": {"type":"value","nulls":0,"min":145497.9624,"max":608257.7747,"sum":753755.7371},
+              "ssy": {"type":"value","nulls":0,"min":9.370067959,"max":25.07570723,"sum":34.44577519},
+              "x0": {"type":"value","nulls":0,"min":66,"max":66,"sum":132},
+              "x1": {"type":"value","nulls":0,"min":132,"max":135,"sum":267},
+              "xm": {"type":"value","nulls":0,"min":74.34282253,"max":81.81507761,"sum":156.1579001}
+            }
+          }
         }
       ]
     },
@@ -138,6 +177,24 @@
               "height": {"type":"value","nulls":49,"min":1.43,"max":2.21,"sum":2496.52},
               "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":729,"female":716}},
               "weight": {"type":"value","nulls":46,"min":39,"max":130,"sum":101150}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.357978881,"max":1.37138662,"sum":2.729365501},
+              "n": {"type":"value","nulls":0,"min":695,"max":701,"sum":1396},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.00574575761,"max":0.005947768082,"sum":0.01169352569},
+              "ssx": {"type":"value","nulls":0,"min":53417.86187,"max":94339.59201,"sum":147757.4539},
+              "ssy": {"type":"value","nulls":0,"min":3.918822446,"max":5.743317832,"sum":9.662140278},
+              "x0": {"type":"value","nulls":0,"min":39,"max":50,"sum":89},
+              "x1": {"type":"value","nulls":0,"min":125,"max":130,"sum":255},
+              "xm": {"type":"value","nulls":0,"min":62.26043165,"max":82.20827389,"sum":144.4687055}
             }
           }
         }
@@ -159,6 +216,24 @@
               "weight": {"type":"value","nulls":199,"min":31,"max":150,"sum":313598}
             }
           }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 1,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.381575506,"max":1.381575506,"sum":1.381575506},
+              "n": {"type":"value","nulls":0,"min":4996,"max":4996,"sum":4996},
+              "sex": {"type":"value","nulls":0,"distinct":1,"common":{"female":1}},
+              "slope": {"type":"value","nulls":0,"min":0.005086799744,"max":0.005086799744,"sum":0.005086799744},
+              "ssx": {"type":"value","nulls":0,"min":624513.0144,"max":624513.0144,"sum":624513.0144},
+              "ssy": {"type":"value","nulls":0,"min":38.82268439,"max":38.82268439,"sum":38.82268439},
+              "x0": {"type":"value","nulls":0,"min":31,"max":31,"sum":31},
+              "x1": {"type":"value","nulls":0,"min":150,"max":150,"sum":150},
+              "xm": {"type":"value","nulls":0,"min":62.62810248,"max":62.62810248,"sum":62.62810248}
+            }
+          }
         }
       ]
     },
@@ -176,6 +251,24 @@
               "height": {"type":"value","nulls":285,"min":1.21,"max":2.18,"sum":17377.13},
               "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":5452,"female":4684}},
               "weight": {"type":"value","nulls":581,"min":31,"max":170,"sum":686036}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.378828221,"max":1.477648544,"sum":2.856476765},
+              "n": {"type":"value","nulls":0,"min":4495,"max":5043,"sum":9538},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.004306029008,"max":0.005133665224,"sum":0.009439694232},
+              "ssx": {"type":"value","nulls":0,"min":548256.7306,"max":1216115.077,"sum":1764371.808},
+              "ssy": {"type":"value","nulls":0,"min":34.68814674,"max":50.60633742,"sum":85.29448416},
+              "x0": {"type":"value","nulls":0,"min":31,"max":39,"sum":70},
+              "x1": {"type":"value","nulls":0,"min":143,"max":170,"sum":313},
+              "xm": {"type":"value","nulls":0,"min":62.52591769,"max":80.06742019,"sum":142.5933379}
             }
           }
         }

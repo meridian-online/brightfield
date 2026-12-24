@@ -106,6 +106,16 @@ fn a_raster_that_counts_other_rows_after_a_brush_is_a_difference() {
     );
 }
 
+#[test]
+fn a_regression_with_another_slope_is_a_difference() {
+    let new = planted("linear-regression", |o| {
+        let fit = o.plots[0].marks[1].data.as_mut().expect("the fit");
+        let slope = &mut fit.columns["slope"].values[0];
+        *slope = json!(slope.as_f64().expect("a slope") * 1.01);
+    });
+    assert!(new.iter().any(|d| d.at.ends_with(", slope")), "{new:?}");
+}
+
 /// The gate leaves these out and the nightly compares them, so an example that
 /// starts to need an extension has to be added here on purpose.
 #[test]

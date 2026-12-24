@@ -381,6 +381,15 @@ impl Kept<'_> {
         }
     }
 
+    /// Whether every value is the same one.
+    #[must_use]
+    pub fn one_value(&self) -> bool {
+        match self {
+            Self::Whole(values) => values.windows(2).all(|w| same_value(&w[0], &w[1])),
+            Self::Summed(s, _) => s.min.is_some() && s.min == s.max || s.distinct == Some(1),
+        }
+    }
+
     /// The column in a line of text.
     #[must_use]
     pub fn describe(&self) -> String {

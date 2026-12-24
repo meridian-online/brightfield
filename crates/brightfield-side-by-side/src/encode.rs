@@ -22,6 +22,21 @@ use crate::output::Scale;
 /// The column a `geo` mark's outlines are in.
 const GEOMETRY: &str = brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
 
+/// The column a mark that counts rows in cells returns its counts in.
+const COUNT: &str = "__bf_count";
+
+/// The columns of a regression's fit: Mosaic's name for each, then Brightfield's.
+const FIT: [(&str, &str); 8] = [
+    ("intercept", "intercept"),
+    ("slope", "slope"),
+    ("n", "n"),
+    ("xm", "x_bar"),
+    ("ssx", "sxx"),
+    ("ssy", "syy"),
+    ("x0", "x_min"),
+    ("x1", "x_max"),
+];
+
 /// A mark as Brightfield drew it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Encoded {
@@ -32,6 +47,8 @@ pub struct Encoded {
     pub rows: usize,
     /// Each channel that reads a column, with its values.
     pub columns: BTreeMap<String, Vec<Value>>,
+    /// How many rows each cell holds, for a mark that counts them.
+    pub counts: Option<Vec<Value>>,
     /// Each channel or option that holds one value.
     pub constants: BTreeMap<String, Value>,
     /// Every channel and option the spec writes on the mark.
@@ -56,6 +73,9 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     let spec = dash.spec().clone();
     let marks = collect_marks(&spec);
     let plot = plot_of_each_mark(&spec).get(index).copied().flatten();
+    let path = marks_by_plot(&spec)
+        .into_iter()
+        .find_map(|(path, marks)| marks.contains(&index).then_some(path));
     let kind = marks[index].kind;
     let map = ChannelMap::from_mark_in_spec(marks[index], plot, &spec.params);
     let mut out = Encoded {
@@ -84,7 +104,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             return out;
         }
     };
-    if !composed.plots.iter().any(|p| p.marks.contains(&kind))
+    if !composed
+        .plots
+        .iter()
+        .any(|p| Some(&p.path) == path.as_ref() && p.marks.contains(&kind))
         && batches.iter().any(|b| b.num_rows() > 0)
     {
         out.not_drawn = Some("no plot draws it".to_string());
@@ -122,15 +145,23 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     if out.returned.iter().any(|c| c == GEOMETRY) {
         names.push(("geometry".to_string(), GEOMETRY.to_string()));
     }
+    if kind.wire_name().starts_with("regression") {
+        names.extend(FIT.map(|(theirs, ours)| (theirs.to_string(), ours.to_string())));
+    }
+    let held = |column: &str| -> Vec<Value> {
+        batches
+            .iter()
+            .filter_map(|b| b.column_by_name(column))
+            .flat_map(values)
+            .collect()
+    };
     for (channel, column) in names {
         if out.returned.contains(&column) {
-            let values = batches
-                .iter()
-                .filter_map(|b| b.column_by_name(&column))
-                .flat_map(values)
-                .collect();
-            out.columns.insert(channel, values);
+            out.columns.insert(channel, held(&column));
         }
+    }
+    if out.returned.iter().any(|c| c == COUNT) {
+        out.counts = Some(held(COUNT));
     }
     out
 }
