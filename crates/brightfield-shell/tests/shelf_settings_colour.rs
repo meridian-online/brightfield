@@ -2237,6 +2237,44 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     assert!(!domain.warns(), "the chart draws the file's domain");
 }
 
+/// **Colours the file gives names warn only on a mark that does not draw them**:
+/// a dot, a line and a bar draw a `colorRange` over names, and a map keeps the
+/// default colours.
+#[test]
+fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
+    let spec = parse_spec(
+        "data:\n  t:\n    - { a: 1, b: x }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
+         x: a\n    y: a\n    fill: b\ncolorRange: [\"#0083c4\", \"#cca124\"]\n",
+        Format::Yaml,
+    )
+    .expect("the spec parses")
+    .spec;
+    let plot = plot_at_path(&spec, "root").expect("the root is its plot");
+    let channels = ShelfChannels {
+        colour: Binding::Column("b".to_string()),
+        ..channels()
+    };
+    for (mark, warns) in [
+        (MarkKind::Dot, false),
+        (MarkKind::Line, false),
+        (MarkKind::BarX, false),
+        (MarkKind::Geo, true),
+    ] {
+        let settings = ChannelSettings::of_plot_profiled(
+            &spec,
+            plot,
+            "root",
+            &channels,
+            &names_scales(),
+            &[mark],
+            None,
+        );
+        let scheme = named(settings.rows(ShelfChannel::Colour), SCHEME_ROW);
+        assert_eq!((scheme.value.as_str(), scheme.set), ("custom", true));
+        assert_eq!(scheme.warns(), warns, "{mark:?}");
+    }
+}
+
 /// **A `$param` scale that holds diverging still shows its pivot's dot**: the
 /// scale row reads the file's word, but the pivot row is set by the scale the
 /// file resolves to and the pivot it writes.

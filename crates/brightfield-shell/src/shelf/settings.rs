@@ -7,8 +7,8 @@ use brightfield_render::mark::{zero_baseline_channel_for, DOT_RADIUS};
 use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnds};
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
-    axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_log_quantile_applies,
-    colour_reverse_applies,
+    axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_categories_apply,
+    colour_log_quantile_applies, colour_override_applies, colour_reverse_applies,
 };
 use brightfield_spec::ast::{
     Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
@@ -552,7 +552,7 @@ const SCHEME_NAMES: &str =
     "A column of names gets one colour for each name, so there is no scheme to choose";
 
 /// Why the scheme row takes no scheme on a colour that paints names in colours
-/// the file writes as `colorRange`: the chart draws them, one to a name.
+/// the file writes as `colorRange`, on marks that draw them, one to a name.
 const SCHEME_NAMES_THE_FILES: &str =
     "The chart's file sets the colours of these names, and the chart shelf leaves them as written";
 
@@ -2005,6 +2005,15 @@ fn colour_rows(
                 .or_else(|| own_steps.then(|| STEPS_OWN_COLOURS.to_string())),
         )
     };
+    // Over names, only the marks the composition gives the file's colours draw
+    // them. A map coloured by names keeps the default colours, so its row warns.
+    let custom_names_reason = if marks
+        .is_none_or(|marks| colour_override_applies(marks) || colour_categories_apply(marks))
+    {
+        SCHEME_NAMES_THE_FILES
+    } else {
+        SCHEME_NAMES
+    };
     // Colours of the analyst's own are drawn in place of any scheme, on every
     // scale, so the row reads them as custom, set. A diverging scale with no
     // scheme is drawn in brightfield's pair, which is its auto; one that names a
@@ -2017,7 +2026,7 @@ fn colour_rows(
                 CUSTOM_RANGE.to_string(),
                 true,
                 SCHEME_CUSTOM_SAYS,
-                names.then(|| SCHEME_NAMES_THE_FILES.to_string()),
+                names.then(|| custom_names_reason.to_string()),
             )
         }
     } else if diverging {
