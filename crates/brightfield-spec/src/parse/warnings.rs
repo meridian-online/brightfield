@@ -91,7 +91,8 @@ pub enum ParseWarning {
     },
 
     /// An interactor's `as:` references a param name that is not declared
-    /// in `params:`. Non-fatal because Mosaic may create selections implicitly.
+    /// in `params:` and that nothing filters by or highlights on. Non-fatal
+    /// because the interactor makes the selection, as it does in Mosaic.
     InteractorBindingMissing {
         /// The undeclared param name.
         name: String,
