@@ -7,6 +7,7 @@ use meridian_egui::{ModalChrome, ModalLayer};
 
 use super::{chrome, CanvasHolds, MeridianApp, Severity, Toast};
 use crate::column_header::thousands;
+use crate::data_file::{ROWS, SOURCE};
 use crate::row_marks::{Mark, Showing, MARK_ROWS, SHOW_MARKED};
 
 /// What a row of the list does.
@@ -66,6 +67,8 @@ impl MeridianApp {
                     live.rows_source()?,
                 ))
             })
+            // The names a copy of one table's rows is read under.
+            .filter(|source| source != SOURCE && source != ROWS)
             .and_then(|source| model.node_of_step_table(&source));
         let on_canvas = match self.canvas_holds() {
             CanvasHolds::Dashboard { table, .. } | CanvasHolds::Draft { table } => Some(table),

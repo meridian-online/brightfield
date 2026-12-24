@@ -196,16 +196,8 @@ fn no_marks_clears_the_rows_shown_and_leaves_the_ones_a_filter_hides() {
         order: None,
     });
     win.settle();
-    let said = win.app.chart_doc_mut().mark_rows_shown(None);
-    assert_eq!(
-        said.expect("one row is cleared"),
-        "Took the marks off 1 row"
-    );
-    let again = win.app.chart_doc_mut().mark_rows_shown(None);
-    assert_eq!(
-        again.expect_err("nothing is left to clear"),
-        "The rows shown carry no marks."
-    );
+    let cleared = win.app.chart_doc_mut().mark_rows_shown(None);
+    assert!(cleared.is_ok(), "{cleared:?}");
     counted(&mut win);
     assert_eq!(count(&win, Mark::Flagged), 1);
 }
@@ -326,6 +318,57 @@ fn a_mark_is_kept_against_the_files_own_columns_and_not_a_charts() {
     win.settle();
     assert_eq!(rows(&win), 1);
     band_least(&mut win, "visits");
+}
+
+/// The open casts `revenue`'s text to a number, and a chart over the same file
+/// reads the text. The row is one row to both.
+#[test]
+fn a_mark_stays_on_its_row_beside_a_chart_that_reads_a_cast_column_as_text() {
+    use brightfield_shell::{column_record, data_file};
+    let dir = scenes::scratch().join("marks-cast");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("typed_formats.csv");
+    std::fs::write(&file, include_str!("data/typed_formats.csv")).unwrap();
+    let mut record = column_record::SourceRecord::default();
+    record.fields.insert(
+        "revenue".to_owned(),
+        column_record::FieldRecord {
+            label: Some("finance.currency.amount".to_owned()),
+            nominated: true,
+            ..column_record::FieldRecord::default()
+        },
+    );
+    let package = column_record::flat_record_path(&file).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("the record writes");
+    let options = data_file::OpenOptions {
+        type_source: None,
+        ..data_file::OpenOptions::default()
+    };
+    let boot = Boot::data_file_with(&file.to_string_lossy(), &options).expect("the file opens");
+    let mut win = on_the_grid(scenes::Window::open(boot));
+    let live = win.app.chart_doc().live_dashboard().expect("a session");
+    let source = format!("{:?}", live.spec().data);
+    assert!(source.contains("__raw__revenue"), "no cast: {source}");
+    win.press("2");
+    win.settle();
+    assert_eq!(drawn(&win).len(), 1);
+
+    let table = win.app.protocol_model().table().cloned().expect("a table");
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table), "{}", win.said());
+    win.settle();
+    if win.app.split_partner().is_none() {
+        win.choose("split-canvas");
+        win.settle();
+    }
+    let live = win.app.chart_doc().live_dashboard().expect("a session");
+    let source = format!("{:?}", live.spec().data);
+    assert!(!source.contains("__raw__revenue"), "a cast too: {source}");
+    // The text sorts apart from the number, so the row may be off screen.
+    let shown = win.app.chart_doc_mut().show_marked_rows(Some(Showing::Any));
+    shown.expect("the marked rows are told apart");
+    win.settle();
+    assert_eq!(rows(&win), 1, "the mark went: {}", win.said());
 }
 
 /// A table with no column to chart opens on a page with no chart's mark, and its

@@ -309,11 +309,13 @@ pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
             .and_then(|(added, from)| {
                 let (read, after) = quoted_ident(from)?;
                 // The columns a chart derives over the ones a cast makes, or
-                // either alone. A closing bracket of any other query's is a
-                // subquery's, whose table is not the one the rows come from.
+                // either alone. A query that reads another table before this
+                // one filters or joins by it.
                 let whole = match after {
-                    "" => true,
-                    ")" => added.contains(" FROM (SELECT * REPLACE ("),
+                    "" => !reads_a_table(added),
+                    ")" => added
+                        .split_once(" FROM (SELECT *")
+                        .is_some_and(|(over, cast)| !reads_a_table(over) && !reads_a_table(cast)),
                     _ => false,
                 };
                 whole.then_some(read)
@@ -324,6 +326,37 @@ pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
         at = read;
     }
     at
+}
+
+/// Whether `sql` has a `FROM` outside its quoted text and its brackets.
+fn reads_a_table(sql: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+    let mut word = String::new();
+    for c in sql.chars().chain([' ']) {
+        if let Some(open) = quote {
+            // A doubled quote closes and opens again, which reads the same.
+            if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if depth == 0 && word.eq_ignore_ascii_case("from") {
+            return true;
+        }
+        word.clear();
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The double-quoted SQL identifier `text` starts with, unescaped, and the text after it.
@@ -607,6 +640,8 @@ mod tests {
             r#"SELECT * FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
             r#"SELECT *, 1 AS one FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
             r#"SELECT *, 1 AS one FROM "orders" where a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS n FROM "orders" UNION ALL SELECT *, 2 AS n FROM "returns""#,
+            r#"SELECT *, 1 AS one FROM "orders" WHERE a IS DISTINCT FROM "b""#,
         ] {
             assert_eq!(own(&format!("data:\n  {SOURCE}: '{query}'\n")), SOURCE);
         }
