@@ -1,0 +1,86 @@
+{
+  "example": "normalize",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "ruleX",
+          "class": "Mark",
+          "channels": {"x":{"value":1368403200000}},
+          "data": {"rows":1,"columns":{}}
+        },
+        {
+          "type": "textX",
+          "class": "Mark",
+          "channels": {
+            "x": {"value":1368403200000},
+            "text": {"value":1368403200000},
+            "frameAnchor": {"value":"top"},
+            "lineAnchor": {"value":"bottom"},
+            "dy": {"value":-7}
+          },
+          "data": {"rows":1,"columns":{}}
+        },
+        {
+          "type": "text",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {
+              "column": "y",
+              "expression": "Close / (SELECT max(Close) FROM stocks WHERE Symbol = source.Symbol AND Date = DATE '2013-05-13')"
+            },
+            "dx": {"value":2},
+            "text": {"column":"Symbol","expression":"\"Symbol\""},
+            "fill": {"column":"Symbol","expression":"\"Symbol\""},
+            "textAnchor": {"value":"start"}
+          },
+          "data": {
+            "rows": 4,
+            "columns": {
+              "Date": {"type":"time","values":[1525996800000,1525996800000,1525996800000,1525996800000]},
+              "Symbol": {"type":"value","values":["AAPL","AMZN","GOOG","IBM"]},
+              "y": {"type":"value","values":[2.903043308,6.05992202,2.519351263,0.7119079285]}
+            }
+          }
+        },
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"Date","expression":"\"Date\""},
+            "y": {
+              "column": "y",
+              "expression": "Close / (SELECT max(Close) FROM stocks WHERE Symbol = source.Symbol AND Date = DATE '2013-05-13')"
+            },
+            "stroke": {"column":"Symbol","expression":"\"Symbol\""}
+          },
+          "data": {
+            "rows": 5040,
+            "summary": {
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":7293785357000000},
+              "Symbol": {"type":"value","nulls":0,"distinct":4,"common":{"AAPL":1260,"AMZN":1260,"GOOG":1260,"IBM":1260}},
+              "y": {"type":"value","nulls":0,"min":0.5820615272,"max":6.083247874,"sum":8331.145514}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1368403200000,1525996800000]},
+        "y": {"type":"log","time":false,"domain":[0.2,6]},
+        "color": {"type":"ordinal","time":false,"domain":["AAPL","AMZN","GOOG","IBM"]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "point at",
+      "selections": [{"name":"point","value":1368403200000}],
+      "changed": []
+    }
+  ]
+}

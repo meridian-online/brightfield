@@ -1,0 +1,56 @@
+{
+  "example": "flights-density",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "HeatmapMark",
+          "channels": {"x":{"column":"time","expression":"\"time\""},"y":{"column":"delay","expression":"\"delay\""}},
+          "grid": {"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
+          "data": {
+            "rows": 33830,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":327,"sum":7164141},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":219,"sum":3431958},
+              "value": {"type":"value","nulls":0,"min":0.00006425850744,"max":267.4935285,"sum":231083}
+            }
+          }
+        },
+        {
+          "type": "geo",
+          "class": "ContourMark",
+          "channels": {
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"delay","expression":"\"delay\""},
+            "stroke": {"value":"white"},
+            "strokeOpacity": {"value":0.5}
+          },
+          "grid": {"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
+          "data": {
+            "rows": 33830,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":327,"sum":7164141},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":219,"sum":3431958},
+              "value": {"type":"value","nulls":0,"min":0.00006425850744,"max":267.4935285,"sum":231083}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,23.98333359]},
+        "y": {"type":"linear","time":false,"domain":[-58,180]},
+        "color": {"type":"symlog","time":false,"domain":[0,67.54164106]}
+      }
+    }
+  ],
+  "inputs": [
+    {"kind":"slider","as":"bandwidth","min":1,"max":100},
+    {"kind":"slider","as":"thresholds","min":2,"max":20}
+  ],
+  "actions": [
+    {"input":0,"action":"move to","selections":[{"name":"bandwidth","value":51}],"changed":[]},
+    {"input":1,"action":"move to","selections":[{"name":"thresholds","value":11}],"changed":[]}
+  ]
+}

@@ -1,0 +1,115 @@
+{
+  "example": "area-sine",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767236400000]},
+        "y": {"type":"linear","time":false,"domain":[-99.950583,99.950583]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767236400000]},
+        "y": {"type":"linear","time":false,"domain":[-99.950583,99.950583]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"time_stamp","expression":"\"time_stamp\""},
+            "y": {"column":"power","expression":"\"power\""}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"time","time":true,"domain":[1767225600000,1767236400000]},
+        "y": {"type":"linear","time":false,"domain":[-99.950583,99.950583]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 2,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [1767228300000,1767233700000],
+          "predicate": "(\"time_stamp\" BETWEEN epoch_ms(1767228300000) AND epoch_ms(1767233700000))",
+          "rows": 25001
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 25001,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":-2.768274499e-11},
+              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542230000000}
+            }
+          }
+        },
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 25001,
+            "summary": {
+              "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":-2.768274499e-11},
+              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542230000000}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

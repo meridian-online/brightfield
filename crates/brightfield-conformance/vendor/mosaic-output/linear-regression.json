@@ -1,0 +1,61 @@
+{
+  "example": "linear-regression",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"weight","expression":"\"weight\""},
+            "y": {"column":"height","expression":"\"height\""},
+            "fill": {"column":"sex","expression":"\"sex\""},
+            "r": {"value":2},
+            "opacity": {"value":0.05}
+          },
+          "data": {
+            "rows": 11538,
+            "summary": {
+              "height": {"type":"value","nulls":330,"min":1.21,"max":2.21,"sum":19796.49},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":6333,"female":5205}},
+              "weight": {"type":"value","nulls":659,"min":31,"max":170,"sum":784030}
+            }
+          }
+        },
+        {
+          "type": "line",
+          "class": "RegressionMark",
+          "channels": {
+            "x": {"column":"weight","expression":"\"weight\""},
+            "y": {"column":"height","expression":"\"height\""},
+            "stroke": {"column":"sex","expression":"\"sex\""}
+          },
+          "data": {"rows":0,"columns":{}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[31,170]},
+        "y": {"type":"linear","time":false,"domain":[1.21,2.227522714]},
+        "color": {"type":"ordinal","time":false,"domain":["female","male"]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "query",
+          "value": [[65.75,135.25],[1.465834282,1.974595639]],
+          "predicate": "((\"weight\" BETWEEN 65.75 AND 135.25) AND (\"height\" BETWEEN 1.4658342822719492 AND 1.9745956390627573))",
+          "rows": 6161
+        }
+      ],
+      "changed": []
+    }
+  ]
+}

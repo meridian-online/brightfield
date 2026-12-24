@@ -1,0 +1,132 @@
+{
+  "example": "observable-latency",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"fill":{"value":"black"}}},
+        {
+          "type": "image",
+          "class": "RasterMark",
+          "channels": {
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"latency","expression":"\"latency\""},
+            "fill": {"column":"fill","expression":"arg_max(\"route\", \"count\")"},
+            "fillOpacity": {"column":"fillOpacity","expression":"sum(\"count\")"},
+            "imageRendering": {"value":"pixelated"}
+          },
+          "grid": {"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
+          "data": {
+            "rows": 21034,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":2014,"sum":21530009},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":498,"sum":4647757},
+              "value": {"type":"value","nulls":0,"distinct":91,"common":{"/d/{id}.js":3099,"/user":2884,"/user/@{login}":2544,"/avatar/{hash}":2261,"/@{login}/{slug}.js":1902}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1706227200000,1706832000000]},
+        "y": {"type":"log","time":false,"domain":[0.5,10000]},
+        "color": {
+          "type": "ordinal",
+          "time": false,
+          "domain": ["/","/@{login}/{slug}.js","/@{login}/{slug}@latest.js","/@{login}/{slug}@{version}.js","/@{login}/{slug}@{version}.tgz","/avatar/@{login}","/avatar/{hash}","/billing/{id}","/billing/{id}/trial","/cli/deploy/{id}/file","/collection/@{login}/{slug}","/collection/@{login}/{slug}.rss","/collection/@{login}/{slug}/public","/collection/bulk","/collections/@{login}","/collections/@{login}/public","/d/{id}.js","/d/{id}@{version}.js","/document/@{login}/{slug}","/document/@{login}/{slug}/forks","/document/@{login}/{slug}/import","/document/@{login}/{slug}@{version}","/document/new","/document/{id}","/document/{id}/comments","/document/{id}/data-connector/token/embed","/document/{id}/edit","/document/{id}/file","/document/{id}/file/delete","/document/{id}/fork","/document/{id}/history","/document/{id}/import","/document/{id}/like","/document/{id}/live","/document/{id}/members","/document/{id}/roles","/document/{id}/trash","/document/{id}/view","/document/{id}@{version}","/document/{id}@{version}/imports","/documents/@{login}","/documents/@{login}.rss","/documents/public","/documents/public.rss","/documents/public/top","/documents/public/trending","/explore/public/observable-highlights","/explore/public/topics","/explore/public/tutorials","/github/oauth","/login","/oembed","/oidc/google","/otp/invite","/project/@{login}/{slug}","/robots.txt","/run","/search","/signup","/signup-avatar","/team/new","/team/{id}/activity","/team/{id}/avatar","/team/{id}/cloud-file/token","/team/{id}/data-connector/token","/team/{id}/data-connectors","/team/{id}/documents","/team/{id}/groups","/team/{id}/invitations","/team/{id}/members","/team/{id}/projects","/team/{id}/recent-views","/team/{id}/secrets","/team/{id}/stats","/user","/user/@{login}","/user/@{login}/followers.json","/user/@{login}/following.json","/user/activity","/user/analytics/attribute","/user/continue-editing","/user/documents","/user/has-private-or-unlisted-documents","/user/likes","/user/recent-views","/user/setting","/user/signpost","/user/stats","/users-exist","/users-suggest-logins","/{redacted}",null]
+        },
+        "opacity": {"type":"linear","time":false,"domain":[0,25]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "barX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"sum(\"count\")"},
+            "y": {"column":"route","expression":"\"route\""},
+            "fill": {"column":"route","expression":"\"route\""},
+            "sort": {"value":"{\"y\":\"-x\",\"limit\":15}"}
+          },
+          "data": {
+            "rows": 91,
+            "columns": {
+              "route": {"type":"value","values":["/","/@{login}/{slug}.js","/@{login}/{slug}@latest.js","/@{login}/{slug}@{version}.js","/@{login}/{slug}@{version}.tgz","/avatar/@{login}","/avatar/{hash}","/billing/{id}","/billing/{id}/trial","/cli/deploy/{id}/file","/collection/@{login}/{slug}","/collection/@{login}/{slug}.rss","/collection/@{login}/{slug}/public","/collection/bulk","/collections/@{login}","/collections/@{login}/public","/d/{id}.js","/d/{id}@{version}.js","/document/@{login}/{slug}","/document/@{login}/{slug}/forks","/document/@{login}/{slug}/import","/document/@{login}/{slug}@{version}","/document/new","/document/{id}","/document/{id}/comments","/document/{id}/data-connector/token/embed","/document/{id}/edit","/document/{id}/file","/document/{id}/file/delete","/document/{id}/fork","/document/{id}/history","/document/{id}/import","/document/{id}/like","/document/{id}/live","/document/{id}/members","/document/{id}/roles","/document/{id}/trash","/document/{id}/view","/document/{id}@{version}","/document/{id}@{version}/imports","/documents/@{login}","/documents/@{login}.rss","/documents/public","/documents/public.rss","/documents/public/top","/documents/public/trending","/explore/public/observable-highlights","/explore/public/topics","/explore/public/tutorials","/github/oauth","/login","/oembed","/oidc/google","/otp/invite","/project/@{login}/{slug}","/robots.txt","/run","/search","/signup","/signup-avatar","/team/new","/team/{id}/activity","/team/{id}/avatar","/team/{id}/cloud-file/token","/team/{id}/data-connector/token","/team/{id}/data-connectors","/team/{id}/documents","/team/{id}/groups","/team/{id}/invitations","/team/{id}/members","/team/{id}/projects","/team/{id}/recent-views","/team/{id}/secrets","/team/{id}/stats","/user","/user/@{login}","/user/@{login}/followers.json","/user/@{login}/following.json","/user/activity","/user/analytics/attribute","/user/continue-editing","/user/documents","/user/has-private-or-unlisted-documents","/user/likes","/user/recent-views","/user/setting","/user/signpost","/user/stats","/users-exist","/users-suggest-logins","/{redacted}"]},
+              "x": {"type":"value","values":[9,21730,47,4,38,247,15037,106,3278,169,1344,28,72,5,40,295,60478,3696,12271,9,394,7,7,354,104,15,168,52,7,32,7,20,3,885,7,3,7,231,5642,1812,9601,624,229,18,389,15,12,13,3733,16,33,18,15,4,46,67,155,108,51,1,23,8,12,4,50,13,59,21,5,69,45,1081,2,952,17852,20193,88,149,10,41,11,49,2032,22,514,91,48,359,62,17,3759]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,60478]},
+        "y": {
+          "type": "band",
+          "time": false,
+          "domain": ["/d/{id}.js","/@{login}/{slug}.js","/user/@{login}","/user","/avatar/{hash}","/document/@{login}/{slug}","/documents/@{login}","/document/{id}@{version}","/{redacted}","/explore/public/tutorials","/d/{id}@{version}.js","/billing/{id}/trial","/user/has-private-or-unlisted-documents","/document/{id}@{version}/imports","/collection/@{login}/{slug}"]
+        },
+        "color": {
+          "type": "ordinal",
+          "time": false,
+          "domain": ["/","/@{login}/{slug}.js","/@{login}/{slug}@latest.js","/@{login}/{slug}@{version}.js","/@{login}/{slug}@{version}.tgz","/avatar/@{login}","/avatar/{hash}","/billing/{id}","/billing/{id}/trial","/cli/deploy/{id}/file","/collection/@{login}/{slug}","/collection/@{login}/{slug}.rss","/collection/@{login}/{slug}/public","/collection/bulk","/collections/@{login}","/collections/@{login}/public","/d/{id}.js","/d/{id}@{version}.js","/document/@{login}/{slug}","/document/@{login}/{slug}/forks","/document/@{login}/{slug}/import","/document/@{login}/{slug}@{version}","/document/new","/document/{id}","/document/{id}/comments","/document/{id}/data-connector/token/embed","/document/{id}/edit","/document/{id}/file","/document/{id}/file/delete","/document/{id}/fork","/document/{id}/history","/document/{id}/import","/document/{id}/like","/document/{id}/live","/document/{id}/members","/document/{id}/roles","/document/{id}/trash","/document/{id}/view","/document/{id}@{version}","/document/{id}@{version}/imports","/documents/@{login}","/documents/@{login}.rss","/documents/public","/documents/public.rss","/documents/public/top","/documents/public/trending","/explore/public/observable-highlights","/explore/public/topics","/explore/public/tutorials","/github/oauth","/login","/oembed","/oidc/google","/otp/invite","/project/@{login}/{slug}","/robots.txt","/run","/search","/signup","/signup-avatar","/team/new","/team/{id}/activity","/team/{id}/avatar","/team/{id}/cloud-file/token","/team/{id}/data-connector/token","/team/{id}/data-connectors","/team/{id}/documents","/team/{id}/groups","/team/{id}/invitations","/team/{id}/members","/team/{id}/projects","/team/{id}/recent-views","/team/{id}/secrets","/team/{id}/stats","/user","/user/@{login}","/user/@{login}/followers.json","/user/@{login}/following.json","/user/activity","/user/analytics/attribute","/user/continue-editing","/user/documents","/user/has-private-or-unlisted-documents","/user/likes","/user/recent-views","/user/setting","/user/signpost","/user/stats","/users-exist","/users-suggest-logins","/{redacted}"]
+        }
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "filter",
+          "value": [[1706378158080,1706680074240],[6.064982656,857.7180727]],
+          "predicate": "((\"time\" BETWEEN epoch_ms(1706378158080) AND epoch_ms(1706680074240)) AND (\"latency\" BETWEEN 6.064982655842078 AND 857.7180727449468))",
+          "rows": 6144
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 58,
+            "summary": {
+              "route": {"type":"value","nulls":0,"distinct":58,"common":{"/@{login}/{slug}.js":1,"/@{login}/{slug}@latest.js":1,"/@{login}/{slug}@{version}.tgz":1,"/avatar/@{login}":1,"/avatar/{hash}":1}},
+              "x": {"type":"value","nulls":0,"min":1,"max":30325,"sum":74135}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "click",
+      "selections": [{"name":"filter","value":[["/"]],"predicate":"(\"route\" IN ('/'))","rows":7}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 1,
+          "grid": {"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
+          "data": {
+            "rows": 7,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":123,"max":1699,"sum":4440},
+              "cell_y": {"type":"value","nulls":0,"min":14,"max":40,"sum":162},
+              "value": {"type":"value","nulls":0,"distinct":1,"common":{"/":7}}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 1,
+      "action": "click",
+      "selections": [{"name":"highlight","value":[["/"]],"predicate":"(\"route\" IN ('/'))","rows":7}],
+      "changed": []
+    }
+  ]
+}

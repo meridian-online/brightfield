@@ -1,0 +1,198 @@
+{
+  "example": "nyc-taxi-rides",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "RasterMark",
+          "channels": {"x":{"column":"px","expression":"\"px\""},"y":{"column":"py","expression":"\"py\""}},
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 10384,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":3,"max":333,"sum":1695455},
+              "cell_y": {"type":"value","nulls":0,"min":1,"max":547,"sum":2682218},
+              "value": {"type":"value","nulls":0,"min":1,"max":21,"sum":18773}
+            }
+          }
+        },
+        {
+          "type": "text",
+          "class": "Mark",
+          "channels": {
+            "dx": {"value":10},
+            "dy": {"value":10},
+            "text": {"column":"label","expression":"\"label\""},
+            "fill": {"value":"black"},
+            "fontSize": {"value":"1.2em"},
+            "frameAnchor": {"value":"top-left"}
+          },
+          "data": {"rows":1,"columns":{"label":{"type":"value","values":["Taxi Pickups"]}}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[975000,1005000]},
+        "y": {"type":"linear","time":false,"domain":[190000,240000]},
+        "color": {"type":"symlog","time":false,"domain":[0,21]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "RasterMark",
+          "channels": {"x":{"column":"dx","expression":"\"dx\""},"y":{"column":"dy","expression":"\"dy\""}},
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 11456,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":3,"max":333,"sum":1923158},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":545,"sum":3003418},
+              "value": {"type":"value","nulls":0,"min":1,"max":29,"sum":18076}
+            }
+          }
+        },
+        {
+          "type": "text",
+          "class": "Mark",
+          "channels": {
+            "dx": {"value":10},
+            "dy": {"value":10},
+            "text": {"column":"label","expression":"\"label\""},
+            "fill": {"value":"black"},
+            "fontSize": {"value":"1.2em"},
+            "frameAnchor": {"value":"top-left"}
+          },
+          "data": {"rows":1,"columns":{"label":{"type":"value","values":["Taxi Dropoffs"]}}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[975000,1005000]},
+        "y": {"type":"linear","time":false,"domain":[190000,240000]},
+        "color": {"type":"symlog","time":false,"domain":[0,29]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "rectY",
+          "class": "Mark",
+          "channels": {
+            "x1": {"column":"x1","expression":"floor(\"time\")"},
+            "x2": {"column":"x2","expression":"(1 + floor(\"time\"))"},
+            "y": {"column":"y","expression":"count(*)"},
+            "fill": {"value":"steelblue"},
+            "inset": {"value":0.5}
+          },
+          "data": {
+            "rows": 24,
+            "columns": {
+              "x1": {"type":"value","values":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23]},
+              "x2": {"type":"value","values":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]},
+              "y": {"type":"value","values":[1358,1307,1106,895,675,347,290,293,339,510,767,978,1149,1237,992,814,797,862,900,979,809,816,908,872]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,24]},
+        "y": {"type":"linear","time":false,"domain":[0,1358]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "filter",
+          "value": [[982432.8358,997477.6119],[202545.4545,227545.4545]],
+          "predicate": "((\"px\" BETWEEN 982432.8358208955 AND 997477.6119402986) AND (\"py\" BETWEEN 202545.45454545453 AND 227545.45454545456))",
+          "rows": 14954
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 9242,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":13,"max":332,"sum":1521019},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":545,"sum":2434575},
+              "value": {"type":"value","nulls":0,"min":1,"max":26,"sum":14029}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "filter",
+          "value": [[982432.8358,997477.6119],[202545.4545,227545.4545]],
+          "predicate": "((\"dx\" BETWEEN 982432.8358208955 AND 997477.6119402986) AND (\"dy\" BETWEEN 202545.45454545453 AND 227545.45454545456))",
+          "rows": 13962
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 8204,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":38,"max":333,"sum":1316405},
+              "cell_y": {"type":"value","nulls":0,"min":2,"max":545,"sum":2127838},
+              "value": {"type":"value","nulls":0,"min":1,"max":17,"sum":13619}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 2,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [{"name":"filter","value":[6,18],"predicate":"(\"time\" BETWEEN 6 AND 18)","rows":9043}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 6012,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":13,"max":333,"sum":993864},
+              "cell_y": {"type":"value","nulls":0,"min":1,"max":547,"sum":1601877},
+              "value": {"type":"value","nulls":0,"min":1,"max":13,"sum":8460}
+            }
+          }
+        },
+        {
+          "plot": 1,
+          "mark": 0,
+          "grid": {"bins":[335,550],"x":[975000,1005000],"y":[190000,240000]},
+          "data": {
+            "rows": 6127,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":7,"max":333,"sum":1014187},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":545,"sum":1636739},
+              "value": {"type":"value","nulls":0,"min":1,"max":20,"sum":8230}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

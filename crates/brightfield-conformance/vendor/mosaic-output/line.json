@@ -1,0 +1,28 @@
+{
+  "example": "line",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {"x":{"column":"Date","expression":"\"Date\""},"y":{"column":"Close","expression":"\"Close\""}},
+          "data": {
+            "rows": 1260,
+            "summary": {
+              "Close": {"type":"value","nulls":0,"min":56.254284,"max":190.039993,"sum":144544.6485},
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":1823446339000000}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1368403200000,1525996800000]},
+        "y": {"type":"linear","time":false,"domain":[56.254284,190.039993]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}
