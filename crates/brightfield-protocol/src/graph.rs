@@ -1899,7 +1899,8 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                             continue;
                         }
 
-                        if let (Some(reason), Some(target)) = (degraded, &produced_target) {
+                        let drawn = produced_target.as_ref().or(changed_targets.first());
+                        if let (Some(reason), Some(target)) = (degraded, drawn) {
                             let detail = format!(
                                 "partial lineage: this statement did not parse in full, so \
                                  anything its malformed CTE body reads is missing from the \
@@ -2636,28 +2637,93 @@ steps:
             .any(|e| e.from == "file.x.build/ncen/q2" && e.to == "asset.x.loaded"));
     }
 
+    /// The graph of a one-step Protocol `d` whose step `t` runs `sql`, read
+    /// from its text, with `depends_on` as given.
+    fn graph_of_step(sql: &str, depends_on: &str) -> AssetGraph {
+        let yaml = format!(
+            "name: d\nsteps:\n  - name: t\n    sql: models/t.sql\n    depends_on: [{depends_on}]\n"
+        );
+        let manifest = parse_manifest_str(&yaml).unwrap();
+        let sources = BTreeMap::from([("t".to_string(), Ok(sql.to_string()))]);
+        build_graph(&manifest, &sources)
+    }
+
+    /// Whether `g` holds the edge `from` -> `to` through step `t`.
+    fn wired(g: &AssetGraph, from: &str, to: &str) -> bool {
+        g.edges
+            .iter()
+            .any(|e| e.from == from && e.to == to && e.via.as_deref() == Some("t"))
+    }
+
     #[test]
     fn pds_targetless_statement_fabricates_no_orphan_node() {
-        // An INSERT (no CREATE target) must not fabricate a floating
-        // consumed-relation node with no incident edges.
-        let yaml = "name: d\nsteps:\n  - name: t\n    sql: models/t.sql\n";
-        let manifest = parse_manifest_str(yaml).unwrap();
-        let mut sources = BTreeMap::new();
-        sources.insert(
-            "t".to_string(),
-            Ok(
-                "CREATE TABLE agg AS SELECT 1 AS n;\nINSERT INTO agg SELECT * FROM extra_src;"
-                    .to_string(),
-            ),
+        // An UPDATE's target is not drawn on this route, so neither it nor
+        // what it reads may become a floating node with no incident edges.
+        let g = graph_of_step(
+            "CREATE TABLE agg AS SELECT 1 AS n;\n\
+             UPDATE other SET n = (SELECT max(n) FROM extra_src);",
+            "",
         );
-        let g = build_graph(&manifest, &sources);
         assert!(
-            !g.nodes.keys().any(|k| k.contains("extra_src")),
-            "the INSERT's consumed relation is not fabricated as an orphan node"
+            !g.nodes
+                .keys()
+                .any(|k| k.contains("extra_src") || k.contains("other")),
+            "the UPDATE's relations are not fabricated as orphan nodes: {:?}",
+            g.nodes.keys()
         );
         assert!(
             g.nodes.contains_key("asset.d.agg"),
             "the CREATE target still exists"
+        );
+    }
+
+    #[test]
+    fn a_step_that_only_inserts_wires_its_reads_and_depends_on_into_its_table() {
+        for sql in [
+            "INSERT INTO sink SELECT * FROM src;",
+            "INSERT INTO sink WITH a AS (SELECT * FROM src) SELECT * FROM a;",
+            "WITH a AS (SELECT * FROM src) INSERT INTO sink SELECT * FROM a;",
+        ] {
+            let g = graph_of_step(sql, "build/raw.csv, other");
+            assert_eq!(g.nodes["asset.d.sink"].kind, AssetKind::Table, "{sql}");
+            for from in ["asset.d.src", "file.d.build/raw.csv", "asset.d.other"] {
+                assert!(
+                    wired(&g, from, "asset.d.sink"),
+                    "{sql}: {from}: {:?}",
+                    g.edges
+                );
+            }
+            assert!(
+                !g.nodes.contains_key("asset.d.a"),
+                "{sql}: a CTE is not a table"
+            );
+        }
+    }
+
+    #[test]
+    fn an_insert_changes_the_table_an_earlier_step_creates() {
+        let yaml = "name: d\nsteps:\n  - name: make\n    sql: models/make.sql\n  - name: t\n    sql: models/t.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let sources = BTreeMap::from([
+            (
+                "make".to_string(),
+                Ok("CREATE TABLE sink (n INTEGER);".to_string()),
+            ),
+            (
+                "t".to_string(),
+                Ok("INSERT INTO sink SELECT * FROM src;".to_string()),
+            ),
+        ]);
+        let g = build_graph(&manifest, &sources);
+        assert_eq!(
+            g.nodes["asset.d.sink"].step.as_deref(),
+            Some("make"),
+            "the step that creates the table still owns it"
+        );
+        assert!(wired(&g, "asset.d.src", "asset.d.sink"));
+        assert!(
+            wired(&g, "asset.d.sink", "asset.d.sink"),
+            "the insert is an edge from the table into itself"
         );
     }
 

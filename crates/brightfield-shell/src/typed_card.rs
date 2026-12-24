@@ -16,8 +16,31 @@ use meridian_design::{semantic, spacing};
 use meridian_egui::{key_chip, overlay_frame, Anchor, MeridianUi as _, ModalChrome, Popover};
 
 use crate::design::Mode;
-use crate::step_editor::{paint_completion_row, MAX_VISIBLE_COMPLETIONS, POPUP_MAX_WIDTH};
-use crate::typed_sql::NamesOffered;
+use crate::step_editor::{
+    paint_completion_row, sql_layout_job, MAX_VISIBLE_COMPLETIONS, POPUP_MAX_WIDTH,
+};
+use crate::typed_sql::{CaretFocus, NamesOffered, TypedReads};
+
+/// What the card asks of the statement's reader as it draws: the names that
+/// fit at the caret, and what to mark there.
+pub trait StatementHelp {
+    /// The names that fit at byte `caret` of `text`, and whether they were
+    /// asked for with Ctrl+Space.
+    fn names_at(&mut self, text: &str, caret: usize, asked: bool) -> Option<NamesOffered>;
+    /// The query and the expression or name to mark at byte `caret` of
+    /// `text`.
+    fn focus_at(&mut self, text: &str, caret: usize) -> Option<CaretFocus>;
+}
+
+impl StatementHelp for Option<TypedReads> {
+    fn names_at(&mut self, text: &str, caret: usize, asked: bool) -> Option<NamesOffered> {
+        self.as_mut()?.names_at(text, caret, asked)
+    }
+
+    fn focus_at(&mut self, text: &str, caret: usize) -> Option<CaretFocus> {
+        self.as_mut()?.focus_at(text, caret)
+    }
+}
 
 /// The area the card is drawn in, which is also how the frame names it.
 pub const STATEMENT_CARD_ID: &str = "bf-overlay-statement";
@@ -100,6 +123,9 @@ pub struct StatementCard {
     chrome_height: f32,
     rect: Option<egui::Rect>,
     names: NameList,
+    /// What the field marks, and the text it was worked out for: the query
+    /// the caret is in washed, and the expression or name under it boxed.
+    marked: Option<(String, CaretFocus)>,
 }
 
 /// The list of names at the caret.
@@ -150,6 +176,7 @@ impl StatementCard {
             chrome_height: spacing::SPACE_9 * 2.0,
             rect: None,
             names: NameList::default(),
+            marked: None,
         }
     }
 
@@ -192,6 +219,20 @@ impl StatementCard {
             .map(|item| item.label.clone())
             .zip(self.names.rows.iter().copied())
             .collect()
+    }
+
+    /// The byte of the text the caret was at on the last frame the field had
+    /// the keyboard.
+    #[must_use]
+    pub fn caret(&self) -> Option<usize> {
+        self.names.caret.map(|(byte, _)| byte)
+    }
+
+    /// What the field marked on the last frame: the text it was worked out
+    /// for, and the query washed and the expression boxed in it — a test hook.
+    #[must_use]
+    pub const fn marked(&self) -> Option<&(String, CaretFocus)> {
+        self.marked.as_ref()
     }
 
     /// Take the keys the list of names answers while it is drawn. A key that
@@ -357,15 +398,18 @@ impl StatementCard {
     /// **Draw the card at the top left of `place`**, as wide as `place` and
     /// growing no taller than it, with `said` in the row under the field.
     /// Cmd+Enter and Esc are taken before the field draws, so neither reaches
-    /// it. `offer` answers the names that fit at a byte of the text, and
+    /// it. `help` answers the names that fit at a byte of the text, and
     /// whether they were asked for; the names it gives are listed at the
-    /// caret, and Esc closes that list before it closes the form.
+    /// caret, and Esc closes that list before it closes the form. It also
+    /// answers what to mark at the caret: the query the caret is in is
+    /// washed and the expression or name under it boxed, over the syntax's
+    /// own ink.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         place: egui::Rect,
         said: Option<&TypedSaid>,
-        offer: &mut dyn FnMut(&str, usize, bool) -> Option<NamesOffered>,
+        help: &mut dyn StatementHelp,
     ) -> Option<CardEvent> {
         let id = egui::Id::new(STATEMENT_CARD_ID);
         let field = id.with("statement");
@@ -396,6 +440,23 @@ impl StatementCard {
         if self.focus || ctx.memory(|m| m.focused().is_none()) {
             ctx.memory_mut(|m| m.request_focus(field));
         }
+        // Marked from where the caret stands before this frame's keys move
+        // it; a frame whose keys change the text marks nothing until the next.
+        let caret_now = egui::TextEdit::load_state(ctx, field)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| {
+                self.text
+                    .char_indices()
+                    .nth(range.primary.index.0)
+                    .map_or(self.text.len(), |(byte, _)| byte)
+            })
+            .or_else(|| self.caret());
+        if let Some(caret) = caret_now {
+            if let Some(focus) = help.focus_at(&self.text, caret) {
+                self.marked = Some((self.text.clone(), focus));
+            }
+        }
+        let marked = self.marked.clone();
         let width = place.width().max(0.0);
         let tallest = place.height().max(0.0);
         let field_room = (tallest - self.chrome_height).max(0.0);
@@ -426,11 +487,25 @@ impl StatementCard {
                         .auto_shrink([false, true])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
+                            let dark = ui.visuals().dark_mode;
+                            let font = egui::TextStyle::Monospace.resolve(ui.style());
+                            let mut layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let job = marked_job(
+                                        buf.as_str(),
+                                        marked.as_ref(),
+                                        &font,
+                                        dark,
+                                        wrap,
+                                    );
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
                             egui::TextEdit::multiline(&mut self.text)
                                 .id(field)
                                 .font(egui::TextStyle::Monospace)
                                 .desired_rows(1)
                                 .desired_width(f32::INFINITY)
+                                .layouter(&mut layouter)
                                 .show(ui)
                         });
                     let output = scrolled.inner;
@@ -475,12 +550,49 @@ impl StatementCard {
         let rect = shown.response.rect;
         self.rect = Some(rect);
         self.chrome_height = (rect.height() - field_height).max(0.0);
-        self.list_names(ctx, field, edited, caret, offer);
+        self.list_names(ctx, field, edited, caret, &mut |text, caret, asked| {
+            help.names_at(text, caret, asked)
+        });
         if keep {
             return Some(CardEvent::Keep);
         }
         (!crate::overlays::is_statement(&self.text)).then_some(CardEvent::Searching)
     }
+}
+
+/// The field's layout of `text`: the syntax's ink, with the query and the
+/// expression `marked` washed when `marked` was worked out for `text`,
+/// wrapped at `wrap`.
+fn marked_job(
+    text: &str,
+    marked: Option<&(String, CaretFocus)>,
+    font: &egui::FontId,
+    dark: bool,
+    wrap: f32,
+) -> egui::text::LayoutJob {
+    let mut job = if text.is_empty() {
+        // An empty job lays out no row, so the caret would have no height.
+        let ink = ui_ink(dark);
+        egui::text::LayoutJob::single_section(
+            String::new(),
+            egui::TextFormat::simple(font.clone(), ink),
+        )
+    } else {
+        let (clause, token) = match marked {
+            Some((for_text, focus)) if for_text == text => {
+                (focus.clause.as_ref(), focus.token.as_ref())
+            }
+            _ => (None, None),
+        };
+        sql_layout_job(text, &[], clause, token, font.clone(), dark)
+    };
+    job.wrap.max_width = wrap;
+    job
+}
+
+/// The ink of plain text in the field.
+fn ui_ink(dark: bool) -> egui::Color32 {
+    meridian_egui::theme::to_color32(semantic(dark).text.primary)
 }
 
 #[cfg(test)]

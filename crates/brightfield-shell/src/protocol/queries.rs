@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use brightfield_protocol::contract::CheckSection;
-use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_protocol::contract_graph::{SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::panel::{inspector_for, InspectorFacts};
 use brightfield_workbench::channel::ShelfChannel;
@@ -1236,7 +1236,8 @@ impl ProtocolModel {
 
     /// The step the Step section describes: the picked step, or the one that
     /// makes the selected node, or the canvas's where nothing is selected.
-    fn inspected_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+    #[must_use]
+    pub fn inspected_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
         let node = match self.pick.as_ref() {
             Some(super::Pick::Step(step)) => return Some(step.as_str()),
             Some(super::Pick::Asset(id)) => id,
@@ -1265,6 +1266,19 @@ impl ProtocolModel {
     pub fn inspected_sql_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
         self.inspected_step(canvas_node)
             .filter(|step| matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })))
+    }
+
+    /// What the last run recorded of `step`, or `None` where no run reached it.
+    #[must_use]
+    pub fn recorded_step(&self, step: &str) -> Option<&StepView> {
+        self.steps.get(step)
+    }
+
+    /// Whether `step` is a step the Protocol's manifest holds, as against one
+    /// kept in the window and saved to no file yet.
+    #[must_use]
+    pub fn is_saved_step(&self, step: &str) -> bool {
+        !self.is_typed(step) && self.graph_full.seams.contains_key(step)
     }
 
     /// Whether `step` is an operator step (`op:`) the Protocol's manifest

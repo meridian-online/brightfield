@@ -319,7 +319,8 @@ fn the_foot_shows_the_keys_for_the_focused_pane() {
         "l Enter open or add",
         "a add",
         "Space mark",
-        "/ glob",
+        "/ find",
+        "s newest first",
     ] {
         assert!(list.contains(&key.to_string()), "the list's foot: {list:?}");
     }
@@ -870,6 +871,472 @@ fn new_protocol_a_and_add_source_open_the_browser() {
         Some("sources-browser"),
         "A opens it"
     );
+}
+
+/// A window with one table open, made of a CSV named for `test`.
+fn one_table(test: &str) -> (Window, PathBuf) {
+    let place = input(test);
+    let csv = place.join(format!("{}.csv", test.replace('-', "_")));
+    std::fs::write(&csv, QUAKES).expect("a CSV");
+    let mut win = Window::previewing(instant(Vec::new()));
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    assert!(win.app.own_protocol().is_some(), "{}", win.said());
+    (win, place)
+}
+
+/// `A` in a grid with no second table to append opens the sources browser, and the ribbon shows
+/// the key on Add sources and not on Append rows. With a second table, on the model, the key is no
+/// longer Add sources'.
+#[test]
+fn a_in_a_one_table_grid_opens_the_sources_browser() {
+    let (mut win, place) = one_table("shift-a-grid");
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::data_grid::DATA,
+    ));
+    win.settle();
+    assert!(win.app.add_sources_takes_the_key());
+    let keycap = |win: &Window, longname: &str| {
+        let stages = [
+            brightfield_keys::ribbon::Stage::Connect,
+            brightfield_keys::ribbon::Stage::Shape,
+            brightfield_keys::ribbon::Stage::Model,
+        ];
+        stages
+            .iter()
+            .flat_map(|s| {
+                win.app
+                    .ribbon_views_here(&brightfield_shell::ribbon::stage_commands(*s))
+            })
+            .flatten()
+            .find(|v| v.longname == longname)
+            .unwrap_or_else(|| panic!("{longname} is on a tab"))
+            .keycap
+    };
+    assert_eq!(
+        keycap(&win, "open-sources-browser"),
+        Some(brightfield_keys::keys_label(
+            "shift-a",
+            brightfield_keys::KeyPlatform::host()
+        ))
+    );
+    assert_eq!(keycap(&win, "append-rows"), None);
+    win.run(vec![
+        press_with(egui::Key::A, egui::Modifiers::SHIFT),
+        egui::Event::Text("A".into()),
+    ]);
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("sources-browser"),
+        "{}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    win.app.open_queue().push(OpenRequest::AddSource(second));
+    win.settle();
+    assert!(win.app.model_pane().is_some(), "{}", win.said());
+    assert!(
+        !win.app.add_sources_takes_the_key(),
+        "two tables: the key is the model's"
+    );
+    assert_eq!(keycap(&win, "open-sources-browser"), None);
+}
+
+/// The window goes on drawing while an add runs on a worker, under a sheet Esc does not close,
+/// and shows the Protocol's tables once the add lands.
+#[test]
+fn an_add_runs_on_a_worker_under_a_sheet_until_it_lands() {
+    let (mut win, place) = one_table("worker-add");
+    let runways = place.join("runways.csv");
+    std::fs::write(&runways, CUSTOMERS).expect("a CSV");
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(runways));
+    win.run(Vec::new());
+    win.run(Vec::new());
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("adding-sources"),
+        "{}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    assert!(win.app.model_pane().is_none(), "it has not landed");
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win.app.model_pane().expect("two tables show the model");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
+/// Ask for `source` to be added on a worker, and hold it once it has been read.
+fn hold_an_add(win: &mut Window, source: PathBuf) {
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(source));
+    win.run(Vec::new());
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+}
+
+fn ask_to_close(win: &mut Window) {
+    let mut raw = egui::RawInput::default();
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    win.run_raw(raw);
+    win.settle();
+}
+
+/// The first source renames an Untitled Protocol's folder on the worker, before the add lands. The
+/// window does not call the folder gone meanwhile, and its recent Protocols follow the new name
+/// even when the window has left for the door.
+#[test]
+fn a_first_add_on_a_worker_is_followed_to_its_renamed_folder() {
+    for leaves in [false, true] {
+        let place = input(&format!("worker-first-add-{leaves}"));
+        let csv = place.join("quakes.csv");
+        std::fs::write(&csv, QUAKES).expect("a CSV");
+        let mut win = Window::previewing(instant(Vec::new()));
+        win.app.make_new_protocol_in(&win.ctx.clone(), &place);
+        win.settle();
+        win.key(egui::Key::Escape);
+        let untitled = win.app.empty_protocol().expect("made").dir.clone();
+        hold_an_add(&mut win, csv);
+        win.settle();
+        assert!(!untitled.is_dir(), "the worker has renamed it");
+        assert!(
+            !win.said().contains("moved or deleted"),
+            "leaves: {leaves}: {}",
+            win.said()
+        );
+        if leaves {
+            ask_to_close(&mut win);
+            assert!(win.app.empty_protocol().is_none(), "on the door");
+            // By its new name too it is not opened again before the add ends.
+            win.app
+                .open_queue()
+                .push(OpenRequest::Path(place.join("quakes")));
+            win.settle();
+            assert!(win.app.front_door_is_live(), "{}", win.said());
+            assert!(win.said().contains("still being added"), "{}", win.said());
+        }
+        win.app.hold_worker_opens(false);
+        win.settle();
+        assert_eq!(win.app.own_protocol().is_some(), !leaves, "{}", win.said());
+        let recents = format!("{:?}", win.app.layout().recents);
+        let named = place.join("quakes");
+        assert!(named.is_dir(), "{}", win.said());
+        assert!(
+            recents.contains(&*named.to_string_lossy()),
+            "leaves: {leaves}: {recents}"
+        );
+        assert!(
+            !recents.contains(&*untitled.to_string_lossy()),
+            "leaves: {leaves}: {recents}"
+        );
+    }
+}
+
+/// While an add begun over unsaved work runs, Save writes nothing and says why; and the add waits
+/// for a close question to be answered before it lands.
+#[test]
+fn an_add_holds_off_a_save_and_waits_for_a_close_question() {
+    let (mut win, place) = one_table("worker-add-guards");
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    let filter = |win: &mut Window, condition: &str| {
+        win.app
+            .chart_doc_mut()
+            .apply_grid_view(brightfield_engine::RowsView {
+                condition: Some(condition.to_string()),
+                order: None,
+            });
+        win.settle();
+        assert!(win.app.carries_unsaved_mark(), "the filter is unsaved");
+    };
+    // Saved once, so that a close over the next filter asks: a file only looked at does not.
+    filter(&mut win, "magnitude > 3");
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    win.settle();
+    // The saved step is previewed by a run in the folder, which an add waits for.
+    win.until("the step's preview lands", 120, |w| {
+        !w.app.node_preview_running()
+    });
+    filter(&mut win, "magnitude > 4");
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(second));
+    win.settle();
+    if win.app.open_overlay() == Some("close-question") {
+        win.app.answer_close_question(
+            &ctx,
+            brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+        );
+    }
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    let manifest = win
+        .app
+        .own_protocol()
+        .expect("still held")
+        .dir
+        .join("arcform.yaml");
+    let before = std::fs::read_to_string(&manifest).expect("a manifest");
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Err(_))), "{saved:?}");
+    win.settle();
+    assert!(win.said().contains("still being added"), "{}", win.said());
+    assert_eq!(
+        std::fs::read_to_string(&manifest).expect("a manifest"),
+        before
+    );
+
+    // Work the add was not told to drop, so the close asks.
+    filter(&mut win, "magnitude > 5");
+    ask_to_close(&mut win);
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert!(win.app.model_pane().is_none(), "it waits for the answer");
+    win.app
+        .answer_close_question(&ctx, brightfield_shell::overlays::CloseAnswer::KeepEditing);
+    win.settle();
+    assert!(win.app.model_pane().is_some(), "{}", win.said());
+}
+
+/// While sources are added, the grid of a saved step reads nothing from the Protocol's database:
+/// the add's run writes it, and a read at that moment holds the lock the run needs.
+#[test]
+fn the_window_leaves_the_database_alone_while_sources_are_added() {
+    let (mut win, place) = one_table("worker-add-reads");
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("magnitude > 3".to_string()),
+            order: None,
+        });
+    win.settle();
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    win.settle();
+    win.until("the step's table is read", 120, |w| {
+        !w.app.node_preview_running() && w.app.step_tables_read() > 0
+    });
+    win.settle();
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(second));
+    let read = win.app.step_tables_read();
+    win.run(Vec::new());
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    // The manifest and the database have both changed under the grid by now.
+    win.settle();
+    assert_eq!(win.app.step_tables_read(), read, "{}", win.said());
+
+    win.app.hold_worker_opens(false);
+    win.settle();
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
+/// The unsaved versions the Protocol in `dir` keeps.
+fn unsaved_versions(dir: &Path) -> usize {
+    arc::spec::read_versions(dir)
+        .expect("the log reads")
+        .iter()
+        .filter(|line| line.kind == "unsaved")
+        .count()
+}
+
+/// A Protocol left while sources are added to it is not opened again until they are in: its files
+/// are half written until then. It opens on them once the add ends.
+#[test]
+fn a_protocol_being_added_to_is_not_opened_again_until_the_add_ends() {
+    let (mut win, place) = one_table("worker-add-return");
+    let dir = win.app.own_protocol().expect("one table").dir.clone();
+    let ctx = win.ctx.clone();
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, second);
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    assert_ne!(win.app.open_overlay(), Some("adding-sources"));
+
+    for on_a_worker in [false, true] {
+        win.app.set_opening_protocols_on_a_worker(on_a_worker);
+        for named in [dir.clone(), dir.join("arcform.yaml")] {
+            win.app.open_queue().push(OpenRequest::Path(named));
+            win.settle();
+            assert!(win.app.front_door_is_live(), "{}", win.said());
+            assert!(win.app.opening_protocol().is_none());
+            assert!(win.said().contains("still being added"), "{}", win.said());
+        }
+    }
+
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert!(win.app.front_door_is_live(), "the add lands on no canvas");
+    win.app.set_opening_protocols_on_a_worker(false);
+    win.app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    win.settle();
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
+/// An open that takes an add's place and fails leaves the window on the Protocol being added to,
+/// so the add's sheet stays until the add lands there. Work the add was not told to drop is kept
+/// in Versions first.
+#[test]
+fn an_adds_sheet_stays_while_the_window_holds_its_protocol() {
+    let (mut win, place) = one_table("worker-add-replaced");
+    let dir = win.app.own_protocol().expect("one table").dir.clone();
+    let ctx = win.ctx.clone();
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, second);
+    let missing = place.join("missing").join("arcform.yaml");
+    win.app.open_protocol_path(&ctx, &missing.to_string_lossy());
+    win.settle();
+    assert!(win.app.opening_protocol().is_none(), "the add was replaced");
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&dir));
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("magnitude > 3".to_string()),
+            order: None,
+        });
+    assert!(win.app.carries_unsaved_mark(), "the filter is unsaved");
+    let kept = unsaved_versions(&dir);
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+    assert!(
+        unsaved_versions(&dir) > kept,
+        "the filter is kept before the add lands: {}",
+        win.said()
+    );
+}
+
+/// An open that takes an add's place lands though the add ends first, and the add's sheet goes
+/// with the Protocol it stood over.
+#[test]
+fn an_open_that_takes_an_adds_place_lands_though_the_add_ends_first() {
+    let (mut win, place) = one_table("worker-add-overtaken");
+    let ctx = win.ctx.clone();
+    let newer = win.app.own_protocol().expect("one table").dir.clone();
+    let csv = place.join("overtaken_second.csv");
+    std::fs::write(&csv, QUAKES).expect("a CSV");
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let added_to = win.app.own_protocol().expect("one table").dir.clone();
+    assert_ne!(added_to, newer);
+    let customers = place.join("customers.csv");
+    std::fs::write(&customers, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, customers);
+
+    win.app
+        .open_protocol_in_an_adds_place(&ctx, &newer.to_string_lossy());
+    win.until("the newer open is read", 120, |w| {
+        w.app.opening_protocol().is_some() && w.app.worker_open_read()
+    });
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&added_to));
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    win.app.hold_worker_opens(false);
+    win.run(Vec::new());
+    assert_eq!(
+        win.app.own_protocol().map(|p| &p.dir),
+        Some(&newer),
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.open_overlay(), None);
+    win.run(Vec::new());
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&newer));
+    // The add landed after it: until one does, its Protocol is refused.
+    win.app
+        .open_protocol_path(&ctx, &added_to.to_string_lossy());
+    win.until("the Protocol added to opens again", 120, |w| {
+        w.app.model_pane().is_some()
+    });
+    let pane = win.app.model_pane().expect("the two tables");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
+/// An add to one Protocol does not hold off a Save in another.
+#[test]
+fn an_add_left_behind_does_not_hold_up_another_protocol() {
+    let (mut win, place) = one_table("worker-add-elsewhere");
+    let ctx = win.ctx.clone();
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, second);
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+
+    let other = place.join("worker_add_other.csv");
+    std::fs::write(&other, QUAKES).expect("a CSV");
+    win.app.set_opening_protocols_on_a_worker(false);
+    win.app.open_queue().push(OpenRequest::Path(other));
+    win.settle();
+    assert!(win.app.own_protocol().is_some(), "{}", win.said());
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("magnitude > 3".to_string()),
+            order: None,
+        });
+    win.settle();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    win.app.hold_worker_opens(false);
+    win.settle();
+}
+
+/// An add that fails on the worker says so, and leaves the Protocol and its canvas as they were.
+#[test]
+fn an_add_that_fails_on_a_worker_leaves_the_protocol_open() {
+    let (mut win, place) = one_table("worker-add-fails");
+    let before = win.app.own_protocol().expect("one table").clone();
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app
+        .open_queue()
+        .push(OpenRequest::AddSource(place.join("missing.csv")));
+    win.run(Vec::new());
+    win.until("the add lands", 120, |w| {
+        w.app.opening_protocol().is_none() && w.app.open_overlay().is_none()
+    });
+    win.settle();
+    assert!(win.said().contains("missing.csv"), "{}", win.said());
+    let after = win.app.own_protocol().expect("still open");
+    assert_eq!(after.dir, before.dir);
+    assert_eq!(after.sources.tables.len(), 1);
 }
 
 #[test]

@@ -709,6 +709,20 @@ pub static STEPS: &[Step] = &[
         run: |c| c.python_script("scripts/check-release-readback.py", &[]),
     },
     Step {
+        name: "changelog-selftest",
+        runs: "./scripts/changelog.py self-test",
+        only_in_ci: None,
+        only_at_night: None,
+        run: |c| c.python_script("scripts/changelog.py", &["self-test"]),
+    },
+    Step {
+        name: "changelog-entries",
+        runs: "./scripts/changelog.py check",
+        only_in_ci: None,
+        only_at_night: None,
+        run: |c| c.python_script("scripts/changelog.py", &["check"]),
+    },
+    Step {
         name: "release-tag-selftest",
         runs: "./scripts/check-release-tag.py --self-test",
         only_in_ci: None,

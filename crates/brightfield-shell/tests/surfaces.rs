@@ -1611,6 +1611,17 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          card_frame",
     ),
     (
+        "bf-overlay-adding",
+        "the sheet that stands while sources are being added to a Protocol. It is up \
+         only while a worker adds them, not from a keystroke, so an OverlayCase, \
+         which presses a key over a booted fixture, cannot hold it open. Its \
+         behaviour is sources_browser_view.rs's: \
+         an_adds_sheet_stays_while_the_window_holds_its_protocol and \
+         an_open_that_takes_an_adds_place_lands_though_the_add_ends_first. It is \
+         shown through ModalLayer on the narrow rung, so its scrim and width are \
+         the layer's; what it has is no baseline of its own",
+    ),
+    (
         "bf-overlay-organise-joins",
         "the organise sheet over a Protocol's joins, opened by `o`. It opens only \
          over a model pane of two tables or more, which only a folder opened and \

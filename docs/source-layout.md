@@ -97,6 +97,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
 | `status.rs` | The status band: its leading line, its entries, the command it teaches after a pointer use, and its trailing count. |
 | `step_pane.rs` | `StepPane` (`CanvasHolds::Step`): vertical split SQL editor and live DuckDB preview worker coordinated via `ProtocolDbGate`, CTE cursor/chip switching, multi-output tabs, `op:` values view, `check:`/`measure:` views, two-writer `⌘S` rewrite/record, disk reload, and dirty-buffer retention across in-place reloads. |
+| `step_settings_host.rs` | What the inspector reads from the manifest beside the steps' work: a saved step's settings form, its opening, save and drop, and the parameters a run is given. |
 | `title_band.rs` | The title band: the mark that goes home and opens the menus, the ribbon's tabs, the activity area, Run and Share. |
 | `trust.rs` | Restricted and untrusted Protocols: opening one restricted, the band over its canvas, trusting it or a folder above it, and taking trust away. |
 | `typed.rs` | Statements typed on the chart palette's statement form: what a statement is read against, its rows in the grid, and keeping it as a step. |

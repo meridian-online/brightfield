@@ -85,6 +85,11 @@ pub(super) fn run_header(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
     );
 }
 
+/// A parameter's recorded value, JSON text, as a reader would write it.
+fn param_text(json: &str) -> String {
+    serde_json::from_str::<String>(json).unwrap_or_else(|_| json.to_string())
+}
+
 /// A seam status as ink.
 ///
 /// The three real statuses take the reserved Meridian status inks through the
@@ -611,6 +616,40 @@ impl ProtocolModel {
                 }
             },
         )
+    }
+
+    /// The value the last recorded run used for the parameter `name`.
+    #[must_use]
+    pub fn last_run_param(&self, name: &str) -> Option<String> {
+        let (_, value) = self.run()?.params.iter().find(|(key, _)| key == name)?;
+        Some(param_text(value))
+    }
+
+    /// **The parameters the last run used**, each with its value and where the
+    /// value came from, for the line under the Run log's heading. It is read
+    /// from the run's record, so it is what arc ran with, and a value arc keeps
+    /// out of the record is not shown. `None` when the record names no parameter.
+    #[must_use]
+    pub fn run_params_line(&self) -> Option<String> {
+        if self.last_run_unrecorded() {
+            return None;
+        }
+        let run = self.run().filter(|run| !run.params.is_empty())?;
+        let said: Vec<String> = run
+            .params
+            .iter()
+            .map(|(key, value)| {
+                let from = match run.param_sources.get(key).map(String::as_str) {
+                    Some("cli") => " (set for this run)",
+                    Some("target") => " (from the target)",
+                    Some("env") => " (from the environment)",
+                    Some("default") => " (default)",
+                    _ => "",
+                };
+                format!("{key} = {}{from}", param_text(value))
+            })
+            .collect();
+        Some(said.join(" \u{b7} "))
     }
 
     /// Whether the last run taken in this window ended without a record — see

@@ -39,7 +39,7 @@ pub(super) struct ManifestMark {
 }
 
 impl ManifestMark {
-    fn of(path: &std::path::Path) -> Self {
+    pub(super) fn of(path: &std::path::Path) -> Self {
         let stat = std::fs::metadata(path)
             .ok()
             .map(|m| (m.modified().ok(), m.len()));
@@ -279,7 +279,7 @@ pub(super) struct InspectorDocs<'a> {
 
 /// Draw the one inspector into `body`: each of `sections`, stacked, with the
 /// design system's section header over the body of the pane that describes
-/// it. Returns the section whose header was clicked, for the caller to flip.
+/// it.
 ///
 /// A section's body is the pane that drew it when the rail held three panes,
 /// drawn without its frame: Operation is the operation panel, Column, Reads
@@ -293,7 +293,7 @@ pub(super) fn draw_inspector_sections(
     sections: &[(crate::inspector::Section, bool)],
     docs: InspectorDocs<'_>,
     context: PaneChromeContext<'_>,
-) -> Option<crate::inspector::Section> {
+) -> SectionsAnswer {
     use crate::inspector::Section;
     let InspectorDocs { protocol, charts } = docs;
     let PaneChromeContext {
@@ -324,6 +324,7 @@ pub(super) fn draw_inspector_sections(
     let mut column = chrome::pane_frame(&mut outer, &subject, false, mode);
     let body = column.max_rect();
     let mut toggled = None;
+    let mut param_edit = None;
     // What one closed section below takes: its header and the gap the column
     // leaves before it. An open one also keeps its body's inset above and
     // below, however little room its body is left.
@@ -340,8 +341,14 @@ pub(super) fn draw_inspector_sections(
         let drawn = meridian_egui::section(&mut column, header, |ui| {
             // The body scrolls within the room the headers below leave
             // it, so a tall body cannot push them out of the rail.
-            let room =
+            let mut room =
                 (body.bottom() - headers_below - spacing::SPACE_5 - ui.cursor().min.y).max(0.0);
+            // A long list of parameters leaves half the room to an open Step.
+            if *section == Section::RunParameters
+                && sections[index + 1..].iter().any(|(_, open)| *open)
+            {
+                room /= 2.0;
+            }
             // While the body scrolls its bar keeps its own strip, so it never
             // covers the right-hand ends of a row; the body's own widgets keep
             // the window's floating bars.
@@ -357,6 +364,10 @@ pub(super) fn draw_inspector_sections(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().scroll = content_scroll;
+                    if *section == Section::RunParameters {
+                        param_edit = crate::run_params::draw(ui, &protocol.doc.run_params, mode);
+                        return;
+                    }
                     let item = match section {
                         Section::Operation => crate::operation_panel::OPERATION,
                         Section::Step => PROTOCOL_INSPECTOR,
@@ -403,7 +414,19 @@ pub(super) fn draw_inspector_sections(
         }
     }
     charts.inspector_sections.drawing(None);
-    toggled
+    SectionsAnswer {
+        toggled,
+        param_edit,
+    }
+}
+
+/// What a reader did in the inspector's sections this frame.
+#[derive(Default)]
+pub(super) struct SectionsAnswer {
+    /// The section whose header was clicked, for the caller to flip.
+    pub(super) toggled: Option<crate::inspector::Section>,
+    /// The Run parameters field that was typed in.
+    pub(super) param_edit: Option<crate::run_params::ParamEdit>,
 }
 
 /// The scroll style an inspector section's body scrolls with: `content`'s
@@ -885,6 +908,7 @@ impl MeridianApp {
             || self.charts.doc.making_check().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()
+            || self.charts.doc.making_settings().is_some()
             || self.charts.inspector_retype.picker().is_some()
     }
 
@@ -1029,6 +1053,7 @@ impl MeridianApp {
         self.step_values_revision = self.step_values_revision.wrapping_add(1);
         self.step_values_manifest_mark = None;
         self.step_values_mirrored = None;
+        self.manifest_facts = None;
     }
 
     /// Hand the Step section arc's answer for the selected operator step's

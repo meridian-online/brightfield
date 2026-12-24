@@ -62,6 +62,16 @@ struct Loading {
 /// The statement, caret and whether names were asked for, and the answer.
 type Answered = ((String, usize, bool), Option<NamesOffered>);
 
+impl Names {
+    /// The parser, once it has opened.
+    pub(super) const fn parser(&self) -> Option<&duckdb::Connection> {
+        match &self.parser {
+            Parser::Open(parser) => Some(parser),
+            _ => None,
+        }
+    }
+}
+
 /// What a reader keeps to offer names with.
 #[derive(Default)]
 pub(super) struct Names {
@@ -376,7 +386,7 @@ impl InnermostQuery {
 }
 
 /// The CTEs of one query that are in reach at its caret.
-fn ctes_before_caret(analysis: &CursorAnalysis) -> Vec<CteSpan> {
+pub(super) fn ctes_before_caret(analysis: &CursorAnalysis) -> Vec<CteSpan> {
     let within = analysis
         .active_cte
         .as_ref()
@@ -386,7 +396,7 @@ fn ctes_before_caret(analysis: &CursorAnalysis) -> Vec<CteSpan> {
 
 /// The text inside each pair of brackets that holds a query and byte `caret`,
 /// outermost first.
-fn bracketed_queries_around(text: &str, caret: usize) -> Vec<Range<usize>> {
+pub(super) fn bracketed_queries_around(text: &str, caret: usize) -> Vec<Range<usize>> {
     let tokens = lex_sql(text);
     let is = |t: &SqlToken, word: &str| text[t.span.clone()].eq_ignore_ascii_case(word);
     let mut open: Vec<usize> = Vec::new();
@@ -399,9 +409,21 @@ fn bracketed_queries_around(text: &str, caret: usize) -> Vec<Range<usize>> {
                 continue;
             };
             let inside = tokens[from].span.end..token.span.start;
-            let holds_a_query = ["select", "from", "with"]
-                .iter()
-                .any(|word| is(&tokens[from + 1], word));
+            // The first word past any comment opens the query; `values` only
+            // before a bracket, since a column may be named `values`.
+            let mut code = tokens[from + 1..].iter().filter(|t| {
+                !matches!(
+                    t.kind,
+                    SqlTokenKind::LineComment | SqlTokenKind::BlockComment
+                )
+            });
+            let (first, second) = (code.next(), code.next());
+            let holds_a_query = first.is_some_and(|first| {
+                ["select", "from", "with"]
+                    .iter()
+                    .any(|word| is(first, word))
+                    || (is(first, "values") && second.is_some_and(|t| is(t, "(")))
+            });
             if holds_a_query && inside.start <= caret && caret <= inside.end {
                 around.push(inside);
             }

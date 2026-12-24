@@ -752,23 +752,10 @@ fn model_tables(win: &Window) -> Vec<String> {
     tables
 }
 
-/// The table the grid's last open said it could not draw, read from the file it wrote for it.
-fn refused_table(win: &Window) -> Option<String> {
-    win.app
-        .notifications()
-        .iter()
-        .find(|n| n.title == "Could not open these rows in the grid")
-        .and_then(|n| n.body.as_deref())
-        .and_then(|body| body.split(".grid/").nth(1))
-        .and_then(|rest| rest.split(".parquet").next())
-        .map(str::to_string)
-}
-
 /// Each table of the model that has rows of its own has one row beside the model pane that
 /// opens them, and the click opens that table's rows in the grid with its row selected on
 /// the rail. The rows are clicked in turn, with the model's row taken back to the model between
-/// them. A table whose rows the grid cannot draw says so, naming the file it wrote for that table,
-/// which is the click asking for the right table.
+/// them.
 fn every_table_opens_from_one_row(mut win: Window) {
     let tables = model_tables(&win);
     assert!(!tables.is_empty());
@@ -809,19 +796,13 @@ fn every_table_opens_from_one_row(mut win: Window) {
     for label in controls {
         let row = win.drawn_row(&label);
         win.click(row.rect.center());
-        let Some(table) = win.app.model_grid_table().map(str::to_string) else {
-            let refused = refused_table(&win).unwrap_or_else(|| {
-                let said: Vec<String> = win
-                    .app
-                    .notifications()
-                    .iter()
-                    .map(|n| format!("{}: {}", n.title, n.body.as_deref().unwrap_or("")))
-                    .collect();
-                panic!("a click on {label} opened no table; the window said {said:?}")
+        let table = win
+            .app
+            .model_grid_table()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                panic!("a click on {label} opened no table: {:?}", said(&win));
             });
-            opened.push(refused);
-            continue;
-        };
         assert!(
             win.drawn_row(&label).washed,
             "{label} is not selected while {table} is in the grid"
@@ -2803,7 +2784,7 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
             "shape",
             "CREATE OR REPLACE TABLE sales_named AS SELECT id, name, length(name) AS letters FROM sales",
         ][..],
-        // One row of one column, which the grid cannot draw.
+        // One row of one column, which has nothing to chart.
         &[
             "sql",
             "record",
@@ -2833,11 +2814,27 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
     assert_eq!(
         step_on_canvas(&win).as_deref(),
         Some("sales_count"),
-        "a table the grid cannot draw kept its step from opening: {:?}",
+        "a table with nothing to chart kept its step from opening: {:?}",
         said(&win)
     );
     assert!(said(&win).is_empty(), "{:?}", said(&win));
-    // Asked for those rows from the step, the grid says why it cannot draw them, over the step.
+    // Asked for those rows from the step, the grid opens on them though no column can be charted.
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    assert!(said(&win).is_empty(), "{:?}", said(&win));
+    assert_eq!(win.app.model_grid_table(), Some("sales_count"));
+    // A folder in the place of the file the grid copies the rows to: asked again, it says it
+    // could not open them, over the step.
+    let copy = dir.join(".grid").join("sales_count.parquet");
+    std::fs::remove_file(&copy).expect("the grid's copy of the rows");
+    std::fs::create_dir(&copy).expect("a folder in its place");
+    click_place(&mut win, 0);
+    // From the model, with no grid open, the step still opens when its own table's rows cannot:
+    // another table's grid carries it, and nothing is left to say.
+    let at = mark_of(&win, "sales_count");
+    win.click(at);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_count"));
+    assert!(said(&win).is_empty(), "{:?}", said(&win));
     click_place(&mut win, 0);
     let at = win.drawn_row("sales_named").name_rect.center();
     win.click(at);

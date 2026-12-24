@@ -624,6 +624,9 @@ impl MeridianApp {
         // Keep a brushed selection as the grid's `where` filter, ahead of the
         // grid's cursor keys so Shift+W never falls through to bare `w`.
         self.keep_selection_as_filter_key(&ctx, graph_on_canvas);
+        // `A` where it opens the sources browser, ahead of the grid's keys, whose Append rows
+        // has the same key once there is a second table to append.
+        self.browser_key(&ctx);
         // The grid's cursor keys, ahead of the frame verbs: with the grid
         // focused its keys are the cursor's, and the frame verbs stand down.
         self.grid_cursor_keys(&ctx, graph_on_canvas);
@@ -864,12 +867,7 @@ impl MeridianApp {
         let mut overflow_toggled = false;
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
-            let views = crate::ribbon::ribbon_views(
-                &self.ribbon_groups(),
-                &self.situation(),
-                self.dispatch_context(),
-                brightfield_keys::KeyPlatform::host(),
-            );
+            let views = self.ribbon_views_here(&self.ribbon_groups());
             let mut row = RibbonRowDrawn::default();
             let drawn = Panel::top(panel_id(ribbon_band, "open"))
                 .resizable(false)
@@ -1499,6 +1497,7 @@ impl MeridianApp {
             let figures_drawn =
                 grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
+            self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
@@ -1509,7 +1508,8 @@ impl MeridianApp {
                     })
                     || doc.making_check().is_some()
                     || doc.making_by_example().is_some()
-                    || doc.making_operator().is_some();
+                    || doc.making_operator().is_some()
+                    || doc.making_settings().is_some();
                 let picked_step = self.protocol.doc.model.picked_step().cloned();
                 if picked_step != self.last_picked_step {
                     if picked_step.is_some() && !operation {
@@ -1535,6 +1535,7 @@ impl MeridianApp {
                         || self.charts.inspector_inspected.get().is_some())
                         && !on_graph_or_step,
                     chart: !doc.is_empty() && !on_graph_or_step,
+                    run_parameters: !self.protocol.doc.run_params.is_empty(),
                 };
                 crate::inspector::sections_open(
                     &crate::inspector::sections_for(&selection),
@@ -1551,11 +1552,14 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            self.protocol.doc.holds_manifest = self
+                .step_values_dir()
+                .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
             // Read once this frame's keys have moved the selection, and before
             // the grid asks for the preview that follows the condition.
             self.sync_filter_condition();
             self.protocol.doc.filter_condition = self.filter_condition();
-            let mut inspector_toggled = None;
+            let mut inspector_answer = super::rails::SectionsAnswer::default();
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
             // that follow take the documents apart. The word is
@@ -2257,7 +2261,7 @@ impl MeridianApp {
                             ));
                         }
                         RightRailTab::Inspector => {
-                            inspector_toggled = draw_inspector_sections(
+                            inspector_answer = draw_inspector_sections(
                                 ui,
                                 body,
                                 &inspector_sections,
@@ -2892,7 +2896,10 @@ impl MeridianApp {
             } else {
                 self.inspector_drawn = inspector_sections;
             }
-            if let Some(section) = inspector_toggled {
+            if let Some(edit) = &inspector_answer.param_edit {
+                self.apply_param_edit(edit);
+            }
+            if let Some(section) = inspector_answer.toggled {
                 self.toggle_inspector_section(section);
             }
             if let Some((step, step_body)) = step_pane_render {
@@ -2980,6 +2987,10 @@ impl MeridianApp {
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {
             self.start_edit_operator_step(&step, &ctx);
         }
+        // **Step settings** from the same two places.
+        if let Some(step) = self.protocol.doc.take_step_settings_ask() {
+            self.start_step_settings(&step, &ctx);
+        }
         // An edit of the condition field in the Step section.
         if let Some(edit) = self.protocol.doc.take_condition_edit() {
             self.apply_condition_edit(&ctx, &edit);
@@ -3018,7 +3029,6 @@ impl MeridianApp {
         // ⌘⇧U and ⌘⇧R, which reopen the Protocol as a rename does.
         self.untrust_key(&ctx);
         self.reload_key(&ctx);
-        self.browser_key(&ctx);
         self.new_protocol_key(&ctx);
         self.preferences_key(&ctx);
         // What the menus read until the next frame.

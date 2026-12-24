@@ -739,12 +739,7 @@ impl MeridianApp {
         title: egui::Rect,
         controls: &mut Vec<chrome::NamedControl>,
     ) -> RibbonRowDrawn {
-        let views = crate::ribbon::ribbon_views(
-            &self.ribbon_groups(),
-            &self.situation(),
-            self.dispatch_context(),
-            brightfield_keys::KeyPlatform::host(),
-        );
+        let views = self.ribbon_views_here(&self.ribbon_groups());
         // Anchored to the whole strip of tabs, so a press on another tab moves the row to its
         // commands rather than putting it away; the card is the window's width, so it is
         // clamped to the window's left edge whatever the anchor's. Its body is that less the
