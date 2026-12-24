@@ -265,6 +265,61 @@ impl TestWin {
     }
 }
 
+/// The notice that a folder opened stays up over the window's bottom-right
+/// corner for a few seconds, and takes any click that lands on it. However long
+/// the folder's name and path, it must leave the workbench's left column free.
+#[test]
+fn quick_normalise_takes_a_click_while_the_opened_notice_is_up_for_a_long_folder_path() {
+    let dir = fresh_dir("long-path")
+        .join("p".repeat(100))
+        .join("n".repeat(100));
+    std::fs::create_dir_all(&dir).expect("create the long folder");
+    write_dirty_world_cities_folder(&dir);
+    let mut win = TestWin::open_model_folder(&dir);
+    win.app.model_pane_mut().unwrap().focus.selected =
+        Some(Selection::Relationship("world_cities_countries".into()));
+
+    // Hold the window's clock while the profile is worked out, so the notice is
+    // still up however long that takes.
+    let opened = win.time;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win
+        .app
+        .join_workbench_drawn()
+        .and_then(|d| d.verification_badge.as_deref())
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "Join Profile arrived");
+        std::thread::sleep(Duration::from_millis(15));
+        win.time = opened;
+        win.frame(Vec::new());
+    }
+    win.grow_workbench(false);
+
+    let chip = win
+        .app
+        .join_workbench_drawn()
+        .expect("workbench drew")
+        .normalise_chips
+        .iter()
+        .find(|(label, _)| label == "Trim spaces")
+        .map(|(_, rect)| *rect)
+        .expect("Trim spaces drew");
+    win.click(chip.center());
+    assert!(
+        !win.app.toasts().is_empty(),
+        "the opened notice must still be up when the chip is clicked"
+    );
+    let bar = win
+        .app
+        .join_workbench_drawn()
+        .and_then(|d| d.changes_bar_text.clone());
+    assert!(
+        bar.as_deref().is_some_and(|t| t.contains("Trim spaces")),
+        "the click on Trim spaces must take: {bar:?}"
+    );
+}
+
 #[test]
 fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_columns() {
     let dir = fresh_dir("clean-e2e");

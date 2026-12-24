@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 
 use brightfield_shell::four_square::Cell;
 use brightfield_shell::overlays::CloseAnswer;
+use brightfield_shell::protocol::OUTLINE;
+use brightfield_shell::shelf::Binding;
 use brightfield_shell::window::{CanvasHolds, Leaving, UNSAVED_MARK};
+use brightfield_workbench::PaneKey;
 
 /// What the choropleth's cell is headed with in the four-square.
 const MAP_SAYS: &str = "Fills each country by its rows";
@@ -154,6 +157,29 @@ fn picking_the_map_joins_the_countries_and_a_save_keeps_the_chart_and_its_join()
     assert!(
         tables.iter().any(|(_, label, _)| label == &join),
         "the graph does not hold the join after the Save: {tables:?}"
+    );
+}
+
+/// The map reads its table's join to the countries, which has every column of
+/// the table, so a column put on the colour from the Outline goes on the map.
+#[test]
+fn a_column_from_the_outline_goes_on_the_maps_colour() {
+    let (mut win, at) = drafted("outline");
+    pick(&mut win, at);
+    win.app.chart_doc_mut().select_column("amount");
+    win.settle();
+    assert_eq!(win.app.protocol_model().outline_column(), Some("amount"));
+    assert!(win.app.focus_pane(PaneKey::new(OUTLINE)));
+    win.settle();
+    win.press("z c");
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "the map refused the column: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert_eq!(
+        win.app.shelf_band().expect("a band").channels().colour,
+        Binding::Column("amount".to_string())
     );
 }
 

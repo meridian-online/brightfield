@@ -12,7 +12,7 @@ A Brightfield release is a pushed `vX.Y.Z` tag. `.github/workflows/release.yml` 
 
 | Job | What it does |
 |---|---|
-| `tag-guard` | `scripts/check-release-tag.py` refuses a tag whose number differs from the version in `crates/brightfield-shell/Cargo.toml` or that has no `CHANGELOG.md` section, before anything is built. |
+| `tag-guard` | `scripts/check-release-tag.py` refuses a tag whose number differs from the version in `crates/brightfield-shell/Cargo.toml` or that has no `CHANGELOG.md` section, or a tree with entries left in `changelog.d/`, before anything is built. |
 | `build` | Packages, signs and notarises a `.tar.gz` and a `.dmg` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, each with a `.sha256` sidecar. |
 | `verify` | Runs the packaged binary with the network denied. It reports on its own and does not hold up the jobs after it. |
 | `release` | Publishes the GitHub release, with the tag's changelog section at the head of its notes. |
@@ -61,18 +61,25 @@ git worktree add -b release-X.Y.Z "$MAIN/.claude/worktrees/release-X.Y.Z" origin
 
 Every edit from here to the pull request is to a file in that worktree, and each block below enters it first, since the shell's directory may not carry from one call to the next.
 
-**Reconcile the changelog.** Each pull request with a change a user would notice adds its entry under `## [Unreleased]` as it lands. Read the log above against `[Unreleased]` and add any entry that is missing.
+**Reconcile the changelog.** Each pull request with a change a user would notice adds its entry as a file in `changelog.d/`, which `changelog.d/README.md` describes. Read the log above against those files and add a file for any entry that is missing.
 
 Write each entry in the voice of the existing ones: what a person using the app notices, under `### Added`, `### Changed` or `### Fixed`, with no commit mechanics. Add an entry for anything the release itself ships for the first time, such as a new way of signing or a new install channel, since no pull request adds that line. The section becomes the GitHub release's notes, and this repository is public, so it carries no private planning identifiers.
 
-**Roll the changelog.** Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with today's date (`date +%F`), and put a fresh, empty `## [Unreleased]` above it. The file has no link footer to update. Leave earlier releases' sections as written: each is that release's record, advice included.
+**Roll the changelog.** Gather the files into a `## [X.Y.Z]` section with today's date, then read the section through and put its bullets in the order a reader would want, since they arrive in file-name order:
+
+```bash
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.claude/worktrees/release-X.Y.Z" || exit 1
+python3 scripts/changelog.py gather X.Y.Z     # writes the section and deletes the files it gathered
+```
+
+A pull request that merges after this and before the release pull request ships in the release too, with its entry still in `changelog.d/`, and the tag check refuses that. So before saying the release pull request is ready, run `git fetch origin && git diff --name-only --diff-filter=A HEAD...origin/main -- changelog.d`. If it lists a file, merge `origin/main` into the release branch, move that entry into the section by hand and delete its file. `CHANGELOG.md` has no link footer to update. Leave earlier releases' sections as written: each is that release's record, advice included.
 
 **Bump the version** in `crates/brightfield-shell/Cargo.toml`, the one crate version a release changes, then have Cargo rewrite its line in `Cargo.lock`:
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.claude/worktrees/release-X.Y.Z" || exit 1
 cargo metadata --format-version 1 > /dev/null
-git diff --stat      # CHANGELOG.md, the shell crate's Cargo.toml, and one line of Cargo.lock
+git diff --stat      # CHANGELOG.md, the gathered changelog.d/ files deleted, the shell crate's Cargo.toml, and one line of Cargo.lock
 ```
 
 Other copies of the old version string in the tree, such as cask self-test fixtures and recorded measurements of that build, describe that build. Leave them.
@@ -90,12 +97,12 @@ cargo xtask ci --step fmt
 cargo xtask ci --step clippy
 ```
 
-Commit the three files by name, run `comment-citations`, push, and open the pull request:
+Commit those files by name, run `comment-citations`, push, and open the pull request:
 
 ```bash
 set -e
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.claude/worktrees/release-X.Y.Z"
-git add CHANGELOG.md crates/brightfield-shell/Cargo.toml Cargo.lock
+git add CHANGELOG.md changelog.d crates/brightfield-shell/Cargo.toml Cargo.lock
 git commit -m "Version Brightfield X.Y.Z"
 cargo xtask ci --step comment-citations
 git push -u origin release-X.Y.Z
@@ -113,8 +120,10 @@ Tell Hugh it is ready, with its link, and stop. What he runs next is his, not yo
 
 ```bash
 git switch main && git pull --ff-only
-git tag -a vX.Y.Z -m "Brightfield X.Y.Z" && git push origin vX.Y.Z
+python3 scripts/check-release-tag.py --tag vX.Y.Z && git tag -a vX.Y.Z -m "Brightfield X.Y.Z" && git push origin vX.Y.Z
 ```
+
+If the check names entries left in `changelog.d/`, something merged since the entries were gathered. When all of it merged after the release pull request, he tags that pull request's merge commit instead of `main`'s head. Otherwise a small pull request moves those entries into the section first.
 
 ## 2. Watch the release run
 

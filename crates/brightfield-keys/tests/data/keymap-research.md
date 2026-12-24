@@ -150,6 +150,7 @@ mark's cell rather than popping out, because Esc is the way out. On a settings r
 | `go-to-x-cell` | `x` | 3 / 5 / 3 | `x` = the x channel, printed on the cell; the Shelf context keeps it apart from `cycle-axis-lock` |
 | `go-to-y-cell` | `y` | 3 / 5 / 3 | `y` = the y channel, printed on the cell; the Shelf context keeps it apart from `yank-address` |
 | `go-to-colour-cell` | `c` | 3 / 5 / 3 | `c` = colour, printed on the cell; the Shelf context keeps it apart from `cycle-colour-scheme` |
+| `add-shelf-layer` | `a` | 3 / 5 / 4 | `a` = add, the button's own word; opens the Add layer sheet from the band or an open list; a Data verb |
 | `move-shelf-next-row` | `j` · `down` | 5 / 4 / 5 | home-row `j` = down/next (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `j` |
 | `move-shelf-prev-row` | `k` · `up` | 5 / 4 / 5 | home-row `k` = up/prev (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `k` |
 | `move-shelf-left` | `h` · `left` | 5 / 4 / 5 | home-row `h` = left (vim), as drawn: mark, x, y, colour run left to right; stops at the mark |
@@ -365,6 +366,7 @@ The sources browser follows yazi: three columns, the places, the current folder'
 | `mark-or-accept` | `space` | 4 / 4 / 5 | `space` = toggle the selection (yazi, ranger); accepts or drops a join on a folder's canvas |
 | `next-browser-pane` | `tab` | 3 / 3 / 4 | `tab` = the next pane (dual-pane file managers, a dialog's next control) |
 | `type-glob` | `/` | 3 / 4 / 5 | `/` = search and filter (vim, less, yazi's filter) |
+| `sort-browser-list` | `s` | 3 / 5 / 4 | `s` = sort; ranger and lf also lead their sort keys with `s`; one key turns the list between newest first and by name |
 | `fill-browser-with-preview` | `g t` | 2 / 3 / 3 | a `g` chord, so a stray `g` changes nothing; a filled canvas has room for a folder's joins |
 | `switch-folder-preview` | `v` | 3 / 5 / 4 | `v` = view, as the model pane's `v` steps its views |
 | `close-sources-browser` | `escape` | 4 / 4 / 5 | esc = close the sheet (macOS sheets, the Esc ladder) |

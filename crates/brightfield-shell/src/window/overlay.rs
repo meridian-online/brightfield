@@ -81,6 +81,9 @@ pub(super) enum Overlay {
     AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
+    /// Sources being added to the open Protocol on a worker, by name. It has no answer and stands
+    /// until the add lands, so nothing edits the Protocol's files while the add rewrites them.
+    Adding(String),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
     /// untick the ones to drop.
     OrganiseJoins(Box<crate::organise_joins::Organise>),
@@ -113,6 +116,9 @@ pub(super) enum Overlay {
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
 }
+
+/// What the sheet over an add says.
+const ADDING_BODY: &str = "Reading the data and checking its columns.";
 
 const EXPORT_REPORT_CONFIRM_TITLE: &str = "Export report with failed premise checks?";
 const EXPORT_REPORT_CONFIRM_ACTION: &str = "Export flagged PDF";
@@ -686,17 +692,26 @@ impl MeridianApp {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
                 let before = card.text().to_owned();
-                let typed = &mut self.typed;
-                let event = card.show(ctx, place, said.as_ref(), &mut |text, caret, asked| {
-                    typed.as_mut()?.names_at(text, caret, asked)
-                });
+                let event = card.show(ctx, place, said.as_ref(), &mut self.typed);
                 if let Some(typed) = self.typed.as_mut() {
                     let now = std::time::Instant::now();
                     if card.text() != before {
                         typed.edit(card.text(), now);
+                        // The grid drew before the edit, which may have
+                        // brought back the statement its rows are of.
+                        ctx.request_repaint();
+                    }
+                    // The grid previews the part of the statement the caret
+                    // is in, when it is in one.
+                    if let Some(caret) = card.caret() {
+                        typed.caret_at(card.text(), caret);
                     }
                     typed.tick(now);
                     if typed.poll() {
+                        ctx.request_repaint();
+                    }
+                    // The grid has drawn this frame, so it fades on the next.
+                    if typed.fade_once_said(now) {
                         ctx.request_repaint();
                     }
                     // Asked again each frame, because a frame drawn for any
@@ -905,6 +920,21 @@ impl MeridianApp {
                 if open.sheet.reading() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
+            }
+            Overlay::Adding(what) => {
+                let title = format!("Adding {what}");
+                let chrome = ModalChrome::new().title(&title).without_esc_hint().narrow();
+                ModalLayer::show(ctx, "bf-overlay-adding", &chrome, |ui| {
+                    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(ADDING_BODY)
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    });
+                });
+                close = false;
             }
             Overlay::OrganiseJoins(sheet) => {
                 // A modal card of the default width: its keys, Esc among them, are the sheet's,
@@ -1226,7 +1256,9 @@ impl MeridianApp {
             self.answer_which_chart(ctx, answer);
         }
         if let Some(table) = add_layer_table {
-            self.add_layer_from_table(ctx, &table);
+            if self.add_layer_from_table(ctx, &table) {
+                self.shelf_take_keys();
+            }
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
@@ -1318,6 +1350,7 @@ impl MeridianApp {
             Overlay::RenameChart(_) => "rename-chart",
             Overlay::AddToDashboard(_) => "add-to-dashboard",
             Overlay::SourcesBrowser(_) => "sources-browser",
+            Overlay::Adding(_) => "adding-sources",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
             Overlay::ShareProtocol(_) => "share-protocol",
