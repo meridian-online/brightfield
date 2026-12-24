@@ -7,6 +7,8 @@
 //! command line for a single launch.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -221,17 +223,115 @@ pub fn save(appearance: Appearance) -> Result<(), String> {
     save_to(&path, appearance)
 }
 
+/// How long a reading of the system's reduced-motion setting is kept before it is read again.
+const REDUCE_MOTION_KEPT: Duration = Duration::from_secs(1);
+
+/// A reading of a system setting, with when it was taken.
+type Reading = Mutex<Option<(Instant, bool)>>;
+
+/// The setting `kept` holds, read again with `read` when `kept` holds none or its reading is
+/// `for_how_long` old at `now`. A setting the system cannot answer for (`read` gives `None`)
+/// is `false`, and that answer is kept as any other is.
+fn reading_kept(
+    kept: &Reading,
+    now: Instant,
+    for_how_long: Duration,
+    read: impl FnOnce() -> Option<bool>,
+) -> bool {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    match *kept {
+        Some((at, value)) if now.saturating_duration_since(at) < for_how_long => return value,
+        _ => {}
+    }
+    let value = read().unwrap_or(false);
+    *kept = Some((now, value));
+    value
+}
+
 /// Whether the person has asked the system for less motion, which stills the loading cue.
 ///
-/// No platform's setting is read yet, so this answers `false` everywhere.
+/// On macOS this is System Settings' Reduce motion, read from the shared workspace once a
+/// second at most, since the cue asks on every frame it is drawn. No other platform's setting
+/// is read, and those answer `false`.
 #[must_use]
-pub const fn reduce_motion() -> bool {
-    false
+pub fn reduce_motion() -> bool {
+    static KEPT: Reading = Mutex::new(None);
+    reading_kept(
+        &KEPT,
+        Instant::now(),
+        REDUCE_MOTION_KEPT,
+        system_reduce_motion,
+    )
+}
+
+/// The system's reduced-motion setting, or `None` where it cannot be read.
+#[cfg(target_os = "macos")]
+fn system_reduce_motion() -> Option<bool> {
+    crate::mac_open::reduce_motion_setting()
+}
+
+/// The system's reduced-motion setting, which this platform is not asked for.
+#[cfg(not(target_os = "macos"))]
+const fn system_reduce_motion() -> Option<bool> {
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_is_read_once_while_its_reading_is_fresh() {
+        let kept: Reading = Mutex::new(None);
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut reads = 0;
+        assert!(reading_kept(&kept, start, second, || {
+            reads += 1;
+            Some(true)
+        }));
+        // Within the second the kept answer stands, though the system would now say otherwise.
+        let soon = start + Duration::from_millis(999);
+        assert!(reading_kept(&kept, soon, second, || {
+            reads += 1;
+            Some(false)
+        }));
+        assert_eq!(reads, 1, "a fresh reading was read again");
+        // A second on, it is read again and the new answer is the one kept.
+        let later = start + second;
+        assert!(!reading_kept(&kept, later, second, || {
+            reads += 1;
+            Some(false)
+        }));
+        assert_eq!(reads, 2, "a reading a second old was not read again");
+        assert!(!reading_kept(&kept, later, second, || Some(true)));
+    }
+
+    #[test]
+    fn a_setting_the_system_cannot_answer_for_is_off_and_is_not_asked_again_at_once() {
+        let kept: Reading = Mutex::new(None);
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut reads = 0;
+        assert!(!reading_kept(&kept, start, second, || {
+            reads += 1;
+            None
+        }));
+        assert!(!reading_kept(&kept, start, second, || {
+            reads += 1;
+            None
+        }));
+        assert_eq!(
+            reads, 1,
+            "an unanswered setting was asked for twice in a second"
+        );
+    }
+
+    #[test]
+    fn reduced_motion_answers_without_a_window() {
+        // Whatever this machine is set to, two readings within the second agree.
+        assert_eq!(reduce_motion(), reduce_motion());
+    }
 
     #[test]
     fn appearance_parses_and_round_trips() {
