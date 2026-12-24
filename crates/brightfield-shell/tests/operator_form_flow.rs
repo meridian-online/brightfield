@@ -189,6 +189,7 @@ static PARQUET_SLOT: OperatorUi = OperatorUi {
     defaults: parquet_defaults,
     field_widget: None,
     name_rule: parquet_name,
+    follow: None,
 };
 
 fn dlt_defaults(_: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -215,6 +216,7 @@ static DLT_SLOT: OperatorUi = OperatorUi {
     defaults: dlt_defaults,
     field_widget: None,
     name_rule: dlt_name,
+    follow: None,
 };
 
 fn splink_defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -264,6 +266,7 @@ static SPLINK_SLOT: OperatorUi = OperatorUi {
     defaults: splink_defaults,
     field_widget: None,
     name_rule: splink_name,
+    follow: None,
 };
 
 fn write_manifest_protocol(dir: &Path, name: &str) {

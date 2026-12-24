@@ -1150,13 +1150,14 @@ fn derive_badges(
         let mut badges = BTreeSet::new();
         match &seam.kind {
             SeamKind::Op { name, .. } => match name.as_str() {
-                "http_fetch" | "opendal_fetch" | "html_link_discover" => {
+                "http_fetch" | "opendal_fetch" | "opendal_list" | "opendal_put"
+                | "html_link_discover" => {
                     badges.insert(KindBadge::Http);
                 }
                 "dlt" => {
                     badges.insert(KindBadge::Dlt);
                 }
-                "archive_extract" => {
+                "archive_extract" | "archive_create" => {
                     badges.insert(KindBadge::Zip);
                 }
                 EXPORT_OP => {
@@ -1177,7 +1178,10 @@ fn derive_badges(
                 "uv" => {
                     badges.insert(KindBadge::Python);
                 }
-                "ducklake_write" | "ducklake_publish" | "lake_descriptor" => {
+                // The file readers each load a table into the Protocol's
+                // database inside arc.
+                "ducklake_write" | "ducklake_publish" | "lake_descriptor" | "statistics_read"
+                | "pdf_read" | "evtx_read" => {
                     badges.insert(KindBadge::DuckDb);
                 }
                 _ => {
@@ -2687,6 +2691,40 @@ steps:
         assert!(class.step_kinds["s_sql"].contains(&KindBadge::Sql));
         assert!(class.step_kinds["s_join"].contains(&KindBadge::Join));
         assert!(class.step_kinds["s_cmd"].contains(&KindBadge::Shell));
+    }
+
+    #[test]
+    fn a_file_reader_step_carries_the_duckdb_badge_and_not_the_shells() {
+        let ops = [
+            ("statistics_read", KindBadge::DuckDb),
+            ("pdf_read", KindBadge::DuckDb),
+            ("evtx_read", KindBadge::DuckDb),
+            ("opendal_list", KindBadge::Http),
+            ("opendal_put", KindBadge::Http),
+            ("archive_create", KindBadge::Zip),
+            ("bun", KindBadge::Shell),
+        ];
+        let mut seams = BTreeMap::new();
+        for (idx, (op, _)) in ops.iter().enumerate() {
+            let kind = SeamKind::Op {
+                name: (*op).into(),
+                version: "1".into(),
+            };
+            seams.insert((*op).to_string(), simple_seam(op, idx, kind));
+        }
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: BTreeMap::new(),
+            seams,
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let class = classify_graph(&graph, &empty_input(&sql_sources, &source_steps));
+        for (op, badge) in ops {
+            assert_eq!(class.step_kinds[op], vec![badge], "{op}");
+        }
     }
 
     #[test]

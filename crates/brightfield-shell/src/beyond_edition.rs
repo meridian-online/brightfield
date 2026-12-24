@@ -176,6 +176,19 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("ducklake_write", None),
     ("convert_charset", None),
     ("encrypt_column", None),
+    ("opendal_list", None),
+    ("opendal_put", None),
+    ("statistics_read", None),
+    ("pdf_read", None),
+    ("evtx_read", None),
+    ("bun", Some("bun")),
+    ("uvr", Some("uvr")),
+    ("standardise_contact", None),
+    ("parse_international_address", None),
+    ("reconcile", None),
+    ("archive_create", None),
+    ("stata_write", None),
+    ("google_sheets_write", None),
 ];
 
 /// The schemes of an address DuckDB reaches through its `azure` extension, which the app does not

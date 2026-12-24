@@ -480,6 +480,10 @@ pub struct MakingOperator {
     pub expanded_groups: BTreeSet<String>,
     /// Whether the user has manually edited `draft.step_name`.
     pub step_name_edited: bool,
+    /// The value the slot's [`OperatorUi::follow`] hook last gave its key,
+    /// while the key still holds it; `None` once the reader has typed another
+    /// value there, when the slot has no hook, or when a saved step is edited.
+    pub followed: Option<String>,
     /// Whether initial keyboard focus has been placed.
     pub initial_focus_done: bool,
     /// Event raised on the last frame the form drew.
@@ -547,10 +551,20 @@ impl MakingOperator {
             optional_expanded: false,
             expanded_groups: BTreeSet::new(),
             step_name_edited: false,
+            followed: None,
             initial_focus_done: false,
             event: OperatorFormEvent::None,
             multiline_ids: Vec::new(),
         };
+        making.followed = making.follow_now().and_then(|(key, value)| {
+            (making
+                .draft
+                .with
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                == Some(value.as_str()))
+            .then_some(value)
+        });
         making.seed_buffers_from_draft();
         // Expand optional settings automatically when editing a step that
         // already sets one of the folded optional keys.
@@ -679,6 +693,40 @@ impl MakingOperator {
             | SchemaWidgetKind::Boolean
             | SchemaWidgetKind::StringPlain
             | SchemaWidgetKind::StringArray => {}
+        }
+    }
+
+    /// What the slot's [`OperatorUi::follow`] hook gives for the draft as it
+    /// stands: the key that follows and its value. `None` when the slot has no
+    /// hook, or when a saved step is edited, whose table later steps may read.
+    fn follow_now(&self) -> Option<(&'static str, String)> {
+        if self.mode != OperatorFormMode::Create {
+            return None;
+        }
+        let hook = self.slot?.follow?;
+        hook(&self.draft)
+    }
+
+    /// Run the slot's [`OperatorUi::follow`] hook after a change: its key takes
+    /// the new value while it still holds the last one given, and stops
+    /// following once it holds anything else.
+    pub fn apply_follow(&mut self) {
+        let Some(last) = self.followed.clone() else {
+            return;
+        };
+        let Some((key, next)) = self.follow_now() else {
+            return;
+        };
+        let held = self.draft.with.get(key).and_then(serde_json::Value::as_str);
+        if held != Some(last.as_str()) {
+            self.followed = None;
+            return;
+        }
+        if next != last {
+            self.draft
+                .with
+                .insert(key.to_string(), serde_json::Value::String(next.clone()));
+            self.followed = Some(next);
         }
     }
 
@@ -1356,6 +1404,7 @@ pub fn draw_operator_form(
     }
 
     if changed {
+        making.apply_follow();
         if !making.step_name_locked() && !making.step_name_edited {
             if let Some(slot) = making.slot {
                 let proposed = (slot.name_rule)(&making.draft);
@@ -2862,6 +2911,7 @@ mod tests {
             defaults: empty_defaults,
             field_widget: Some(custom_dest),
             name_rule: export_name,
+            follow: None,
         };
 
         let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
@@ -2944,6 +2994,7 @@ mod tests {
             defaults: empty_defaults,
             field_widget: Some(mutate_dest),
             name_rule: export_name,
+            follow: None,
         };
 
         let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
@@ -3018,5 +3069,134 @@ mod tests {
             },
         );
         assert_eq!(making.draft.step_name, "export_orders");
+    }
+
+    fn pdf_read_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "pdf_read".to_string(),
+            kind: "operator".to_string(),
+            stage: "connect".to_string(),
+            version: "1".to_string(),
+            title: "Read the text of a PDF".to_string(),
+            sentence: "Reads the text of a PDF into a table.".to_string(),
+            aliases: Vec::new(),
+            summary: "PDF read.".to_string(),
+            reads: vec![role("path", "file", true)],
+            writes: vec![role("output", "table", true)],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string" },
+                    "output": { "type": "string" },
+                    "on_error": { "type": "string", "enum": ["fail", "skip"], "default": "fail" }
+                },
+                "required": ["path", "output"]
+            }),
+            wraps: Vec::new(),
+            example: "- name: report_pages\n  op: pdf_read@1\n  with:\n    path: raw/annual-report.pdf\n    output: report_pages\n".to_string(),
+        }
+    }
+
+    fn making_pdf_read(mode: OperatorFormMode, output: &str) -> MakingOperator {
+        let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
+        draft.step_name = "read_pdf".to_string();
+        draft.with.insert(
+            "output".to_string(),
+            serde_json::Value::String(output.to_string()),
+        );
+        MakingOperator::new(OperatorFormInit {
+            mode,
+            slot: Some(&operator_ui::pdf_read::UI),
+            description: pdf_read_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        })
+    }
+
+    fn set_with(making: &mut MakingOperator, key: &str, value: &str) {
+        making.draft.with.insert(
+            key.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+        making.apply_follow();
+    }
+
+    fn with_str<'a>(making: &'a MakingOperator, key: &str) -> Option<&'a str> {
+        making
+            .draft
+            .with
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    }
+
+    #[test]
+    fn a_followed_output_takes_the_files_stem_until_the_reader_types_a_name() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "pdf_pages");
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages"));
+
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        set_with(&mut making, "path", "raw/Annual Report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("annual_report"));
+        making.draft.with.remove("path");
+        making.apply_follow();
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages"));
+
+        set_with(&mut making, "output", "pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/other.pdf");
+        assert_eq!(with_str(&making, "output"), Some("pages"));
+        // Typing the derived name back does not start the following again.
+        set_with(&mut making, "output", "other");
+        set_with(&mut making, "path", "raw/third.pdf");
+        assert_eq!(with_str(&making, "output"), Some("other"));
+    }
+
+    #[test]
+    fn an_output_that_is_not_the_derived_name_is_never_followed() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "my_pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("my_pages"));
+    }
+
+    #[test]
+    fn a_saved_steps_output_does_not_follow_its_path() {
+        let mut making = making_pdf_read(OperatorFormMode::Edit, "pdf_pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages"));
+    }
+
+    #[test]
+    fn typing_a_path_in_the_drawn_form_moves_the_output_and_the_step_name() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "pdf_pages");
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = draw_operator_form(&mut making, ui, Mode::Light);
+        });
+        ctx.memory_mut(|m| m.request_focus(field_id("path")));
+        let mut event = OperatorFormEvent::None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("raw/report.pdf".to_string())],
+                ..Default::default()
+            },
+            |ui| {
+                event = draw_operator_form(&mut making, ui, Mode::Light);
+            },
+        );
+        assert_eq!(event, OperatorFormEvent::Changed);
+        assert_eq!(with_str(&making, "path"), Some("raw/report.pdf"));
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        assert_eq!(making.draft.step_name, "read_report");
+        assert!(making.can_keep(), "{:?}", making.first_fault());
     }
 }
