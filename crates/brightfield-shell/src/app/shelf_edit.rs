@@ -447,6 +447,7 @@ fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
             }
             BinOperand::Expression(sql) => sql_columns(sql, out),
         },
+        SpecValue::Transform(computed) => columns_named(&computed.written, out),
         SpecValue::Expression(node) => node.spans.iter().for_each(|span| sql_columns(span, out)),
         SpecValue::Array(items) => items.iter().for_each(|v| columns_named(v, out)),
         SpecValue::Object(map) => {

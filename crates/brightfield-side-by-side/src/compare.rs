@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use arrow::compute::kernels::cast_utils::string_to_timestamp_nanos;
 use brightfield_render::mark::parse_colour_literal;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_spec::vocab::is_colour_literal;
@@ -559,7 +560,16 @@ pub fn same_scale(a: &Scale, b: &Scale) -> bool {
         && a.domain
             .iter()
             .zip(&b.domain)
-            .all(|(a, b)| same_value(a, b))
+            .all(|(a, b)| same_value(a, b) || same_day(a, b))
+}
+
+/// Whether Brightfield's name for a category is the day Mosaic holds as an
+/// instant: a band scale of dates is written in text here.
+fn same_day(theirs: &Value, ours: &Value) -> bool {
+    let (Some(ms), Some(written)) = (theirs.as_i64(), ours.as_str()) else {
+        return false;
+    };
+    string_to_timestamp_nanos(written).is_ok_and(|ns| ns / 1_000_000 == ms)
 }
 
 fn described(s: &Scale) -> String {
@@ -628,6 +638,18 @@ mod tests {
         assert_eq!(grid_with([2.0, 2.0, 2.0], true), ["a mark, counts"]);
         assert_eq!(grid_with([2.0, 1.0, 3.0], true), ["a mark, rows"]);
         assert_eq!(grid_with([1.0, 2.0, 4.0], true), ["a mark, total"]);
+    }
+
+    #[test]
+    fn a_band_of_dates_is_the_days_mosaic_holds() {
+        let band = |domain| Scale {
+            kind: "band".to_string(),
+            domain,
+        };
+        let theirs = band(vec![json!(1_325_376_000_000_i64)]);
+        assert!(same_scale(&theirs, &band(vec![json!("2012-01-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("2012-02-01")])));
+        assert!(!same_scale(&theirs, &band(vec![json!("January")])));
     }
 
     #[test]

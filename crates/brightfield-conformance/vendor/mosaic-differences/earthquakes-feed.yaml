@@ -24,11 +24,6 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 3 (geo), r
-  mosaic: 352 values, 281.838 to 10000000, sum 30534500
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 3 (geo), title
   mosaic: '352 values, 346 different: M 2.8 - 7 km SW of Volcano, Hawaii x2, M 4.2 - 121 km WNW of Aykol, China x2, M 4.3 - 127 km WNW of Aykol, China x2'
   brightfield: not read
@@ -38,8 +33,3 @@
   mosaic: '352 values, 352 different: https://earthquake.usgs.gov/earthquakes/eventpage/ak02410h1tlw x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410mid1x x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovazu x1'
   brightfield: not read
   cause: mark-options
-- layer: 3
-  at: plot 1, r scale
-  mosaic: pow 0 to 10000000
-  brightfield: none
-  cause: scale-types

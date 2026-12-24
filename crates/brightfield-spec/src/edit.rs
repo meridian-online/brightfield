@@ -1557,7 +1557,9 @@ fn resolve_derived_title(
 fn derived_axis_column(plot: &PlotNode, channel_key: &str) -> Option<String> {
     plot.items.iter().find_map(|c| match c {
         Component::Mark(m) => match m.options.get(channel_key) {
-            Some(ValueOrParamRef::Value(SpecValue::String(col))) => Some(col.clone()),
+            Some(ValueOrParamRef::Value(SpecValue::String(_) | SpecValue::Transform(_))) => {
+                crate::transform::channel_output(m, channel_key).map(|output| output.label)
+            }
             _ => None,
         },
         _ => None,

@@ -8,15 +8,11 @@
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as an opacity, a curve, a tip or a link.
+  missing: An option written on the mark is not read, such as an opacity, a curve, a tip, a link, a `filter` or the `y1` and `y2` of an area.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels
   missing: 'Labels listed in the spec itself, as `text: [''2019'']`, are not drawn.'
-- id: channel-expressions
-  missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
-- id: parameter-columns
-  missing: A channel whose column is named by a parameter is not read.
 - id: data-file-options
   missing: A data file's `where` and `select` are not read, so every row and column loads.
 - id: failing-queries
@@ -36,9 +32,9 @@
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
-  missing: 'The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for.'
+  missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
 - id: grouping-column
-  missing: The column `z` that splits a line, or `null` to keep it whole, is not read.
+  missing: The column `z` that splits a line or a stack, or `null` to keep it whole, is not read.
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
 - id: scale-types

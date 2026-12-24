@@ -804,8 +804,8 @@ const CSS_COLOUR_KEYWORDS: &[(&str, Option<[u8; 3]>)] = &[
 /// `parse::transforms::binned_histogram` for why a grouped one may not be); and
 /// `brightfield_render::channel::ChannelMap::from_mark` binds such a string as
 /// the mark's constant ink instead of as a column name. Unrecognised ⇒ treated
-/// as a column, which is the safe direction: the spec keeps its
-/// uncomputed-transform diagnostic instead of drawing a lie.
+/// as a column, which is the safe direction: a missing column is reported, and
+/// a wrong colour is not.
 ///
 /// **Recognising a literal is not the same as being able to paint it.** This
 /// answers "is it a colour, or a column"; [`css_colour_keyword_rgb`] answers

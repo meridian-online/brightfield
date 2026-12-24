@@ -6,7 +6,7 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{merge_linear_scale, ScaleSet};
+use crate::scale::{merge_edges, ScaleSet};
 
 use super::{
     apply_highlight, column_as_f64, inset_rect, remainder_ink, selected_counts,
@@ -294,21 +294,17 @@ impl MarkRenderer for RectRenderer {
         // Synthesise one shared Channel::X (Y) Linear scale spanning both edges,
         // so both endpoints map through the SAME scale (not their own X1/X2).
         //
-        // KNOWN LIMITATION (inherited from `merge_linear_scale`, shared with the
-        // regression/density synthesis; see the rect-marks follow-up memo):
-        //   * If a sibling mark in the same plot already set a NON-linear
-        //     Channel::X/Y (a line over a Timestamp → Time, a bar over a Band),
-        //     `merge_linear_scale` leaves it untouched, so this rect's extent
-        //     never widens that axis and bins past the sibling's domain clip.
-        //   * A standalone time-binned rect synthesises a plain Linear scale over
-        //     raw-microsecond edges (`column_as_f64` casts Timestamp → µs), so the
-        //     axis shows microsecond integers rather than a Time scale.
-        // Both await time/band-aware ranged-axis synthesis; geometry is correct.
+        // KNOWN LIMITATION:
+        //   * A sibling's BAND axis is left as it is, so this rect's extent does
+        //     not widen it.
+        //   * A rect with `x1` and `x2` over times and no `x` gets a plain Linear
+        //     scale over raw microseconds, so its axis shows integers. A bin
+        //     over dates binds `x` too, and has a time axis.
         if let (Some(x1c), Some(x2c)) = (channel_map.get(Channel::X1), channel_map.get(Channel::X2))
         {
             if let (Some(x1), Some(x2)) = (column_as_f64(batch, x1c), column_as_f64(batch, x2c)) {
                 if let Some((min, max)) = columns_extent(&[&x1, &x2]) {
-                    merge_linear_scale(scales, Channel::X, min, max, x_range);
+                    merge_edges(scales, Channel::X, min, max, x_range);
                 }
             }
         }
@@ -316,7 +312,7 @@ impl MarkRenderer for RectRenderer {
         {
             if let (Some(y1), Some(y2)) = (column_as_f64(batch, y1c), column_as_f64(batch, y2c)) {
                 if let Some((min, max)) = columns_extent(&[&y1, &y2]) {
-                    merge_linear_scale(scales, Channel::Y, min, max, y_range);
+                    merge_edges(scales, Channel::Y, min, max, y_range);
                 }
             }
         }

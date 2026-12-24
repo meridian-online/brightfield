@@ -19,40 +19,10 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 1 (rectY), x1
-  mosaic: 159 values, 67.5 to 94, sum 12877 (#a1f68860)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 1 (rectY), x2
-  mosaic: 159 values, 68 to 94.5, sum 12956.5 (#b49d5fe7)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 1 (rectY), y
-  mosaic: 159 values, 1 to 1406, sum 48000 (#b2e24b98)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
   at: plot 1, mark 1 (rectY), z
   mosaic: '159 values, 3 different: v2 x54, v1 x53, v3 x52 (#7843f596)'
   brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 1 (rectY), fill
-  mosaic: '159 values, 3 different: v2 x54, v1 x53, v3 x52 (#7843f596)'
-  brightfield: '48000 values, 3 different: v1 x19200, v3 x19200, v2 x9600 (#32c9d099)'
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, x scale
-  mosaic: linear 67 to 94.5
-  brightfield: none
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, y scale
-  mosaic: linear 0 to 2928
-  brightfield: none
-  cause: channel-expressions
+  cause: grouping-column
 - layer: 3
   at: plot 2, mark 1 (frame)
   mosaic: drawn
@@ -79,6 +49,11 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
+  at: plot 2, color scale
+  mosaic: ordinal v1 to v2 to v3
+  brightfield: linear 0 to 218
+  cause: grid-colours
+- layer: 3
   at: plot 2, opacity scale
   mosaic: linear 0 to 2
   brightfield: none
@@ -104,40 +79,10 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 3, mark 1 (rectX), x
-  mosaic: 139 values, 1 to 5308, sum 48000 (#2dd75bc0)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 3, mark 1 (rectX), y1
-  mosaic: 139 values, 5.5 to 28.5, sum 2363 (#c47a2ced)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 3, mark 1 (rectX), y2
-  mosaic: 139 values, 6 to 29, sum 2432.5 (#ad3967ad)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
   at: plot 3, mark 1 (rectX), z
   mosaic: '139 values, 3 different: v2 x47, v1 x46, v3 x46 (#5414a2b3)'
   brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 3, mark 1 (rectX), fill
-  mosaic: '139 values, 3 different: v2 x47, v1 x46, v3 x46 (#5414a2b3)'
-  brightfield: '48000 values, 3 different: v1 x19200, v3 x19200, v2 x9600 (#32c9d099)'
-  cause: channel-expressions
-- layer: 3
-  at: plot 3, x scale
-  mosaic: linear 0 to 10745
-  brightfield: none
-  cause: channel-expressions
-- layer: 3
-  at: plot 3, y scale
-  mosaic: linear 5 to 29
-  brightfield: none
-  cause: channel-expressions
+  cause: grouping-column
 - layer: 3
   at: input 5 (table)
   mosaic: drawn
@@ -157,27 +102,27 @@
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x1
   mosaic: 53 values, 68 to 94, sum 4293
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), x2
   mosaic: 53 values, 68.5 to 94.5, sum 4319.5
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), y
   mosaic: 53 values, 1 to 1406, sum 19200
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), z
   mosaic: '53 values, 1 different: v1 x53'
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), fill
   mosaic: '53 values, 1 different: v1 x53'
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 2 mark 2 (raster)
   mosaic: changed
@@ -187,27 +132,27 @@
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), x
   mosaic: 46 values, 1 to 3847, sum 19200
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y1
   mosaic: 46 values, 5.5 to 28, sum 770.5
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), y2
   mosaic: 46 values, 6 to 28.5, sum 793.5
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), z
   mosaic: '46 values, 1 different: v1 x46'
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: plot 2, legend 1, click, plot 3 mark 1 (rectX), fill
   mosaic: '46 values, 1 different: v1 x46'
   brightfield: not read
-  cause: channel-expressions
+  cause: failing-queries
 - layer: 4
   at: input 1 (menu), choose
   mosaic: $query is 10

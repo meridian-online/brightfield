@@ -27,7 +27,7 @@
   at: plot 1, mark 3 (hexbin), r
   mosaic: 663 values, 1 to 1745, sum 32943
   brightfield: not read
-  cause: channel-expressions
+  cause: scale-types
 - layer: 3
   at: plot 1, mark 3 (hexbin), x
   mosaic: 663 values, -0.45 to 50.85, sum 16602.8

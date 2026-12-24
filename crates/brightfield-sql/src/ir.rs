@@ -526,6 +526,20 @@ pub enum QueryPlan {
         columns: Vec<String>,
     },
 
+    /// The input's columns and some worked out from them:
+    /// `SELECT source.*, <columns> FROM (<input>) AS source`.
+    ///
+    /// The alias is part of the contract. A channel's SQL may write
+    /// `source.Symbol`, as published Mosaic specs do.
+    Compute {
+        input: Box<QueryPlan>,
+        /// Each `<expression> AS <name>`.
+        columns: Vec<String>,
+        /// Whether a column reads the rows around it. A selection then goes
+        /// beneath this node, so that a window covers the rows it keeps.
+        windowed: bool,
+    },
+
     /// `GROUP BY` with aggregate expressions.
     Aggregation {
         input: Box<QueryPlan>,
@@ -649,6 +663,135 @@ pub enum QueryPlan {
         /// them there (an aggregate's alias, such as `__bf_count` or `"sales"`).
         values: Vec<String>,
     },
+}
+
+impl QueryPlan {
+    /// This plan with each named source replaced where `leaf` gives another
+    /// plan for it, and each piece of SQL text replaced where `text` gives
+    /// another text.
+    #[must_use]
+    pub(crate) fn map_leaves_and_text(
+        self,
+        leaf: &dyn Fn(&str) -> Option<QueryPlan>,
+        text: &dyn Fn(&str) -> Option<String>,
+    ) -> QueryPlan {
+        let inner = |input: Box<QueryPlan>| Box::new(input.map_leaves_and_text(leaf, text));
+        let one = |sql: String| text(&sql).unwrap_or(sql);
+        let all = |sql: Vec<String>| sql.into_iter().map(one).collect::<Vec<_>>();
+        let aggregates = |exprs: Vec<AggregateExpr>| {
+            exprs
+                .into_iter()
+                .map(|expr| match expr {
+                    AggregateExpr::Raw(sql) => AggregateExpr::Raw(one(sql)),
+                    AggregateExpr::Call(call) => AggregateExpr::Call(AggregateCall {
+                        args: all(call.args),
+                        filter: call.filter.map(one),
+                        ..call
+                    }),
+                })
+                .collect::<Vec<_>>()
+        };
+        match self {
+            Self::Source { table } => leaf(&table).unwrap_or(Self::Source { table }),
+            Self::Singleton { columns } => Self::Singleton {
+                columns: all(columns),
+            },
+            Self::Filter { input, predicate } => Self::Filter {
+                input: inner(input),
+                predicate: match predicate {
+                    Predicate::Expr(sql) => Predicate::Expr(one(sql)),
+                    other => other,
+                },
+            },
+            Self::Projection { input, columns } => Self::Projection {
+                input: inner(input),
+                columns: all(columns),
+            },
+            Self::Compute {
+                input,
+                columns,
+                windowed,
+            } => Self::Compute {
+                input: inner(input),
+                columns: all(columns),
+                windowed,
+            },
+            Self::Aggregation {
+                input,
+                group_by,
+                aggregates: exprs,
+            } => Self::Aggregation {
+                input: inner(input),
+                group_by: all(group_by),
+                aggregates: aggregates(exprs),
+            },
+            Self::AggregateScalar {
+                input,
+                aggregates: exprs,
+            } => Self::AggregateScalar {
+                input: inner(input),
+                aggregates: aggregates(exprs),
+            },
+            Self::Bin {
+                input,
+                column,
+                width,
+                alias,
+            } => Self::Bin {
+                input: inner(input),
+                column,
+                width,
+                alias,
+            },
+            Self::Order { input, keys } => Self::Order {
+                input: inner(input),
+                keys,
+            },
+            Self::RankBands {
+                input,
+                band,
+                value,
+                dir,
+                limit,
+            } => Self::RankBands {
+                input: inner(input),
+                band,
+                value,
+                dir,
+                limit,
+            },
+            Self::Limit {
+                input,
+                limit,
+                offset,
+            } => Self::Limit {
+                input: inner(input),
+                limit,
+                offset,
+            },
+            Self::Sample { input, modulus } => Self::Sample {
+                input: inner(input),
+                modulus,
+            },
+            Self::AttachShapes {
+                input,
+                shapes,
+                shapes_key,
+                key,
+                shape_columns,
+                shapes_filter,
+                values,
+            } => Self::AttachShapes {
+                input: inner(input),
+                shapes,
+                shapes_key,
+                key,
+                shape_columns,
+                shapes_filter,
+                values,
+            },
+        }
+    }
 }
 
 /// A sample rate that can only be a power of two.

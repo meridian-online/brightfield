@@ -2492,6 +2492,30 @@ mod layer_tests {
         assert_eq!(column_of(marks_of(p)[2], "x"), None);
     }
 
+    /// Choosing a column replaces the calculation in its own cell and leaves the
+    /// one on the other axis as it was written.
+    #[test]
+    fn a_column_put_on_one_axis_leaves_the_others_calculation() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: stores }\n    x: { sql: revenue / 2 }\n    \
+             y: { sql: revenue * $k, label: Scaled }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let before = plot_at_path(&spec, "root").expect("plot").clone();
+        let plot = ComponentPath("root".to_string());
+        let table = [col("revenue", "DOUBLE"), col("cost", "DOUBLE")];
+        put_column(&mut spec, &plot, PlotAxis::X, "cost", &table).expect("the column goes on x");
+        let after = plot_at_path(&spec, "root").expect("plot");
+        assert_eq!(column_of(marks_of(after)[0], "x"), Some("cost"));
+        assert!(marks_of(&before)[0].options.contains_key("y"));
+        assert_eq!(
+            marks_of(after)[0].options.get("y"),
+            marks_of(&before)[0].options.get("y")
+        );
+    }
+
     #[test]
     fn per_layer_edits_leave_sibling_table_layers_untouched() {
         let mut spec = parse_spec(

@@ -136,6 +136,36 @@ pub fn merge_linear_scale(
     );
 }
 
+/// [`merge_linear_scale`] for a mark that is drawn from one edge to another,
+/// which widens a time axis too: `min` and `max` are then microseconds, as a
+/// date or time column is read. The scale was inferred from the low edges, so
+/// without this the last bar of a histogram over dates starts at the axis's end.
+pub(crate) fn merge_edges(
+    set: &mut ScaleSet,
+    channel: Channel,
+    min: f64,
+    max: f64,
+    range: (f64, f64),
+) {
+    let Some(Scale::Time {
+        domain_min_us,
+        domain_max_us,
+        range_start,
+        range_end,
+    }) = set.get(channel)
+    else {
+        merge_linear_scale(set, channel, min, max, range);
+        return;
+    };
+    let widened = Scale::Time {
+        domain_min_us: (*domain_min_us).min(min as i64),
+        domain_max_us: (*domain_max_us).max(max as i64),
+        range_start: *range_start,
+        range_end: *range_end,
+    };
+    set.insert(channel, widened);
+}
+
 /// Re-cast a freshly inferred scale into the transform its plot asked for.
 ///
 /// A [`Scale::Linear`] converts; a band, time or colour scale is left exactly

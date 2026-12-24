@@ -205,7 +205,11 @@ impl Session {
             return;
         };
         let entries: Vec<(ComponentPath, Predicate)> = entries.clone();
-        let Some((_, active)) = entries.iter().find(|(p, _)| p == contributor) else {
+        // One plot may hold a clause in two selections this one includes. No
+        // single clause is then the one being dragged, so the marks are
+        // queried directly.
+        let mut own = entries.iter().filter(|(p, _)| p == contributor);
+        let (Some((_, active)), None) = (own.next(), own.next()) else {
             return;
         };
         let active = active.clone();
@@ -216,11 +220,17 @@ impl Session {
             return;
         };
         let resolution = SelectionResolution::from(node.select);
+        let leaves_out_own = node.leaves_out_own_clause();
 
         for idx in target_marks {
-            if let Some(serve) =
-                self.preagg_prepare_one(idx, name, contributor, &entries, resolution, &active)
-            {
+            if let Some(serve) = self.preagg_prepare_one(
+                idx,
+                name,
+                contributor,
+                &entries,
+                (resolution, leaves_out_own),
+                &active,
+            ) {
                 self.preagg.serves.insert(idx, serve);
             }
         }
@@ -236,7 +246,7 @@ impl Session {
         name: &str,
         contributor: &ComponentPath,
         entries: &[(ComponentPath, Predicate)],
-        resolution: SelectionResolution,
+        (resolution, leaves_out_own): (SelectionResolution, bool),
         active: &Predicate,
     ) -> Option<CubeServe> {
         // The mark must subscribe to THIS selection via filterBy (a
@@ -248,12 +258,10 @@ impl Session {
         let self_source = plot_node_path(&mark_path);
 
         // The contributors this mark's compiled predicate actually sees.
-        let visible: Vec<&(ComponentPath, Predicate)> = match resolution {
-            SelectionResolution::Crossfilter => {
-                entries.iter().filter(|(p, _)| p.0 != self_source).collect()
-            }
-            _ => entries.iter().collect(),
-        };
+        let visible: Vec<&(ComponentPath, Predicate)> = entries
+            .iter()
+            .filter(|(p, _)| !(leaves_out_own && p.0 == self_source))
+            .collect();
         // Cross-filter-untouched mark: its predicate does not include the
         // active clause, so its result did not change — skip.
         visible.iter().find(|(p, _)| p == contributor)?;
@@ -291,7 +299,7 @@ impl Session {
         };
 
         // Derive from the mark's pre-selection plan.
-        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.geometry_keys).ok()?;
+        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.source_facts).ok()?;
         let derivation = cube::derive_cube(&plan, active, rest.as_ref())?;
 
         // The exact direct SQL the dispatch will execute for this mark under
@@ -316,7 +324,7 @@ impl Session {
             selections_ref,
             &[],
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?
         .sql;
@@ -395,7 +403,7 @@ impl Session {
             mark_index,
             selections_ref,
             self.sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?;
         let mut clauses = pass.cube_active_clauses(&plan)?;

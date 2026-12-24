@@ -718,7 +718,7 @@ pub fn legend_name(plot: &PlotHandle) -> Option<&str> {
     }
     let column = plot.fill_column.as_deref();
     if let Some(column) = column.filter(|column| *column != COUNT_COLUMN) {
-        return Some(column);
+        return Some(plot.column_label(column));
     }
     let transform = plot.marks.iter().find_map(|kind| match kind {
         MarkKind::Heatmap => Some(DENSITY_NAME),

@@ -11,13 +11,8 @@
 - layer: 3
   at: plot 1, mark 2 (text), text
   mosaic: 28 values, 72 to 2196, sum 11208 (#210d79d7)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 2 (text), y
-  mosaic: '28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  brightfield: '11538 values, 28 different: athletics x2363, aquatics x1445, football x611 (#0c2d70dc)'
-  cause: channel-expressions
+  brightfield: 28 values, 72 to 2363, sum 11538 (#7613f47c)
+  cause: data-file-options
 - layer: 3
   at: plot 1, x scale
   mosaic: linear 1.5 to 2.1
@@ -26,7 +21,7 @@
 - layer: 3
   at: plot 1, y scale
   mosaic: 'point, basketball first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  brightfield: 'band, athletics first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  brightfield: 'band, aquatics first, wrestling last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
   cause: common-marks
 - layer: 3
   at: plot 1, color scale

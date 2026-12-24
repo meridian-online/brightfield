@@ -129,6 +129,9 @@ pub struct PlotHandle {
     /// given instead. A plot whose
     /// fill is a colour literal or is not set holds `None`.
     pub fill_column: Option<String>,
+    /// What each computed channel's column is called where a person reads it,
+    /// as `(column, label)`; see [`Self::column_label`].
+    pub column_labels: Vec<(String, String)>,
     /// **The file puts a colour legend on this plot** — its own `legend: color`
     /// item, a standalone one that names it by `for:`, or a standalone one with
     /// no `for:` when this is the one plot of the file whose scales call for a
@@ -214,6 +217,16 @@ pub struct AxisHit {
 }
 
 impl PlotHandle {
+    /// What a person calls `column`: a computed channel's label, or the name of
+    /// a column of the author's.
+    #[must_use]
+    pub fn column_label<'a>(&'a self, column: &'a str) -> &'a str {
+        self.column_labels
+            .iter()
+            .find(|(computed, _)| computed == column)
+            .map_or(column, |(_, label)| label)
+    }
+
     /// Whether the composition drew this plot. A plot it skipped
     /// ([`crate::pipeline::PlotPlacement::Skip`]) stands in at no size, its
     /// marks still listed.
@@ -328,6 +341,8 @@ pub struct HoverLayer {
     /// on a `dot` mark (such as auto-inferred identity columns on geographic
     /// point maps), in declared order.
     pub tooltip_channels: Vec<(String, String)>,
+    /// What each computed channel's column is called, as `(column, label)`.
+    pub labels: Vec<(String, String)>,
     /// The tick formats a readout prints a value on each positional axis with. For
     /// [`HoverKind::Rows`] they are the ones the axes draw with ([`tick_format_as_drawn`]); for
     /// [`HoverKind::Bin`] they are the ones the plot wrote, since a bin's edges take their
@@ -506,6 +521,7 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
         {
             Some(column.clone())
         }
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => Some(computed.label()),
         _ => None,
     }
 }
@@ -579,13 +595,15 @@ pub(super) fn shape_layer(
 /// neither shows neither rather than two blank rows.
 const READOUT_CHANNELS: [Channel; 4] = [Channel::X, Channel::Y, Channel::Fill, Channel::Size];
 
-/// What one mark encodes, restricted to channels bound to a plain column.
+/// What one mark encodes, restricted to channels bound to a plain column or to
+/// a transform, whose column the mark's own rows carry.
 ///
 /// The **raw option** is what decides, not the channel map: `ChannelMap` maps
 /// `y: { count: }` onto the reserved count column and `x: { bin: c }` onto `c`,
 /// both of which are columns of the *chart's* query and neither of which is a
-/// column of the step's rows. Only a bare string is a column name a row read
-/// can project. The channel map is then consulted anyway, because a colour
+/// column of the step's rows. A bare string is a column name a row read can
+/// project, and so is a transform's, since the engine reads a mark that has one
+/// from its own query. The channel map is then consulted anyway, because a colour
 /// literal is a bare string too and that is the one place the distinction
 /// already lives — a literal binds no column there.
 fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(Channel, String)> {
@@ -595,7 +613,9 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
             let raw = mark.options.get(channel.wire_name())?;
             if !matches!(
                 raw,
-                brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::String(_))
+                brightfield_spec::ast::ValueOrParamRef::Value(
+                    SpecValue::String(_) | SpecValue::Transform(_)
+                )
             ) {
                 return None;
             }
@@ -604,10 +624,30 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
         .collect()
 }
 
+/// Each computed channel's column on `map`, with what a person calls it.
+pub(super) fn computed_labels(map: &ChannelMap) -> Vec<(String, String)> {
+    map.iter()
+        .filter_map(|(channel, column)| {
+            Some((
+                column.to_string(),
+                map.computed_label(*channel)?.to_string(),
+            ))
+        })
+        .collect()
+}
+
 /// Additional `(label, column)` pairs declared under `channels:` on a `dot`
 /// mark, preserving YAML key order.
 fn hover_tooltip_channels(mark: &brightfield_spec::ast::Mark) -> Vec<(String, String)> {
-    if mark.kind != MarkKind::Dot {
+    // A group of rows has no one value of another column.
+    let groups = mark.options.values().any(|value| {
+        matches!(
+            value,
+            brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(computed))
+                if computed.expr.aggregates()
+        )
+    });
+    if mark.kind != MarkKind::Dot || groups {
         return Vec::new();
     }
     let Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Object(map))) =
@@ -708,10 +748,11 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
     ) {
         return None;
     }
-    for channel in [Channel::X, Channel::Y] {
-        if !scales.get(channel).is_some_and(continuous_numeric_scale) {
-            return None;
-        }
+    let on_time = |channel| matches!(scales.get(channel), Some(Scale::Time { .. }));
+    let continuous =
+        |channel| on_time(channel) || scales.get(channel).is_some_and(continuous_numeric_scale);
+    if !continuous(Channel::X) || !continuous(Channel::Y) {
+        return None;
     }
     [("x", Channel::X), ("y", Channel::Y)]
         .into_iter()
@@ -722,6 +763,15 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
                 let expression = match operand {
                     brightfield_spec::ast::BinOperand::Column(_) => None,
                     brightfield_spec::ast::BinOperand::Expression(sql) => Some(sql.clone()),
+                };
+                Some(HoverKind::Bin { axis, expression })
+            }
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(computed))) => {
+                use brightfield_spec::transform::ChannelExpr;
+                let (operand, _) = computed.as_bin()?;
+                let expression = match operand {
+                    ChannelExpr::Column(_) => None,
+                    other => other.to_sql(),
                 };
                 Some(HoverKind::Bin { axis, expression })
             }
@@ -765,6 +815,7 @@ pub(super) fn hover_layer(
             mark,
             channels: Vec::new(),
             tooltip_channels: Vec::new(),
+            labels: Vec::new(),
             tick_formats: tick_formats.clone(),
             kind,
         });
@@ -786,6 +837,7 @@ pub(super) fn hover_layer(
         mark,
         channels,
         tooltip_channels,
+        labels: computed_labels(&maps[mark]),
         tick_formats: brightfield_spec::layout::TickFormats {
             x: as_drawn(Channel::X, tick_counts.x_target(), &tick_formats.x),
             y: as_drawn(Channel::Y, tick_counts.y_target(), &tick_formats.y),

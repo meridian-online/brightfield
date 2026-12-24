@@ -181,12 +181,25 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Filter { input, predicate } => {
             let inner = render_query(input, bindings);
             let pred_sql = render_predicate(predicate, bindings);
-            format!("SELECT * FROM ({inner}) AS _f WHERE {pred_sql}")
+            let alias = relation_alias("_f", [pred_sql.as_str()]);
+            format!("SELECT * FROM ({inner}) AS {alias} WHERE {pred_sql}")
         }
         QueryPlan::Projection { input, columns } => {
             let inner = render_query(input, bindings);
             let cols = columns.join(", ");
-            format!("SELECT {cols} FROM ({inner}) AS _p")
+            let alias = relation_alias("_p", [cols.as_str()]);
+            format!("SELECT {cols} FROM ({inner}) AS {alias}")
+        }
+        QueryPlan::Compute { input, columns, .. } => {
+            // A bare table is named in place, so a scan of it stays a scan.
+            let from = match &**input {
+                QueryPlan::Source { table } => quoted_name(table),
+                other => format!("({})", render_query(other, bindings)),
+            };
+            format!(
+                "SELECT source.*, {} FROM {from} AS source",
+                columns.join(", ")
+            )
         }
         QueryPlan::Aggregation {
             input,
@@ -203,7 +216,8 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
             // DuckDB positional GROUP BY
             let positions: Vec<String> = (1..=group_by.len()).map(|i| i.to_string()).collect();
             let group = positions.join(", ");
-            format!("SELECT {select} FROM ({inner}) AS _a GROUP BY {group}")
+            let alias = relation_alias("_a", [select.as_str()]);
+            format!("SELECT {select} FROM ({inner}) AS {alias} GROUP BY {group}")
         }
         QueryPlan::AggregateScalar { input, aggregates } => {
             let inner = render_query(input, bindings);
@@ -212,7 +226,8 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 .map(ToString::to_string)
                 .collect::<Vec<String>>()
                 .join(", ");
-            format!("SELECT {select} FROM ({inner}) AS _as")
+            let alias = relation_alias("_as", [select.as_str()]);
+            format!("SELECT {select} FROM ({inner}) AS {alias}")
         }
         QueryPlan::Bin {
             input,
@@ -319,6 +334,35 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 quoted_name(key)
             )
         }
+    }
+}
+
+/// ` AS source` for a table read by an expression that says `source.`.
+pub(crate) fn source_alias(text: &str) -> &'static str {
+    match relation_alias("", [text]) {
+        "source" => " AS source",
+        _ => "",
+    }
+}
+
+/// The alias of a relation some SQL text is read over: `source` when the text
+/// says `source.`, as a channel's expression may, and `default` otherwise.
+pub(crate) fn relation_alias<'a>(
+    default: &'static str,
+    texts: impl IntoIterator<Item = &'a str>,
+) -> &'static str {
+    let names_source = |text: &str| {
+        text.match_indices("source.").any(|(at, _)| {
+            !text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '"'))
+        }) || text.contains("\"source\".")
+    };
+    if texts.into_iter().any(names_source) {
+        "source"
+    } else {
+        default
     }
 }
 

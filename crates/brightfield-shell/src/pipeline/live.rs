@@ -795,6 +795,11 @@ impl LiveDashboard {
                         if matches!(
                             mark.options.get("y"),
                             Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        ) || matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                                SpecValue::Transform(computed)
+                            )) if computed.as_bin().is_some()
                         )
                 )
             })
@@ -880,12 +885,11 @@ impl LiveDashboard {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
-        for (name, contribs) in self.coordinator.session().current_selections() {
-            for (contrib, pred) in contribs {
-                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
-            }
-        }
+        let saved_selections = self
+            .coordinator
+            .session()
+            .selection_contributions()
+            .to_vec();
         for (old_k, _) in &saved_nav {
             self.coordinator
                 .session_mut()
@@ -1653,9 +1657,11 @@ impl LiveDashboard {
 
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
-    /// clause ([`Self::selection_clauses`]). A selection that only highlights,
-    /// or one the rows mark is not filtered by, leaves those rows as they are,
-    /// so it is not a narrowing however much it holds.
+    /// clause ([`Self::selection_clauses`]). One written `empty: true` that
+    /// holds no clause keeps the rows out as well, but there is no selection to
+    /// clear, so it is not a narrowing. Neither is a selection that only
+    /// highlights, or one the rows mark is not filtered by, which leaves those
+    /// rows as they are.
     #[must_use]
     pub fn rows_narrowed(&self) -> bool {
         let Some((_, Some(by))) = self.rows_read() else {
@@ -1663,7 +1669,7 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
+        self.gesture_selection_clauses()
             .iter()
             .any(|(name, _)| name == by)
     }
@@ -1748,37 +1754,49 @@ impl LiveDashboard {
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
     /// the clause the selection that mark is filtered by holds, without the
     /// contributors named in `skip`. `None` when the mark is filtered by no
-    /// selection, or the selection holds no clause apart from theirs.
+    /// selection, or the selection holds no clause apart from theirs. One
+    /// written `empty: true` is `FALSE` until something is selected.
     #[must_use]
     pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
         let by = self.rows_selection()?;
-        self.clauses_apart_from(skip)
-            .into_iter()
-            .find(|(name, _)| *name == by)
-            .map(|(_, clause)| clause.to_string())
+        self.clause_apart_from(&by, skip)
+            .map(|clause| clause.to_string())
     }
 
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let mut held: Vec<(String, Predicate)> = self
-            .coordinator
-            .session()
-            .current_selections()
+        let live = self.coordinator.session().current_selections();
+        let mut held: Vec<(String, Predicate)> = live
             .iter()
-            .filter_map(|(name, contributors)| {
-                let node = selection_node(&self.spec, name)?;
-                let by_source: Vec<(String, Predicate)> = contributors
-                    .iter()
-                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
-                    .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
-                    .collect();
-                let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
-                (clause != Predicate::True).then(|| (name.clone(), clause))
-            })
+            .filter(|(_, contributors)| !contributors.is_empty())
+            .filter_map(|(name, _)| Some((name.clone(), self.clause_apart_from(name, skip)?)))
             .collect();
         held.sort_by(|(a, _), (b, _)| a.cmp(b));
         held
+    }
+
+    /// What the selection `name` lets through, without the clauses of the
+    /// contributors named in `skip`. `None` when it narrows no rows, and when
+    /// the clauses it holds are the skipped ones.
+    ///
+    /// One nobody has touched holds no clause and still lets no row through
+    /// when it is written `empty: true`, so it is answered here and is absent
+    /// from [`Self::selection_clauses`].
+    fn clause_apart_from(&self, name: &str, skip: &[&str]) -> Option<Predicate> {
+        let node = selection_node(&self.spec, name)?;
+        let live = self.coordinator.session().current_selections();
+        let contributors = live.get(name).map_or(&[][..], |held| held.as_slice());
+        let by_source: Vec<(String, Predicate)> = contributors
+            .iter()
+            .filter(|(path, _)| !skip.contains(&path.0.as_str()))
+            .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
+            .collect();
+        if by_source.is_empty() && !contributors.is_empty() {
+            return None;
+        }
+        let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
+        (clause != Predicate::True).then_some(clause)
     }
 
     /// The clause `contributor` is currently holding in the selection `name`,
@@ -1971,6 +1989,11 @@ fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelFi
         return false;
     };
     match swept {
+        // A computed channel's column is the plot's own, so the clause is
+        // matched on what the plot's gesture sweeps.
+        Some(field) if brightfield_spec::transform::is_computed_column(drawn) => {
+            field.clause(crate::sql_ident::quote) == column
+        }
         Some(field @ ChannelField::Expression(expr)) => {
             expr == drawn && field.clause(crate::sql_ident::quote) == column
         }

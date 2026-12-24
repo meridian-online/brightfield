@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::SpecValue;
+use brightfield_spec::ast::{selections_holding, SpecValue};
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
@@ -200,9 +200,28 @@ impl Session {
         contributor: ComponentPath,
         predicate: Predicate,
     ) {
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
-        entries.push((contributor, predicate));
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || path != &contributor);
+        self.contributions
+            .push((name.to_string(), contributor, predicate));
+        self.refresh_holders(name);
+    }
+
+    /// Work out again what `name` and each selection that includes it hold: the
+    /// clauses given to it and to each selection it includes, the newest last.
+    /// One plot may hold a clause in two of them, and each is kept.
+    fn refresh_holders(&mut self, name: &str) {
+        for holder in selections_holding(&self.spec.params, name) {
+            let entries: Vec<(ComponentPath, Predicate)> = self
+                .contributions
+                .iter()
+                .filter(|(origin, _, _)| {
+                    selections_holding(&self.spec.params, origin).contains(&holder)
+                })
+                .map(|(_, path, predicate)| (path.clone(), predicate.clone()))
+                .collect();
+            self.selection_state.insert(holder, entries);
+        }
     }
 
     /// Apply a selection update to `selection_state` and prepare pre-aggregation
@@ -222,20 +241,31 @@ impl Session {
     /// Retract a contributor's predicate from `selection_state[name]` without
     /// immediately executing subscriber marks.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
-        let Some(entries) = self.selection_state.get_mut(name) else {
-            return false;
-        };
-        if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-            entries.remove(idx);
-            true
-        } else {
-            false
+        let before = self.contributions.len();
+        self.contributions
+            .retain(|(selection, path, _)| selection != name || path != &contributor);
+        let held = self.contributions.len() < before;
+        if held {
+            self.refresh_holders(name);
         }
+        held
     }
 
     /// Update `param_state[name]` without executing subscribers.
     pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
         self.param_state.insert(name.to_string(), value);
+        self.reread_dates_for_params();
+    }
+
+    /// Ask again which binned values are dates when one is written with a
+    /// param, which may now name another column.
+    fn reread_dates_for_params(&mut self) {
+        let reads_a_param = brightfield_sql::bins::binned_operands(&self.spec)
+            .iter()
+            .any(|(_, value)| value.contains('$'));
+        if reads_a_param {
+            self.read_dates();
+        }
     }
 
     /// Re-execute all marks subscribing to the named parameter.
@@ -323,7 +353,7 @@ impl Session {
     pub fn propagate_param(&mut self, name: &str, value: SpecValue) -> Vec<DispatchResult> {
         // 1. Update param_state for the named root only.
         //    (Decision 2 case iii — downstream params are read, never written.)
-        self.param_state.insert(name.to_string(), value);
+        self.set_param_state(name, value);
 
         // 2. Compute the topological walk order: [root, descendant_0, ...].
         let order: Vec<String> =

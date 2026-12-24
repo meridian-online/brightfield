@@ -4,7 +4,8 @@ use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
 use duckdb::Connection;
 
 use crate::error::EngineError;
-use brightfield_spec::ast::{Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{Mark, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::transform::channel_output;
 
 /// What one mark's query would have returned had it not been sampled.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -53,6 +54,13 @@ pub struct MarkFacts {
     pub facet_values: Vec<(String, duckdb::arrow::record_batch::RecordBatch)>,
 }
 
+/// The column `channel` is read from, quoted for SQL: the one it names, or the
+/// one a computed channel is returned under.
+fn channel_identifier(mark: &Mark, channel: &str) -> Option<String> {
+    channel_output(mark, channel)
+        .map(|output| format!("\"{}\"", output.column.replace('"', "\"\"")))
+}
+
 /// The x and y channel column expressions of the mark at `index`, quoted for
 /// SQL. For a positional `bin:` channel, quotes the binned operand's output
 /// name (the column name or `{sql:}` expression text). `None` for a channel
@@ -64,8 +72,8 @@ pub(crate) fn positional_columns(spec: &Spec, index: usize) -> (Option<String>, 
         return (None, None);
     };
     let col = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => {
-            Some(format!("\"{}\"", c.replace('"', "\"\"")))
+        Some(ValueOrParamRef::Value(SpecValue::String(_) | SpecValue::Transform(_))) => {
+            channel_identifier(mark, key)
         }
         Some(ValueOrParamRef::Value(SpecValue::Bin { operand, .. })) => {
             Some(format!("\"{}\"", operand.name().replace('"', "\"\"")))
@@ -93,12 +101,7 @@ pub(crate) fn categorical_columns(spec: &Spec, index: usize) -> Vec<(String, Str
     };
     ["fill", "stroke"]
         .into_iter()
-        .filter_map(|key| match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => v
-                .as_str()
-                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
-            _ => None,
-        })
+        .filter_map(|key| Some((key.to_string(), channel_identifier(mark, key)?)))
         .collect()
 }
 
@@ -122,12 +125,7 @@ pub(crate) fn band_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
     };
     ["x", "y", "x1", "y1", "x2", "y2", "size", "text"]
         .into_iter()
-        .filter_map(|key| match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => v
-                .as_str()
-                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
-            _ => None,
-        })
+        .filter_map(|key| Some((key.to_string(), channel_identifier(mark, key)?)))
         .collect()
 }
 

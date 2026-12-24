@@ -188,18 +188,21 @@ fn no_shipped_example_silently_ignores_an_option() {
     );
 }
 
-/// `dot` draws constant, column, and `$param` radii, so those stay silent; a
-/// map transform such as `{sql: ...}` or `{count:}` on `dot` is not lowered
-/// and must still be reported (verified on `earthquakes-globe.yaml`).
+/// `dot` draws constant, column, `$param` and computed radii, so those stay
+/// silent, while a map that names no transform is still reported.
 #[test]
-fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
+fn dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none() {
     let globe = unconsumed(include_str!(
         "../vendor/mosaic-specs/yaml/earthquakes-globe.yaml"
     ));
     assert!(
-        globe.contains("dot:r") && globe.contains("dot:r.sql"),
-        "earthquakes-globe dot r:{{sql:}} transform must still warn: {globe:?}"
+        !globe.iter().any(|key| key.starts_with("dot:r")),
+        "earthquakes-globe's dot r: {{sql:}} is computed: {globe:?}"
     );
+    let unread = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { radius: 4 }\n",
+    );
+    assert!(unread.contains("dot:r"), "{unread:?}");
     let plain = unconsumed(
         "params:\n  rad: 5\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: 4\n\
          \x20 - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: pop\n\

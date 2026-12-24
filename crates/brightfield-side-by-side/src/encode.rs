@@ -160,6 +160,26 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             out.columns.insert(channel, held(&column));
         }
     }
+    // A segment of a stack is drawn between two running totals. Mosaic returns
+    // its length and leaves the stacking to Plot, so its length is compared.
+    for (axis, column) in [("x", "__bf_stack_x2"), ("y", "__bf_stack_y2")] {
+        let (low, high) = (format!("{axis}1"), format!("{axis}2"));
+        let stacks = out.returned.iter().any(|c| c == column)
+            && out.columns.get(axis) == out.columns.get(&high);
+        if let (true, Some(lows), Some(highs)) =
+            (stacks, out.columns.get(&low), out.columns.get(&high))
+        {
+            let lengths = highs
+                .iter()
+                .zip(lows)
+                .map(|(high, low)| match (high.as_f64(), low.as_f64()) {
+                    (Some(high), Some(low)) => json!(high - low),
+                    _ => Value::Null,
+                })
+                .collect();
+            out.columns.insert(axis.to_string(), lengths);
+        }
+    }
     if out.returned.iter().any(|c| c == COUNT) {
         out.counts = Some(held(COUNT));
     }

@@ -1,0 +1,1047 @@
+//! Filtering, hovering and navigating a mark whose channels are expressions or
+//! transforms, and the options a selection is written with, each run through a
+//! session over DuckDB.
+
+use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
+use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
+use brightfield_engine::{Engine, LoadOptions, NetworkPolicy, RecordBatch, Session};
+use brightfield_spec::analysis::{
+    analyse_spec, build_brushable_bindings, ChannelField, ComponentPath,
+};
+use brightfield_spec::{parse_spec, Format};
+use brightfield_sql::emit::emit_query;
+use brightfield_sql::ir::{Predicate, ScalarValue};
+use brightfield_sql::lower::GeometryKey;
+use duckdb::arrow::array::{Array, Float64Array, StringArray};
+use duckdb::arrow::compute::cast;
+use duckdb::arrow::datatypes::DataType;
+use indexmap::IndexMap;
+
+/// Six rows: two of each `kind`, a value that doubles, and a day in each of
+/// three months.
+const ROWS: &str = "
+data:
+  t:
+    - { kind: a, v: 1, day: '2024-01-10' }
+    - { kind: a, v: 2, day: '2024-01-20' }
+    - { kind: b, v: 3, day: '2024-02-10' }
+    - { kind: b, v: 4, day: '2024-02-20' }
+    - { kind: c, v: 5, day: '2024-03-10' }
+    - { kind: c, v: 6, day: '2024-03-20' }
+";
+
+fn session(rest: &str) -> Session {
+    let spec = parse_spec(&format!("{ROWS}{rest}"), Format::Yaml)
+        .expect("the spec parses")
+        .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("the spec loads")
+        .session
+}
+
+fn numbers(batches: &[RecordBatch], column: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let values = batch
+            .column_by_name(column)
+            .unwrap_or_else(|| panic!("no `{column}` in {:?}", batch.schema()));
+        let values = cast(values, &DataType::Float64).expect("a number");
+        let values = values.as_any().downcast_ref::<Float64Array>().unwrap();
+        out.extend((0..values.len()).map(|i| values.value(i)));
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+fn texts(batches: &[RecordBatch], column: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let values = cast(batch.column_by_name(column).expect(column), &DataType::Utf8).unwrap();
+        let values = values.as_any().downcast_ref::<StringArray>().unwrap();
+        out.extend((0..values.len()).map(|i| values.value(i).to_string()));
+    }
+    out.sort();
+    out
+}
+
+fn rows(batches: &[RecordBatch]) -> usize {
+    batches.iter().map(RecordBatch::num_rows).sum()
+}
+
+fn at_least(column: &str, lo: f64) -> Predicate {
+    Predicate::Interval {
+        column: column.to_string(),
+        lo: ScalarValue::Float(lo),
+        hi: ScalarValue::Float(1e9),
+        meta: None,
+    }
+}
+
+fn plot(path: &str) -> ComponentPath {
+    ComponentPath(path.to_string())
+}
+
+const TWO_PLOTS: &str = "
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+";
+
+/// What each of the two plots draws once each has published a clause: the
+/// first `v >= 3`, then the second `v >= 5`.
+fn after_two_clauses(selection: &str) -> (Vec<f64>, Vec<f64>) {
+    let mut session = session(&format!("params:\n  sel: {selection}\n{TWO_PLOTS}"));
+    session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", 3.0));
+    session.propagate_selection("sel", plot("root/hconcat[1]"), at_least("v", 5.0));
+    let first = session.execute_mark(0).expect("the first plot draws");
+    let second = session.execute_mark(1).expect("the second plot draws");
+    (numbers(&first, "v"), numbers(&second, "v"))
+}
+
+/// `empty: true` holds no rows until something is selected, and the clause's
+/// rows once it is.
+#[test]
+fn a_selection_written_empty_starts_with_no_rows() {
+    let mut empty = session(&format!(
+        "params:\n  sel: {{ select: intersect, empty: true }}\n{TWO_PLOTS}"
+    ));
+    assert_eq!(rows(&empty.execute_mark(0).unwrap()), 0);
+    empty.propagate_selection("sel", plot("root/hconcat[1]"), at_least("v", 5.0));
+    assert_eq!(numbers(&empty.execute_mark(0).unwrap(), "v"), [5.0, 6.0]);
+    empty.clear_selection("sel", plot("root/hconcat[1]"));
+    assert_eq!(rows(&empty.execute_mark(0).unwrap()), 0);
+
+    let mut plain = session(&format!(
+        "params:\n  sel: {{ select: intersect }}\n{TWO_PLOTS}"
+    ));
+    assert_eq!(rows(&plain.execute_mark(0).unwrap()), 6);
+}
+
+/// `cross: true` leaves a plot out of its own clause under each resolution,
+/// and a crossfilter does so whatever its `cross:` says.
+#[test]
+fn a_cross_selection_leaves_each_plot_out_of_its_own_clause() {
+    let all = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let from_three = vec![3.0, 4.0, 5.0, 6.0];
+    let from_five = vec![5.0, 6.0];
+
+    let crossed = (from_five.clone(), from_three.clone());
+    for selection in [
+        "{ select: intersect, cross: true }",
+        "{ select: union, cross: true }",
+        "{ select: crossfilter }",
+        "{ select: crossfilter, cross: false }",
+    ] {
+        assert_eq!(after_two_clauses(selection), crossed, "{selection}");
+    }
+    // `single` holds the second plot's clause alone, so that plot has none.
+    assert_eq!(
+        after_two_clauses("{ select: single, cross: true }"),
+        (from_five.clone(), all)
+    );
+    assert_eq!(
+        after_two_clauses("{ select: intersect }"),
+        (from_five.clone(), from_five)
+    );
+    assert_eq!(
+        after_two_clauses("{ select: union }"),
+        (from_three.clone(), from_three)
+    );
+}
+
+/// A plot left out of the only clause of an `empty: true` selection draws every
+/// row: the selection holds a clause, so it is not empty.
+#[test]
+fn a_plot_alone_in_an_empty_cross_selection_keeps_its_rows() {
+    let mut session = session(&format!(
+        "params:\n  sel: {{ select: intersect, cross: true, empty: true }}\n{TWO_PLOTS}"
+    ));
+    session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", 5.0));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 6);
+    assert_eq!(rows(&session.execute_mark(1).unwrap()), 2);
+}
+
+/// A selection that includes others is given each clause they are, through a
+/// chain of them, and gives one back when it is cleared.
+#[test]
+fn an_including_selection_is_given_each_clause() {
+    let mut session = session(
+        "
+params:
+  one: { select: intersect }
+  two: { select: intersect, include: $one }
+  all: { select: intersect, include: [$two] }
+plot:
+  - mark: dot
+    data: { from: t, filterBy: $all }
+    x: v
+    y: v
+",
+    );
+    let drawn = session.propagate_selection("one", plot("root/a"), at_least("v", 3.0));
+    assert_eq!(
+        drawn.len(),
+        1,
+        "the clause reaches the mark through two selections"
+    );
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 4);
+    session.propagate_selection("two", plot("root/b"), at_least("v", 5.0));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 2);
+    session.clear_selection("one", plot("root/a"));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 2);
+    session.clear_selection("two", plot("root/b"));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 6);
+}
+
+/// Two selections that include each other have no reading, so the file is
+/// refused, naming both.
+#[test]
+fn selections_that_include_each_other_are_refused() {
+    let circular = "
+params:
+  one: { select: intersect, include: $two }
+  two: { select: intersect, include: $one }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+";
+    let refused = parse_spec(&format!("{ROWS}{circular}"), Format::Yaml)
+        .expect_err("a circle of selections")
+        .to_string();
+    assert!(
+        refused.contains("`one`") && refused.contains("`two`"),
+        "{refused}"
+    );
+}
+
+/// A brush over an expression filters another plot by the expression, with the
+/// value its param has now.
+#[test]
+fn a_brush_over_an_expression_filters_by_it_as_its_param_moves() {
+    let yaml = "
+params:
+  sel: { select: crossfilter }
+  k: 10
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: { sql: 'v * $k' }
+        y: v
+      - select: intervalX
+        as: $sel
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+";
+    let spec = parse_spec(&format!("{ROWS}{yaml}"), Format::Yaml)
+        .unwrap()
+        .spec;
+    let swept = build_brushable_bindings(&spec)[0]
+        .channels
+        .x
+        .clone()
+        .expect("an expression can be brushed");
+    assert!(matches!(swept, ChannelField::Expression(_)), "{swept:?}");
+
+    let mut session = session(yaml);
+    let clause = at_least(&swept.clause(str::to_string), 40.0);
+    session.propagate_selection("sel", plot("root/hconcat[0]"), clause);
+    assert_eq!(
+        numbers(&session.execute_mark(1).unwrap(), "v"),
+        [4.0, 5.0, 6.0]
+    );
+    session.propagate_param("k", brightfield_spec::ast::SpecValue::Integer(20));
+    assert_eq!(
+        numbers(&session.execute_mark(1).unwrap(), "v"),
+        [2.0, 3.0, 4.0, 5.0, 6.0]
+    );
+}
+
+/// A value of a group of rows, or of the rows around one, is no clause another
+/// chart can work out.
+#[test]
+fn an_aggregate_and_a_window_cannot_be_brushed() {
+    for x in [
+        "{ sum: v }",
+        "{ sql: 'sum(v)' }",
+        "{ row_number: , orderby: v }",
+    ] {
+        let yaml = format!(
+            "
+params:
+  sel: {{ select: crossfilter }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {x}
+    y: kind
+  - select: intervalX
+    as: $sel
+"
+        );
+        let spec = parse_spec(&format!("{ROWS}{yaml}"), Format::Yaml)
+            .unwrap()
+            .spec;
+        for binding in build_brushable_bindings(&spec) {
+            assert_eq!(binding.channels.x, None, "{x}");
+        }
+    }
+}
+
+/// The row under the pointer is found by an expression's value, and read back
+/// with it.
+#[test]
+fn hover_reads_the_nearest_row_of_a_computed_channel() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: { sql: 'v * 10' }
+    y: v
+",
+    );
+    let axis = |column: &str, at: f64| NearestAxis {
+        column: column.to_string(),
+        at,
+        per_pixel: 1.0,
+    };
+    let read = session
+        .nearest_row(
+            0,
+            &NearestProbe {
+                x: axis("__bf_ch_x", 41.0),
+                y: axis("v", 4.0),
+                read: vec!["__bf_ch_x".to_string(), "kind".to_string()],
+                radius: 5.0,
+            },
+        )
+        .expect("the read runs");
+    let cells: Vec<&str> = read.cells.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(cells, ["40", "b"]);
+}
+
+/// A bar over a month is found by a time in it, and says how many rows it has.
+#[test]
+fn hover_reads_a_bar_over_dates() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: 'CAST(day AS DATE)' }, interval: month }
+    y: { count: }
+",
+    );
+    let batches = session.execute_mark(0).expect("the bars draw");
+    assert_eq!(numbers(&batches, "__bf_ch_y"), [2.0, 2.0, 2.0]);
+    // Noon on 15 February 2024.
+    let bin_at = 1_707_998_400_000_000.0;
+    let read = session
+        .bin_at(
+            0,
+            &BinProbe {
+                bin_at,
+                value_at: 1.0,
+            },
+        )
+        .expect("the read runs")
+        .expect("a bar is there");
+    assert_eq!(read.count, 2);
+    // 1 February and 1 March, in microseconds.
+    assert_eq!(
+        (read.low, read.high),
+        (1_706_745_600_000_000.0, 1_709_251_200_000_000.0)
+    );
+    let above = session
+        .bin_at(
+            0,
+            &BinProbe {
+                bin_at,
+                value_at: 9.0,
+            },
+        )
+        .unwrap();
+    assert!(above.is_none());
+}
+
+/// A plot split by an expression has a panel for each of its values.
+#[test]
+fn a_plot_splits_by_an_expression() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+    fy: { sql: 'upper(kind)' }
+",
+    );
+    let drawn = texts(&session.execute_mark(0).unwrap(), "__bf_ch_fy");
+    assert_eq!(drawn, ["A", "A", "B", "B", "C", "C"]);
+}
+
+/// A transform whose extension the session does not have refuses its own mark
+/// and names the extension; the mark beside it draws.
+#[test]
+fn a_mark_without_its_extension_is_refused_alone() {
+    let spec = parse_spec(
+        &format!(
+            "{ROWS}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: kind
+    y: {{ hllEstimate: {{ hllSketch: v }} }}
+  - mark: dot
+    data: {{ from: t }}
+    x: kind
+    y: v
+"
+        ),
+        Format::Yaml,
+    )
+    .unwrap()
+    .spec;
+    let analysis = analyse_spec(&spec).unwrap();
+    let options = brightfield_engine::LoadOptions {
+        extensions: brightfield_engine::Extensions::BuiltIn,
+        ..brightfield_engine::LoadOptions::default()
+    };
+    let mut session = Engine::new()
+        .load_spec_with(spec, analysis, None, &options)
+        .expect("the page loads")
+        .session;
+    let refused = session
+        .execute_mark(0)
+        .expect_err("no extension")
+        .to_string();
+    assert!(refused.contains("datasketches"), "{refused}");
+    assert_eq!(rows(&session.execute_mark(1).unwrap()), 6);
+}
+
+/// Counts from a cube and counts from the table agree while a computed channel
+/// is what the bars are grouped by.
+#[test]
+fn a_brushed_count_over_a_computed_category_is_right() {
+    let mut session = session(
+        "
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: v
+        y: v
+  - plot:
+      - mark: barY
+        data: { from: t, filterBy: $sel }
+        x: { sql: 'upper(kind)' }
+        y: { count: }
+",
+    );
+    for (lo, counts) in [(4.0, vec![1.0, 2.0]), (2.0, vec![1.0, 2.0, 2.0])] {
+        let drawn = session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", lo));
+        let (_, batches) = drawn.into_iter().next().expect("the bars are asked again");
+        assert_eq!(
+            numbers(&batches.expect("the bars draw"), "__bf_ch_y"),
+            counts
+        );
+    }
+}
+
+/// The two intervals Mosaic documents and its code passes to DuckDB as units
+/// of time, which DuckDB refuses, so there is no SQL of Mosaic's to compare
+/// with. `date` picks the unit, as no interval over a date does; `number` cuts
+/// the milliseconds, here into 500,000,000s.
+#[test]
+fn a_date_is_binned_as_a_date_or_as_a_number() {
+    let lows = |interval: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {{ bin: {{ sql: 'CAST(day AS DATE)' }}{interval} }}
+    y: v
+"
+        ));
+        session.execute_mark(0).expect("the dots draw")
+    };
+    assert_eq!(
+        texts(&lows(", interval: date"), "__bf_ch_x"),
+        texts(&lows(""), "__bf_ch_x")
+    );
+    assert_eq!(
+        numbers(&lows(", interval: number"), "__bf_ch_x"),
+        [
+            1_704_500_000_000.0,
+            1_705_500_000_000.0,
+            1_707_500_000_000.0,
+            1_708_000_000_000.0,
+            1_710_000_000_000.0,
+            1_710_500_000_000.0,
+        ]
+    );
+}
+
+/// Over a number, `interval: number` is the bin with no interval. Mosaic hands
+/// DuckDB `number` as a unit of time here, which it refuses, so the rows are
+/// held to the plain bin, which is compared with Mosaic's.
+#[test]
+fn a_number_binned_as_a_number_is_the_plain_bin() {
+    let lows = |interval: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {{ bin: v, steps: 3{interval} }}
+    y: v
+"
+        ));
+        numbers(
+            &session.execute_mark(0).expect("the dots draw"),
+            "__bf_ch_x",
+        )
+    };
+    assert_eq!(lows(", interval: number"), lows(""));
+    assert_eq!(lows(""), [0.0, 2.0, 2.0, 4.0, 4.0, 6.0]);
+}
+
+/// A raster groups its rows into cells, and has a value of each cell on its
+/// fill: here the kind of the largest `v`, in two cells of three rows.
+#[test]
+fn a_raster_measures_each_of_its_cells() {
+    let cells = |fill: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: raster
+    data: {{ from: t }}
+    x: v
+    y: {{ sql: v * 2 }}
+    bins: 2
+    fill: {fill}
+"
+        ));
+        session.execute_mark(0).expect("the raster draws")
+    };
+    let kinds = cells("{ argmax: [kind, v] }");
+    assert_eq!(texts(&kinds, "__bf_ch_fill"), ["b", "c"]);
+    assert_eq!(numbers(&kinds, "__bf_count"), [3.0, 3.0]);
+    assert_eq!(numbers(&cells("{ median: v }"), "__bf_ch_fill"), [2.0, 5.0]);
+    assert_eq!(numbers(&cells("{ count: kind }"), "__bf_count"), [3.0, 3.0]);
+}
+
+/// A running total over grouped months: the window repeats the month's own
+/// expression, which binds only against a group key written in place. The
+/// totals are 3, 7 and 11, so the running ones are 3, 10 and 21.
+#[test]
+fn a_window_runs_over_grouped_rows() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: { sql: 'month(day::DATE)' }
+    y: { sql: 'sum(sum(v)) OVER (ORDER BY month(day::DATE))' }
+",
+    );
+    let drawn = session.execute_mark(0).expect("the running total draws");
+    assert_eq!(numbers(&drawn, "__bf_ch_x"), [1.0, 2.0, 3.0]);
+    assert_eq!(numbers(&drawn, "__bf_ch_y"), [3.0, 10.0, 21.0]);
+}
+
+/// A histogram keeps its bins when another channel measures them too. Its
+/// edges are the ones it has alone.
+#[test]
+fn a_histogram_keeps_its_bins_beside_another_measure() {
+    let drawn = |more: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: v, steps: 3 }}
+    y: {{ count: }}
+{more}"
+        ));
+        session.execute_mark(0).expect("the histogram draws")
+    };
+    let plain = drawn("");
+    for more in [
+        "    opacity: { avg: v }\n",
+        "    opacity: { sql: 'max(v) / 6' }\n",
+    ] {
+        let measured = drawn(more);
+        for edge in ["v", "__bf_bin_x2"] {
+            assert_eq!(numbers(&measured, edge), numbers(&plain, edge), "{more}");
+        }
+        assert_eq!(rows(&measured), rows(&plain), "{more}");
+    }
+    assert!(rows(&plain) > 1, "one bin would not show a lost key");
+}
+
+/// A shape's name is not a column, so a grouped mark that writes one draws.
+#[test]
+fn a_shapes_name_is_not_a_group() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: kind
+    y: { median: v }
+    symbol: star
+",
+    );
+    let drawn = session.execute_mark(0).expect("the dots draw");
+    assert_eq!(numbers(&drawn, "__bf_ch_y"), [1.5, 3.5, 5.5]);
+}
+
+/// Rows with a missing and a non-positive value, and dates with a missing one.
+const GAPS: &str = "
+data:
+  g:
+    query: >-
+      SELECT v, w, d::DATE AS d FROM (VALUES
+      (1, 1, '2024-01-10'), (10, 2, '2024-02-10'), (100, 3, '2024-03-10'),
+      (NULL, 4, NULL), (NULL, 5, NULL), (-5, 6, '2024-03-11')) AS rows(v, w, d)
+";
+
+fn over_gaps(plot: &str) -> Vec<RecordBatch> {
+    let spec = parse_spec(&format!("{GAPS}{plot}"), Format::Yaml)
+        .expect("the spec parses")
+        .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    let mut session = Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("the spec loads")
+        .session;
+    session.execute_mark(0).expect("the histogram draws")
+}
+
+/// A row with no place on a histogram's axis is left out of its bins, whether
+/// or not another channel measures them, so it cannot stretch the count axis.
+#[test]
+fn a_histogram_leaves_out_the_rows_its_axis_has_no_place_for() {
+    let bars = |more: &str, scale: &str| {
+        let drawn = over_gaps(&format!(
+            "plot:\n  - mark: rectY\n    data: {{ from: g }}\n    x: {{ bin: v }}\n    \
+             y: {{ count: }}\n{more}{scale}"
+        ));
+        (rows(&drawn), numbers(&drawn, "__bf_count"))
+    };
+    let measured = "    opacity: { avg: w }\n";
+    for scale in ["", "xScale: log\n"] {
+        let plain = bars("", scale);
+        assert_eq!(bars(measured, scale), plain, "{scale}");
+        let held: f64 = plain.1.iter().sum();
+        assert_eq!(held, if scale.is_empty() { 4.0 } else { 3.0 }, "{scale}");
+    }
+    let dates = over_gaps(
+        "plot:\n  - mark: rectY\n    data: { from: g }\n    x: { bin: d }\n    \
+         y: { count: }\n",
+    );
+    assert_eq!(numbers(&dates, "__bf_count").iter().sum::<f64>(), 4.0);
+}
+
+/// A histogram split by a bin of another column stacks its segments: each
+/// bin's topmost ends at the count of the whole bin.
+#[test]
+fn a_histogram_is_stacked_by_a_bin_of_another_column() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v, steps: 1 }
+    y: { count: }
+    fill: { bin: { sql: 'v % 2' }, step: 1 }
+",
+    );
+    let drawn = session.execute_mark(0).expect("the stack draws");
+    let tops = numbers(&drawn, "__bf_stack_y2");
+    assert!(rows(&drawn) > 1, "one segment is no stack");
+    assert_eq!(tops.last(), Some(&max_bin(&drawn)));
+}
+
+/// The most rows any one bin of `drawn` holds, over all its segments.
+fn max_bin(drawn: &[RecordBatch]) -> f64 {
+    let mut held = std::collections::BTreeMap::new();
+    for batch in drawn {
+        let batch = std::slice::from_ref(batch);
+        for row in 0..rows(batch) {
+            let one = [batch[0].slice(row, 1)];
+            let low = numbers(&one, "__bf_ch_x")[0].to_bits();
+            let count = numbers(&one, "__bf_ch_y")[0];
+            *held.entry(low).or_insert(0.0) += count;
+        }
+    }
+    held.into_values().fold(0.0, f64::max)
+}
+
+/// One plot may hold a clause in two selections that a third includes. The
+/// third holds both, and taking one away leaves the other.
+#[test]
+fn a_selection_keeps_each_clause_one_plot_gives_the_selections_it_includes() {
+    let mut session = session(
+        "
+params:
+  one: { select: intersect }
+  two: { select: intersect }
+  all: { select: intersect, include: [$one, $two] }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: v
+        y: v
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $all }
+        x: v
+        y: v
+",
+    );
+    let source = || plot("root/hconcat[0]");
+    let at_most = |hi: f64| Predicate::Interval {
+        column: "v".to_string(),
+        lo: ScalarValue::Float(-1e9),
+        hi: ScalarValue::Float(hi),
+        meta: None,
+    };
+    session.propagate_selection("one", source(), at_least("v", 3.0));
+    session.propagate_selection("two", source(), at_most(5.0));
+    let drawn = |session: &mut Session| numbers(&session.execute_mark(1).unwrap(), "v");
+    assert_eq!(drawn(&mut session), [3.0, 4.0, 5.0]);
+    let given = session.selection_contributions().to_vec();
+    session.clear_selection("one", source());
+    assert_eq!(drawn(&mut session), [1.0, 2.0, 3.0, 4.0, 5.0]);
+
+    // Given again in the order they came, the clauses are what they were.
+    session.clear_selection("two", source());
+    for (name, contributor, predicate) in given {
+        session.set_selection_state(&name, contributor, predicate);
+    }
+    assert_eq!(drawn(&mut session), [3.0, 4.0, 5.0]);
+}
+
+/// A session that may fetch nothing fetches no extension for a transform
+/// either: one closed to the network, one confined to a folder, and one that
+/// loads extensions unsigned.
+#[test]
+#[cfg_attr(
+    feature = "managed-duckdb",
+    ignore = "the managed library installs nothing in any session"
+)]
+fn a_session_closed_to_the_network_installs_nothing_for_a_transform() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let closed = [
+        LoadOptions {
+            network: NetworkPolicy::Disabled,
+            ..LoadOptions::default()
+        },
+        LoadOptions {
+            confined_to: Some(vec![folder.path().to_path_buf()]),
+            ..LoadOptions::default()
+        },
+        LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(std::sync::Arc::new(Unsigned))),
+            ..LoadOptions::default()
+        },
+    ];
+    for (at, options) in closed.into_iter().enumerate() {
+        let extensions = folder.path().join(at.to_string());
+        std::fs::create_dir(&extensions).expect("a folder for extensions");
+        let options = LoadOptions {
+            extension_directory: Some(extensions.clone()),
+            ..options
+        };
+        let spec = parse_spec(
+            &format!(
+                "{ROWS}plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: {{ count: }}\n    \
+                 y: {{ hllEstimate: {{ hllSketch: v }} }}\n"
+            ),
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let analysis = analyse_spec(&spec).expect("the spec is analysed");
+        let mut session = Engine::new()
+            .load_spec_with(spec, analysis, None, &options)
+            .expect("the page loads without the mark")
+            .session;
+        assert!(session.execute_mark(0).is_err(), "case {at} drew a sketch");
+        let left = std::fs::read_dir(&extensions).unwrap().count();
+        assert_eq!(left, 0, "case {at} installed an extension");
+    }
+}
+
+/// A type source that would load an unsigned extension, and opens none.
+struct Unsigned;
+
+impl OpenTypeSource for Unsigned {
+    fn open(&self, _conn: &duckdb::Connection) -> Result<Box<dyn TypeSource>, String> {
+        Err("it has none".to_string())
+    }
+    fn needs_unsigned_extensions(&self) -> bool {
+        true
+    }
+}
+
+/// A map that takes its shapes by a key, or reads them from a spatial file,
+/// still does with another channel calculated.
+#[test]
+fn a_map_keeps_its_shapes_beside_a_calculated_channel() {
+    let mut keyed = session(
+        "  shapes:
+    - { geom: '{\"type\":\"Point\",\"coordinates\":[0,0]}', id: a, name: Alpha }
+    - { geom: '{\"type\":\"Point\",\"coordinates\":[1,1]}', id: b, name: Beta }
+plot:
+  - mark: geo
+    data: { from: t }
+    fill: { sum: v }
+    opacity: { sql: 'v / 10' }
+",
+    );
+    keyed.set_geometry_keys(IndexMap::from([(
+        "t".to_string(),
+        GeometryKey {
+            key: "kind".to_string(),
+            shapes: "shapes".to_string(),
+            shapes_key: "id".to_string(),
+        },
+    )]));
+    let drawn = keyed.execute_mark(0).expect("the map draws");
+    assert_eq!(texts(&drawn, "name"), ["Alpha", "Beta"]);
+
+    let spec = parse_spec(
+        "
+data:
+  shapes: { type: spatial, file: shapes.geojson }
+plot:
+  - mark: geo
+    data: { from: shapes }
+    fill: { sql: 'upper(name)' }
+",
+        Format::Yaml,
+    )
+    .expect("the spec parses")
+    .spec;
+    let written = emit_query(&spec, 0, None, None).expect("the map lowers");
+    assert!(written.sql.contains("ST_AsGeoJSON"), "{}", written.sql);
+}
+
+/// A measure written as a sum of parts is taken away whole when a stack's
+/// lower edges are worked out, so the lowest segment starts at zero.
+#[test]
+fn a_stack_of_a_measure_in_parts_starts_at_zero() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v, steps: 1 }
+    y: { sql: 'sum(v) + count(*)' }
+    fill: kind
+",
+    );
+    let drawn = session.execute_mark(0).expect("the stack draws");
+    assert!(rows(&drawn) > 1, "one segment is no stack");
+    assert_eq!(numbers(&drawn, "__bf_stack_y1").first(), Some(&0.0));
+    let lengths = numbers(&drawn, "__bf_stack_y2").iter().sum::<f64>()
+        - numbers(&drawn, "__bf_stack_y1").iter().sum::<f64>();
+    assert_eq!(lengths, numbers(&drawn, "__bf_ch_y").iter().sum::<f64>());
+}
+
+/// An expression may name its table as `source`, in a plain histogram and in
+/// the clause a highlight dims rows by.
+#[test]
+fn an_expression_may_name_its_table_in_a_histogram_and_a_highlight() {
+    let mut session = session(
+        "
+params:
+  sel: { select: intersect }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: t }
+        x: { bin: { sql: 'source.v * 2' } }
+        y: { count: }
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: { sql: 'source.v * 2' }
+        y: v
+      - select: highlight
+        by: $sel
+",
+    );
+    let bars = session.execute_mark(0).expect("the histogram draws");
+    assert_eq!(numbers(&bars, "__bf_count").iter().sum::<f64>(), 6.0);
+
+    let clause = Predicate::Expr("(source.v * 2) >= 8".to_string());
+    session.propagate_selection("sel", plot("root/hconcat[1]"), clause);
+    let dots = session.execute_mark(1).expect("the highlight draws");
+    assert_eq!(rows(&dots), 6);
+    assert_eq!(
+        texts(&dots, "__bf_selected"),
+        ["false", "false", "false", "true", "true", "true"]
+    );
+}
+
+/// `offset` moves the low edge of a date bin whose width is worked out from
+/// the data by that many bins.
+#[test]
+fn an_offset_moves_the_low_edge_of_a_date_bin() {
+    let lows = |offset: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: {{ sql: 'CAST(day AS TIMESTAMP)' }}, offset: {offset} }}
+    y: {{ count: }}
+"
+        ));
+        let drawn = session.execute_mark(0).expect("the dates draw");
+        numbers(&drawn, "__bf_ch_x")
+    };
+    let (still, half) = (lows("0"), lows("0.5"));
+    assert_eq!(still.len(), half.len());
+    assert!(still.iter().zip(&half).all(|(a, b)| a < b));
+}
+
+/// A map whose outline is written `geojson:` over a spatial source writes it
+/// once, and reads it ahead of the source's own `geom`.
+#[test]
+fn an_outline_written_as_geojson_is_written_once() {
+    let sql = |geometry: &str| {
+        let spec = parse_spec(
+            &format!(
+                "
+data:
+  land: {{ type: spatial, file: land.json, layer: land }}
+plot:
+  - mark: geo
+    data: {{ from: land }}
+    geometry: {geometry}
+"
+            ),
+            Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let written = emit_query(&spec, 0, None, None).expect("the map lowers");
+        written.sql.to_lowercase()
+    };
+    for geometry in ["{ geojson: geom }", "{ sql: 'ST_AsGeoJSON(geom)' }"] {
+        let sql = sql(geometry);
+        assert_eq!(sql.matches("st_asgeojson").count(), 1, "{sql}");
+        assert!(
+            sql.starts_with("select \"__bf_ch_geometry\" as \"geom\""),
+            "{sql}"
+        );
+    }
+    let centre = sql("{ centroid: geom }");
+    assert!(
+        centre.starts_with("select st_asgeojson(\"__bf_ch_geometry\") as \"geom\""),
+        "{centre}"
+    );
+}
+
+/// A plain histogram over an expression needs the extension its functions come
+/// from, as a dot over the same expression does.
+#[test]
+#[cfg_attr(
+    feature = "managed-duckdb",
+    ignore = "the managed library names the edition and not a folder"
+)]
+fn a_histogram_of_an_expression_names_the_extension_it_needs() {
+    let extensions = tempfile::tempdir().expect("a folder for extensions");
+    let spec = parse_spec(
+        &format!(
+            "{ROWS}plot:\n  - mark: rectY\n    data: {{ from: t }}\n    \
+             x: {{ bin: {{ sql: 'datasketch_hll_estimate(v)' }} }}\n    y: {{ count: }}\n"
+        ),
+        Format::Yaml,
+    )
+    .expect("the spec parses")
+    .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    let options = LoadOptions {
+        network: NetworkPolicy::Disabled,
+        extension_directory: Some(extensions.path().to_path_buf()),
+        ..LoadOptions::default()
+    };
+    let mut session = Engine::new()
+        .load_spec_with(spec, analysis, None, &options)
+        .expect("the page loads")
+        .session;
+    let refused = session.execute_mark(0).expect_err("no sketch is to be had");
+    assert!(
+        matches!(
+            &refused,
+            brightfield_engine::error::EngineError::TransformUnavailable { extension, .. }
+                if extension == "datasketches"
+        ),
+        "{refused}"
+    );
+}
+
+/// A param written `{ date: }` is an instant in an expression, whether it names
+/// a day or a time.
+#[test]
+fn a_date_param_is_an_instant_in_an_expression() {
+    for (param, matched) in [("2024-01-10", 1.0), ("2024-01-10T00:00:00", 1.0)] {
+        let mut session = session(&format!(
+            "
+params:
+  point: {{ date: '{param}' }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: v
+    y: {{ sql: 'CAST(day::TIMESTAMP = $point AS INTEGER)' }}
+"
+        ));
+        let drawn = session.execute_mark(0).expect("the dots draw");
+        assert_eq!(numbers(&drawn, "__bf_ch_y").iter().sum::<f64>(), matched);
+    }
+}
+
+/// A kind of mark nothing draws is refused by name when its channels are
+/// computed, as it is when they are columns.
+#[test]
+fn a_mark_nothing_draws_is_refused_by_name() {
+    let mut session = session(
+        "
+plot:
+  - mark: waffleY
+    data: { from: t }
+    x: { sql: 'v * 2' }
+    y: { count: }
+",
+    );
+    let refused = session.execute_mark(0).expect_err("nothing draws a waffle");
+    assert!(refused.to_string().contains("waffleY"), "{refused}");
+}

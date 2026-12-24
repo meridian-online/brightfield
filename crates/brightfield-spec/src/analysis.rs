@@ -14,6 +14,7 @@ use crate::ast::{
 };
 use crate::error::ParseError;
 use crate::parse::ParseWarning;
+use crate::transform::{channel_output, ChannelExpr};
 use crate::vocab::{InputKind, InteractorKind, MarkKind};
 
 // ---------------------------------------------------------------------------
@@ -106,7 +107,8 @@ impl ParamDeclaredType {
                 | SpecValue::Expression(_)
                 | SpecValue::Aggregate { .. }
                 | SpecValue::Bin { .. }
-                | SpecValue::Sort { .. } => ParamDeclaredType::ScalarString,
+                | SpecValue::Sort { .. }
+                | SpecValue::Transform(_) => ParamDeclaredType::ScalarString,
             },
             ParamNode::Selection(_) => ParamDeclaredType::Selection,
         }
@@ -446,6 +448,25 @@ fn collect_spec_value_subscribers(sv: &SpecValue, path: &str, graph: &mut Subscr
             for pr in &e.params {
                 graph
                     .entry(pr.0.clone())
+                    .or_default()
+                    .push(ComponentPath(path.to_string()));
+            }
+        }
+        SpecValue::Transform(t) => t.expr.for_each_param(&mut |pr| {
+            graph
+                .entry(pr.0.clone())
+                .or_default()
+                .push(ComponentPath(path.to_string()));
+        }),
+        // The expression inside a bin is held as text, and a param in it moves
+        // the bins.
+        SpecValue::Bin {
+            operand: BinOperand::Expression(text),
+            ..
+        } => {
+            for pr in crate::expr::tokenise(text).params {
+                graph
+                    .entry(pr.0)
                     .or_default()
                     .push(ComponentPath(path.to_string()));
             }
@@ -1573,6 +1594,19 @@ pub fn build_selection_subscriber_graph(spec: &Spec) -> SelectionSubscriberGraph
         collect_highlight_subscribers(root, "root", &known_selections, &mut graph);
     }
 
+    // A clause given to a selection reaches each one that includes it, so
+    // their subscribers are its own too.
+    let direct = graph.clone();
+    for (name, subscribers) in &mut graph {
+        for holder in crate::ast::selections_holding(&spec.params, name) {
+            for path in direct.get(&holder).into_iter().flatten() {
+                if !subscribers.contains(path) {
+                    subscribers.push(path.clone());
+                }
+            }
+        }
+    }
+
     graph
 }
 
@@ -1998,12 +2032,24 @@ fn first_mark_channels(items: &[Component]) -> ChannelColumns {
 /// would filter rows against a number no row holds. A bin's axis carries
 /// row-level values; an aggregate's does not.
 ///
-/// A literal, a `$param` reference or an expression bound to the channel
-/// itself is not a column a `WHERE` can constrain, so each yields `None`.
+/// An expression or a transform on the channel is swept by its own SQL when
+/// each row has a value of it. One of a group of rows, or of the rows around a
+/// row, is left out for the reason an aggregate is: another chart's `WHERE`
+/// could not work it out. A literal or a `$param` is nothing to compare with.
 fn positional_column(mark: &Mark, key: &str) -> Option<ChannelField> {
     match mark.options.get(key)? {
         ValueOrParamRef::Value(SpecValue::String(s)) => Some(ChannelField::Column(s.clone())),
         ValueOrParamRef::Value(SpecValue::Bin { operand, .. }) => Some(operand.into()),
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+            let swept = computed
+                .as_bin()
+                .map_or(&computed.expr, |(operand, _)| operand);
+            match swept {
+                ChannelExpr::Column(name) => Some(ChannelField::Column(name.clone())),
+                expr if expr.is_row_level() => expr.to_sql().map(ChannelField::Expression),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -2290,9 +2336,15 @@ pub struct StackedBar {
 #[must_use]
 pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    let column = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
-        _ => None,
+    let column = |key: &str| {
+        let summed = matches!(
+            mark.options.get(key),
+            Some(ValueOrParamRef::Value(SpecValue::Transform(computed)))
+                if computed.expr.aggregates()
+        );
+        channel_output(mark, key)
+            .filter(|_| !summed)
+            .map(|output| output.column)
     };
     let writes_an_end = ["1", "2"]
         .iter()
@@ -2358,16 +2410,22 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 }
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
-/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// `line` or `area` with an aggregate on one axis; or any mark with a transform
+/// that groups its rows. Its rows are groups, so it
 /// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
-    mark.kind.band_aggregate_axes().is_none()
-        && mark.kind.summary_axes().iter().any(|(value, _)| {
-            matches!(
-                mark.options.get(*value),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
-            )
-        })
+    let groups = mark.options.values().any(|value| {
+        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(computed))
+            if computed.expr.aggregates())
+    });
+    groups
+        || mark.kind.band_aggregate_axes().is_none()
+            && mark.kind.summary_axes().iter().any(|(value, _)| {
+                matches!(
+                    mark.options.get(*value),
+                    Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                )
+            })
 }
 
 /// Whether `mark` can honour a plot's `select: highlight`.

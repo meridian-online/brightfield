@@ -4,11 +4,12 @@
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AggregateFunc, Component, ConcatNode, Config, DataSource, DataSourceKind, Input, Interactor,
-    LegendNode, Mark, MarkData, Meta, ParamNode, ParamRef, PlotDefaults, PlotNode, SelectionNode,
-    SpaceNode, Spec, SpecValue, ValueOrParamRef,
+    selections_holding, AggregateFunc, Component, ConcatNode, Config, DataSource, DataSourceKind,
+    Input, Interactor, LegendNode, Mark, MarkData, Meta, ParamNode, ParamRef, PlotDefaults,
+    PlotNode, SelectionNode, SpaceNode, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::error::{NameSurface, ParseError};
+use crate::transform::{read_channel, takes_aggregate, ChannelMap, ComputedChannel, TransformName};
 use crate::vocab::{
     ImplStatus, InputKind, InteractorKind, LegendChannel, MarkKind, SelectionResolution,
 };
@@ -16,7 +17,7 @@ use crate::vocab::{
 use super::transforms::{
     banded_aggregate, binned_histogram, consumed_option_shape_is_readable, inline_source_columns,
     mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS, CHANNEL_TRANSFORM_KEYS,
-    RENDERED_CHANNEL_FIELDS,
+    NOT_CHANNEL_FIELDS, RENDERED_CHANNEL_FIELDS,
 };
 use super::{
     dollar_ident, is_regions_off, maybe_lift, string_to_spec_value, version_matches,
@@ -414,6 +415,7 @@ impl Walker {
                 .to_string();
             out.insert(name.clone(), self.walk_param(&name, val)?);
         }
+        refuse_circular_includes(&out)?;
         Ok(out)
     }
 
@@ -949,9 +951,9 @@ impl Walker {
         }
 
         // Resolved BEFORE the per-key loop, because it is a property of the
-        // PAIR: a `bin` is only computable when the opposite positional channel
-        // counts, and vice versa. Deciding it per key would let `x` lift while
-        // `y` warned. The shadow check sits outside [`binned_histogram`]
+        // PAIR: a `bin` is lifted as a histogram's only when the opposite
+        // positional channel counts, and vice versa. A half on its own is read
+        // by [`Self::lift_transform`] as any other transform. The shadow check sits outside [`binned_histogram`]
         // because it only reports and never changes the lift.
         let histogram = binned_histogram(kind, parent);
         if histogram.is_some() {
@@ -1039,12 +1041,24 @@ impl Walker {
                     continue;
                 }
             }
-            if let Some(lifted) = self.maybe_aggregate_channel(&key, val) {
+            if let Some(lifted) = self.maybe_aggregate_channel(kind, &key, val) {
                 options.insert(key.clone(), lifted);
                 continue;
             }
-            self.warn_unconsumed_channel_transform(&key, val);
-            options.insert(key.clone(), self.lift_field(&key, val));
+            let lifted = self.lift_field(&key, val);
+            let said = self.warnings.len();
+            let lifted = self.lift_transform(&key, lifted);
+            let computed = matches!(
+                &lifted,
+                ValueOrParamRef::Value(SpecValue::Transform(t))
+                    if !t.expr.aggregates() || takes_aggregate(kind, &key)
+            );
+            // One line a channel: a transform that could not be read has had
+            // its own.
+            if !computed && self.warnings.len() == said {
+                self.warn_unconsumed_channel_transform(&key, val);
+            }
+            options.insert(key.clone(), lifted);
         }
         if status == ImplStatus::Implemented {
             self.warn_unconsumed_mark_options(name, parent);
@@ -1061,44 +1075,18 @@ impl Walker {
         })
     }
 
-    /// Name a transform sitting on a channel the renderer maps but no lowerer
-    /// computes, so an author who wrote `x: {bin: t}` and got a blank frame is
-    /// told which channel and which transform emptied it.
+    /// Name a map on a drawn channel that nothing computes, so an author looking
+    /// at a blank layer is told which channel and which key emptied it.
     ///
-    /// Fires for a map on a [`RENDERED_CHANNEL_FIELDS`] channel whose leading
-    /// key is neither a lift (`{param: …}` / `{selection: …}`) nor a recognised
-    /// channel transform ([`CHANNEL_TRANSFORM_KEYS`]).
+    /// The caller tries the lifts first ([`binned_histogram`],
+    /// [`banded_aggregate`], [`Self::maybe_aggregate_channel`]) and then
+    /// [`Self::lift_transform`], so what reaches here could not be read as a
+    /// transform, or is an aggregate on a mark that cannot take one
+    /// ([`crate::transform::takes_aggregate`]).
     ///
-    /// **Multi-key maps count.** A transform can carry modifiers beside it —
-    /// `x: {bin: plddt_total, steps: 60}`, `y: {avg: cases, orderby: day, rows:
-    /// $frame}` — and the corpus vendored in this crate holds five such maps
-    /// across `protein-design`, `moving-average` and `window-frame`. Skipping
-    /// them was worse than saying nothing: `protein-design` binds `bin` on `x`
-    /// and `count` on `y` of the *same* mark, so a single-key-only check named
-    /// the `count`, stayed silent on the `bin`, and left an author who fixed the
-    /// named half still looking at a blank frame with nothing to explain it. A
-    /// partial diagnostic on a two-part failure is a wrong diagnostic.
-    ///
-    /// The transform is the **leading** key in all five, so that is what gets
-    /// named. If a spec ever put the modifier first the line would name the
-    /// modifier — still pointing at the right channel, and still true that the
-    /// channel is uncomputed, so it degrades honestly rather than silently.
-    ///
-    /// Aggregate-capable channels reach here only when multi-key. The caller
-    /// tries [`Self::maybe_aggregate_channel`] first, and for a **single**-key
-    /// non-lift non-`sql` map on `fill`/`r` that always returns `Some` —
-    /// consuming a recognised aggregate, or warning
-    /// [`ParseWarning::UnknownAggregate`] for an unrecognised one. Those never
-    /// arrive.
-    ///
-    /// A multi-key one does, because `maybe_aggregate_channel` bails on
-    /// `m.len() != 1`. `fill: {avg: c, orderby: t}` is therefore reported here
-    /// as an uncomputed `avg` on `fill`, which is the accurate line: brightfield
-    /// computes no windowed average on any channel. It is still exactly ONE
-    /// line — the aggregate path returned before its own warn — so there is no
-    /// guard for them here and no double report.
+    /// The leading key is the one named: a map's options follow its transform.
     fn warn_unconsumed_channel_transform(&mut self, field: &str, v: &serde_yaml::Value) {
-        if !RENDERED_CHANNEL_FIELDS.contains(&field) {
+        if !RENDERED_CHANNEL_FIELDS.contains(&field) && !AGGREGATE_CHANNEL_FIELDS.contains(&field) {
             return;
         }
         // `{param: name}` / `{selection: name}` is a param lift the lowerer
@@ -1124,6 +1112,38 @@ impl Walker {
                 channel: field.to_string(),
                 transform: key.to_string(),
             });
+    }
+
+    /// Read a lifted value as an expression or a transform, when it is one. A
+    /// map that names a transform and cannot be read as it is kept as written,
+    /// and said.
+    fn lift_transform(
+        &mut self,
+        field: &str,
+        lifted: ValueOrParamRef<SpecValue>,
+    ) -> ValueOrParamRef<SpecValue> {
+        let ValueOrParamRef::Value(written) = lifted else {
+            return lifted;
+        };
+        if NOT_CHANNEL_FIELDS.contains(&field) {
+            return ValueOrParamRef::Value(written);
+        }
+        match read_channel(&written) {
+            ChannelMap::Computed(expr) => {
+                ValueOrParamRef::Value(SpecValue::Transform(Box::new(ComputedChannel {
+                    expr: *expr,
+                    written,
+                })))
+            }
+            ChannelMap::Malformed(transform) => {
+                self.warnings.push(ParseWarning::MalformedTransform {
+                    channel: field.to_string(),
+                    transform: transform.to_string(),
+                });
+                ValueOrParamRef::Value(written)
+            }
+            ChannelMap::Other => ValueOrParamRef::Value(written),
+        }
     }
 
     /// Raise the warning a `xTickFormat` / `yTickFormat` value earns, if any.
@@ -1239,9 +1259,9 @@ impl Walker {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
             // neither is an option. A consumed option written in a shape the
-            // renderer drops (for example `dot` `r: {sql: ...}`, `fontSize: large`,
+            // renderer drops (for example `dot` `r: {radius: 4}`, `fontSize: large`,
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
-            // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
+            // (`dot_r_reads_transforms_and_still_warns_on_a_map_that_names_none`).
             if key == "mark"
                 || key == "data"
                 || (crate::vocab::mark_option_is_consumed_by(mark_name, key)
@@ -1442,8 +1462,13 @@ impl Walker {
     /// aggregate degrades: it warns ([`ParseWarning::UnknownAggregate`]) and is
     /// kept as a plain object (which the renderer's channel extraction ignores),
     /// so it is never silently read as a column named after the key.
+    ///
+    /// Only for the marks whose own lowerer reads one: a cell, and the marks
+    /// that make their own groups. On any other mark the same map is a
+    /// transform, and groups by the mark's other channels.
     fn maybe_aggregate_channel(
         &mut self,
+        kind: MarkKind,
         field: &str,
         v: &serde_yaml::Value,
     ) -> Option<ValueOrParamRef<SpecValue>> {
@@ -1467,6 +1492,24 @@ impl Walker {
         // and not a typo — defer to ordinary lifting (stored as a plain object),
         // no warning.
         if CHANNEL_TRANSFORM_KEYS.contains(&key) {
+            return None;
+        }
+        // What the simple form cannot hold is read as a transform: an aggregate
+        // of an expression, or one of the aggregates outside the simple five.
+        let simple = matches!(
+            inner,
+            serde_yaml::Value::Null | serde_yaml::Value::String(_)
+        ) && maybe_lift(inner).is_none();
+        if TransformName::from_wire(key).is_some()
+            && !(simple && AggregateFunc::from_wire(key).is_some())
+        {
+            return None;
+        }
+        // A heatmap, a contour and a density draw the count of rows, so that is
+        // the one they have.
+        let reads_one = kind == MarkKind::Cell
+            || (!takes_aggregate(kind, "y") && (takes_aggregate(kind, "fill") || key == "count"));
+        if !reads_one && TransformName::from_wire(key).is_some() {
             return None;
         }
         match AggregateFunc::from_wire(key) {
@@ -1610,6 +1653,29 @@ fn is_axis_end_switch_or_deferred(value: &SpecValue) -> bool {
 /// malformed case the warning names.
 fn is_axis_reverse_switch_or_deferred(value: &SpecValue) -> bool {
     matches!(value, SpecValue::Param(_)) || crate::layout::axis_reverse_switch(value).is_some()
+}
+
+/// Refuse selections that include each other. Each would be given the other's
+/// clauses for ever, so the pair has no reading to fall back on.
+fn refuse_circular_includes(params: &IndexMap<String, ParamNode>) -> Result<(), ParseError> {
+    for (name, node) in params {
+        let ParamNode::Selection(node) = node else {
+            continue;
+        };
+        let holding = selections_holding(params, name);
+        if let Some(included) = node
+            .includes()
+            .into_iter()
+            .find(|included| holding.iter().any(|holder| holder == included))
+        {
+            return Err(ParseError::MalformedParamDef {
+                name: name.clone(),
+                span: None,
+                detail: format!("`{name}` and `{included}` each include the other"),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
