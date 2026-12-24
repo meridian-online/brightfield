@@ -24,7 +24,7 @@
 use std::cell::RefCell;
 
 use crate::altitude::Altitude;
-use crate::availability::{Condition, Need, Requirement, Selected};
+use crate::availability::{Condition, Grant, Need, Requirement, Selected};
 use crate::registry::{
     BindingContext, BindingSpec, CommandTier, Drives, Scores, VerbEntry, VerbStatus,
 };
@@ -69,6 +69,23 @@ pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::AnotherTable)),
 ];
 
+/// The full edition, which an operator that starts a program from outside the
+/// app needs. It is said first, since nothing the window holds changes it.
+const FULL_EDITION: Requirement = Requirement::of(Need::Grant(Grant::FullEdition));
+/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator only the full edition runs.
+pub const OPERATOR_NEEDS_PROTOCOL_FULL_EDITION: &[Requirement] = &[FULL_EDITION, EDITABLE_PROTOCOL];
+/// As [`OPERATOR_NEEDS_TABLE`], for an operator only the full edition runs.
+pub const OPERATOR_NEEDS_TABLE_FULL_EDITION: &[Requirement] =
+    &[FULL_EDITION, EDITABLE_PROTOCOL, ROWS, RECORDED];
+/// As [`OPERATOR_NEEDS_SPINE`], for an operator only the full edition runs.
+pub const OPERATOR_NEEDS_SPINE_FULL_EDITION: &[Requirement] = &[
+    FULL_EDITION,
+    EDITABLE_PROTOCOL,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+
 /// Build a [`VerbEntry`] for a packaged operator slot.
 ///
 /// Operator slots are palette-, ribbon-, and menu-first (`binding_specs` is
@@ -104,6 +121,20 @@ fn protocol_operator(longname: &'static str, label: &'static str, help: &'static
         longname,
         label,
         OPERATOR_NEEDS_PROTOCOL,
+        Vec::new(),
+        vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        help,
+        None,
+    )
+}
+
+/// A `Protocol`-scoped operator that runs a script the Protocol carries, with
+/// a program from outside the app.
+fn script_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
         Vec::new(),
         vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         help,
@@ -1083,9 +1114,9 @@ const OP_OPENDAL_LIST_BUILT: bool = false;
 const OP_OPENDAL_PUT_BUILT: bool = false;
 const OP_DLT_BUILT: bool = false;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = false;
-const OP_UV_BUILT: bool = false;
-const OP_BUN_BUILT: bool = false;
-const OP_UVR_BUILT: bool = false;
+const OP_UV_BUILT: bool = true;
+const OP_BUN_BUILT: bool = true;
+const OP_UVR_BUILT: bool = true;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
 const OP_RUN_PROTOCOL_BUILT: bool = false;
@@ -1166,7 +1197,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UV_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uv",
                 "Run a Python script",
                 "Execute a digest-pinned Python script in an isolated uv environment with declared dependencies and assets",
@@ -1175,7 +1206,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_BUN_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-bun",
                 "Run a JavaScript or TypeScript script",
                 "Execute a digest-pinned JavaScript or TypeScript file with Bun, with declared packages and assets",
@@ -1184,7 +1215,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UVR_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uvr",
                 "Run an R script",
                 "Execute a digest-pinned R script with uvr, with a declared R version, packages and assets",

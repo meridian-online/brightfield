@@ -1630,6 +1630,8 @@ static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
         binding_specs: &[],
         defaults: empty_test_op_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: test_op_name,
     };
 
@@ -1644,6 +1646,8 @@ static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
         binding_specs: &[],
         defaults: empty_test_op_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: test_op_name,
     };
 

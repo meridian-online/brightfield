@@ -188,6 +188,8 @@ static PARQUET_SLOT: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults: parquet_defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: parquet_name,
 };
 
@@ -214,6 +216,8 @@ static DLT_SLOT: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults: dlt_defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: dlt_name,
 };
 
@@ -263,6 +267,8 @@ static SPLINK_SLOT: OperatorUi = OperatorUi {
     binding_specs: &[],
     defaults: splink_defaults,
     field_widget: None,
+    check: None,
+    full_edition: false,
     name_rule: splink_name,
 };
 

@@ -472,8 +472,12 @@ pub struct MakingOperator {
     /// Client-side parse errors (invalid YAML, non-mapping YAML, invalid number,
     /// duplicate/empty map keys), keyed by `"with.<path>"`.
     pub parse_errors: BTreeMap<String, String>,
-    /// Latest live validation result from [`arc::spec::check_operator_with`].
+    /// Latest live validation result from [`arc::spec::check_operator_with`],
+    /// with the faults of the slot's own check ([`Self::slot_faults`]) added.
     pub check: Result<arc::spec::CheckWithResult, String>,
+    /// What the slot's own check ([`OperatorUi::check`]) found when the draft
+    /// was last validated, as `with:` key and sentence.
+    pub slot_faults: Vec<(String, String)>,
     /// Whether the *"Optional settings (N)"* disclosure is expanded.
     pub optional_expanded: bool,
     /// Collapsible fixed-property object groups currently expanded, by path.
@@ -544,6 +548,7 @@ impl MakingOperator {
             map_rows: BTreeMap::new(),
             parse_errors: BTreeMap::new(),
             check: Err("not validated yet".to_string()),
+            slot_faults: Vec::new(),
             optional_expanded: false,
             expanded_groups: BTreeSet::new(),
             step_name_edited: false,
@@ -682,11 +687,44 @@ impl MakingOperator {
         }
     }
 
-    /// Re-run live in-process validation via [`arc::spec::check_operator_with`].
+    /// Re-run live in-process validation via [`arc::spec::check_operator_with`],
+    /// then the slot's own check, whose faults join arc's under their keys and
+    /// make the result invalid.
     pub fn revalidate(&mut self) {
         let with = self.draft.with_object();
         self.check =
             arc::spec::check_operator_with(&self.draft.op_ref, &with).map_err(|e| e.to_string());
+        self.slot_faults = self.run_slot_check();
+        if let Ok(res) = &mut self.check {
+            for (key, sentence) in &self.slot_faults {
+                res.valid = false;
+                res.faults.push(arc::spec::WithFault {
+                    path: Some(format!("with.{key}")),
+                    message: sentence.clone(),
+                });
+            }
+        }
+    }
+
+    /// What the slot's own check finds in the draft now.
+    fn run_slot_check(&self) -> Vec<(String, String)> {
+        self.slot
+            .and_then(|slot| slot.check)
+            .map(|check| check(&self.draft, self.protocol_dir.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// Validate again when the slot's own check answers differently from the
+    /// last validation with no edit between, as it does when a file it reads
+    /// has changed on disk. Returns whether it validated.
+    pub fn revalidate_if_slot_check_moved(&mut self) -> bool {
+        if self.slot.and_then(|slot| slot.check).is_none()
+            || self.run_slot_check() == self.slot_faults
+        {
+            return false;
+        }
+        self.revalidate();
+        true
     }
 
     /// Refresh non-secret saved credential metadata and current Protocol
@@ -1195,6 +1233,8 @@ pub fn draw_operator_form(
 ) -> OperatorFormEvent {
     let style = DrawStyle::new(mode);
     making.multiline_ids.clear();
+    // A slot's check may read a file, which can change with no edit here.
+    making.revalidate_if_slot_check_moved();
 
     let mut changed = false;
     let mut event = OperatorFormEvent::None;
@@ -2861,6 +2901,8 @@ mod tests {
             binding_specs: &[],
             defaults: empty_defaults,
             field_widget: Some(custom_dest),
+            check: None,
+            full_edition: false,
             name_rule: export_name,
         };
 
@@ -2943,6 +2985,8 @@ mod tests {
             binding_specs: &[],
             defaults: empty_defaults,
             field_widget: Some(mutate_dest),
+            check: None,
+            full_edition: false,
             name_rule: export_name,
         };
 
@@ -3018,5 +3062,94 @@ mod tests {
             },
         );
         assert_eq!(making.draft.step_name, "export_orders");
+    }
+
+    #[test]
+    fn a_slots_own_fault_is_drawn_under_its_key_stops_keep_and_follows_what_it_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn empty_defaults(
+            _: &operator_ui::OperatorBegin<'_>,
+        ) -> BTreeMap<String, serde_json::Value> {
+            BTreeMap::new()
+        }
+        fn export_name(_: &OperatorDraft) -> String {
+            "export_orders".to_string()
+        }
+        // Stands for something outside the draft that the check reads.
+        static DEST_IS_TAKEN: AtomicBool = AtomicBool::new(true);
+        fn dest_is_free(
+            draft: &OperatorDraft,
+            _: Option<&std::path::Path>,
+        ) -> Vec<(String, String)> {
+            if DEST_IS_TAKEN.load(Ordering::SeqCst) && draft.with.contains_key("dest") {
+                vec![("dest".to_string(), "That file is taken.".to_string())]
+            } else {
+                Vec::new()
+            }
+        }
+        static SLOT: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-slot-check-test",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: Some(dest_is_free),
+            full_edition: false,
+            name_rule: export_name,
+        };
+
+        let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+        draft.step_name = "export_orders".to_string();
+        draft
+            .with
+            .insert("input".to_string(), serde_json::json!("orders"));
+        draft.with.insert(
+            "dest".to_string(),
+            serde_json::json!("build/orders.parquet"),
+        );
+        let init = |slot: Option<&'static OperatorUi>, draft: OperatorDraft| OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot,
+            description: parquet_export_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        };
+
+        // arc alone passes this draft, so every fault below is the slot's.
+        assert!(MakingOperator::new(init(None, draft.clone())).can_keep());
+
+        let mut making = MakingOperator::new(init(Some(&SLOT), draft));
+        assert_eq!(
+            making.faults_for_path("dest"),
+            vec!["That file is taken.".to_string()]
+        );
+        assert!(!making.can_keep());
+        assert_eq!(making.fault_count(), 1);
+        assert_eq!(
+            making.first_fault().as_deref(),
+            Some("with.dest: That file is taken.")
+        );
+        assert!(making.to_operator_step().is_err());
+
+        // Nothing moved: no second validation.
+        assert!(!making.revalidate_if_slot_check_moved());
+
+        // What the check reads changes with no edit to the draft.
+        DEST_IS_TAKEN.store(false, Ordering::SeqCst);
+        assert!(making.revalidate_if_slot_check_moved());
+        assert!(making.faults_for_path("dest").is_empty());
+        assert!(making.can_keep(), "{:?}", making.first_fault());
+        assert!(making.to_operator_step().is_ok());
     }
 }

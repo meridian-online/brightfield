@@ -1584,9 +1584,10 @@ mod tests {
 
     /// A palette lists the stages its rows have: each draws its own, in the
     /// ribbon's order, once each, and the rows of no stage last. The window's
-    /// draws no Shape, and Publish for Share and Save a copy to share, which
-    /// act on the Protocol; the chart's draws all four, with Connect for Add
-    /// sources, which is how a file is read in.
+    /// draws Shape for the steps that run a script, which start on the
+    /// Protocol and not on a table, and Publish for Share and Save a copy to
+    /// share, which act on the Protocol; the chart's draws all four, with
+    /// Connect for Add sources, which is how a file is read in.
     #[test]
     fn the_empty_palette_reads_in_stage_order_under_each_stages_name() {
         let order: Vec<&str> = Stage::ALL
@@ -1597,7 +1598,7 @@ mod tests {
         for (p, expected) in [
             (
                 palette_at(Altitude::Protocol),
-                vec!["Connect", "Model", "Publish", "Other"],
+                vec!["Connect", "Shape", "Model", "Publish", "Other"],
             ),
             // Add sources reads a file in, under Connect; Append rows, a Model
             // operation, starts from the grid's cursor.
