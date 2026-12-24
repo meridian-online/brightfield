@@ -2168,6 +2168,8 @@ pub struct GridCache {
     /// The marks of the table the grid is on. While it is empty the pages carry
     /// no row keys (`crate::row_marks`).
     marks: std::sync::Arc<crate::row_marks::TableMarks>,
+    /// What reads a row's key, while the table has a mark.
+    row_key: Option<std::sync::Arc<str>>,
     /// Each held row's key, while the table has marks.
     keys: Vec<u64>,
 }
@@ -2203,11 +2205,10 @@ impl Drop for ReadAhead {
 /// A page, and each of its rows' keys where they were asked for.
 type KeyedPage = (GridPage, Vec<u64>);
 
-/// `sql`'s rows with each one's key beside it.
-fn keyed_sql(sql: &str) -> String {
+/// `sql`'s rows with each one's key, read by `row_key`, beside it.
+fn keyed_sql(sql: &str, row_key: &str) -> String {
     format!(
-        "SELECT *, {} AS {} FROM ({sql})",
-        crate::row_marks::key_sql(),
+        "SELECT *, {row_key} AS {} FROM ({sql})",
         crate::row_marks::KEY_COLUMN
     )
 }
@@ -2231,16 +2232,16 @@ fn keyed_page(
     (page, crate::row_marks::page_keys(batches))
 }
 
-/// [`fetch_page_shown`], with the rows' keys when `keyed`.
+/// [`fetch_page_shown`], with the rows' keys where `row_key` reads them.
 fn fetch_page_keyed(
     session: &Session,
     mark_index: usize,
     window: Range<u64>,
     view: &RowsView,
     shown: &Shown,
-    keyed: bool,
+    row_key: Option<&str>,
 ) -> Result<KeyedPage, String> {
-    if !keyed {
+    let Some(row_key) = row_key else {
         return fetch_page_shown(
             session,
             mark_index,
@@ -2251,7 +2252,7 @@ fn fetch_page_keyed(
         )
         .map(|page| (page, Vec::new()))
         .map_err(|e| e.to_string());
-    }
+    };
     let sql = session
         .step_rows_window_view_sql(
             mark_index,
@@ -2264,7 +2265,7 @@ fn fetch_page_keyed(
     let batches = session
         .region_reader()
         .map_err(|e| e.to_string())?
-        .query(&keyed_sql(&sql))
+        .query(&keyed_sql(&sql, row_key))
         .map_err(|e| e.to_string())?;
     Ok(keyed_page(
         &batches,
@@ -2298,11 +2299,13 @@ impl GridCache {
 
     /// Hold the table's `marks`. The first mark on a table reads its rows again
     /// with their keys, and a later one only draws differently.
-    pub(crate) fn hold_marks(&mut self, marks: &std::sync::Arc<crate::row_marks::TableMarks>) {
-        if self.marks.is_empty() != marks.is_empty() {
+    pub(crate) fn hold_marks(&mut self, marks: &crate::row_marks::RowMarks) {
+        let row_key = marks.row_key().filter(|_| !marks.here().is_empty());
+        if self.row_key.as_ref() != row_key {
             self.instance = None;
+            self.row_key = row_key.cloned();
         }
-        self.marks = std::sync::Arc::clone(marks);
+        self.marks = std::sync::Arc::clone(marks.here());
     }
 }
 
@@ -2385,7 +2388,7 @@ impl<'a> EngineRows<'a> {
                 0..cache.total.min(PAGE_PAD),
                 view,
                 shown,
-                !cache.marks.is_empty(),
+                cache.row_key.as_deref(),
             ) {
                 Ok((page, keys)) => {
                     cache.window = page.window;
@@ -2487,10 +2490,9 @@ impl<'a> EngineRows<'a> {
         };
         let hidden = self.session.hidden_columns().clone();
         let shown = self.shown.clone();
-        let sql = if self.cache.marks.is_empty() {
-            sql
-        } else {
-            keyed_sql(&sql)
+        let sql = match &self.cache.row_key {
+            Some(row_key) => keyed_sql(&sql, row_key),
+            None => sql,
         };
         let interrupt = reader.interrupt_handle();
         let (send, landed) = std::sync::mpsc::channel();
@@ -2564,7 +2566,7 @@ impl RowSource for EngineRows<'_> {
             start..end,
             self.view,
             self.shown,
-            !self.cache.marks.is_empty(),
+            self.cache.row_key.as_deref(),
         ) {
             Ok((page, keys)) => {
                 self.cache.window = page.window;
@@ -5103,7 +5105,7 @@ impl Item<ChartDoc> for DataGridItem {
         // The columns a filter names are washed; the marks' own condition names
         // none of the reader's.
         let filtered_by = doc.grid_unmarked_view().condition;
-        self.cache.hold_marks(doc.row_marks().here());
+        self.cache.hold_marks(doc.row_marks());
         // **The row at the foot**, carved off the bottom of the pane as the
         // shelf band is carved off the head of the hero's: the table is drawn
         // in what is left.

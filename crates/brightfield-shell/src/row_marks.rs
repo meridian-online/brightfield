@@ -3,7 +3,7 @@
 //! and shown alone when asked.
 //!
 //! **A mark is kept against what the row holds**, not where it is: the row's
-//! key is a number made from its values ([`key_sql`]), so a mark stays on its
+//! key is a number made from its values (`key_sql`), so a mark stays on its
 //! row through a sort, a filter, a run of the Protocol and a reopen. The
 //! columns that say where a row was read from are left out of the key, since a
 //! Protocol that moves or a file that gains a line above would change them.
@@ -28,8 +28,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use brightfield_engine::{RowsAudience, RowsView, Session};
-use duckdb::arrow::array::{Array, Int64Array, UInt64Array};
+use brightfield_engine::{RegionReader, RowsAudience, RowsView, Session};
+use duckdb::arrow::array::{Array, Int64Array, StringArray, UInt64Array};
 
 use crate::app::ChartDoc;
 use crate::pipeline::LiveDashboard;
@@ -67,17 +67,27 @@ pub const MOST_MARKED: usize = 100_000;
 /// The name a page's column of row keys is read under.
 pub(crate) const KEY_COLUMN: &str = "__bf_row_key";
 
-/// A row's key, as an expression over its columns: 64 bits of the MD5 of its
-/// values written as text, without the columns that say where it was read from.
+/// The columns that say where a row was read from, which are no part of what it
+/// holds.
+const LINEAGE: [&str; 3] = ["__source_file", "__source_part", "__source_row"];
+
+/// A row's key, as an expression over `columns`, the table's own: 64 bits of the
+/// MD5 of their values written as text.
+///
+/// The columns are named, so the key is the same number wherever the row is
+/// read: beside a column a chart derives, or in the profile of the rows shown.
 /// Plain text writes a time with a zone in the Mac's own zone, and the key would
 /// change with it. The JSON of an unnamed `row(...)` writes it in UTC, which a
 /// named struct's or a value's own JSON does not:
 /// `a_rows_key_is_the_same_in_another_time_zone` holds it.
-#[must_use]
-pub fn key_sql() -> String {
+fn key_sql(columns: &[String]) -> String {
+    let columns: Vec<String> = columns
+        .iter()
+        .map(|name| crate::explorer_filter::quote_ident(name))
+        .collect();
     format!(
-        "md5_number_lower(CAST(CAST({} AS JSON) AS VARCHAR))",
-        brightfield_engine::ROW_VALUES
+        "md5_number_lower(CAST(CAST(row({}) AS JSON) AS VARCHAR))",
+        columns.join(", ")
     )
 }
 
@@ -385,6 +395,11 @@ pub struct RowMarks {
     here: Arc<TableMarks>,
     /// Why the file could not be read.
     unread: Option<String>,
+    /// A row's key over the table's own columns ([`key_sql`]), `None` until
+    /// they are known.
+    row_key: Option<Arc<str>>,
+    /// The session and the source the columns were read for.
+    key_of: Option<(u64, String)>,
     /// Which marked rows are shown alone.
     showing: Option<Showing>,
     /// The condition [`Self::condition`] gives, made once a change.
@@ -435,6 +450,11 @@ impl RowMarks {
                 .is_some_and(|((_, revision), _)| revision == self.revision)
     }
 
+    /// The expression a row's key is read by, once the table's columns are known.
+    pub(crate) const fn row_key(&self) -> Option<&Arc<str>> {
+        self.row_key.as_ref()
+    }
+
     /// The condition that keeps the rows shown alone, `None` when the marks narrow no rows.
     pub(crate) fn condition(&self) -> Option<&str> {
         self.condition.as_deref()
@@ -467,6 +487,7 @@ impl RowMarks {
             return;
         }
         if !same_table {
+            self.key_of = None;
             self.showing = None;
         }
         self.on = Some((dir, table));
@@ -513,12 +534,12 @@ impl RowMarks {
                 .filter(|(_, marks)| showing.mark().is_none_or(|mark| marks.has(mark)))
                 .map(|(key, _)| *key)
                 .collect();
-            if keys.is_empty() {
+            let (Some(row_key), false) = (&self.row_key, keys.is_empty()) else {
                 return Arc::from("false");
-            }
+            };
             keys.sort_unstable();
             let keys: Vec<String> = keys.iter().map(u64::to_string).collect();
-            Arc::from(format!("{} IN ({})", key_sql(), keys.join(", ")))
+            Arc::from(format!("{row_key} IN ({})", keys.join(", ")))
         });
     }
 
@@ -580,15 +601,32 @@ fn rows_words(rows: u64) -> String {
     format!("{} row{s}", crate::column_header::thousands(rows))
 }
 
-/// The keys `sql`'s rows have, read on the session's second connection.
-fn keys_of(session: &Session, sql: &str) -> Result<Vec<u64>, String> {
-    let sql = format!("SELECT {} AS {KEY_COLUMN} FROM ({sql})", key_sql());
+/// The keys `sql`'s rows have by `row_key`, read on the session's second connection.
+fn keys_of(session: &Session, sql: &str, row_key: &str) -> Result<Vec<u64>, String> {
+    let sql = format!("SELECT {row_key} AS {KEY_COLUMN} FROM ({sql})");
     let batches = session
         .region_reader()
         .map_err(|e| e.to_string())?
         .query(&sql)
         .map_err(|e| e.to_string())?;
     Ok(page_keys(&batches))
+}
+
+/// The columns of `table`, in order, without the ones in [`LINEAGE`].
+fn columns_of(reader: &RegionReader, table: &str) -> Result<Vec<String>, String> {
+    let sql = format!(
+        "SELECT column_name::VARCHAR FROM duckdb_columns() WHERE table_name = '{}' \
+         ORDER BY column_index",
+        table.replace('\'', "''")
+    );
+    let batches = reader.query(&sql).map_err(|e| e.to_string())?;
+    Ok(batches
+        .iter()
+        .filter_map(|batch| batch.column(0).as_any().downcast_ref::<StringArray>())
+        .flat_map(|names| names.iter().flatten())
+        .filter(|name| !LINEAGE.contains(name))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The row keys `batches` carry in [`KEY_COLUMN`], in order; none when they
@@ -620,11 +658,12 @@ impl ChartDoc {
         }
         let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
         let view: RowsView = self.grid_shown_view();
+        let row_key = Arc::clone(self.row_marks.row_key().ok_or(NO_ROWS)?);
         let session = self.live_coordinator().ok_or(NO_ROWS)?.session();
         let sql = session
             .step_rows_window_view_sql(mark, from, limit, RowsAudience::Reader, &view)
             .map_err(|e| e.to_string())?;
-        keys_of(session, &sql)
+        keys_of(session, &sql, &row_key)
     }
 
     /// **Mark the row under the cursor**, or take the mark off when it carries
@@ -683,6 +722,32 @@ impl ChartDoc {
         }
     }
 
+    /// Read which columns are the table's own, once for each session and source,
+    /// for the rows' keys to be made from.
+    pub(crate) fn read_key_columns(&mut self) {
+        if self.row_marks.on.is_none() {
+            return;
+        }
+        let Some(live) = self.live_dashboard() else {
+            return;
+        };
+        let Some(source) = live.rows_source() else {
+            return;
+        };
+        let of = (live.serial(), source.to_owned());
+        if self.row_marks.key_of.as_ref() == Some(&of) {
+            return;
+        }
+        let own = crate::flat_cast::own_source(live.spec(), source);
+        let columns = live
+            .region_reader()
+            .and_then(|reader| columns_of(&reader, &own))
+            .unwrap_or_default();
+        self.row_marks.row_key = (!columns.is_empty()).then(|| key_sql(&columns).into());
+        self.row_marks.key_of = Some(of);
+        self.row_marks.make_condition();
+    }
+
     /// Keep the count of the table's marked rows up to the marks and the
     /// session: read on a worker, since it reads the whole table, and taken
     /// when it lands.
@@ -704,6 +769,9 @@ impl ChartDoc {
         if self.row_marks.here.is_empty() || self.grid_preview().is_some() {
             return;
         }
+        let Some(row_key) = self.row_marks.row_key().cloned() else {
+            return;
+        };
         let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
         let revision = self.row_marks.revision;
         let here = Arc::clone(&self.row_marks.here);
@@ -729,9 +797,8 @@ impl ChartDoc {
         };
         let keys: Vec<String> = here.keys().map(u64::to_string).collect();
         let sql = format!(
-            "SELECT {KEY_COLUMN}, count(*) AS n FROM (SELECT {} AS {KEY_COLUMN} FROM ({rows})) \
+            "SELECT {KEY_COLUMN}, count(*) AS n FROM (SELECT {row_key} AS {KEY_COLUMN} FROM ({rows})) \
              WHERE {KEY_COLUMN} IN ({}) GROUP BY ALL",
-            key_sql(),
             keys.join(", ")
         );
         let interrupt = reader.interrupt_handle();
@@ -793,8 +860,8 @@ mod tests {
             conn.execute_batch(&format!("SET TimeZone = '{zone}'"))
                 .unwrap();
             let sql = format!(
-                "SELECT {} FROM (SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' AS at, 1 AS n)",
-                key_sql()
+                "SELECT {} FROM (SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' AS seen, 1 AS n)",
+                key_sql(&["seen".to_owned(), "n".to_owned()])
             );
             conn.query_row(&sql, [], |row| row.get(0)).unwrap()
         };

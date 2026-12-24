@@ -156,12 +156,6 @@ pub(super) fn stored_order_window_sql(
 /// The column [`stored_order_window_sql`] numbers a source's rows in.
 const STORED_ROW: &str = "__bf_stored_row";
 
-/// A row's own values as one value, without the columns that say where it was
-/// read from or the number a window in stored order adds to it. A condition may
-/// hold it and keep the stored order, though its `COLUMNS(...)` is a star.
-pub const ROW_VALUES: &str = "row(*COLUMNS(lambda c: c NOT IN \
-    ('__source_file', '__source_part', '__source_row', '__bf_stored_row')))";
-
 /// The window SQL over `rows_sql` ordered by `order`, then by each of its
 /// `width` columns by position, so ties between equal keys still fall in one
 /// fixed order. The order sits on lines of its own, so a trailing `--` comment
@@ -516,7 +510,6 @@ fn name_column_of(node: &serde_json::Value) -> Option<String> {
 /// unparsed; any other text DuckDB cannot parse answers `true`.
 #[must_use]
 pub fn condition_has_star(condition: &str) -> bool {
-    let condition = condition.replace(ROW_VALUES, "0");
     fn star(node: &serde_json::Value) -> bool {
         match node {
             serde_json::Value::Object(map) => {

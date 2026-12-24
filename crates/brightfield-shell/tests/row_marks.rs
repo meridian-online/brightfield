@@ -25,6 +25,27 @@ fn folder(win: &scenes::Window) -> PathBuf {
     win.app.held_protocol_dir().expect("a Protocol's folder")
 }
 
+/// The least value of `column` over the rows the header band describes, once it
+/// has read the rows the grid shows.
+fn band_least(win: &mut scenes::Window, column: &str) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(profiles) = win.app.chart_doc().grid_rows_profiles() {
+            let of = profiles
+                .iter()
+                .find(|p| p.name == column)
+                .expect("the column");
+            return of.min.clone().expect("the band describes no rows");
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the band never read the rows"
+        );
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// The rows drawn with a mark, by index.
 fn drawn(win: &scenes::Window) -> Vec<u64> {
     let doc = win.app.chart_doc();
@@ -138,17 +159,8 @@ fn every_row_a_filter_shows_is_marked_then_shown_alone() {
     );
     assert_eq!(rows(&win), kept);
     // The header band describes the marked rows, not the whole table.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let low = |win: &scenes::Window| {
-        let profiles = win.app.chart_doc().grid_rows_profiles()?;
-        let age = profiles.iter().find(|p| p.name == "house_age")?;
-        age.min.as_deref()?.parse::<f64>().ok()
-    };
-    while low(&win).is_none() && std::time::Instant::now() < deadline {
-        win.settle();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let low = low(&win).expect("the band read the marked rows");
+    let low = band_least(&mut win, "house_age");
+    let low: f64 = low.parse().expect("a number");
     assert!(
         low > 40.0,
         "the least house_age of the marked rows is {low}"
@@ -252,6 +264,36 @@ fn marks_are_on_the_same_rows_after_a_run_and_after_a_reopen() {
         std::fs::read_to_string(dir.join(MARKS_FILE)).unwrap(),
         saved
     );
+}
+
+/// The dashboard over a file with times adds a column of each time's hour or
+/// day to the rows it draws. The column is no part of what a row holds.
+#[test]
+fn a_mark_is_kept_against_the_files_own_columns_and_not_a_charts() {
+    let dir = scenes::scratch().join("marks-times");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("visits.csv");
+    let mut text = "seen,visits\n".to_owned();
+    for row in 0..240 {
+        let (day, hour) = (1 + row / 24, row % 24);
+        text.push_str(&format!("2026-01-{day:02} {hour:02}:15:00,{}\n", 500 + row));
+    }
+    std::fs::write(&file, text).unwrap();
+    let boot = Boot::data_file(&file.to_string_lossy()).expect("the file opens");
+    let mut win = on_the_grid(scenes::Window::open(boot));
+    let live = win.app.chart_doc().live_dashboard().expect("a session");
+    let source = format!("{:?}", live.spec().data);
+    assert!(source.contains("strftime"), "no column was added: {source}");
+
+    win.press("j");
+    win.press("2");
+    counted(&mut win);
+    assert_eq!(count(&win, Mark::Flagged), 1);
+    win.press("5");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(rows(&win), 1);
+    band_least(&mut win, "visits");
 }
 
 /// A table with no column to chart opens on a page with no chart's mark, and its

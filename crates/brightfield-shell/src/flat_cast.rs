@@ -285,6 +285,34 @@ pub(crate) fn raw_columns_declared(spec: &Spec) -> BTreeSet<String> {
     out
 }
 
+/// **The source whose columns are `source`'s own**, without any its SQL adds: a source written
+/// `SELECT * … FROM "t"`, as casts and the columns a chart derives are, is followed to `t`, and
+/// so on down.
+#[must_use]
+pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
+    let mut at = source.to_owned();
+    // A source read from itself would be followed for ever.
+    for _ in 0..=spec.data.len() {
+        let Some(DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql)) =
+            spec.data.get(&at).map(|source| &source.kind)
+        else {
+            break;
+        };
+        let read = sql
+            .trim_start()
+            .starts_with("SELECT *")
+            .then(|| sql.rsplit_once(" FROM "))
+            .flatten()
+            .and_then(|(_, from)| quoted_ident(from.trim()))
+            .filter(|(_, after)| after.trim_matches([')', ';', ' ', '\n']).is_empty());
+        let Some((read, _)) = read else {
+            break;
+        };
+        at = read;
+    }
+    at
+}
+
 /// The double-quoted SQL identifier `text` starts with, unescaped, and the text after it.
 fn quoted_ident(text: &str) -> Option<(String, &str)> {
     let body = text.strip_prefix('"')?;
@@ -542,6 +570,26 @@ pub(crate) fn keep_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_that_casts_or_derives_is_followed_to_the_one_whose_columns_it_adds_to() {
+        let casts = vec![("revenue".to_string(), "TRY(1)".to_string())];
+        let derived = vec!["strftime(\"seen\", '%Y') AS \"seen FROM y\"".to_string()];
+        let own = |text: &str| {
+            let spec = brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml)
+                .expect("the source spec parses")
+                .spec;
+            own_source(&spec, SOURCE)
+        };
+        let file = Path::new("/tmp/x.csv");
+        assert_eq!(own(&source_spec_casting(file, &casts, &derived)), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &casts, &[])), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &[], &derived)), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &[], &[])), SOURCE);
+        // A query of the reader's own has the columns it names.
+        let grouped = format!("data:\n  {SOURCE}: 'SELECT a, sum(b) AS b FROM \"t\" GROUP BY a'\n");
+        assert_eq!(own(&grouped), SOURCE);
+    }
 
     #[test]
     fn raw_columns_are_the_aliases_a_casting_source_declares() {

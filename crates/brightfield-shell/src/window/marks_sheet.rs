@@ -42,6 +42,7 @@ impl MeridianApp {
             .filter(|front| front.loaded && !front.table.is_empty())
             .and_then(|front| Some((self.held_protocol_dir()?, front.table)));
         self.charts.doc.row_marks.attach(on);
+        self.charts.doc.read_key_columns();
         self.charts.doc.count_marks(ctx);
     }
 
