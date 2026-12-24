@@ -1,0 +1,98 @@
+//! **The grid's cells copy as tab-separated text**: the cell, row or column
+//! under the cursor and every row the grid shows, each by its key and by the
+//! command a menu, the ribbon or the palette chooses.
+
+use crate::support::scenes;
+use brightfield_engine::RowsView;
+
+/// The housing sample's rows on the canvas, with the cursor on the first row's
+/// `house_age`.
+fn grid() -> scenes::Window {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    win.settle();
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win.commands.clear();
+    win
+}
+
+/// The text the last copy put on the clipboard.
+fn copied(win: &mut scenes::Window) -> String {
+    let text = win.commands.iter().rev().find_map(|c| match c {
+        egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    win.commands.clear();
+    text.unwrap_or_else(|| panic!("nothing was copied: {}", win.said()))
+}
+
+const HEADER: &str = "median_income\thouse_age\tavg_rooms\tavg_bedrooms\tpopulation\t\
+                      avg_occupancy\tlatitude\tlongitude\tmedian_house_value";
+
+#[test]
+fn each_copy_is_the_same_by_key_and_by_command() {
+    let mut win = grid();
+    let at = win.app.chart_doc().grid_drawn().unwrap().cursor.clone();
+    let value = at.expect("a cursor").value.expect("a value");
+    for (key, verb) in [
+        ("cmd-c", "copy-cell"),
+        (",", "copy-row"),
+        ("|", "copy-column"),
+        ("*", "copy-rows"),
+    ] {
+        win.press(key);
+        assert_eq!(win.answered, [verb], "{key}");
+        let by_key = copied(&mut win);
+        win.choose(verb);
+        assert_eq!(win.applied, [verb]);
+        assert_eq!(copied(&mut win), by_key, "{verb} copies as {key} does");
+        match verb {
+            "copy-cell" => assert_eq!(by_key, value),
+            // The stored values, not the grid's formatted ones.
+            "copy-row" => {
+                assert_eq!(by_key.split('\t').count(), 9);
+                assert!(by_key.starts_with("0."), "{by_key}");
+            }
+            "copy-column" => assert!(by_key.starts_with("house_age\n"), "{by_key}"),
+            _ => assert_eq!(by_key.lines().next(), Some(HEADER)),
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_the_rows_takes_the_ones_off_screen_and_leaves_out_the_filtered() {
+    let mut win = grid();
+    let rows = win.app.chart_doc().grid_drawn().unwrap().rows;
+    win.press("*");
+    assert_eq!(copied(&mut win).lines().count() as u64, rows + 1);
+
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("house_age > 40".to_owned()),
+        order: None,
+    });
+    win.settle();
+    let kept = win.app.chart_doc().grid_drawn().unwrap().rows;
+    assert!(kept > 0 && kept < rows, "the filter kept {kept} of {rows}");
+    win.press("*");
+    let text = copied(&mut win);
+    assert_eq!(text.lines().count() as u64, kept + 1);
+    for line in text.lines().skip(1) {
+        let age: f64 = line.split('\t').nth(1).unwrap().parse().unwrap();
+        assert!(age > 40.0, "{line}");
+    }
+}
+
+#[test]
+fn a_copy_key_with_no_cell_says_what_it_needs() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    win.settle();
+    win.commands.clear();
+    win.choose("copy-cell");
+    assert!(
+        !win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(_))),
+        "a cell was copied with no cell under the cursor"
+    );
+}

@@ -113,6 +113,7 @@ impl Leaving {
                 crate::open_queue::OpenRequest::AddSource(_)
                     | crate::open_queue::OpenRequest::AddSources(_)
                     | crate::open_queue::OpenRequest::AddJoined(..)
+                    | crate::open_queue::OpenRequest::AddPasted(..)
             ),
             Self::Move(_)
             | Self::Reload
@@ -462,7 +463,8 @@ impl MeridianApp {
                 Leaving::Open(
                     crate::open_queue::OpenRequest::AddSource(_)
                     | crate::open_queue::OpenRequest::AddSources(_)
-                    | crate::open_queue::OpenRequest::AddJoined(..),
+                    | crate::open_queue::OpenRequest::AddJoined(..)
+                    | crate::open_queue::OpenRequest::AddPasted(..),
                 ) => crate::overlays::AskedBefore::AddingSource,
                 Leaving::Make(_) => crate::overlays::AskedBefore::Making,
                 Leaving::MoveAll { .. } => crate::overlays::AskedBefore::MovingToNewFolder,
@@ -666,6 +668,7 @@ impl MeridianApp {
             }),
             OpenRequest::Link(link) => link.clone(),
             OpenRequest::AddSource(path) => display_name(path),
+            OpenRequest::AddPasted(_, name) => name.clone(),
             OpenRequest::AddSources(paths) | OpenRequest::AddJoined(paths, _) => {
                 paths.first().map_or_else(String::new, |p| {
                     if paths.len() > 1 {

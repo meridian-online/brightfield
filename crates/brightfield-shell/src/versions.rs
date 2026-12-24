@@ -8,6 +8,14 @@
 //! found by reading: `x axis: longitude → median_income`, `y scale: linear →
 //! log`.
 //!
+//! **The Protocol's own versions** are listed in the same panel, in place of the
+//! chart's, by a switch at the head line's end and its verb
+//! ([`OPEN_PROTOCOL_VERSIONS`]). A version there says which steps it added,
+//! changed or removed. The cursor over them draws nothing, since a Protocol's
+//! tables are made by a run, and a step back writes the Protocol's folder and
+//! opens it again ([`crate::window::MeridianApp`]'s `step_protocol_back`), where
+//! a chart's is an unsaved edit.
+//!
 //! **State lives on the chart document** ([`Versions`], held by
 //! [`ChartDoc`]), not in the pane. The pane's empty state is read off the
 //! document before the pane draws, and a listing the pane held would be
@@ -45,7 +53,7 @@ use brightfield_protocol::{ChartChange, HistoryStore, VersionChange, Who};
 use brightfield_spec::edit::ChartEdit;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::{
-    chrome, EmptyState, Icon, Item, ItemCtx, ItemId, ItemSpec, Slot, Subject, Verb,
+    chrome, Affordance, EmptyState, Icon, Item, ItemCtx, ItemId, ItemSpec, Slot, Subject, Verb,
 };
 use meridian_design::{control, semantic};
 
@@ -54,6 +62,9 @@ use crate::protocol::mono_font;
 
 /// The panel's stable id.
 pub const VERSIONS: ItemId = ItemId::new("chart-versions");
+
+/// The verb that lists the Protocol's versions, and the chart's again.
+pub const OPEN_PROTOCOL_VERSIONS: &str = "open-protocol-versions";
 
 /// The icon is a name, resolved to paint when the icon set lands.
 const ICON_VERSIONS: Icon = Icon("history");
@@ -596,6 +607,59 @@ pub struct Source {
     pub dir: PathBuf,
 }
 
+impl Source {
+    /// The Protocol in `dir` itself, whose versions are its `arcform.yaml`'s.
+    #[must_use]
+    pub fn protocol(store: HistoryStore, dir: PathBuf) -> Self {
+        Self {
+            store,
+            file: dir.join(PROTOCOL_FILE),
+            older: None,
+            dir,
+        }
+    }
+
+    /// Whether this is a Protocol's own versions and not a chart's.
+    #[must_use]
+    pub fn is_protocol(&self) -> bool {
+        self.file
+            .file_name()
+            .is_some_and(|name| name == PROTOCOL_FILE)
+    }
+}
+
+/// The file whose versions are the Protocol's.
+const PROTOCOL_FILE: &str = "arcform.yaml";
+
+/// What a version of the Protocol did to it: `filter_orders added`, `clean
+/// changed`, each step it touched, and `other settings changed` for anything
+/// beside the steps.
+#[must_use]
+pub fn protocol_words(before: &str, after: &str) -> String {
+    use brightfield_protocol::protocol_history::{steps_changed, StepMove};
+    let Some((moves, beyond)) = steps_changed(before, after) else {
+        return "edited".to_owned();
+    };
+    let mut said: Vec<String> = moves
+        .iter()
+        .map(|(step, how)| {
+            let how = match how {
+                StepMove::Added => "added",
+                StepMove::Removed => "removed",
+                StepMove::Changed => "changed",
+            };
+            format!("{step} {how}")
+        })
+        .collect();
+    if beyond {
+        said.push("other settings changed".to_owned());
+    }
+    if said.is_empty() {
+        return NOTHING_CHANGED.to_owned();
+    }
+    said.join(" \u{b7} ")
+}
+
 /// What the panel has to say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listing {
@@ -679,6 +743,10 @@ pub struct Versions {
     /// cleared by the window's next frame, which gives the panel the keys or
     /// takes them away.
     pressed_in: Option<bool>,
+    /// Whether the panel lists the Protocol's versions in place of the chart's.
+    protocol: bool,
+    /// Where the switch between the two drew in the last frame.
+    switch_drawn: Option<egui::Rect>,
 }
 
 impl Default for Versions {
@@ -697,6 +765,8 @@ impl Default for Versions {
             step_back_drawn: None,
             step_back_clicked: false,
             pressed_in: None,
+            protocol: false,
+            switch_drawn: None,
         }
     }
 }
@@ -709,6 +779,42 @@ impl Versions {
         self.clock = clock;
         self.home = home;
         self.stale = true;
+    }
+
+    /// List the Protocol's versions, or the chart's. The cursor leaves the rows,
+    /// which are other versions.
+    pub fn list_protocol(&mut self, protocol: bool) {
+        if self.protocol != protocol {
+            self.protocol = protocol;
+            self.cursor = None;
+            self.invalidate();
+        }
+    }
+
+    /// Whether the panel is asked for the Protocol's versions.
+    #[must_use]
+    pub const fn protocol_asked(&self) -> bool {
+        self.protocol
+    }
+
+    /// Whether the panel lists the Protocol's versions: asked to, or with no
+    /// chart whose versions it could list.
+    #[must_use]
+    pub fn lists_protocol(&self) -> bool {
+        self.source.as_ref().is_some_and(Source::is_protocol)
+    }
+
+    /// Where the versions listed are read from.
+    #[must_use]
+    pub const fn source(&self) -> Option<&Source> {
+        self.source.as_ref()
+    }
+
+    /// Where the switch between the chart's versions and the Protocol's drew in
+    /// the last frame.
+    #[must_use]
+    pub const fn switch_drawn(&self) -> Option<egui::Rect> {
+        self.switch_drawn
     }
 
     /// A Save recorded a version, or something else the listing was read from
@@ -877,6 +983,7 @@ impl Versions {
         self.shown_last = shown;
         if !shown {
             self.step_back_drawn = None;
+            self.switch_drawn = None;
             return;
         }
         let source_moved = self.source != source;
@@ -976,6 +1083,23 @@ impl Versions {
         }
         // Newest first, across both files; the sort is stable, so versions of one time keep their order.
         kept_versions.sort_by_key(|(_, v)| std::cmp::Reverse(v.at));
+        // A version of the Protocol is compared by its steps with the one listed
+        // before it, when both texts are here; the store's own comparison reads
+        // a chart.
+        let mut steps: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+        if source.is_protocol() {
+            let mut before: Option<String> = None;
+            for (file, v) in kept_versions.iter().rev() {
+                let text = v
+                    .on_this_machine
+                    .then(|| source.store.read_version(file, &v.id).ok())
+                    .flatten();
+                if let (Some(before), Some(text)) = (&before, &text) {
+                    steps.insert(&v.id, protocol_words(before, text));
+                }
+                before = text;
+            }
+        }
         let rows = kept_versions
             .iter()
             .map(|(file, v)| Row {
@@ -985,7 +1109,9 @@ impl Versions {
                 when: when_words(v.at, &self.clock),
                 kind: kind_words(v.kind).to_string(),
                 who: who_words(&v.who),
-                changed: if v.on_this_machine {
+                changed: if let Some(words) = steps.remove(v.id.as_str()) {
+                    words
+                } else if v.on_this_machine {
                     with_kept_steps(version_words(&v.change, tile_of), &v.change, &v.kept)
                 } else {
                     NOT_ON_THIS_MACHINE.to_string()
@@ -1049,6 +1175,12 @@ fn fit(ui: &egui::Ui, text: &str, font: &egui::FontId, max: f32) -> String {
     chars[..lo].iter().collect::<String>() + "\u{2026}"
 }
 
+/// The switch to the Protocol's versions.
+pub const SHOW_PROTOCOLS_VERSIONS: &str = "Show the Protocol's versions";
+
+/// The switch back to the chart's.
+pub const SHOW_CHARTS_VERSIONS: &str = "Show the chart's versions";
+
 /// The panel.
 struct VersionsPane;
 
@@ -1062,11 +1194,33 @@ impl Item<ChartDoc> for VersionsPane {
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
         match doc.versions().listing() {
             Listing::Listed { .. } => None,
-            Listing::NoSource | Listing::Empty => Some(EmptyState::new(
+            Listing::Empty if doc.versions().lists_protocol() => Some(
+                EmptyState::new(
+                    ICON_VERSIONS,
+                    "No version is recorded",
+                    "Save a step and the Protocol's versions are listed here.",
+                )
+                .with_next(Affordance::new(
+                    SHOW_CHARTS_VERSIONS,
+                    Verb::new(OPEN_PROTOCOL_VERSIONS),
+                )),
+            ),
+            Listing::NoSource => Some(EmptyState::new(
                 ICON_VERSIONS,
                 "No version is recorded",
                 "Save the chart and its first version is listed here.",
             )),
+            Listing::Empty => Some(
+                EmptyState::new(
+                    ICON_VERSIONS,
+                    "No version is recorded",
+                    "Save the chart and its first version is listed here.",
+                )
+                .with_next(Affordance::new(
+                    SHOW_PROTOCOLS_VERSIONS,
+                    Verb::new(OPEN_PROTOCOL_VERSIONS),
+                )),
+            ),
             Listing::Failed(why) => Some(EmptyState::new(
                 ICON_VERSIONS,
                 "The versions cannot be listed",
@@ -1088,8 +1242,10 @@ impl Item<ChartDoc> for VersionsPane {
         }
         let Listing::Listed { head, rows } = doc.versions().listing().clone() else {
             doc.versions_mut().step_back_drawn = None;
+            doc.versions_mut().switch_drawn = None;
             return;
         };
+        let of_protocol = doc.versions().lists_protocol();
         let unsaved = doc.versions().unsaved_words().map(str::to_string);
         let cursor = doc.versions().cursor().map(str::to_string);
         let sem = semantic(cx.mode.is_dark());
@@ -1126,7 +1282,46 @@ impl Item<ChartDoc> for VersionsPane {
         // The head line: the file, how many versions are kept of how many the
         // store holds, which is dropped first, and where the store is.
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
-        let shown = fit(ui, &head, &font, width - WHEN_X - RIGHT_PAD);
+        // The switch between the chart's versions and the Protocol's, at the
+        // line's end, which the line's words stop short of.
+        let words = if of_protocol {
+            SHOW_CHARTS_VERSIONS
+        } else {
+            SHOW_PROTOCOLS_VERSIONS
+        };
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, cx.mode);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), accent);
+        let switch = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - RIGHT_PAD - galley.size().x, rect.top()),
+            egui::vec2(galley.size().x, rect.height()),
+        );
+        ui.painter().galley(
+            egui::pos2(switch.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            accent,
+        );
+        if ui
+            .interact(
+                switch,
+                egui::Id::new("versions-switch"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            cx.request_by_pointer(Verb::new(OPEN_PROTOCOL_VERSIONS));
+        }
+        doc.versions_mut().switch_drawn = Some(switch);
+        doc.controls
+            .push(chrome::NamedControl::labelled(switch, words));
+        let shown = fit(
+            ui,
+            &head,
+            &font,
+            switch.left() - rect.left() - WHEN_X - RIGHT_PAD,
+        );
         ui.painter().text(
             rect.left_center() + egui::vec2(WHEN_X, 0.0),
             egui::Align2::LEFT_CENTER,

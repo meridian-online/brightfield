@@ -164,7 +164,8 @@ pub(super) fn request_paths(request: &crate::open_queue::OpenRequest) -> Vec<Pat
         OpenRequest::Paths(paths)
         | OpenRequest::AddSources(paths)
         | OpenRequest::AddJoined(paths, _) => paths.clone(),
-        OpenRequest::Link(_) => Vec::new(),
+        // A pasted table's file is not written yet, and goes in the Protocol's own folder.
+        OpenRequest::Link(_) | OpenRequest::AddPasted(..) => Vec::new(),
     }
 }
 
@@ -1030,7 +1031,8 @@ impl MeridianApp {
             | OpenRequest::Paths(_)
             | OpenRequest::AddSource(_)
             | OpenRequest::AddSources(_)
-            | OpenRequest::AddJoined(..) => {
+            | OpenRequest::AddJoined(..)
+            | OpenRequest::AddPasted(..) => {
                 self.leave_open(ctx, request, how);
             }
             OpenRequest::Link(_) => {
@@ -1133,11 +1135,16 @@ impl MeridianApp {
                 self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             OpenRequest::Link(link) => self.begin_link(ctx, &link),
-            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None, how),
-            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None, how),
-            OpenRequest::AddJoined(paths, joins) => {
-                self.add_sources(ctx, &paths, Some(&joins), how)
+            OpenRequest::AddSource(path) => {
+                self.add_sources(ctx, &[path], None, how);
             }
+            OpenRequest::AddSources(paths) => {
+                self.add_sources(ctx, &paths, None, how);
+            }
+            OpenRequest::AddJoined(paths, joins) => {
+                self.add_sources(ctx, &paths, Some(&joins), how);
+            }
+            OpenRequest::AddPasted(table, name) => self.add_pasted(ctx, &table, &name, how),
         }
     }
 
@@ -1330,6 +1337,17 @@ impl MeridianApp {
             crate::telemetry::events::OpenHow::Finder,
         );
         self.open_protocol_path_with(ctx, path, ProtocolOpenTelemetry::User(how));
+    }
+
+    /// Open the Protocol in `dir` again after it was stepped back to a version of itself, before
+    /// this returns, so the window never shows the steps replaced over the folder's new ones.
+    pub(super) fn reopen_stepped_back(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        self.open_protocol_path_with(
+            ctx,
+            &manifest.to_string_lossy(),
+            ProtocolOpenTelemetry::Internal,
+        );
     }
 
     fn open_protocol_path_with(

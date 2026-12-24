@@ -74,6 +74,7 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `step-back` | `cmd-alt-z` | 4 / 5 / 4 | ⌘⌥ and Z for step back, peeling off the last uncommitted exploratory move (filter, sort, summary/kept step, or chart tweak) without stealing ⌘Z from text fields or the shelf |
 | `rename-chart` | `shift-f2` | 1 / 2 / 3 | ⇧F2, beside F2's rename of the Protocol, the rename key of Windows Explorer, VS Code and most file managers; global, since no text field reads a function key: renames the chart on the canvas, a saved chart's file and the dashboards that name it, or a new chart's name before its Save |
 | `add-chart-to-dashboard` | `cmd-shift-d` | 2 / 4 / 2 | ⇧⌘D, D for dashboard, and a browser's add of the open tabs to its bookmarks; ⌥⌘D is the Mac's show and hide of the Dock: adds the saved chart on the canvas to a dashboard the window has open, another of the Protocol's, or a new one |
+| `paste-table` | `cmd-v` | 3 / 5 / 5 | ⌘V, paste everywhere, while no text field has the keyboard: reads a table from the clipboard, shows it, and adds it to the Protocol as a file of its own |
 | `relate` | `cmd-alt-m` | 3 / 4 / 3 | ⌘⌥ and M for model, since ⌥M alone is the Model tab: shows the model that relates the Protocol's sources |
 | `quick-open` | `cmd-p` | 4 / 4 / 5 | ⌘P, the quick open of code editors and browsers' address bars: opens any table or view of the Protocol by its DuckDB name, from whatever holds the canvas |
 | `next-place` | `cmd-shift-]` | 3 / 4 / 5 | ⇧⌘], a browser's next tab: makes the open place below the current one current |
@@ -201,6 +202,15 @@ Under the table sits a band with a `where` field and an `order by` field. A key 
 | `filter-rows-at-cursor` | `w` | 4 / 5 / 3 | `w` = where, the clause the field writes; `o` beside it for order by |
 | `keep-selection-as-filter` | `shift-w` | 4 / 5 / 3 | `shift-w` = promote the current brushed selection into the grid's `where` filter (pairs with `w` for where) |
 | `sort-rows-at-cursor` | `o` | 3 / 5 / 3 | `o` = order by, the clause the field writes; `w` beside it for where |
+| `copy-cell` | `cmd-c` | 5 / 5 / 5 | cmd-c = copy (universal); a text field with the keyboard keeps it, and shift and alt make it the chart's |
+| `copy-row` | `,` | 4 / 3 / 4 | , = values side by side with commas between, which is a row; every bare and shifted letter on the grid is an operation's |
+| `copy-column` | `\|` | 3 / 4 / 3 | \| = the upright line a column is; read from the text typed, whichever key a layout puts it on |
+| `copy-rows` | `*` | 4 / 5 / 4 | * = every row, as in SQL's select; read from the text typed, whichever key a layout puts it on |
+| `mark-row-selected` | `1` | 4 / 3 / 4 | 1 = the first of the three marks, in the order the row draws them; digits mark in photo libraries |
+| `mark-row-flagged` | `2` | 4 / 3 / 4 | 2 = the second of the three marks, beside 1 and 3 |
+| `mark-row-starred` | `3` | 3 / 3 / 4 | 3 = the third of the three marks, beside 1 and 2 |
+| `mark-rows-shown` | `4` | 3 / 2 / 2 | 4 = beside the three marks; it asks which of them every row shown takes |
+| `show-marked-rows` | `5` | 3 / 2 / 2 | 5 = beside 4, which marks the rows this shows |
 | `add-check` | `shift-c` | 2 / 4 / 2 | `C` = check; bare `c` is free and Workspace `shift-c` is `change-join-keys` in its own context |
 | `derive-by-example` | `shift-b` | 2 / 5 / 3 | `B` = by example; proposes a `derive-column` SQL expression from typed examples |
 
@@ -284,6 +294,7 @@ it is. The step back is **Data**-tier, since Save writes it and `u` takes it bac
 | `move-version-cursor-up` | `k` · `up` | 4 / 4 / 5 | home-row `k` = up (vim, lazygit's commit list); the arrow is its twin; agrees with the grid's, the shelf's and the Protocol panel's `k` |
 | `step-back-to-version` | `enter` | 3 / 4 / 5 | enter = take the row under the cursor (the shelf's keep, telescope, fzf); a Data verb, since Save writes it; `u` takes it back |
 | `return-to-now` | `escape` | 4 / 4 / 5 | esc = back out one level (the Esc ladder), as the shelf's `back-out-of-shelf`; writes nothing |
+| `open-protocol-versions` | `p` | 2 / 5 / 3 | p = Protocol, in the Versions panel's own context |
 
 ### The spine's pick — the table an operation reads, in a key context of its own
 

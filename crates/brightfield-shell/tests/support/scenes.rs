@@ -291,6 +291,12 @@ impl Window {
         self.run(vec![Vec::new(), Vec::new()]);
     }
 
+    /// Let `secs` pass, as for a toast to expire, and settle.
+    pub fn wait(&mut self, secs: f64) {
+        self.time += secs;
+        self.settle();
+    }
+
     /// Press `key`, then a frame for what it did.
     pub fn key(&mut self, key: egui::Key) {
         self.run(vec![vec![press(key)], Vec::new()]);
@@ -538,12 +544,23 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::GraphFilterDrawn => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ChartToPlace => save_a_chart(win),
+            Condition::RowsMarked => mark_a_row(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
             }
         },
     }
+}
+
+/// Mark the row under the grid's cursor, so the table holds a mark.
+fn mark_a_row(win: &mut Window) -> bool {
+    if win.app.chart_doc().row_marks().here().is_empty() {
+        click_a_grid_cell(win);
+        win.app.open_queue().ask_verb("mark-row-flagged");
+        win.settle();
+    }
+    !win.app.chart_doc().row_marks().here().is_empty()
 }
 
 /// Open a new chart over the table or view in focus, as New chart does, so
@@ -626,7 +643,7 @@ fn select_a_column(win: &mut Window) -> bool {
 
 /// Click a cell of the grid's first drawn row, which puts the cursor on it and
 /// gives the grid the keys.
-fn click_a_grid_cell(win: &mut Window) -> bool {
+pub fn click_a_grid_cell(win: &mut Window) -> bool {
     if win.app.front_door_is_live() {
         return false;
     }

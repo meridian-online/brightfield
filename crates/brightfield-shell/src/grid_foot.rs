@@ -346,6 +346,11 @@ pub struct FootDrawn {
     /// chart's selection narrows the grid's rows, or [`egui::Rect::NOTHING`]
     /// when it did not draw.
     pub clear_rect: egui::Rect,
+    /// Where the count of marked rows drew, or [`egui::Rect::NOTHING`] when it
+    /// did not draw.
+    pub marks_rect: egui::Rect,
+    /// What the count of marked rows reads.
+    pub marks_text: String,
 }
 
 /// **A typed filter the grid previews**: the view it would apply, and the
@@ -555,6 +560,32 @@ impl ChartDoc {
     #[must_use]
     pub fn grid_read_view(&self) -> &RowsView {
         self.grid_foot.read_view(self.grid_view())
+    }
+
+    /// [`Self::grid_read_view`] with any diagnostic join slice, which is kept
+    /// outside the band and never recorded.
+    #[must_use]
+    pub(crate) fn grid_unmarked_view(&self) -> RowsView {
+        narrowed_by(
+            self.grid_read_view().clone(),
+            self.ephemeral_grid_condition.as_deref(),
+        )
+    }
+
+    /// **The view the grid's rows are read through**:
+    /// [`Self::grid_unmarked_view`], narrowed to the marked rows while they are
+    /// shown alone.
+    #[must_use]
+    pub(crate) fn grid_shown_view(&self) -> RowsView {
+        narrowed_by(self.grid_unmarked_view(), self.row_marks().condition())
+    }
+
+    /// The page a typed filter's preview holds and how many rows the filter
+    /// keeps, while one is previewed.
+    pub(crate) fn typed_where_page(&self) -> Option<(&crate::data_grid::GridPage, u64)> {
+        let typed = self.grid_foot.typed.as_ref()?;
+        let held = typed.page.rows.len() as u64;
+        Some((&typed.page, typed.rows.unwrap_or(held)))
     }
 
     /// **Open `field` with `text` in it**, whatever the text came from: the
@@ -871,6 +902,18 @@ impl ChartDoc {
     }
 }
 
+/// What the marked rows' control reads: how many rows are marked, or which of
+/// them are shown alone. `None` for a table with no mark.
+#[must_use]
+pub fn marks_words(marks: &crate::row_marks::RowMarks) -> Option<String> {
+    let counted = |n: u64| crate::column_header::thousands(n);
+    match marks.showing() {
+        Some(showing) => Some(format!("Showing {} only", showing.word())),
+        None if marks.here().is_empty() => None,
+        None => Some(format!("{} marked", counted(marks.counts().any))),
+    }
+}
+
 /// What a draw of the band asks of the frame around it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FootOutcome {
@@ -884,6 +927,9 @@ pub struct FootOutcome {
     /// The reader clicked `Clear selection`, so the window should retract the
     /// chart selection narrowing the grid's rows.
     pub clear_selection: bool,
+    /// The reader clicked the count of marked rows, so the window should offer
+    /// to show them alone.
+    pub marks: bool,
 }
 
 /// Try the edited field's text against the step, once per text: one DuckDB
@@ -1180,7 +1226,21 @@ pub fn foot_band(
     let clear_fits = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left >= 0.0;
     let clear = clear.filter(|_| clear_fits);
     let clear_need = if clear.is_some() { clear_need } else { 0.0 };
-    let count_room = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left;
+    // The marked rows' count, on the same terms: a control beside the count that
+    // keeps its words whole, or is not drawn where they do not fit.
+    let marks_text = (fixed.is_none() && state.typed.is_none())
+        .then(|| marks_words(doc.row_marks()))
+        .flatten();
+    let marks = marks_text.and_then(|text| {
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
+        let galley = painter.layout_no_wrap(text.clone(), font.clone(), accent);
+        let need = galley.size().x + spacing::SPACE_3;
+        let room = rect.right() - pad - clear_need - need - spacing::SPACE_3 - fields_need - left;
+        (room >= 0.0).then_some((text, galley, need))
+    });
+    let marks_need = marks.as_ref().map_or(0.0, |(_, _, need)| *need);
+    let count_room =
+        rect.right() - pad - clear_need - marks_need - spacing::SPACE_3 - fields_need - left;
     let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
         rect.right() - pad - count_galley.size().x,
@@ -1217,6 +1277,33 @@ pub fn foot_band(
             outcome.clear_selection = true;
             outcome.repaint = true;
         }
+        count_left = at.x;
+    }
+    let mut marks_rect = egui::Rect::NOTHING;
+    let mut marks_drawn = String::new();
+    if let Some((text, galley, _)) = marks {
+        let size = galley.size();
+        let at = egui::pos2(
+            count_left - spacing::SPACE_3 - size.x,
+            rect.center().y - size.y / 2.0,
+        );
+        painter.galley(at, galley, ink);
+        marks_rect = egui::Rect::from_min_size(at, size)
+            .expand2(egui::vec2(0.0, spacing::SPACE_1))
+            .intersect(rect);
+        let response = ui
+            .interact(
+                marks_rect,
+                egui::Id::new("grid-foot-marks"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Choose which marked rows to show");
+        if response.clicked() {
+            outcome.marks = true;
+            outcome.repaint = true;
+        }
+        marks_drawn = text;
         count_left = at.x;
     }
 
@@ -1487,8 +1574,27 @@ pub fn foot_band(
         where_dot,
         order_dot,
         clear_rect,
+        marks_rect,
+        marks_text: marks_drawn,
     });
     outcome
+}
+
+/// `view` keeping only the rows `condition` keeps too.
+fn narrowed_by(mut view: RowsView, condition: Option<&str>) -> RowsView {
+    let said = |text: Option<&str>| {
+        text.map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(condition) = said(condition) {
+        // On lines of their own, so a filter ending in a comment ends there.
+        view.condition = Some(match said(view.condition.as_deref()) {
+            Some(existing) => format!("(\n{existing}\n) AND (\n{condition}\n)"),
+            None => condition,
+        });
+    }
+    view
 }
 
 /// Combine an existing `where` condition (when non-blank) with a newly kept

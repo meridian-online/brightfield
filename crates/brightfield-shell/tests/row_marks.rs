@@ -1,0 +1,190 @@
+//! **Rows are marked selected, flagged or starred**, by key and by command:
+//! the row under the cursor, or every row the grid shows. The marks are counted,
+//! can be shown alone, are kept in the Protocol's folder, and are on the same
+//! rows after a run and after the Protocol is opened again.
+
+use std::path::PathBuf;
+
+use crate::support::scenes;
+use brightfield_engine::RowsView;
+use brightfield_shell::row_marks::{Mark, Showing, MARKS_FILE};
+use brightfield_shell::window::Boot;
+
+fn on_the_grid(mut win: scenes::Window) -> scenes::Window {
+    win.press("cmd-alt-g");
+    win.settle();
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win
+}
+
+fn grid() -> scenes::Window {
+    on_the_grid(scenes::data_file())
+}
+
+fn folder(win: &scenes::Window) -> PathBuf {
+    win.app.held_protocol_dir().expect("a Protocol's folder")
+}
+
+/// The rows drawn with a mark, by index.
+fn drawn(win: &scenes::Window) -> Vec<u64> {
+    let doc = win.app.chart_doc();
+    let table = doc.grid_drawn().expect("the grid drew");
+    table.row_marks.keys().copied().collect()
+}
+
+fn count(win: &scenes::Window, mark: Mark) -> u64 {
+    win.app.chart_doc().row_marks().counts().of(Some(mark))
+}
+
+fn rows(win: &scenes::Window) -> u64 {
+    win.app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the grid drew")
+        .rows
+}
+
+/// Run frames until the table's own count of its marked rows has landed.
+fn counted(win: &mut scenes::Window) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !win.app.chart_doc().row_marks().counted() {
+        assert!(std::time::Instant::now() < until, "the count never landed");
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn each_mark_goes_on_and_off_the_cursors_row_by_key_and_by_command() {
+    let mut win = grid();
+    for (key, verb, mark) in [
+        ("1", "mark-row-selected", Mark::Selected),
+        ("2", "mark-row-flagged", Mark::Flagged),
+        ("3", "mark-row-starred", Mark::Starred),
+    ] {
+        win.press(key);
+        assert_eq!(win.answered, [verb]);
+        win.settle();
+        assert_eq!(count(&win, mark), 1, "{key} put no mark on");
+        assert_eq!(drawn(&win), [0], "{key} drew no mark on the first row");
+        win.choose(verb);
+        assert_eq!(count(&win, mark), 0, "{verb} did not take the mark off");
+        win.settle();
+        assert!(drawn(&win).is_empty());
+    }
+    assert!(
+        !folder(&win).join(MARKS_FILE).exists(),
+        "a file with no mark in it was left"
+    );
+}
+
+#[test]
+fn every_row_a_filter_shows_is_marked_then_shown_alone() {
+    let mut win = grid();
+    let all = rows(&win);
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("house_age > 40".to_owned()),
+        order: None,
+    });
+    win.settle();
+    let kept = rows(&win);
+    assert!(kept > 1 && kept < all);
+
+    win.press("4");
+    assert_eq!(win.app.open_overlay(), Some("marks"));
+    win.key(egui::Key::ArrowDown);
+    win.key(egui::Key::Enter);
+    win.settle();
+    counted(&mut win);
+    assert_eq!(count(&win, Mark::Flagged), kept);
+
+    // With the filter gone every row is back, and the marks show the ones kept.
+    win.app.chart_doc_mut().apply_grid_view(RowsView::default());
+    win.settle();
+    assert_eq!(rows(&win), all);
+    let foot = win.app.chart_doc().foot_drawn().expect("the foot").clone();
+    let at = foot.marks_rect.center();
+    assert!(foot.marks_text.ends_with("marked"), "{}", foot.marks_text);
+    win.click(at);
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("marks"),
+        "a click on the count"
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().row_marks().showing(),
+        Some(Showing::Any)
+    );
+    assert_eq!(rows(&win), kept);
+    assert!(
+        !win.app.has_unsaved_work(),
+        "showing marks is no edit to save"
+    );
+
+    // And back to every row, by the key.
+    assert!(scenes::click_a_grid_cell(&mut win));
+    win.press("5");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(rows(&win), all);
+}
+
+#[test]
+fn a_mark_follows_its_row_through_a_sort() {
+    let mut win = grid();
+    win.press("2");
+    win.settle();
+    let first = win.app.chart_doc().grid_drawn().unwrap().rows;
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: None,
+        order: Some("median_income desc".to_owned()),
+    });
+    win.settle();
+    assert_eq!(rows(&win), first);
+    assert!(
+        !drawn(&win).contains(&0),
+        "the mark stayed at the first row, where another now is"
+    );
+    assert_eq!(count(&win, Mark::Flagged), 1);
+}
+
+#[test]
+fn marks_are_on_the_same_rows_after_a_run_and_after_a_reopen() {
+    let mut win = grid();
+    win.press("2");
+    win.press("3");
+    win.settle();
+    let dir = folder(&win);
+    let saved = std::fs::read_to_string(dir.join(MARKS_FILE)).expect("the marks are saved");
+    assert_eq!(saved.lines().count(), 3, "{saved}");
+
+    win.choose("run-protocol");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while win.app.run_in_progress() {
+        assert!(std::time::Instant::now() < until, "the run never ended");
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    win.settle();
+    if win.app.chart_doc().grid_drawn().is_none() {
+        win.press("cmd-alt-g");
+        win.settle();
+    }
+    counted(&mut win);
+    assert_eq!(count(&win, Mark::Flagged), 1, "after a run: {}", win.said());
+    assert_eq!(drawn(&win), [0], "after a run");
+
+    let mut again = scenes::Window::open(Boot::empty());
+    again.open_path(&dir);
+    let mut again = on_the_grid(again);
+    counted(&mut again);
+    assert_eq!(count(&again, Mark::Flagged), 1);
+    assert_eq!(count(&again, Mark::Starred), 1);
+    assert_eq!(drawn(&again), [0], "after a reopen");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(MARKS_FILE)).unwrap(),
+        saved
+    );
+}

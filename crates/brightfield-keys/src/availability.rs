@@ -153,6 +153,9 @@ pub enum Condition {
     /// as a pair, opened or ready to open, or a table's grid with a chart
     /// that reads it, or a live chart opened from its spec alone.
     CanvasSplits,
+    /// A row of the table the grid is on carries a mark, or marked rows are
+    /// shown alone.
+    RowsMarked,
     /// The table or view in focus has rows from the Protocol's last run.
     NodeRun,
     /// The table or view in focus fits in one Excel worksheet alongside its
@@ -343,6 +346,9 @@ impl Need {
             }
             Need::Condition(Condition::TwoModelTables) => {
                 "{command} needs at least two loaded tables in the model."
+            }
+            Need::Condition(Condition::RowsMarked) => {
+                "No row of this table is marked. Mark one first."
             }
             Need::Condition(Condition::GraphFilterDrawn) => {
                 "{command} needs the Protocol graph on the canvas. Close the Steps sheet or open the graph first."
@@ -639,7 +645,8 @@ mod tests {
             Condition::EditableProtocol => Some(Condition::ExploratoryMove),
             Condition::ExploratoryMove => Some(Condition::TwoModelTables),
             Condition::TwoModelTables => Some(Condition::GraphFilterDrawn),
-            Condition::GraphFilterDrawn => None,
+            Condition::GraphFilterDrawn => Some(Condition::RowsMarked),
+            Condition::RowsMarked => None,
         }
     }
 
@@ -687,7 +694,7 @@ mod tests {
             "\u{2013}",
         ];
         let needs = every_need();
-        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 33, "a need is walked once");
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 34, "a need is walked once");
         for need in needs {
             let sentence = need.default_sentence();
             for banned in BANNED {

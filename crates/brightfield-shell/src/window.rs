@@ -1141,6 +1141,11 @@ pub struct MeridianApp {
     rename_chart_binding: Option<&'static str>,
     /// The registry's `add-chart-to-dashboard` keystroke, read once.
     add_to_dashboard_binding: Option<&'static str>,
+    /// The registry's `paste-table` keystroke, read once.
+    paste_table_binding: Option<&'static str>,
+    /// How many more frames to wait for the clipboard text a click asked for;
+    /// `None` when none is awaited.
+    paste_awaited: Option<u8>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -1968,6 +1973,11 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == dashboard_add_sheet::ADD_TO_DASHBOARD)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_table_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == crate::paste_table::PASTE_TABLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_awaited: None,
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
@@ -3207,6 +3217,13 @@ impl MeridianApp {
                 .and_then(PanelTiles::panels)
                 .map(|panels| panels.dir.clone()),
         );
+        let folder = self.held_protocol_dir();
+        let asked = self.charts.doc.versions().protocol_asked();
+        let own = self
+            .history
+            .clone()
+            .zip(folder)
+            .map(|(store, dir)| crate::versions::Source::protocol(store, dir));
         let source = self.history.as_ref().and_then(|store| {
             if let Some((file, dir)) = tile {
                 return Some(crate::versions::Source {
@@ -3241,6 +3258,16 @@ impl MeridianApp {
                 dir: protocol.dir.clone(),
             })
         });
+        // The Protocol's own when they are asked for, or no chart has any to list.
+        let source = if asked {
+            own.or(source)
+        } else {
+            source.or(own)
+        };
+        // The chart's edits are no change to the Protocol, whose removed steps are.
+        let of_protocol = source
+            .as_ref()
+            .is_some_and(crate::versions::Source::is_protocol);
         let tiles = self.charts.doc.tile_names();
         let tile_of = |plot: &str| {
             tiles
@@ -3255,8 +3282,12 @@ impl MeridianApp {
             source,
             shown,
             &tile_of,
-            self.charts.doc.unsaved_edits(),
-            self.charts.doc.stepped_back_to(),
+            if of_protocol {
+                &[]
+            } else {
+                self.charts.doc.unsaved_edits()
+            },
+            self.charts.doc.stepped_back_to().filter(|_| !of_protocol),
             || {
                 target
                     .as_deref()
@@ -3731,6 +3762,8 @@ mod closing;
 mod column_profiles;
 mod credentials_state;
 mod dashboard_add_sheet;
+mod paste_sheet;
+mod protocol_versions;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3748,6 +3781,7 @@ mod grants;
 mod grid_pane;
 mod join_workbench;
 mod keys;
+mod marks_sheet;
 mod menus;
 mod model_pane;
 mod node_move;

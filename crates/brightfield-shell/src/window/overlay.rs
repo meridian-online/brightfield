@@ -21,8 +21,9 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 use super::closing::Leaving;
 use super::{
     archive_file_name, chart_choice, chart_rename_sheet, credentials_state, dashboard_add_sheet,
-    display_name, downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
-    ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
+    display_name, downloaded_assets_state, marks_sheet, paste_sheet, protocols_dir_override,
+    ArchiveToSave, CanvasHolds, ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp,
+    ModelDoc,
 };
 
 /// Which grammar overlay is open over the workspace, holding the live
@@ -79,6 +80,10 @@ pub(super) enum Overlay {
     RenameChart(chart_rename_sheet::RenameChartSheet),
     /// Add to dashboard's list of dashboards over the saved chart on the canvas.
     AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
+    /// The list that marks the rows the grid shows, or shows the marked rows alone.
+    Marks(marks_sheet::MarksSheet),
+    /// The table read from the clipboard, shown before it is added to the Protocol.
+    PasteTable(Box<paste_sheet::PasteTableSheet>),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -869,6 +874,12 @@ impl MeridianApp {
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
             }
+            Overlay::Marks(sheet) => {
+                close = self.marks_ui(ctx, sheet);
+            }
+            Overlay::PasteTable(sheet) => {
+                close = self.paste_table_ui(ctx, sheet);
+            }
             Overlay::AddToDashboard(sheet) => {
                 close = self.add_to_dashboard_ui(ctx, sheet);
             }
@@ -1305,6 +1316,8 @@ impl MeridianApp {
             Overlay::AddLayer(_) => "add-layer",
             Overlay::RenameChart(_) => "rename-chart",
             Overlay::AddToDashboard(_) => "add-to-dashboard",
+            Overlay::PasteTable(_) => "paste-table",
+            Overlay::Marks(_) => "marks",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",

@@ -1010,6 +1010,33 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened the console on the wrong tab"
                 );
             }
+            "paste-table" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                // What the platform hands back once the clipboard is asked for.
+                at.run(vec![egui::Event::Paste("id\tname\n1\tAda\n".to_owned())]);
+                at.settle();
+                assert_eq!(
+                    at.app.open_overlay(),
+                    Some("paste-table"),
+                    "{verb} showed no table"
+                );
+            }
+            "open-protocol-versions" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                at.settle();
+                assert_eq!(
+                    at.app
+                        .rail_pane_title(brightfield_workbench::arrangement::LEDGER_RAIL)
+                        .as_deref(),
+                    Some("Versions"),
+                    "{verb} opened the console on the wrong tab"
+                );
+                assert!(at.app.chart_doc().versions().protocol_asked());
+            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);

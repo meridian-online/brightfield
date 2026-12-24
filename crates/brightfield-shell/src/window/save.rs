@@ -845,6 +845,13 @@ impl MeridianApp {
                         return Err(readers_sentence(&name, &readers));
                     }
                     use crate::operation::StepRemoval;
+                    // Kept first, so stepping the Protocol back can bring the step back whole. A
+                    // store that cannot keep it does not stop the removal, as it stops no Save.
+                    if let Some(Err(why)) =
+                        self.history.as_ref().map(|h| h.keep_step_sql(&dir, &name))
+                    {
+                        eprintln!("the SQL of {name} was not kept in the history: {why}");
+                    }
                     match crate::operation::remove_step(&runner, &dir, &name)? {
                         // The manifest changed meanwhile and could not be put back, so the draft
                         // stays and nothing is marked recorded; the banner says only what is known.

@@ -387,7 +387,7 @@ impl MeridianApp {
 
     /// Say that sources are added only to Protocols Brightfield made, as an add to any other is
     /// answered.
-    fn say_sources_refused(&mut self, ctx: &egui::Context) {
+    pub(super) fn say_sources_refused(&mut self, ctx: &egui::Context) {
         self.notifications.raise(
             Notification::new(
                 NotificationId::new(ADD_SOURCE_REFUSED_BANNER),
@@ -465,15 +465,18 @@ impl MeridianApp {
     /// tables dovetail proposes joins between, opens the browser on that folder's canvas once the
     /// folder is added, so the analyst can accept them before working on the model
     /// ([`Self::offer_folder_joins`]).
+    ///
+    /// Answers whether the Protocol holds them now, `true` too where they went in and their canvas
+    /// then failed to open.
     pub(super) fn add_sources(
         &mut self,
         ctx: &egui::Context,
         paths: &[PathBuf],
         joins: Option<&[crate::own_files::AcceptedJoin]>,
         how: crate::telemetry::events::OpenHow,
-    ) {
+    ) -> bool {
         let Some(first) = paths.first() else {
-            return;
+            return false;
         };
         // On the door nothing is open to add to: going Home lets go of the Protocol that was open.
         if self.front_door_is_live() {
@@ -482,7 +485,7 @@ impl MeridianApp {
                 .clone()
                 .unwrap_or_else(crate::data_file::installed_extensions);
             self.open_paths_knowing_how(ctx, paths.to_vec(), &installed, how);
-            return;
+            return true;
         }
         let held = self
             .empty_protocol
@@ -492,10 +495,10 @@ impl MeridianApp {
         let chosen = first.to_string_lossy().into_owned();
         let Some(mut protocol) = held else {
             self.say_sources_refused(ctx);
-            return;
+            return false;
         };
         if self.refuse_if_the_folder_is_gone(ctx) {
-            return;
+            return false;
         }
         if self.run_outstanding() {
             self.say_open_failed(
@@ -504,11 +507,11 @@ impl MeridianApp {
                 "A run is writing into the Protocol's folder. Add the source once it finishes."
                     .to_string(),
             );
-            return;
+            return false;
         }
         if self.open_writing() {
             self.say_open_failed(ctx, &chosen, OPEN_WRITING.to_string());
-            return;
+            return false;
         }
         let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
             self.say_open_failed(
@@ -516,7 +519,7 @@ impl MeridianApp {
                 &chosen,
                 "Brightfield cannot run Protocols in this window.".to_string(),
             );
-            return;
+            return false;
         };
         let was = protocol.dir.clone();
         let canonical = was.canonicalize().ok();
@@ -532,7 +535,7 @@ impl MeridianApp {
             Ok(added) => added,
             Err(e) => {
                 self.say_open_failed(ctx, &chosen, e);
-                return;
+                return false;
             }
         };
         self.notifications
@@ -579,7 +582,7 @@ impl MeridianApp {
                 }
                 Err(e) => {
                     self.say_open_failed(ctx, &chosen, e);
-                    return;
+                    return true;
                 }
             }
         }
@@ -604,6 +607,7 @@ impl MeridianApp {
             }
         }
         ctx.request_repaint();
+        true
     }
 
     /// **Select the source `table` on the spine**: the canvas shows that table's grid and

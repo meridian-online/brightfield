@@ -396,6 +396,11 @@ impl MeridianApp {
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
         when(self.has_chart_to_place(), Condition::ChartToPlace);
+        when(
+            !self.charts.doc.row_marks().here().is_empty()
+                || self.charts.doc.row_marks().showing().is_some(),
+            Condition::RowsMarked,
+        );
         when(self.canvas_splits(), Condition::CanvasSplits);
         let node_run = exporting.is_none()
             && focused_table.is_some_and(|node| {
