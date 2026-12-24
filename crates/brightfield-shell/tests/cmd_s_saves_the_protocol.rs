@@ -705,6 +705,7 @@ fn saving_a_picked_new_chart_saves_the_text_behind_it_too() {
 
     win.click_in_the_inspector(SAVE_PROTOCOL);
     win.assert_the_dashboard_holds_the_text("Save under a picked chart");
+    assert!(!win.said().contains("YAML edits"), "{}", win.said());
     let charts = win.charts();
     assert_eq!(charts.len(), 1, "the new chart has its own file");
     assert!(!charts[0].contains("# typed in the editor"), "{charts:?}");
@@ -727,6 +728,12 @@ fn saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version() {
     win.click_in_the_inspector(SAVE_PROTOCOL);
     assert_eq!(win.dashboard().as_deref(), Some(authored), "{}", win.said());
     assert_eq!(win.charts().len(), 1, "the new chart was saved");
+    assert!(
+        win.said()
+            .contains("Your YAML edits were not saved to the dashboard"),
+        "the window says the text is only in Versions: {}",
+        win.said()
+    );
     let kept = store.versions(&file).expect("the versions list");
     let newest = kept.versions.first().expect("a version was kept");
     let text = store.read_version(&file, &newest.id).expect("it reads");

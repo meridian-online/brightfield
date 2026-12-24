@@ -1092,26 +1092,26 @@ impl MeridianApp {
         // Kept last, so it is the newest version of its file: a draft no cell
         // was picked on is kept against the same one.
         let behind = self.keep_text_behind_the_draft();
-        in_view.and(behind)
+        in_view.and(behind.map(|_| ()))
     }
 
     /// Keep text the YAML editor saved into the generated file of the chart a
     /// draft took the place of, as a version of the file a Save of that chart
-    /// would write. Nothing to keep while there is no such text.
+    /// would write, answering that file. `None` while there is no such text.
     ///
     /// # Errors
     ///
     /// A window with no Protocol to keep it beside, and
     /// [`crate::app::ChartDoc::keep_text_at`]'s.
-    pub(super) fn keep_text_behind_the_draft(&mut self) -> Result<(), String> {
+    pub(super) fn keep_text_behind_the_draft(&mut self) -> Result<Option<PathBuf>, String> {
         if !self.charts.doc.text_saved_behind_draft() {
-            return Ok(());
+            return Ok(None);
         }
         let file = self
             .opened_chart_keep_file()
             .ok_or_else(|| NO_PROTOCOL_TO_KEEP_BESIDE.to_string())?;
         let Some(stash) = self.charts.draft_stash.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let history = self.history.as_ref();
         let kept = self
@@ -1119,7 +1119,7 @@ impl MeridianApp {
             .doc
             .with_stashed(stash, |doc| doc.keep_text_at(&file, history));
         self.charts.doc.versions_mut().invalidate();
-        kept
+        kept.map(|()| Some(file))
     }
 
     /// The file unsaved work on the held table's own chart is kept as a
