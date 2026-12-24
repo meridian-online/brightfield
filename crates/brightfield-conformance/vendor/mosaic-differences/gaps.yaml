@@ -57,3 +57,5 @@
   missing: A slider that sets a mark's option does not change the mark.
 - id: category-order
   missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
+- id: shared-counts
+  missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.

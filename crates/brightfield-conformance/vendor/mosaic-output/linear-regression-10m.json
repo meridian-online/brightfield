@@ -12,7 +12,7 @@
             "y": {"column":"delay","expression":"\"delay\""},
             "imageRendering": {"value":"pixelated"}
           },
-          "grid": {"bins":[145,88],"x":[0,24],"y":[-60,180]},
+          "grid": {"counts":true,"bins":[145,88],"x":[0,24],"y":[-60,180]},
           "data": {
             "rows": 4137,
             "summary": {

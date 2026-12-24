@@ -220,7 +220,7 @@
             "y": {"column":"v","expression":"\"v\""},
             "stroke": {"value":"steelblue"}
           },
-          "grid": {"bins":[75,45],"x":[-1,8],"y":[0,9]},
+          "grid": {"counts":true,"bins":[75,45],"x":[-1,8],"y":[0,9]},
           "data": {
             "rows": 32,
             "columns": {
@@ -242,7 +242,7 @@
           "type": "image",
           "class": "HeatmapMark",
           "channels": {"x":{"column":"i","expression":"\"i\""},"y":{"column":"v","expression":"\"v\""}},
-          "grid": {"bins":[75,45],"x":[-1,8],"y":[0,9]},
+          "grid": {"counts":true,"bins":[75,45],"x":[-1,8],"y":[0,9]},
           "data": {
             "rows": 32,
             "columns": {
@@ -265,7 +265,7 @@
           "type": "image",
           "class": "DenseLineMark",
           "channels": {"x":{"column":"i","expression":"\"i\""},"y":{"column":"v","expression":"\"v\""}},
-          "grid": {"bins":[150,90]},
+          "grid": {"counts":true,"bins":[150,90]},
           "data": {
             "rows": 256,
             "columns": {

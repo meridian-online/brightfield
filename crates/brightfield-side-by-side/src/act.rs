@@ -173,7 +173,8 @@ fn changes(
             let changed = action.changed.iter().find(|c| c.plot == p && c.mark == m);
             let moved = was.columns != is.columns
                 || was.constants != is.constants
-                || was.counts != is.counts;
+                || was.counts != is.counts
+                || is.not_drawn.is_some();
             match changed {
                 None if moved => out.push(Difference::new(4, at, "as it opened", summed(is))),
                 None => {}

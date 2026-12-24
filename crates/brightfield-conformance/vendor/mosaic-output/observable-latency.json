@@ -15,7 +15,7 @@
             "fillOpacity": {"column":"fillOpacity","expression":"sum(\"count\")"},
             "imageRendering": {"value":"pixelated"}
           },
-          "grid": {"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
+          "grid": {"counts":false,"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
           "data": {
             "rows": 21034,
             "summary": {
@@ -109,7 +109,7 @@
         {
           "plot": 0,
           "mark": 1,
-          "grid": {"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
+          "grid": {"counts":false,"bins":[2016,500],"x":[1706227200000,1706832000000],"y":[0.5,10000]},
           "data": {
             "rows": 7,
             "summary": {

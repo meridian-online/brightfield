@@ -33,6 +33,11 @@
   mosaic: pow 0 to 7.4966
   brightfield: none
   cause: grid-colours
+- layer: 3
+  at: plot 1, mark 1 (density), total
+  mosaic: '339.286'
+  brightfield: '342'
+  cause: shared-counts
 - layer: 4
   at: input 2 (slider), move to, plot 1 mark 1 (density)
   mosaic: changed

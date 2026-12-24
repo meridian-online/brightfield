@@ -12,7 +12,7 @@
             "y": {"column":"LATITUDE","expression":"\"LATITUDE\""},
             "fill": {"column":"fill","expression":"max(\"MAG_IGRF90\")"}
           },
-          "grid": {"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
+          "grid": {"counts":false,"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
           "data": {
             "rows": 202300,
             "summary": {
@@ -43,7 +43,7 @@
         {
           "plot": 0,
           "mark": 0,
-          "grid": {"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
+          "grid": {"counts":false,"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
           "data": {
             "rows": 4001,
             "summary": {

@@ -49,7 +49,7 @@
             "y": {"column":"pae_interaction","expression":"\"pae_interaction\""},
             "fill": {"column":"version","expression":"\"version\""}
           },
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 31849,
             "summary": {
@@ -225,7 +225,7 @@
         {
           "plot": 1,
           "mark": 1,
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 13081,
             "summary": {
@@ -272,7 +272,7 @@
         {
           "plot": 1,
           "mark": 1,
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 19055,
             "summary": {
@@ -319,7 +319,7 @@
         {
           "plot": 1,
           "mark": 1,
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 10427,
             "summary": {
@@ -373,7 +373,7 @@
         {
           "plot": 1,
           "mark": 1,
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 18739,
             "summary": {
@@ -420,7 +420,7 @@
         {
           "plot": 1,
           "mark": 1,
-          "grid": {"bins":[560,420],"x":[67,94.5],"y":[5,29]},
+          "grid": {"counts":true,"bins":[560,420],"x":[67,94.5],"y":[5,29]},
           "data": {
             "rows": 13468,
             "summary": {

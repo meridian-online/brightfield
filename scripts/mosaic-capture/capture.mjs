@@ -150,6 +150,9 @@ function channels(mark) {
   return out;
 }
 
+const countsRows = mark =>
+  mark.aggr[0] === 'density' && !mark.channels.some(c => c.channel === 'weight');
+
 /** A pixel grid's non-empty cells, placed by column and row. */
 function gridColumns(mark) {
   const [width] = mark.bins;
@@ -175,7 +178,8 @@ function encodedMark(mark, whole) {
     const columns = gridColumns(mark);
     Object.assign(out, {
       // A dense line keeps no extent of its own: it covers the plot's scales.
-      grid: { bins: mark.bins, x: mark.extentX?.map(plain), y: mark.extentY?.map(plain) },
+      // A cell counts rows unless the mark weighs them or draws an aggregate.
+      grid: { counts: countsRows(mark), bins: mark.bins, x: mark.extentX?.map(plain), y: mark.extentY?.map(plain) },
       data: table(columns, columns.value.length, whole)
     });
   } else if (mark.modelFit) {

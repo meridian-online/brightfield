@@ -13,7 +13,7 @@
             "fill": {"column":"species","expression":"\"species\""},
             "fillOpacity": {"value":0.5}
           },
-          "grid": {"bins":[20,20],"x":[32.1,59.6],"y":[13.1,21.5]},
+          "grid": {"counts":true,"bins":[20,20],"x":[32.1,59.6],"y":[13.1,21.5]},
           "data": {
             "rows": 287,
             "columns": {
@@ -64,7 +64,7 @@
         {
           "plot": 0,
           "mark": 0,
-          "grid": {"bins":[35,35],"x":[32.1,59.6],"y":[13.1,21.5]},
+          "grid": {"counts":true,"bins":[35,35],"x":[32.1,59.6],"y":[13.1,21.5]},
           "data": {
             "rows": 586,
             "summary": {

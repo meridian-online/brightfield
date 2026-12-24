@@ -12,7 +12,7 @@
             "y": {"column":"bill_depth","expression":"\"bill_depth\""},
             "fill": {"column":"species","expression":"\"species\""}
           },
-          "grid": {"bins":[323,223],"x":[32.1,59.6],"y":[13.1,21.5]},
+          "grid": {"counts":true,"bins":[323,223],"x":[32.1,59.6],"y":[13.1,21.5]},
           "data": {
             "rows": 1332,
             "summary": {
@@ -31,7 +31,7 @@
             "y": {"column":"bill_depth","expression":"\"bill_depth\""},
             "stroke": {"column":"species","expression":"\"species\""}
           },
-          "grid": {"bins":[323,223],"x":[32.1,59.6],"y":[13.1,21.5]},
+          "grid": {"counts":true,"bins":[323,223],"x":[32.1,59.6],"y":[13.1,21.5]},
           "data": {
             "rows": 1332,
             "summary": {

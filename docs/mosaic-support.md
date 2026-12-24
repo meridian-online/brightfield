@@ -60,6 +60,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `parameter-columns` | 1 | 8 | A channel whose column is named by a parameter is not read. |
+| `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
 | `written-labels` | 1 | 2 | Labels listed in the spec itself, as `text: ['2019']`, are not drawn. |
 
@@ -78,7 +79,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | cumulative-precipitation | 9 | no interaction |
 | density-groups | 1 | 1 |
 | density1d | 1 | 1 |
-| density2d | 7 | 1 |
+| density2d | 8 | 1 |
 | driving-shifts | 5 | no interaction |
 | earthquakes-feed | 9 | no interaction |
 | earthquakes-globe | 6 | 0 |

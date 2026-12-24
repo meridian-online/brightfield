@@ -12,7 +12,7 @@
             "y": {"column":"Close","expression":"\"Close\""},
             "z": {"column":"Symbol","expression":"\"Symbol\""}
           },
-          "grid": {"bins":[325,95]},
+          "grid": {"counts":true,"bins":[325,95]},
           "data": {
             "rows": 29359,
             "summary": {
@@ -39,7 +39,7 @@
             "y": {"column":"Close","expression":"\"Close\""},
             "z": {"column":"Symbol","expression":"\"Symbol\""}
           },
-          "grid": {"bins":[325,95]},
+          "grid": {"counts":true,"bins":[325,95]},
           "data": {
             "rows": 29359,
             "summary": {
@@ -78,7 +78,7 @@
         {
           "plot": 0,
           "mark": 0,
-          "grid": {"bins":[325,95]},
+          "grid": {"counts":true,"bins":[325,95]},
           "data": {
             "rows": 29788,
             "summary": {
@@ -99,7 +99,7 @@
         {
           "plot": 0,
           "mark": 0,
-          "grid": {"bins":[1300,380]},
+          "grid": {"counts":true,"bins":[1300,380]},
           "data": {
             "rows": 416891,
             "summary": {
@@ -112,7 +112,7 @@
         {
           "plot": 1,
           "mark": 0,
-          "grid": {"bins":[1300,380]},
+          "grid": {"counts":true,"bins":[1300,380]},
           "data": {
             "rows": 416891,
             "summary": {

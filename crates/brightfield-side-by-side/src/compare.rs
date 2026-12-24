@@ -429,9 +429,12 @@ pub(crate) fn cells(
     let theirs_counts = data.column("value");
     let theirs_total = theirs_counts.as_ref().and_then(total);
     // Only counts add up to the same total whatever the size of a cell. A dense
-    // line's cells are shares of a line, and a mark that keeps the largest value
-    // in each cell returns no count.
-    let ours_counts = ours.counts.as_ref().filter(|_| ours.kind != "denseLine");
+    // line's cells are shares of a line, and a mark that draws the largest value
+    // in each cell holds no count in Mosaic.
+    let ours_counts = ours
+        .counts
+        .as_ref()
+        .filter(|_| grid.counts && ours.kind != "denseLine");
     let ours_total =
         ours_counts.and_then(|c| output::summary(c).sum.or(c.is_empty().then_some(0.0)));
     let at_total = format!("{at}, total");
@@ -581,13 +584,13 @@ mod tests {
     use super::*;
 
     /// The differences of a grid of three cells one unit wide, Mosaic's holding
-    /// the counts 1, 2 and 3 and ours holding `counts`.
-    fn grid_with(counts: [f64; 3]) -> Vec<String> {
+    /// 1, 2 and 3 and ours holding `counts`. `counted` says Mosaic's are counts.
+    fn grid_with(counts: [f64; 3], counted: bool) -> Vec<String> {
         let column = |v: [f64; 3]| json!({ "type": "value", "values": v });
         let theirs: Mark = serde_json::from_value(json!({
             "type": "image",
             "channels": {},
-            "grid": { "bins": [3, 3], "x": [0, 3], "y": [0, 3] },
+            "grid": { "counts": counted, "bins": [3, 3], "x": [0, 3], "y": [0, 3] },
             "data": { "rows": 3, "columns": {
                 "cell_x": column([0.0, 1.0, 2.0]),
                 "cell_y": column([0.0, 1.0, 2.0]),
@@ -622,9 +625,15 @@ mod tests {
 
     #[test]
     fn cells_of_one_size_are_held_to_the_count_in_each() {
-        assert_eq!(grid_with([1.0, 2.0, 3.0]), Vec::<String>::new());
-        assert_eq!(grid_with([2.0, 2.0, 2.0]), ["a mark, counts"]);
-        assert_eq!(grid_with([2.0, 1.0, 3.0]), ["a mark, rows"]);
-        assert_eq!(grid_with([1.0, 2.0, 4.0]), ["a mark, total"]);
+        let none: [&str; 0] = [];
+        assert_eq!(grid_with([1.0, 2.0, 3.0], true), none);
+        assert_eq!(grid_with([2.0, 2.0, 2.0], true), ["a mark, counts"]);
+        assert_eq!(grid_with([2.0, 1.0, 3.0], true), ["a mark, rows"]);
+        assert_eq!(grid_with([1.0, 2.0, 4.0], true), ["a mark, total"]);
+    }
+
+    #[test]
+    fn a_grid_of_another_aggregate_is_not_held_to_a_count() {
+        assert!(grid_with([9.0, 9.0, 9.0], false).is_empty());
     }
 }

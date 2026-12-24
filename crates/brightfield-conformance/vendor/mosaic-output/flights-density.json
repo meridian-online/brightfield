@@ -8,7 +8,7 @@
           "type": "image",
           "class": "HeatmapMark",
           "channels": {"x":{"column":"time","expression":"\"time\""},"y":{"column":"delay","expression":"\"delay\""}},
-          "grid": {"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
+          "grid": {"counts":true,"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
           "data": {
             "rows": 33830,
             "summary": {
@@ -27,7 +27,7 @@
             "stroke": {"value":"white"},
             "strokeOpacity": {"value":0.5}
           },
-          "grid": {"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
+          "grid": {"counts":true,"bins":[328,220],"x":[0.01666666754,23.98333359],"y":[-58,180]},
           "data": {
             "rows": 33830,
             "summary": {

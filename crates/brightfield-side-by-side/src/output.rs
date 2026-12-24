@@ -47,6 +47,9 @@ pub struct Channel {
 /// The cells a raster, heatmap, contour or density mark counts its rows in.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Grid {
+    /// Whether a cell holds how many rows fall in it, not another aggregate.
+    #[serde(default)]
+    pub counts: bool,
     pub bins: [f64; 2],
     pub x: Option<[f64; 2]>,
     pub y: Option<[f64; 2]>,
