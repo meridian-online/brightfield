@@ -521,7 +521,7 @@ fn a_file_with_no_column_to_chart_opens_on_its_rows() {
 /// no spec of their own to go and correct — the spec was synthesised by the
 /// chart kind. The one-category table is the case that reached this: its block
 /// binds `$sel` from a `toggleY` and a `highlight`, and a block that binds a
-/// selection it does not declare earns exactly that advisory.
+/// selection nothing declares or reads earns exactly that advisory.
 #[test]
 fn a_one_category_table_opens_without_a_banner_over_its_picture() {
     let dir = TempDir::new("one-category-banner");
