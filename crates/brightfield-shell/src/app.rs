@@ -548,6 +548,9 @@ pub struct ChartDoc {
     /// The `op:` operator step form currently open in the inspector's
     /// Operation section ([`Self::making_operator`]).
     making_operator: Option<crate::operator_form::MakingOperator>,
+    /// The step settings form currently open in the inspector's Operation
+    /// section ([`Self::making_settings`]).
+    making_settings: Option<crate::step_settings::MakingSettings>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -984,6 +987,7 @@ impl ChartDoc {
             making_check: None,
             making_by_example: None,
             making_operator: None,
+            making_settings: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -1101,6 +1105,7 @@ impl ChartDoc {
             making_check: None,
             making_by_example: None,
             making_operator: None,
+            making_settings: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,

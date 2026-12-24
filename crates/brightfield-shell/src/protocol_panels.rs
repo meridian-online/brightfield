@@ -638,7 +638,7 @@ pub(crate) fn load_in(
         }
     }
     let tables = tempfile::Builder::new()
-        .prefix("brightfield-protocol-tables-")
+        .prefix(crate::node_rows::PROTOCOL_TABLES_FOLDER)
         .tempdir()
         .map_err(|e| {
             OpenProblem::Arc(format!(
@@ -788,7 +788,7 @@ pub(crate) fn load_shipped_in(
         return Err(cancelled_error());
     }
     let tables = tempfile::Builder::new()
-        .prefix("brightfield-protocol-tables-")
+        .prefix(crate::node_rows::PROTOCOL_TABLES_FOLDER)
         .tempdir()
         .map_err(|e| {
             OpenProblem::Arc(format!(

@@ -108,6 +108,16 @@ fn static_key(key: &str) -> &'static str {
     leaked
 }
 
+/// The value an operation that writes a file takes its destination as: the one arc marks
+/// as an output, which is `path` where arc marks none.
+fn destination_key(description: &OperationDescription) -> &'static str {
+    description
+        .parameters
+        .iter()
+        .find(|p| p.shape == crate::operation::ValueShape::OutputPath)
+        .map_or("path", |p| static_key(&p.key))
+}
+
 /// The draft that corrects a kept step of `spec`'s, begun from what it asked arc to record.
 fn correcting(spec: &'static OperationUi, request: &crate::operation::StepRequest) -> Draft {
     Draft {
@@ -183,7 +193,7 @@ pub(super) struct Picking {
 }
 
 /// A table the spine handed an operation, with its columns.
-type Taken = (String, Vec<String>);
+pub(super) type Taken = (String, Vec<String>);
 
 /// What an operation that matches columns by name says when no other table
 /// shares a column's name with the table in front.
@@ -522,6 +532,11 @@ impl OperationHost {
         self.by_example_began_over = None;
     }
 
+    /// Take back what the status band says of an operation.
+    pub(super) fn clear_said(&mut self) {
+        self.said = None;
+    }
+
     /// Clear any deferred operator-form start state.
     pub(super) fn clear_operator_state(&mut self) {
         self.pending_operator_start = None;
@@ -806,18 +821,20 @@ impl MeridianApp {
         start: Start,
         column: Option<String>,
     ) -> bool {
-        self.start_operation_taking(ctx, spec, start, column, None)
+        self.start_operation_taking(ctx, spec, start, column, None, None)
     }
 
     /// [`Self::start_operation`], with the tables the spine took for it once
-    /// it has: `None` for a start that has not asked the spine.
-    fn start_operation_taking(
+    /// it has, and where it writes once the Destination modal has answered:
+    /// `None` for a start that has not asked them.
+    pub(super) fn start_operation_taking(
         &mut self,
         ctx: &egui::Context,
         spec: &'static OperationUi,
         start: Start,
         column: Option<String>,
         taken: Option<Vec<Taken>>,
+        destination: Option<crate::destination_picker::ChosenDestination>,
     ) -> bool {
         // A file is brought in through the sources browser, which begins no draft, so one
         // being made is left as it is. Over a Protocol that takes no sources, the browser's
@@ -837,11 +854,7 @@ impl MeridianApp {
         }
         // One operation, check, derive-by-example, or operator form is made at a time;
         // starting another drops the first and any open spine pick.
-        self.drop_making_abandoned(ctx);
-        self.drop_check_form(ctx);
-        self.drop_by_example_form(ctx);
-        self.drop_operator_form(ctx);
-        self.end_pick(ctx);
+        self.close_open_forms(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
         // panel beside it says what arc gave, or that it gave no description.
@@ -967,6 +980,15 @@ impl MeridianApp {
         if let (Some(role), None, None) = (spine_role, &taken, &corrects) {
             return self.open_pick(ctx, spec, (start, role), column, &description, &cx);
         }
+        // An operation that writes a file asks where before its form opens. A kept step
+        // being corrected holds its destination already.
+        let writes = start
+            .destination()
+            .or_else(|| spec.starts.iter().find_map(|s| s.destination()));
+        if let (Some(options), None, None) = (writes, &destination, &corrects) {
+            self.ask_destination_to_start(ctx, options, &front.table, (spec, start, column, taken));
+            return true;
+        }
         let model = taken.as_ref().and_then(|_| self.relationship_model());
         // Each name a draft may write as SQL: the table's columns, and for an
         // operation the spine fed, the tables taken and their columns, with the
@@ -1012,6 +1034,9 @@ impl MeridianApp {
                 return false;
             }
         };
+        if let Some(chosen) = &destination {
+            draft.set(destination_key(&with.description), chosen.path.clone());
+        }
         let base_table = draft.on.as_deref().unwrap_or(&front.table);
         let later_steps: BTreeSet<&str> = corrects
             .as_ref()
@@ -1114,6 +1139,8 @@ impl MeridianApp {
                 answer: None,
                 form_event: operation_ui::FormEvent::None,
                 patch,
+                protocol_dir: self.held_protocol_dir(),
+                destination,
             },
         )
     }
@@ -1831,6 +1858,12 @@ impl MeridianApp {
             }
             return;
         }
+        if self.charts.doc.making_settings().is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_settings_form(ctx);
+            }
+            return;
+        }
         if self.charts.doc.making().is_none() {
             return;
         }
@@ -1982,6 +2015,7 @@ impl MeridianApp {
         self.check_frame(ctx);
         self.by_example_frame(ctx);
         self.operator_form_frame(ctx);
+        self.settings_form_frame(ctx);
         // A grid copy that could not be written is tried again by a later frame, which is
         // asked for here: a window nobody touches draws none.
         if let Some(due) = self.operation.copy_due.take() {
@@ -2025,6 +2059,9 @@ impl MeridianApp {
                 }
             }
             Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
+            Some(operation_ui::FormEvent::BrowseDestination(key, ask)) => {
+                self.ask_destination_of_draft(ctx, key, ask);
+            }
             Some(operation_ui::FormEvent::Changed) if self.operation.pending_join_key_proposal => {
                 let user_set_keys = self.charts.doc.making().is_some_and(|m| {
                     m.spec.long_name == "join-tables"
@@ -2287,7 +2324,7 @@ impl MeridianApp {
 
     /// Open the Inspector rail on its Operation section for a form, remembering how the rail
     /// stood so that keeping or dropping the operation puts it back.
-    fn open_rail_on_form(&mut self) {
+    pub(super) fn open_rail_on_form(&mut self) {
         self.open_operation_section();
     }
 
@@ -3041,7 +3078,7 @@ impl MeridianApp {
         self.end_pick(ctx);
         match op_target {
             Ok((spec, start, column)) => {
-                self.start_operation_taking(ctx, spec, start, column, Some(taken));
+                self.start_operation_taking(ctx, spec, start, column, Some(taken), None);
             }
             Err(slot) => {
                 self.start_operator_taking(slot, ctx, Some(taken));
@@ -3481,11 +3518,7 @@ impl MeridianApp {
                 "Diagnostic filter cleared so the check runs on the full joined table.",
             );
         }
-        self.drop_making_abandoned(ctx);
-        self.drop_check_form(ctx);
-        self.drop_by_example_form(ctx);
-        self.drop_operator_form(ctx);
-        self.end_pick(ctx);
+        self.close_open_forms(ctx);
 
         let cx = self.operation_context();
         let situation = self.situation_of(&cx, None);
@@ -4026,11 +4059,7 @@ impl MeridianApp {
                 "Diagnostic filter cleared so the derivation acts on the full joined table.",
             );
         }
-        self.drop_making_abandoned(ctx);
-        self.drop_check_form(ctx);
-        self.drop_by_example_form(ctx);
-        self.drop_operator_form(ctx);
-        self.end_pick(ctx);
+        self.close_open_forms(ctx);
 
         let cx = self.operation_context();
         let situation = self.situation_of(&cx, None);
@@ -4451,11 +4480,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         taken: Option<Vec<Taken>>,
     ) -> bool {
-        self.drop_making_abandoned(ctx);
-        self.drop_check_form(ctx);
-        self.drop_by_example_form(ctx);
-        self.drop_operator_form(ctx);
-        self.end_pick(ctx);
+        self.close_open_forms(ctx);
 
         let cx = self.operation_context();
         let situation = self.situation_of(&cx, None);
@@ -4814,7 +4839,7 @@ impl MeridianApp {
             }
         };
 
-        self.close_forms_for_edit(ctx);
+        self.close_open_forms(ctx);
         let with: BTreeMap<String, serde_json::Value> = with
             .and_then(|yaml| serde_json::to_value(yaml).ok())
             .and_then(|value| match value {
@@ -4866,13 +4891,15 @@ impl MeridianApp {
         true
     }
 
-    /// Close every form and pick open in the Operation section, once **Edit
-    /// step** knows it opens, so a refused Edit step leaves the reader's form.
-    fn close_forms_for_edit(&mut self, ctx: &egui::Context) {
+    /// Close every form and pick open in the Operation section, which holds one
+    /// at a time. **Edit step** and **Step settings** call it once they know
+    /// they open, so a refused one leaves the reader's form.
+    pub(super) fn close_open_forms(&mut self, ctx: &egui::Context) {
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);
         self.drop_operator_form(ctx);
+        self.drop_settings_form(ctx);
         self.end_pick(ctx);
     }
 
@@ -4931,27 +4958,30 @@ impl MeridianApp {
         }
         self.apply_operator_secret_picks(&dir, &op_step.secret_picks);
         self.drop_operator_form(ctx);
-        // Laying the Protocol out again selects its newest step's table; the
-        // selection goes back to what was selected (the edited step's output
-        // when Edit step came from the Step section), so its new values show
-        // (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
-        let held = self.protocol.doc.model.selected().cloned();
-        self.adopt_saved_protocol();
-        if let Some(id) = held.filter(|id| {
-            self.protocol
-                .doc
-                .model
-                .displayed_graph()
-                .nodes
-                .contains_key(id)
-        }) {
-            self.protocol.doc.model.select_id(id);
-        }
+        self.adopt_edited_step();
         self.say_operation(
             ctx,
             format!("Saved {step} \u{b7} Run to see its new results"),
         );
         true
+    }
+
+    /// Lay the Protocol out again from its folder once a step was edited in
+    /// place. That selects the newest step's table; the selection goes back to
+    /// what was selected (the edited step's output when the edit came from the
+    /// Step section), so the step's new values show
+    /// (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
+    pub(super) fn adopt_edited_step(&mut self) {
+        let model = &self.protocol.doc.model;
+        let held = model.selected().cloned();
+        let picked = model.picked_step().cloned();
+        self.adopt_saved_protocol();
+        let model = &mut self.protocol.doc.model;
+        if let Some(step) = picked.filter(|step| model.knows_step(step)) {
+            model.select_step(step);
+        } else if let Some(id) = held.filter(|id| model.displayed_graph().nodes.contains_key(id)) {
+            model.select_id(id);
+        }
     }
 
     /// Drive the open operator form each frame: complete any pending
@@ -5007,6 +5037,14 @@ impl MeridianApp {
                 }
                 crate::secrets_picker::PickerAction::Picked(_) => {}
             }
+        }
+        if let Some((key, ask)) = self
+            .charts
+            .doc
+            .making_operator_mut()
+            .and_then(|making| making.destination_ask.take())
+        {
+            self.ask_destination_of_operator(ctx, key, ask);
         }
         let asked = self.charts.doc.making_operator_mut().map(|making| {
             std::mem::replace(

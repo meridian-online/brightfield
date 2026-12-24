@@ -272,7 +272,7 @@ pub const GRANT_A_FOLDER: &str = "Allow access to a folder…";
 /// The analyst's own home folder. Under App Sandbox the home the app is given is its container,
 /// whose Downloads is a link to the analyst's: listed through it, a file added would be recorded
 /// in the Protocol by its container path.
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     crate::protocols_dir::home_outside_container(&std::env::home_dir().unwrap_or_default())
 }
 

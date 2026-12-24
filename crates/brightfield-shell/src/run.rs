@@ -1189,8 +1189,10 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
     // (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`):
     // explicit pack downloads go through `crate::assets::AssetTransfer` so no
     // open, reload, or run triggers hidden network traffic.
+    let mut args = vec!["run".to_string(), "--no-download-assets".to_string()];
+    args.extend(crate::run_params::args(dir));
     let (output, stdin_write_error) = if secrets.is_empty() {
-        let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
+        let output = arc_command(program, dir, args).output();
         (output, None)
     } else {
         let payload = match serde_json::to_string(secrets.as_map()) {
@@ -1206,11 +1208,8 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
         };
         secrets.clear_and_zeroize();
 
-        let mut command = arc_command(
-            program,
-            dir,
-            ["run", "--no-download-assets", "--secrets-stdin"],
-        );
+        args.push("--secrets-stdin".to_string());
+        let mut command = arc_command(program, dir, args);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

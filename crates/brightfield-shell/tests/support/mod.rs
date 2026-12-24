@@ -13,3 +13,4 @@ pub mod orders_protocol;
 pub mod picks;
 pub mod scenes;
 pub mod shipped_protocol;
+pub mod writer;

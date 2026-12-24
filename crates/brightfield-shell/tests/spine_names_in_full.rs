@@ -222,6 +222,8 @@ steps:
                     state: StepState::Success,
                     live_state: None,
                     skip_reason: None,
+                    attempts: None,
+                    max_attempts: None,
                     sql_text: None,
                     op: None,
                     gate: false,

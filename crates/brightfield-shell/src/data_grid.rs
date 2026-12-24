@@ -2070,6 +2070,10 @@ pub struct GridCache {
     /// the window holds, so rows read through another view must never be
     /// served under this one.
     view: RowsView,
+    /// Whether the held rows were read in the order they are stored in
+    /// ([`Session::stored_row_order`]), a key because it changes which rows a
+    /// window holds.
+    stored_row_order: bool,
     /// `count(*)` over the step's rows SQL at that generation.
     total: u64,
     /// The step's columns.
@@ -2187,6 +2191,7 @@ impl<'a> EngineRows<'a> {
             || cache.generation != Some(generation)
             || cache.mark != Some(mark_index)
             || cache.view != *view
+            || cache.stored_row_order != session.stored_row_order()
             || cache.shown != *shown
         {
             match session.step_rows_count_view(mark_index, RowsAudience::Reader, view) {
@@ -2208,6 +2213,7 @@ impl<'a> EngineRows<'a> {
             cache.generation = Some(generation);
             cache.mark = Some(mark_index);
             cache.view = view.clone();
+            cache.stored_row_order = session.stored_row_order();
             cache.shown.clone_from(shown);
         }
         // The schema has to exist before the table can lay out at all — the

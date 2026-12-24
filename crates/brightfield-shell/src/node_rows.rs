@@ -32,6 +32,35 @@ pub enum NodeRows {
     },
 }
 
+/// How the name of the temporary folder a hand-written Protocol's table is
+/// copied to starts.
+pub(crate) const RUN_TABLE_FOLDER: &str = "brightfield-run-table-";
+/// How the name of the temporary folder ran steps' tables are copied to starts.
+pub(crate) const TABLE_SESSIONS_FOLDER: &str = "brightfield-table-sessions-";
+/// How the name of the temporary folder the tables of a Protocol's saved charts
+/// are copied to starts.
+pub(crate) const PROTOCOL_TABLES_FOLDER: &str = "brightfield-protocol-tables-";
+
+/// Whether `file` is a copy Brightfield took of a table in a run's database:
+/// one in a Protocol's `.grid/` folder, or in a temporary folder whose name
+/// starts as one of the three above does.
+#[must_use]
+pub fn is_run_copy(file: &Path) -> bool {
+    file.parent().is_some_and(|folder| {
+        folder.components().any(|part| {
+            let name = part.as_os_str().to_string_lossy();
+            name == crate::model_inspector::GRID_DIR
+                || [
+                    RUN_TABLE_FOLDER,
+                    TABLE_SESSIONS_FOLDER,
+                    PROTOCOL_TABLES_FOLDER,
+                ]
+                .iter()
+                .any(|start| name.starts_with(start))
+        })
+    })
+}
+
 /// Snapshot each of `tables` the Protocol in `dir` holds rows for, as
 /// `<into>/<name in lower case>.parquet`. A Protocol with no database, a table
 /// the database lacks, or one that cannot be copied makes the whole answer

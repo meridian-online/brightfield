@@ -754,6 +754,9 @@ pub struct MeridianApp {
     /// Last seen stat of the open Protocol's `arcform.yaml`, so external edits
     /// bump [`Self::step_values_revision`].
     step_values_manifest_mark: Option<ManifestMark>,
+    /// What the inspector reads from the open Protocol's manifest, read again
+    /// when the file changes ([`Self::sync_manifest_facts`]).
+    manifest_facts: Option<step_settings_host::ManifestFacts>,
     /// `(dir, step, revision)` already mirrored into
     /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
     /// clones once an answer has landed.
@@ -980,6 +983,8 @@ pub struct MeridianApp {
     /// What answers a grant ask in place of the panel: a test's stand-in. Without one the panel is
     /// raised, where dialogs are allowed.
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
+    /// What the Destination modal keeps while it is not on screen.
+    destination: Box<destination::DestinationHost>,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1796,6 +1801,7 @@ impl MeridianApp {
             step_descriptions: None,
             step_values_revision: 0,
             step_values_manifest_mark: None,
+            manifest_facts: None,
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
@@ -1870,6 +1876,7 @@ impl MeridianApp {
             place_move: None,
             grant_ask: None,
             grant_asker: None,
+            destination: Box::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -2428,6 +2435,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::AddToDashboard(_))) {
             self.overlay = None;
         }
+        self.drop_destination();
         self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
@@ -2453,6 +2461,7 @@ impl MeridianApp {
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
+        self.charts.doc.take_making_settings();
         self.operation.clear_operator_state();
         self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
@@ -3737,6 +3746,7 @@ mod closing;
 mod column_profiles;
 mod credentials_state;
 mod dashboard_add_sheet;
+mod destination;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3779,6 +3789,7 @@ mod sources;
 mod start;
 mod status;
 mod step_pane;
+mod step_settings_host;
 mod title_band;
 mod trust;
 mod typed;
