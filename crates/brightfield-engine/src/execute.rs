@@ -1,8 +1,9 @@
 //! Mark SQL emission, DuckDB execution, unsampled fact measurement, and primitive count estimates.
 
+use brightfield_spec::ast::Spec;
 use brightfield_sql::bar_sums::BarSumPass;
 use brightfield_sql::binding::{EmittedQuery, ParamValues};
-use brightfield_sql::emit::emit_query_keyed;
+use brightfield_sql::emit::{emit_query_keyed, without_filter_by};
 use brightfield_sql::ir::{SampleRate, SelectionPredicate};
 use brightfield_sql::passes::Pass;
 use duckdb::arrow::datatypes::SchemaRef;
@@ -86,6 +87,33 @@ impl Session {
         self.execute_emitted(index, &mark_kind, &emitted)
     }
 
+    /// The rows the mark at `index` would draw if its `filterBy` were not
+    /// written, under the parameters and the zoom in force. `None` when the
+    /// mark names no selection, or the selection leaves its query as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_mark`].
+    pub fn execute_mark_unselected(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<Vec<RecordBatch>, EngineError>> {
+        let spec = without_filter_by(&self.spec, index)?;
+        let params = (!self.param_state.is_empty()).then_some(&self.param_state);
+        let emitted = match self.emit_for_mark_in(&spec, index, params, None) {
+            Ok(emitted) => emitted,
+            Err(e) => return Some(Err(e)),
+        };
+        if self
+            .emitted_sql_for_mark(index)
+            .is_ok_and(|sql| sql == emitted.sql)
+        {
+            return None;
+        }
+        let mark_kind = self.mark_kind_at(index);
+        Some(self.execute_emitted_unrecorded(index, &mark_kind, &emitted))
+    }
+
     /// The Arrow schema this mark's own draw query reports, without needing a
     /// single matching row: DuckDB's `Arrow::get_schema` reads the prepared
     /// statement's own result columns, so this is exact even when [`Self::execute_mark`]
@@ -148,6 +176,18 @@ impl Session {
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, EngineError> {
+        self.emit_for_mark_in(&self.spec, index, params, selections)
+    }
+
+    /// [`Self::emit_for_mark`] over `spec`, which is the session's own but for
+    /// what a mark is filtered by.
+    fn emit_for_mark_in(
+        &self,
+        spec: &Spec,
+        index: usize,
+        params: Option<&ParamValues>,
+        selections: Option<&[SelectionPredicate]>,
+    ) -> Result<EmittedQuery, EngineError> {
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
         if self.sums_bar_rows(index, params)? {
@@ -157,7 +197,7 @@ impl Session {
             }
         }
         emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections,

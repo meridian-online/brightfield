@@ -46,6 +46,15 @@ The Chart activity works over any table or view node:
 - **New chart** (`new-chart`, ⌥⌘N, global) opens the editor and the suggestion four-square over the table or view in focus, whether or not anything reads it. A scatter picked from it starts with `regions: off` (`docs/map-regions.md`). A chart with no tile column to name it by, such as that scatter, has its pane and the shelf's list headed with the name it is or will be saved under, not `Map`, which names a point map's pane. Its scores are 3/4/3 for frequency, mnemonic and convention. ⌥⌘N needs a check on a real keyboard, since a dead-key layout could take the chord first.
 - **New chart is also a visible button,** so an explorer does not have to find it in a menu. The canvas pane header carries `+ New chart` with its keycap beside the switcher, over a grid, a chart or a dashboard, and a `+ new chart` chip stands on a row of its own under the spine's head, where the caption and its `graph` chip leave it no room at the rail's default width. Each asks for the `new-chart` verb by pointer, as ⌥⌘N does, and hovering either names the table the chart would read. Both are drawn only where New chart is available (`MeridianApp::new_chart_header_control`, from the same availability the palette and the key read), and both go while the four-square is on the canvas, where a second New chart would change nothing; a draft kept while the canvas shows another place does not hide them. The header button stands before `Step back`, since it is there whenever it can act and so keeps its place, but it gives way to the rest of the header, since ⌥⌘N always reaches it: only `Step back`'s width is held back from the pane's title, and New chart takes the room the title, `Step back` and the grid's `N of M columns` note leave, dropping its keycap first and then itself.
 
+## A chart its selection leaves with no rows
+
+A selection can hold no row of a chart it filters: a brush between two values, or a selection written so that it holds nothing until something is chosen. The chart keeps its place, as Mosaic's does, with its axes, panels and legend drawn and no marks.
+
+- **Its frame is the one it has without the selection.** An empty chart has no values to place its axes by, so each of its marks is asked for its rows again with its `filterBy` taken off (`Session::execute_mark_unselected`). The scales, margins, panels and legend are read from those rows, and none of them are drawn (`rows_without_selection` in `pipeline/compose.rs`). Parameters and a zoom still apply.
+- **The name is taken off, not the clauses,** because a selection can leave out rows while it holds no clause.
+- **Only a chart with no rows at all.** One with a layer that still has rows is drawn from that layer, as before.
+- **A table with no rows is not this case.** Without the selection the chart is still empty, so it is left off the page. A chart panned or zoomed off its data has its own path in the same function, which takes its axes from the range the reader moved to.
+
 ## The window moves to the node in focus
 
 The window holds one table and one chart document at a time.

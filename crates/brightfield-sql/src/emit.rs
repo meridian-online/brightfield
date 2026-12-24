@@ -1889,6 +1889,39 @@ fn mark_filter_by_name(mark: &Mark) -> Option<&str> {
     }
 }
 
+/// `spec` with the `filterBy` of the mark at `index` taken off, so the mark
+/// reads its whole source whatever the selection holds. `None` for a mark that
+/// names no selection.
+///
+/// The name is removed, rather than the selection's clauses, because a
+/// selection can leave out rows while it holds no clause.
+#[must_use]
+pub fn without_filter_by(spec: &Spec, index: usize) -> Option<Spec> {
+    mark_filter_by_name(collect_marks(spec).get(index)?)?;
+    let mut spec = spec.clone();
+    let mut left = index;
+    let mark = nth_mark_mut(spec.root.as_mut()?, &mut left)?;
+    if let Some(brightfield_spec::ast::MarkData::From { filter_by, .. }) = &mut mark.data {
+        *filter_by = None;
+    }
+    Some(spec)
+}
+
+/// The mark `left` places on from here, in [`collect_marks`]' order.
+fn nth_mark_mut<'a>(component: &'a mut Component, left: &mut usize) -> Option<&'a mut Mark> {
+    let items = match component {
+        Component::Mark(mark) if *left == 0 => return Some(mark),
+        Component::Mark(_) => {
+            *left -= 1;
+            return None;
+        }
+        Component::Plot(plot) => &mut plot.items,
+        Component::HConcat(concat) | Component::VConcat(concat) => &mut concat.items,
+        _ => return None,
+    };
+    items.iter_mut().find_map(|item| nth_mark_mut(item, left))
+}
+
 /// Emit queries for all marks in the spec.
 ///
 /// Returns one `Result` per mark. Unimplemented marks return
@@ -2535,6 +2568,47 @@ plot:
     /// A plan returns rows when it neither aggregates nor bins: a dot over
     /// columns does, and a binned rectY, a heatmap and a density do not. A
     /// sample and a filter keep the answer.
+    /// Only the mark asked for loses its selection, counted across plots as
+    /// [`collect_marks`] counts.
+    #[test]
+    fn without_filter_by_takes_the_selection_off_one_mark() {
+        let spec = brightfield_spec::parse_spec(
+            r"
+params:
+  brush: { select: crossfilter }
+data:
+  t: [{ v: 1 }]
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: v }
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let names = |spec: &Spec| -> Vec<bool> {
+            collect_marks(spec)
+                .into_iter()
+                .map(|mark| mark_filter_by_name(mark).is_some())
+                .collect()
+        };
+        assert_eq!(names(&spec), [false, true, true]);
+        assert!(without_filter_by(&spec, 0).is_none());
+        assert_eq!(
+            names(&without_filter_by(&spec, 1).expect("mark 1 is filtered")),
+            [false, false, true]
+        );
+        assert_eq!(
+            names(&without_filter_by(&spec, 2).expect("mark 2 is filtered")),
+            [false, true, false]
+        );
+        assert!(without_filter_by(&spec, 3).is_none());
+    }
+
     #[test]
     fn plan_returns_rows_only_for_a_plan_that_neither_aggregates_nor_bins() {
         let plan = |marks: &str| {

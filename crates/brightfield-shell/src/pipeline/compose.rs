@@ -268,6 +268,60 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// From [`rows_without_selection`]: what a mark in a plot its selection
+    /// emptied draws without that selection. The plot takes its scales, its
+    /// margins and its legend from these rows and draws none of them.
+    pub(super) unselected: &'a [Option<RecordBatch>],
+}
+
+/// For each mark, the rows it draws without its selection, where that
+/// selection is what left every data mark of its plot with no rows. `None` for
+/// every other mark: its plot has rows, was refused or is not composed, or its
+/// source has no rows either.
+///
+/// A plot with no rows has no values to place its axes by, so these stand in
+/// for them. The query is most often the one the page first drew, which the
+/// session still holds.
+pub(super) fn rows_without_selection(
+    session: &mut Session,
+    spec: &Spec,
+    results: &[Result<Vec<RecordBatch>, EngineError>],
+    plot_placements: Option<&[PlotPlacement]>,
+) -> Vec<Option<RecordBatch>> {
+    let marks = collect_marks(spec);
+    let mut rows: Vec<Option<RecordBatch>> = vec![None; results.len()];
+    for (plot, group) in collect_plot_groups(spec).iter().enumerate() {
+        if plot_placements.and_then(|p| p.get(plot)) == Some(&PlotPlacement::Skip) {
+            continue;
+        }
+        let data_marks: Vec<usize> = group
+            .mark_indices
+            .iter()
+            .copied()
+            .filter(|&mi| !super::is_countries_backdrop(marks[mi]))
+            .collect();
+        let empty = |mi: &usize| {
+            matches!(results.get(*mi), Some(Ok(batches))
+                if batches.iter().all(|batch| batch.num_rows() == 0))
+        };
+        if !data_marks.iter().all(empty) {
+            continue;
+        }
+        for mi in data_marks {
+            rows[mi] = match session.execute_mark_unselected(mi) {
+                Some(Ok(batches)) => assemble_batches(batches)
+                    .ok()
+                    .flatten()
+                    .filter(|batch| batch.num_rows() > 0),
+                Some(Err(e)) => {
+                    eprintln!("warning: rows of mark {mi} without its selection: {e}");
+                    None
+                }
+                None => None,
+            };
+        }
+    }
+    rows
 }
 
 /// Build the composited dashboard from a spec and its per-mark execution
@@ -300,6 +354,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        unselected,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -365,7 +420,12 @@ pub(super) fn compose_from_results(
     // hero is composed alone, its tiles skipped and never queried, and the
     // hero keeps its place on nothing, axes drawn, as it did when tiles drew
     // beside it (`a_navigated_map_with_no_data_beneath_it_stays_placed`).
-    let any_real_batch = plot_placements.is_some() || batches.iter().any(Option::is_some);
+    //
+    // A plot its selection emptied is placed too, on the scales of the rows it
+    // would otherwise draw, so it counts as something drawn.
+    let any_real_batch = plot_placements.is_some()
+        || batches.iter().any(Option::is_some)
+        || unselected.iter().any(Option::is_some);
 
     let concat_title_height = |title: &str, width: f64| {
         let lines = brightfield_render::axis::heading_lines(
@@ -528,6 +588,9 @@ pub(super) fn compose_from_results(
             // order, and a `ChartData` is exactly as long-lived as the `&Scene`
             // built from it needs).
             let mut synthetic_batches: Vec<RecordBatch> = Vec::new();
+            // Stands in for each layer of `chart_data` whose rows are only there
+            // to settle the frame, once it is settled.
+            let mut frame_only: Vec<Option<RecordBatch>> = Vec::new();
             let mut chart_data: Vec<ChartData<'_>> = Vec::new();
             // Set by the empty-under-navigation fallback below, and there alone,
             // once it has actually populated `chart_data` rather than merely
@@ -547,9 +610,17 @@ pub(super) fn compose_from_results(
             // row from a layer they cannot see.
             let mut drawn: Vec<usize> = Vec::new();
             for &mi in &group.mark_indices {
-                let Some(batch) = batches.get(mi).and_then(|b| b.as_ref()) else {
+                let without_selection = unselected.get(mi).and_then(Option::as_ref);
+                let Some(batch) =
+                    without_selection.or_else(|| batches.get(mi).and_then(Option::as_ref))
+                else {
                     continue;
                 };
+                // What was measured under the selection describes no rows.
+                let mark_facts = facts
+                    .get(mi)
+                    .and_then(Option::as_ref)
+                    .filter(|_| without_selection.is_none());
                 let renderer: &dyn MarkRenderer = match find_renderer(&registry, kinds[mi]) {
                     Some(r) => r,
                     None => {
@@ -577,11 +648,11 @@ pub(super) fn compose_from_results(
                 // A mark is sampled exactly when the session produced unsampled
                 // facts for it; `drawn` is what actually arrived, `of` is what the
                 // same query returns without the clause.
-                let sample = facts.get(mi).and_then(Option::as_ref).map(|f| SampleFact {
+                let sample = mark_facts.map(|f| SampleFact {
                     drawn: batch.num_rows() as u64,
                     of: f.rows,
                 });
-                if let Some(f) = facts.get(mi).and_then(Option::as_ref) {
+                if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
                     // containment test that refuses a domain it cannot trust, and
@@ -624,6 +695,7 @@ pub(super) fn compose_from_results(
                         plot_domains.merge_band_categories(channel, cats);
                     }
                 }
+                frame_only.push(without_selection.map(|rows| rows.slice(0, 0)));
                 chart_data.push(ChartData {
                     batch,
                     channel_map: &channel_maps[mi],
@@ -818,7 +890,8 @@ pub(super) fn compose_from_results(
                 .iter()
                 .zip(&plot_marks)
                 .map(|(&mi, &kind)| {
-                    mark_counts_rows_past(kind)
+                    unselected.get(mi).is_none_or(Option::is_none)
+                        && mark_counts_rows_past(kind)
                         && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
@@ -960,6 +1033,28 @@ pub(super) fn compose_from_results(
                     d.layout = grid.panel_layout(0, 0);
                 }
             }
+            // The frame is settled, so a layer its selection emptied gives up
+            // the rows the frame was read from, and its scales are read first.
+            let pre_pinned = if frame_only.iter().any(Option::is_some) {
+                let settled = {
+                    let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                    resolve_pinned_scales_and_rows_past(
+                        &refs,
+                        &counts_rows,
+                        &plot_domains,
+                        &plot_pins,
+                        ink,
+                    )
+                };
+                for (d, none) in chart_data.iter_mut().zip(&frame_only) {
+                    if let Some(none) = none {
+                        d.batch = none;
+                    }
+                }
+                Some(settled)
+            } else {
+                pre_pinned
+            };
             // A title is the plot's heading, set across the plot's whole width,
             // the band at its right included, and wrapped onto a second line
             // when it is wider than that; so the band at a titled plot's right
@@ -2153,6 +2248,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            unselected: &[],
         };
         let full = compose_from_results(
             &spec,
@@ -2244,6 +2340,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                unselected: &[],
             },
             &mut PlotPins::new(),
             &mut None,
