@@ -75,7 +75,7 @@ fn line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
 
 impl ChartDoc {
     /// `limit` rows of what the grid shows from row `from`, with the columns
-    /// and how many rows it shows in all, or `None` over a preview, whose page
+    /// and the count of rows it shows, or `None` over a preview, whose page
     /// may hold the first of many.
     #[allow(clippy::type_complexity)]
     fn shown_rows(
