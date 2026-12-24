@@ -3273,6 +3273,7 @@ impl MeridianApp {
                 dir: protocol.dir.clone(),
             })
         });
+        let both = own.is_some() && source.is_some();
         // The Protocol's own when they are asked for, or no chart has any to list.
         let source = if asked {
             own.or(source)
@@ -3293,6 +3294,7 @@ impl MeridianApp {
         let target = source.as_ref().map(|s| s.file.clone());
         let mut versions = std::mem::take(self.charts.doc.versions_mut());
         versions.set_removed(self.charts.doc.removal_lines());
+        versions.set_both(both);
         versions.sync(
             source,
             shown,

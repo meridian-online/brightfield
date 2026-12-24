@@ -2165,8 +2165,8 @@ pub struct GridCache {
     /// How many times a frame waited on a read because the rows it showed
     /// were not held: a jump, or a scroll that outran the read ahead.
     waits: u64,
-    /// The marks of the table the grid is on: none, and the pages carry no row
-    /// keys (`crate::row_marks`).
+    /// The marks of the table the grid is on. While it is empty the pages carry
+    /// no row keys (`crate::row_marks`).
     marks: std::sync::Arc<crate::row_marks::TableMarks>,
     /// Each held row's key, while the table has marks.
     keys: Vec<u64>,

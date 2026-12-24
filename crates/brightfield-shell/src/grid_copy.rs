@@ -75,14 +75,15 @@ fn line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
 
 impl ChartDoc {
     /// `limit` rows of what the grid shows from row `from`, with the columns
-    /// and how many rows it shows in all.
+    /// and how many rows it shows in all, or `None` over a preview, whose page
+    /// may hold the first of many.
     #[allow(clippy::type_complexity)]
     fn shown_rows(
         &mut self,
         from: u64,
         limit: impl Fn(usize) -> u64,
-    ) -> Result<(Vec<GridColumn>, Vec<Vec<CellText>>, u64), String> {
-        let from_page = |page: &crate::data_grid::GridPage, total: u64| {
+    ) -> Result<(Vec<GridColumn>, Vec<Vec<CellText>>, Option<u64>), String> {
+        let from_page = |page: &crate::data_grid::GridPage, total: Option<u64>| {
             let start = usize::try_from(from).unwrap_or(usize::MAX);
             let most = usize::try_from(limit(page.columns.len())).unwrap_or(usize::MAX);
             let rows = page.rows.iter().skip(start).take(most).cloned().collect();
@@ -92,10 +93,10 @@ impl ChartDoc {
             let page = preview
                 .page()
                 .ok_or("Wait for the rows to be read, then copy them.")?;
-            return Ok(from_page(page, page.rows.len() as u64));
+            return Ok(from_page(page, None));
         }
         if let Some((page, total)) = self.typed_where_page() {
-            return Ok(from_page(page, total));
+            return Ok(from_page(page, Some(total)));
         }
         let drawn = self.grid_drawn().ok_or("Open a table in the grid first.")?;
         let (columns, total) = (drawn.columns, drawn.rows);
@@ -108,11 +109,11 @@ impl ChartDoc {
         let window = from..total.min(from.saturating_add(limit(columns)));
         let page = fetch_page(session, mark, window, RowsAudience::Reader, &view)
             .map_err(|e| e.to_string())?;
-        Ok((page.columns, page.rows, total))
+        Ok((page.columns, page.rows, Some(total)))
     }
 
     /// The text `verb`, one of [`COPY_VERBS`], puts on the clipboard, or why it
-    /// has none.
+    /// cannot.
     ///
     /// # Errors
     ///
@@ -160,12 +161,14 @@ impl ChartDoc {
             ));
         }
         let held = rows.len() as u64;
-        let counted = if held < total {
-            format!("the first {} of {} rows", thousands(held), thousands(total))
-        } else if held == 1 {
-            "1 row".to_owned()
-        } else {
-            format!("{} rows", thousands(held))
+        let counted = match total {
+            None if held == 1 => "the 1 row previewed".to_owned(),
+            None => format!("the {} rows previewed", thousands(held)),
+            Some(total) if held < total => {
+                format!("the first {} of {} rows", thousands(held), thousands(total))
+            }
+            Some(_) if held == 1 => "1 row".to_owned(),
+            Some(_) => format!("{} rows", thousands(held)),
         };
         let said = match only.and_then(|col| columns.get(col)) {
             Some(column) => format!("Copied {}: {counted}", column.name),

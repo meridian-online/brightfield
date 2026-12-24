@@ -22,7 +22,8 @@ impl MeridianApp {
         if self.charts.doc.return_to_now() {
             self.rebind_shelf();
         }
-        let back = self.versions_are_shown() && self.charts.doc.versions().lists_protocol();
+        let versions = self.charts.doc.versions();
+        let back = self.versions_are_shown() && versions.lists_protocol() && versions.has_both();
         self.charts.doc.versions_mut().list_protocol(!back);
         self.open_ledger_on(VERSIONS);
         // The panel takes the keys, so the cursor's work at once.

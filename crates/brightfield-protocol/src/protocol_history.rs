@@ -126,6 +126,10 @@ fn sql_files(text: &str) -> Vec<(String, PathBuf)> {
 /// rewrites the SQL first and the step's settings straight after.
 const ONE_WRITE: Duration = Duration::from_secs(1);
 
+/// How long after a version its own SQL may be recorded: a step back records
+/// what it put back straight after the version.
+const OWN_SQL: Duration = Duration::from_millis(50);
+
 /// When a version stops being the Protocol: the version after it, or `None` for
 /// the newest, which still is.
 struct Until {
@@ -157,8 +161,9 @@ impl Until {
     }
 
     /// When the version's `step` stops reading `inside` as the version has it.
-    /// A write that changes the step's settings too is the next version's.
-    fn ends(&self, text: &str, step: &str) -> SystemTime {
+    /// A write that changes the step's settings too is the next version's, and
+    /// what was written as the version `began` is its own.
+    fn ends(&self, text: &str, step: &str, began: SystemTime) -> SystemTime {
         let settings = |text: &str| {
             let mut manifest: Value = serde_yaml::from_str(text).ok()?;
             take_steps(&mut manifest)
@@ -166,24 +171,75 @@ impl Until {
                 .find_map(|(name, settings)| (name == step).then_some(settings))
         };
         match (settings(text), settings(&self.next)) {
-            (Some(was), Some(is)) if was != is => self.at.checked_sub(ONE_WRITE).unwrap_or(self.at),
+            (Some(was), Some(is)) if was != is => {
+                let write = self.at.checked_sub(ONE_WRITE).unwrap_or(self.at);
+                write.max(began + OWN_SQL).min(self.at)
+            }
             _ => self.at,
         }
     }
 
-    /// When a later version stops naming the SQL file `inside`, if one does. A
-    /// file of that name after it is another step's.
-    fn gone(&self, inside: &Path) -> Option<SystemTime> {
-        self.later.iter().find_map(|(at, text)| {
-            let named = sql_files(text).iter().any(|(_, file)| file == inside);
-            (!named).then_some(*at)
+    /// When a later version stops naming the SQL file `inside`, if one does.
+    fn gone(&self, inside: &Path) -> Option<Gone> {
+        let named = |text: &str| sql_files(text).iter().any(|(_, file)| file == inside);
+        let i = self.later.iter().position(|(_, text)| !named(text))?;
+        Some(Gone {
+            at: self.later[i].0,
+            again: self.later[i..].iter().any(|(_, text)| named(text)),
         })
+    }
+
+    /// The steps `text` holds, other than `step`, that the next version does not.
+    fn dropped(&self, text: &str, step: &str) -> Vec<String> {
+        let next = step_names(&self.next).unwrap_or_default();
+        step_names(text)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| name != step && !next.contains(name))
+            .collect()
     }
 }
 
+/// When the versions after one stopped naming a SQL file.
+struct Gone {
+    /// The first version that does not name it.
+    at: SystemTime,
+    /// Whether one after that names it again: a file there now is another
+    /// step's.
+    again: bool,
+}
+
+/// Whether `sql` reads the table `name`, as a word of it.
+fn reads(sql: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    sql.match_indices(name)
+        .any(|(at, _)| !sql[..at].ends_with(part) && !sql[at + name.len()..].starts_with(part))
+}
+
+/// The SQL `file` held from `since` to `until`, newest first, that reads the
+/// step `name`: what a step ran with before it was rewritten to do without a
+/// step the next version drops.
+fn read_before(
+    history: &LocalHistory,
+    file: &Path,
+    since: SystemTime,
+    until: SystemTime,
+    name: &str,
+) -> Option<String> {
+    let entries = history.entries_for_file(file).ok()?;
+    entries
+        .iter()
+        .rev()
+        .filter(|e| e.at >= since && e.at <= until)
+        .filter_map(|e| history.read_for_file(file, &e.id).ok())
+        .find(|sql| reads(sql, name))
+}
+
 /// **The text `file` held at `at`**, as far as the store tells, or `None` when
-/// the store holds none of it. With `gone`, the file was deleted then, and what
-/// is recorded or on disk since is not its.
+/// the store does not hold it. With `gone`, no version names the file from then,
+/// and what is recorded since is not its. The file may still be there, since arc
+/// takes a step out and leaves its SQL: that is its text when the store holds
+/// none and no later step has taken the name.
 ///
 /// The store records what a write replaces and what it writes. So the first
 /// entry from `at` is, when it is a text replaced, the text held at `at`;
@@ -194,17 +250,18 @@ fn text_at(
     history: &LocalHistory,
     file: &Path,
     at: SystemTime,
-    gone: Option<SystemTime>,
+    gone: Option<&Gone>,
     now: Option<&str>,
 ) -> Result<Option<String>, String> {
+    let on_disk = now.filter(|_| gone.is_none_or(|gone| !gone.again));
     let now = now.filter(|_| gone.is_none());
     let mut entries = match history.entries_for_file(file) {
         Ok(entries) => entries,
         // Its folder is gone, so the store cannot say which file it is.
-        Err(_) if now.is_none() => return Ok(None),
+        Err(_) if now.is_none() => return Ok(on_disk.map(str::to_owned)),
         Err(e) => return Err(e.to_string()),
     };
-    entries.retain(|e| gone.is_none_or(|gone| e.at <= gone));
+    entries.retain(|e| gone.is_none_or(|gone| e.at <= gone.at));
     let entry = match entries.iter().position(|e| e.at >= at) {
         Some(i) if entries[i].kind == HistoryKind::Checkpoint => Some(&entries[i]),
         Some(i) => i.checked_sub(1).map(|i| &entries[i]),
@@ -216,7 +273,7 @@ fn text_at(
             .read_for_file(file, &entry.id)
             .map(Some)
             .map_err(|e| e.to_string()),
-        None => Ok(now.map(str::to_owned)),
+        None => Ok(on_disk.map(str::to_owned)),
     }
 }
 
@@ -301,15 +358,25 @@ impl HistoryStore {
             let file = dir.join(&inside);
             let now = std::fs::read_to_string(&file).ok();
             let (at, gone) = match &until {
-                Some(until) => (until.ends(&text, &step), until.gone(&inside)),
+                Some(until) => (until.ends(&text, &step, entries[i].at), until.gone(&inside)),
                 None => (SystemTime::now(), None),
             };
-            let then = text_at(&history, &file, at, gone, now.as_deref())?.ok_or_else(|| {
+            let then = text_at(&history, &file, at, gone.as_ref(), now.as_deref())?;
+            let mut then = then.ok_or_else(|| {
                 format!(
                     "The SQL of its step {step}, {}, is gone and no copy of it was kept.",
                     inside.display()
                 )
             })?;
+            // SQL rewritten to do without a step the next version drops is that
+            // version's: this one still has the step, and read it.
+            for name in until.iter().flat_map(|until| until.dropped(&text, &step)) {
+                if !reads(&then, &name) {
+                    if let Some(sql) = read_before(&history, &file, entries[i].at, at, &name) {
+                        then = sql;
+                    }
+                }
+            }
             if now.as_ref() != Some(&then) {
                 writes.push((file, now, then));
             }
@@ -546,17 +613,64 @@ mod tests {
     #[test]
     fn a_rewrite_that_changes_the_steps_settings_is_the_next_versions() {
         let s = Scratch::new();
+        // Each version changes the step's settings and its SQL in one write, well
+        // within a second of the one before.
+        let with = |extension: &str| {
+            let text = format!("{}    extensions: [{extension}]\n", manifest(&["a"]));
+            std::fs::write(s.dir().join(MANIFEST_FILENAME), &text).unwrap();
+            let history = s.store().open().unwrap();
+            let entry = history.record_save_unmerged(&s.dir(), &text).unwrap();
+            std::thread::sleep(OWN_SQL * 2);
+            entry.expect("a version").id
+        };
         std::fs::write(s.sql("a"), "SELECT 1").unwrap();
-        let plain = s.save(&["a"]);
+        let first = s.save(&["a"]);
+        std::thread::sleep(OWN_SQL * 2);
         rewrite(&s, "a", "SELECT 10");
-        let history = s.store().open().unwrap();
-        let text = format!("{}    extensions: [spatial]\n", manifest(&["a"]));
-        std::fs::write(s.dir().join(MANIFEST_FILENAME), &text).unwrap();
-        history.record_save_unmerged(&s.dir(), &text).unwrap();
-        next_moment();
+        let second = with("spatial");
+        rewrite(&s, "a", "SELECT 100");
+        let third = with("excel");
 
+        for (version, sql) in [
+            (&second, "SELECT 10"),
+            (&first, "SELECT 1"),
+            (&third, "SELECT 100"),
+            (&second, "SELECT 10"),
+        ] {
+            s.store().step_protocol_back(&s.dir(), version).unwrap();
+            assert_eq!(read(s.sql("a")), sql);
+        }
+    }
+
+    #[test]
+    fn a_step_taken_out_with_its_sql_left_behind_comes_back_with_it() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("a"), "SELECT 1").unwrap();
+        std::fs::write(s.sql("b"), "SELECT 2").unwrap();
+        let both = s.save(&["a", "b"]);
+        s.save(&["a"]);
+        s.store().step_protocol_back(&s.dir(), &both).unwrap();
+        assert_eq!(read(s.sql("b")), "SELECT 2");
+    }
+
+    #[test]
+    fn sql_rewritten_to_do_without_a_dropped_step_is_the_next_versions() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("clean"), "SELECT trim(k) FROM raw").unwrap();
+        std::fs::write(s.sql("joined"), "FROM clean JOIN raw_2").unwrap();
+        let cleaned = s.save(&["clean", "joined"]);
+        rewrite(&s, "joined", "FROM raw JOIN raw_2");
+        s.store().keep_step_sql(&s.dir(), "clean").unwrap();
+        next_moment();
+        std::fs::remove_file(s.sql("clean")).unwrap();
+        let plain = s.save(&["joined"]);
+
+        s.store().step_protocol_back(&s.dir(), &cleaned).unwrap();
+        assert_eq!(read(s.sql("joined")), "FROM clean JOIN raw_2");
+        assert_eq!(read(s.sql("clean")), "SELECT trim(k) FROM raw");
         s.store().step_protocol_back(&s.dir(), &plain).unwrap();
-        assert_eq!(read(s.sql("a")), "SELECT 1");
+        assert_eq!(read(s.sql("joined")), "FROM raw JOIN raw_2");
+        assert!(reads("a.clean, x", "clean") && !reads("cleaned", "clean"));
     }
 
     #[test]

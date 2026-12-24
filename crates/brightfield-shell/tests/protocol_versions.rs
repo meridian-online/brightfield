@@ -4,10 +4,11 @@
 
 use std::path::PathBuf;
 
-use crate::support::scenes;
+use crate::support::{hand_written, scenes};
 use brightfield_engine::RowsView;
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::versions::{Listing, Row};
+use brightfield_shell::window::Boot;
 
 /// A Protocol of one source with a step saved into it, listing the versions arc
 /// records.
@@ -192,4 +193,33 @@ fn p_goes_between_the_charts_versions_and_the_protocols() {
     );
     win.press("j");
     assert_eq!(win.answered, ["move-cursor-down"]);
+}
+
+/// A hand-written Protocol's graph holds no chart, so there is nothing to switch
+/// to and the panel stays on the Protocol's versions.
+#[test]
+fn with_no_chart_to_list_there_is_no_switch() {
+    scenes::scratch();
+    let folder = hand_written::fixture("several_statements");
+    let mut win = scenes::Window::open(Boot::empty());
+    let ctx = win.ctx.clone();
+    win.app
+        .open_protocol_path(&ctx, &folder.path().to_string_lossy());
+    win.settle();
+    win.app.set_history(Some(HistoryStore::Arcform));
+    win.choose("open-protocol-versions");
+    win.settle();
+    let versions = win.app.chart_doc().versions();
+    assert!(
+        versions.lists_protocol(),
+        "{:?}; {:?}; {}",
+        versions.listing(),
+        win.app.menu_said(),
+        win.said()
+    );
+    assert!(!versions.has_both());
+    assert_eq!(versions.switch_drawn(), None);
+    win.press("p");
+    win.settle();
+    assert!(win.app.chart_doc().versions().lists_protocol());
 }

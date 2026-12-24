@@ -745,6 +745,9 @@ pub struct Versions {
     pressed_in: Option<bool>,
     /// Whether the panel lists the Protocol's versions in place of the chart's.
     protocol: bool,
+    /// Whether the window has both to list, a chart's and the Protocol's, so
+    /// there is something to switch between.
+    both: bool,
     /// Where the switch between the two drew in the last frame.
     switch_drawn: Option<egui::Rect>,
 }
@@ -766,6 +769,7 @@ impl Default for Versions {
             step_back_clicked: false,
             pressed_in: None,
             protocol: false,
+            both: false,
             switch_drawn: None,
         }
     }
@@ -789,6 +793,19 @@ impl Versions {
             self.cursor = None;
             self.invalidate();
         }
+    }
+
+    /// Say whether the window has both a chart's versions and the Protocol's to
+    /// list.
+    pub(crate) fn set_both(&mut self, both: bool) {
+        self.both = both;
+    }
+
+    /// Whether the panel has the chart's versions and the Protocol's to switch
+    /// between.
+    #[must_use]
+    pub const fn has_both(&self) -> bool {
+        self.both
     }
 
     /// Whether the panel is asked for the Protocol's versions.
@@ -1283,45 +1300,45 @@ impl Item<ChartDoc> for VersionsPane {
         // store holds, which is dropped first, and where the store is.
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
         // The switch between the chart's versions and the Protocol's, at the
-        // line's end, which the line's words stop short of.
-        let words = if of_protocol {
-            SHOW_CHARTS_VERSIONS
-        } else {
-            SHOW_PROTOCOLS_VERSIONS
-        };
-        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, cx.mode);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(words.to_owned(), font.clone(), accent);
-        let switch = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - RIGHT_PAD - galley.size().x, rect.top()),
-            egui::vec2(galley.size().x, rect.height()),
-        );
-        ui.painter().galley(
-            egui::pos2(switch.left(), rect.center().y - galley.size().y / 2.0),
-            galley,
-            accent,
-        );
-        if ui
-            .interact(
-                switch,
-                egui::Id::new("versions-switch"),
-                egui::Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            cx.request_by_pointer(Verb::new(OPEN_PROTOCOL_VERSIONS));
-        }
-        doc.versions_mut().switch_drawn = Some(switch);
-        doc.controls
-            .push(chrome::NamedControl::labelled(switch, words));
-        let shown = fit(
-            ui,
-            &head,
-            &font,
-            switch.left() - rect.left() - WHEN_X - RIGHT_PAD,
-        );
+        // line's end, which the line's words stop short of. With one of the two
+        // to list there is nothing to switch to.
+        let switch = doc.versions().has_both().then(|| {
+            let words = if of_protocol {
+                SHOW_CHARTS_VERSIONS
+            } else {
+                SHOW_PROTOCOLS_VERSIONS
+            };
+            let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, cx.mode);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(words.to_owned(), font.clone(), accent);
+            let switch = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - RIGHT_PAD - galley.size().x, rect.top()),
+                egui::vec2(galley.size().x, rect.height()),
+            );
+            ui.painter().galley(
+                egui::pos2(switch.left(), rect.center().y - galley.size().y / 2.0),
+                galley,
+                accent,
+            );
+            if ui
+                .interact(
+                    switch,
+                    egui::Id::new("versions-switch"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                cx.request_by_pointer(Verb::new(OPEN_PROTOCOL_VERSIONS));
+            }
+            doc.controls
+                .push(chrome::NamedControl::labelled(switch, words));
+            switch
+        });
+        doc.versions_mut().switch_drawn = switch;
+        let end = switch.map_or(rect.right(), |switch| switch.left());
+        let shown = fit(ui, &head, &font, end - rect.left() - WHEN_X - RIGHT_PAD);
         ui.painter().text(
             rect.left_center() + egui::vec2(WHEN_X, 0.0),
             egui::Align2::LEFT_CENTER,

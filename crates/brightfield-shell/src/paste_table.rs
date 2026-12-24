@@ -176,8 +176,8 @@ impl PastedTable {
         }
         let separator = Separator::of(text);
         let split = split(text, separator);
-        // One row, or one value to a row with no names over them, is a
-        // sentence or a list of words as often as it is a table.
+        // One row is a sentence more often than it is a table. A list of one
+        // value to a line is a column, and the sheet shows it before it is added.
         if split.len() < 2 {
             return Err(NO_TABLE.to_owned());
         }
@@ -358,6 +358,13 @@ pub fn file_stem(name: &str) -> Result<String, String> {
     if stem.starts_with('.') {
         return Err("A table's name cannot start with a full stop.".to_owned());
     }
+    // On a Mac `Marks.csv` is the same file.
+    if format!("{stem}.csv").eq_ignore_ascii_case(crate::row_marks::MARKS_FILE) {
+        return Err(format!(
+            "{} holds the marks on this Protocol's rows. Give the table another name.",
+            crate::row_marks::MARKS_FILE
+        ));
+    }
     Ok(stem.to_owned())
 }
 
@@ -377,6 +384,14 @@ mod tests {
         assert_eq!(table.columns(), ["city", "population"]);
         assert_eq!(table.rows()[0], ["Paris, France", "2100000"]);
         assert_eq!(table.rows().len(), 2);
+    }
+
+    #[test]
+    fn the_file_the_marks_are_kept_in_is_not_a_tables_name() {
+        for name in ["marks", "Marks", "marks.csv", " MARKS.CSV "] {
+            assert!(file_stem(name).is_err(), "{name}");
+        }
+        assert_eq!(file_stem("exam marks").unwrap(), "exam marks");
     }
 
     #[test]

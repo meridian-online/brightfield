@@ -749,7 +749,13 @@ fn drop_model_join_plan_and_removal_guards_downstream_and_prunes_unshared_clean_
     );
     // The join's SQL, and the version that holds it, to step back to once it is dropped.
     let history = brightfield_protocol::HistoryStore::Arcform;
-    let join_sql = tmp.path().join("models/world_cities_joined_countries.sql");
+    let join_sql = arc::spec::Manifest::load(tmp.path())
+        .expect("manifest")
+        .steps
+        .iter()
+        .find(|s| s.name == "world_cities_joined_countries")
+        .and_then(|s| s.sql.as_ref().map(|sql| tmp.path().join(sql)))
+        .expect("the join's SQL file");
     let sql_before = std::fs::read_to_string(&join_sql).expect("the join's SQL");
     remove_materialised_join_steps(&runner, tmp.path(), &plan)
         .expect("remove materialised join and clean steps");

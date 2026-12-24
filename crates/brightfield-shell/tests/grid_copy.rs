@@ -96,3 +96,24 @@ fn a_copy_key_with_no_cell_says_what_it_needs() {
         "a cell was copied with no cell under the cursor"
     );
 }
+
+/// A preview's page may hold the first of many rows, so the toast does not call
+/// them the table's.
+#[test]
+fn rows_copied_from_a_preview_are_said_to_be_the_ones_previewed() {
+    let mut win = scenes::data_file();
+    let table = win.table.clone().expect("the scene's table");
+    win.key(egui::Key::Space);
+    win.type_text(&format!("select house_age from {table} limit 3"));
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    let copied = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-rows")
+        .expect("the previewed rows");
+    assert_eq!(copied.said, "Copied the 3 rows previewed");
+    assert_eq!(copied.text.lines().count(), 4, "{}", copied.text);
+}

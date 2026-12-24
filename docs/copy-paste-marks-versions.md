@@ -26,7 +26,7 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 
 - **`⌘V` anywhere no field takes typing reads the clipboard as a table** and shows it over the window: a name, how the values are split, whether the first row holds the names, and the first rows. Nothing is written until Add.
 - **Add writes a CSV file into the Protocol's folder and adds it as a source**, as a file chosen in the sources browser is added. The Protocol then holds its own copy, so it reruns and travels without the clipboard.
-- **The file is written only once the add goes ahead**, after any question about a new chart, and is taken away if the add is refused. An existing file is never written over: a second paste of one name is `pasted_2.csv`.
+- **The file is written only once the add goes ahead**, after any question about a new chart, and is taken away if the add is refused. An existing file is never written over: a second paste of one name is `pasted_2.csv`. `marks` is refused as a name, since `marks.csv` is where the row marks are kept.
 - **One row is not a table.** A sentence pasted by accident says so and opens nothing. The clipboard is read up to 20 MB.
 
 ## Marking rows
@@ -41,9 +41,9 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 
 ## The Protocol's versions
 
-- **The Versions panel lists the chart's versions or the Protocol's.** A switch at its head goes between them, and with no chart to list it lists the Protocol's. arc records the Protocol's versions as it writes `arcform.yaml`, and the panel says which steps each one added, changed or removed.
+- **The Versions panel lists the chart's versions or the Protocol's.** A switch at its head goes between them. With no chart to list it lists the Protocol's, and the switch is not drawn. arc records the Protocol's versions as it writes `arcform.yaml`, and the panel says which steps each one added, changed or removed.
 - **Stepping back writes the folder and opens the Protocol again**, where a chart's step back is an unsaved edit. A Protocol's tables are made by a run, so there is no preview to draw under the cursor.
-- **A step's SQL goes back with it.** `arcform.yaml` names SQL files and does not hold them, so each is put back as the history says that version last held it, just before the next version. Editing a step's SQL alone writes no version, so the edit belongs to the version it was made in and goes back with it. Removing a step, by a Save or by dropping a join, records its SQL before the file is deleted, so the step can come back. A version whose SQL was not kept is refused before anything is written.
+- **A step's SQL goes back with it.** `arcform.yaml` names SQL files and does not hold them, so each is put back as the history says that version last held it, just before the next version. Editing a step's SQL alone writes no version, so the edit belongs to the version it was made in and goes back with it. SQL rewritten in the same action as a change to the steps, such as a join rewritten to do without its cleaning step, belongs to the version that action made. Removing a step, by a Save or by dropping a join, records its SQL before the file is deleted, so the step can come back. A version whose SQL was not kept is refused before anything is written.
 - **A step back is undone the same way.** What it replaces is recorded first, so it is listed and can be stepped back to. A version that differs from now in its SQL alone is refused, because the history does not record the same steps twice in a row and what was replaced would be in no version.
 - **It is refused over unsaved work, during a run, and to a version from before a source was added.** The folder's record of its sources is not part of a version, so such a version would leave the two disagreeing.
 

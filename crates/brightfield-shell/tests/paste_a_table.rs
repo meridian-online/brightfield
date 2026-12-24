@@ -124,7 +124,11 @@ fn a_paste_added_on_a_worker_leaves_no_file_when_it_fails() {
         win.settle();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert!(win.said().contains("pasted"), "no refusal: {}", win.said());
+    assert!(
+        win.said().contains("Could not open"),
+        "no refusal: {}",
+        win.said()
+    );
     assert_eq!(sources(&win), before);
     assert!(!dir.join("pasted.csv").exists(), "{}", win.said());
 
