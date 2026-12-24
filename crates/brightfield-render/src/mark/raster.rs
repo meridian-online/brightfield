@@ -8,7 +8,9 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_linear_scale, Scale, ScaleSet, SequentialScheme};
 
-use super::{column_as_f64, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL};
+use super::{
+    column_as_f64, FillColour, HighlightState, MarkOpacity, MarkRenderer, DENSITY_COUNT_COL,
+};
 
 /// Minimum ramp position for an OCCUPIED bin (count ≥ 1), so the sparsest cells
 /// stay visibly tinted rather than washing out to the low end of a light-anchored
@@ -68,6 +70,43 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
     Some(min_gap)
 }
 
+/// Union the ramp of a measured fill into [`Channel::Fill`]: `[0, hi]`, or
+/// `[lo, hi]` where a value is below zero. A ramp already there keeps its
+/// stops, and a scale of categories is left as it is.
+pub(super) fn merge_measured_ramp(
+    scales: &mut ScaleSet,
+    lo: f64,
+    hi: f64,
+    scheme: SequentialScheme,
+) {
+    let lo = lo.min(0.0);
+    let merged = match scales.get(Channel::Fill) {
+        Some(Scale::Sequential {
+            domain_min,
+            domain_max,
+            stops,
+        }) => Scale::Sequential {
+            domain_min: domain_min.min(lo),
+            domain_max: domain_max.max(hi),
+            stops: stops.clone(),
+        },
+        Some(Scale::Colour { .. }) => return,
+        _ => Scale::Sequential {
+            domain_min: lo,
+            domain_max: hi,
+            stops: scheme.stops(),
+        },
+    };
+    scales.insert(Channel::Fill, merged);
+}
+
+/// The column a raster's cells are coloured by when that is not their count.
+fn measured_fill<'a>(channel_map: &'a ChannelMap, batch: &RecordBatch) -> Option<&'a str> {
+    channel_map
+        .get(Channel::Fill)
+        .filter(|col| *col != DENSITY_COUNT_COL && batch.schema().index_of(col).is_ok())
+}
+
 /// Renders a 2D count heatmap. The density lowerer emits `(x_centre, y_centre,
 /// count)` for each OCCUPIED bin; this draws one filled cell per bin coloured by
 /// its raw count through a sequential colour ramp — a true count → gradient
@@ -76,6 +115,10 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
 /// The ramp is the Fill [`Scale::Sequential`] this mark's [`Self::augment_scales`]
 /// builds from the count domain; `scheme` selects its colours. If the Fill scale
 /// is somehow absent, `render` falls back to the legacy alpha-on-default-blue path.
+///
+/// A `fill:` that measures each cell (`{ avg: v }`, `{ argmax: [name, n] }`)
+/// colours it by that value instead: a number through the ramp, a category in
+/// its own colour.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RasterRenderer {
     /// The continuous colour scheme (default viridis).
@@ -130,6 +173,12 @@ impl MarkRenderer for RasterRenderer {
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
         let opacity = MarkOpacity::of(channel_map, batch);
+        let measured = measured_fill(channel_map, batch).map(|col| {
+            (
+                column_as_f64(batch, col),
+                FillColour::of(scales, channel_map, batch),
+            )
+        });
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(count)) = (x_vals[i], y_vals[i], count_vals[i]) else {
                 continue;
@@ -147,8 +196,13 @@ impl MarkRenderer for RasterRenderer {
             if !(left.is_finite() && right.is_finite() && top.is_finite() && bottom.is_finite()) {
                 continue;
             }
-            let colour = match fill_ramp {
-                Some(ramp) => {
+            let colour = match (&measured, fill_ramp) {
+                (Some((Some(values), categories)), Some(ramp)) => match values[i] {
+                    Some(value) => Color::new(ramp.map_continuous(value)),
+                    None => categories.resolve(i),
+                },
+                (Some((_, categories)), _) => categories.resolve(i),
+                (None, Some(ramp)) => {
                     // Sample the ramp in ITS OWN domain — which may be a union of
                     // several co-rendered rasters' counts, not this batch's local
                     // max — flooring the position at RASTER_MIN_T so the sparsest
@@ -159,7 +213,7 @@ impl MarkRenderer for RasterRenderer {
                     let pos = (count / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
                     Color::new(ramp.map_continuous(pos * dmax))
                 }
-                None => {
+                (None, None) => {
                     // Legacy fallback: single-hue with count-proportional alpha,
                     // floored at RASTER_MIN_T so every occupied cell is visible.
                     let t = (count / max_count).clamp(0.0, 1.0).max(RASTER_MIN_T) as f32;
@@ -197,6 +251,20 @@ impl MarkRenderer for RasterRenderer {
             {
                 merge_linear_scale(scales, channel, lo - step / 2.0, hi + step / 2.0, range);
             }
+        }
+
+        if let Some(col) = measured_fill(channel_map, batch) {
+            let values = column_as_f64(batch, col).unwrap_or_default();
+            let (lo, hi) = values
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(*v), hi.max(*v))
+                });
+            if lo.is_finite() && hi.is_finite() {
+                merge_measured_ramp(scales, lo, hi, self.scheme);
+            }
+            return;
         }
 
         // Count → colour ramp under Fill, zero-anchored at [0, max_count] so an
@@ -256,6 +324,62 @@ mod tests {
     use super::super::tests::packed;
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
     use super::{bin_step, sorted_unique, MarkRenderer, RasterRenderer, RASTER_MIN_T};
+
+    /// Four cells, each holding two rows, with `fill` as its measured value.
+    fn measured(fill: Arc<dyn arrow::array::Array>) -> (RecordBatch, ChannelMap) {
+        let numbers = |v: [f64; 4]| Arc::new(Float64Array::from(v.to_vec()));
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                numbers([0.0, 0.0, 1.0, 1.0]) as Arc<dyn arrow::array::Array>,
+            ),
+            ("y", numbers([0.0, 1.0, 0.0, 1.0])),
+            (DENSITY_COUNT_COL, numbers([2.0; 4])),
+            ("__bf_ch_fill", fill),
+        ])
+        .expect("a batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".to_string());
+        cm.insert(Channel::Y, "y".to_string());
+        cm.insert(Channel::Fill, "__bf_ch_fill".to_string());
+        (batch, cm)
+    }
+
+    fn painted(batch: &RecordBatch, cm: &ChannelMap) -> (Vec<u32>, ScaleSet) {
+        let (x, y) = ((40.0, 600.0), (450.0, 20.0));
+        let raster = RasterRenderer::default();
+        let mut scales = infer_scales(batch, cm, x, y);
+        raster.augment_scales(&mut scales, batch, cm, x, y);
+        let mut scene = Scene::new();
+        raster.render(&mut scene, batch, cm, &scales, None);
+        (scene.encoding().draw_data.clone(), scales)
+    }
+
+    #[test]
+    fn a_category_measured_for_each_cell_colours_it() {
+        let (batch, cm) = measured(Arc::new(arrow::array::StringArray::from(vec![
+            "a", "b", "b", "a",
+        ])));
+        let (cells, scales) = painted(&batch, &cm);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        let of = |name: &str| packed(fill.map_colour(name).expect(name));
+        assert_ne!(of("a"), of("b"));
+        assert_eq!(cells, [of("a"), of("b"), of("b"), of("a")]);
+    }
+
+    #[test]
+    fn a_number_measured_for_each_cell_reads_the_ramp_and_not_the_count() {
+        let (batch, cm) = measured(Arc::new(Float64Array::from(vec![-1.0, 0.0, 1.0, 3.0])));
+        let (cells, scales) = painted(&batch, &cm);
+        let fill = scales.get(Channel::Fill).expect("a fill scale");
+        assert_eq!(fill.domain_max(), Some(3.0));
+        let want: Vec<u32> = [-1.0, 0.0, 1.0, 3.0]
+            .into_iter()
+            .map(|v| packed(fill.map_continuous(v)))
+            .collect();
+        assert_ne!(want[0], want[3]);
+        assert_eq!(cells, want);
+    }
 
     // bin_step recovers the true pitch as the GCD of the gaps, even when NO two
     // occupied bins are adjacent (the min-gap-only approach would over-estimate).

@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
-use brightfield_spec::ast::{Component, MarkData, Spec};
+use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_spec::vocab::MarkKind;
 #[cfg(test)]
@@ -45,7 +45,7 @@ use brightfield_sql::emit::collect_marks;
 pub use brightfield_sql::emit::RowsAudience;
 pub use brightfield_sql::ir::Predicate as SqlPredicate;
 use brightfield_sql::ir::{Predicate, SampleRate};
-use brightfield_sql::lower::GeometryKey;
+use brightfield_sql::lower::{GeometryKey, SourceFacts};
 // Re-export duckdb's Arrow types so consumers don't need a separate arrow dep.
 pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
@@ -342,6 +342,13 @@ pub struct Session {
     /// [`LoadOptions::given_labels`]: columns the profile labels without
     /// asking the type source.
     given_labels: BTreeMap<String, String>,
+    /// Where the session's extensions come from, and whether one may be
+    /// fetched: what [`Session::load_transform_extensions`] goes by.
+    extensions: Extensions,
+    network: NetworkPolicy,
+    /// Each extension a channel's transform has asked for, and why it is not
+    /// here when it is not.
+    transform_extensions: BTreeMap<&'static str, Result<(), String>>,
     /// Where [`Session::profile_sources_counting_scans`] and
     /// [`Session::begin_scan_tally`] collect what the statements they enclose
     /// cost. `None` — the state a caller that did not ask to count leaves it
@@ -374,7 +381,7 @@ pub struct Session {
     /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
     materialised_plain: BTreeSet<String>,
     /// See [`Session::set_geometry_keys`].
-    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
+    source_facts: SourceFacts,
     /// Accumulated per-mark query durations (ms) recorded across chart mark
     /// queries (`execute_mark` and reactive re-queries), excluding row-table
     /// reads (`execute_step_rows`), since the last `clear_mark_query_timings` /
@@ -447,6 +454,44 @@ impl SqlCache {
     fn invalidate(&mut self) {
         self.entries.clear();
         self.order.clear();
+    }
+}
+
+/// The repository `datasketches` comes from, its publisher's: for DuckDB 2.0,
+/// DuckDB's own repositories hold only a copy that refuses to load. The name,
+/// the address and the keys are the ones `arc` registers, so a machine holds
+/// one entry for this publisher whichever of the two asked first.
+const TRUST_QUERY_FARM: &str = "SET allow_extension_repositories = 'allowed'; \
+     CREATE OR REPLACE EXTENSION REPOSITORY query_farm \
+     WITH PREFIX 'https://duckdb-extensions.query.farm' \
+     USING PUBLIC KEY \
+     'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwDrhV7fERQExCTYqwcpyAGEVUeWZFGuC0x4+oZquZvd0u0Y+1jNedBSAk3j8zAiwDLpab3qpB8+XHXA4Xe/MJSOop97G1u5zlwUHz3N1upkl7mRbLF9fwzc+aPTprpnI9EoQAdHXrMWRFEGeStTR/GFsc2E2uwN47KkQuU8ZVQIFrQfo8XZjam/PW4lWFkBDCeEfmBOXmx58u9/xzOMHQElJua3gbyfXqm+BDQmQ6tmo+CU0B+l19Yt9aJx5rlDT7h4ymBdx6bczEx8dOfLswI+g9G+igjdCNmNimfvajJF39soN6s+t8Q7Ai/zV7In2F0hiP+JY9yZ76DmW79mKRwIDAQAB', \
+     'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmWRL7Nbf52fA+tthCdnEvkg3tZ3rbiGYbPp76W+sf+ys+hlIEaHKzs9Hu7l+OlDcmFQdtooFEmX836BV4cedEOQ0Y/8TuXOaGuDkpJiBfErQUn2M61kjDXw4nBXZqKeJwWK3remBUsSWdrgj3Dx654yQTzz/FthThtQWhAQ/izmkqPu4YgA58R9G0IFR7/n6UAWaIBmnvjH55fw43jOOUQtN/JsiI4Gs8pT6xUU0TzBnXB2+0AeR9jYZpnw6yFcrT+9RuDHMLAjcSXfCI+ftvCYZnZDqL9c719o58vBp6WsE/FKhxaZVjjxno1bdtEJYlKOLEtTmr3bfh5/QXrVfiQIDAQAB';";
+
+/// Install the extension `name` from where it is published.
+///
+/// On a connection of its own: adding a repository with its keys pinned needs
+/// `allow_extension_repositories`, which cannot be put back while a database is
+/// open, so the session's own is left as it was. What is installed goes in the
+/// folder `session` loads from.
+fn install_extension(session: &Connection, name: &str) -> duckdb::Result<()> {
+    let folder: String = session.query_row(
+        "SELECT coalesce(current_setting('extension_directory'), '')",
+        [],
+        |row| row.get(0),
+    )?;
+    let conn = Connection::open_in_memory()?;
+    if !folder.is_empty() {
+        conn.execute_batch(&format!(
+            "SET extension_directory = '{}';",
+            folder.replace('\'', "''")
+        ))?;
+    }
+    if name == "datasketches" {
+        conn.execute_batch(TRUST_QUERY_FARM)?;
+        conn.execute_batch("INSTALL datasketches FROM query_farm;")
+    } else {
+        conn.execute_batch(&format!("INSTALL {name};"))
     }
 }
 
@@ -586,6 +631,8 @@ impl Session {
         // every pre-aggregation cube and serve, which were derived from the
         // old spec's plans (a cube never survives the state it came from).
         self.invalidate_derived_state();
+        self.load_transform_extensions();
+        self.read_dates();
     }
 
     /// Drop every artifact derived from the current (spec, data) pair: the
@@ -744,19 +791,107 @@ impl Session {
     /// session emits after the call reads them. Empty, the default, emits
     /// every query as it was before keys could be named.
     pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
-        if self.geometry_keys != keys {
+        if self.source_facts.geometry_keys != keys {
             // As for a new sample rate: the cached SQL was emitted under the
             // old keys.
             self.cache.clear();
             self.sql_cache = SqlCache::default();
         }
-        self.geometry_keys = keys;
+        self.source_facts.geometry_keys = keys;
+    }
+
+    /// Load the extensions the spec's transforms need, each once. One that is
+    /// not to be had is remembered, and [`Session::emit_for_mark`] gives the
+    /// reason for the marks that need it; the rest of the page draws.
+    pub(crate) fn load_transform_extensions(&mut self) {
+        let needed: BTreeSet<&'static str> = (0..self.mark_index_map.len())
+            .flat_map(|index| self.mark_extensions(index))
+            .collect();
+        for name in needed {
+            if self.transform_extensions.contains_key(name) {
+                continue;
+            }
+            let loaded = if self.extensions == Extensions::BuiltIn {
+                if extensions::is_built_in(name) {
+                    Ok(())
+                } else {
+                    Err("it is not built into this edition".to_string())
+                }
+            } else {
+                let load = match name {
+                    "datasketches" => "LOAD datasketches FROM query_farm;".to_string(),
+                    _ => format!("LOAD {name};"),
+                };
+                // Loaded before it is installed, so the network is asked once
+                // on a machine and not once a session.
+                let mut loaded = self.conn.execute_batch(&load);
+                if loaded.is_err() && self.network == NetworkPolicy::Auto {
+                    loaded = install_extension(&self.conn, name)
+                        .and_then(|()| self.conn.execute_batch(&load));
+                }
+                loaded.map_err(|e| e.to_string())
+            };
+            self.transform_extensions.insert(name, loaded);
+        }
+    }
+
+    /// The extensions the channels of the mark at `index` are worked out with.
+    fn mark_extensions(&self, index: usize) -> BTreeSet<&'static str> {
+        collect_marks(&self.spec)
+            .get(index)
+            .into_iter()
+            .flat_map(|mark| mark.options.values())
+            .filter_map(|value| match value {
+                ValueOrParamRef::Value(SpecValue::Transform(t)) => t.expr.extension(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Refuse the mark at `index` when it needs an extension the session does
+    /// not have.
+    pub(crate) fn require_extensions(&self, index: usize) -> Result<(), EngineError> {
+        for name in self.mark_extensions(index) {
+            if let Some(Err(reason)) = self.transform_extensions.get(name) {
+                return Err(EngineError::TransformUnavailable {
+                    extension: name.to_string(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask DuckDB which of the spec's binned values are dates, which decides
+    /// how each is cut ([`SourceFacts::dates`]). A value DuckDB cannot describe
+    /// is left out, and its mark's own query then says why.
+    pub(crate) fn read_dates(&mut self) {
+        let params = self.param_state.clone();
+        let dates = brightfield_sql::bins::binned_operands(&self.spec)
+            .into_iter()
+            .filter(|(table, value)| {
+                let value = brightfield_sql::emit::interpolate_params(value, &params);
+                let described = self.conn.query_row(
+                    &format!(
+                        "SELECT column_type FROM (DESCRIBE SELECT {value} FROM \"{}\" AS source)",
+                        table.replace('"', "\"\"")
+                    ),
+                    [],
+                    |row| row.get::<_, String>(0),
+                );
+                described.is_ok_and(|kind| kind == "DATE" || kind.starts_with("TIMESTAMP"))
+            })
+            .collect();
+        if self.source_facts.dates != dates {
+            self.invalidate_derived_state();
+            self.source_facts.dates = dates;
+        }
     }
 
     /// The tables [`Session::set_geometry_keys`] named.
     #[must_use]
     pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
-        &self.geometry_keys
+        &self.source_facts.geometry_keys
     }
 
     /// The rate this session is sampling at, if any.

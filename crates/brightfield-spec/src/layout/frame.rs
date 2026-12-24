@@ -264,7 +264,8 @@ fn may_name_an_axis(value: &SpecValue) -> bool {
         | SpecValue::Expression(_)
         | SpecValue::Aggregate { .. }
         | SpecValue::Bin { .. }
-        | SpecValue::Sort { .. } => true,
+        | SpecValue::Sort { .. }
+        | SpecValue::Transform(_) => true,
         SpecValue::Null
         | SpecValue::Bool(_)
         | SpecValue::Integer(_)

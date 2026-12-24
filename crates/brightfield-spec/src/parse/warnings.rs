@@ -134,6 +134,15 @@ pub enum ParseWarning {
         name: String,
     },
 
+    /// A channel names a transform whose arguments or options cannot be read:
+    /// `argmax` of one column, a window frame of three bounds.
+    MalformedTransform {
+        /// The channel it is on.
+        channel: String,
+        /// The transform's name, as a spec writes it.
+        transform: String,
+    },
+
     /// A legend's `as:` references a selection whose resolution is not
     /// `crossfilter`. Only crossfilter resolution self-excludes the
     /// contributor's own plot (`compile_selection`), so any other resolution
@@ -888,6 +897,11 @@ impl fmt::Display for ParseWarning {
                 "The aggregate `{name}` on `{field}` is not recognised, so Brightfield ignored \
                  `{field}`."
             ),
+            Self::MalformedTransform { channel, transform } => write!(
+                f,
+                "The calculation `{transform}` on `{channel}` is not written in a way Brightfield \
+                 can read, so it ignored `{channel}`. Check its values and options."
+            ),
             Self::LegendBindingNonCrossfilter { name, resolution } => write!(
                 f,
                 "The legend references `{name}`, which resolves by `{resolution}` and not \
@@ -1212,6 +1226,10 @@ mod tests {
                 field: s("fill"),
                 name: s("stdev"),
             },
+            W::MalformedTransform {
+                channel: s("y"),
+                transform: s("argmax"),
+            },
             W::LegendBindingNonCrossfilter {
                 name: s("brush"),
                 resolution: s("single"),
@@ -1356,7 +1374,7 @@ mod tests {
         let all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 47, "one of each variant");
+        assert_eq!(all.len(), 48, "one of each variant");
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

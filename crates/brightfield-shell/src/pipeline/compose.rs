@@ -57,7 +57,7 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
-use super::handles::{hover_layer, shape_layer, PlotHandle};
+use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, ComposeTimings, Composed,
@@ -218,6 +218,7 @@ fn skipped_plot_handle(
         undrawn_splits: Vec::new(),
         navigated_empty: false,
         fill_column: None,
+        column_labels: Vec::new(),
         legend_declared: false,
         legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
@@ -541,6 +542,7 @@ pub(super) fn compose_from_results(
             let mut plot_group_column: Option<String> = None;
             let mut plot_fill_column: Option<String> = None;
             let mut plot_stroke_column: Option<String> = None;
+            let mut plot_column_labels: Vec<(String, String)> = Vec::new();
             // The marks this plot DREW, in draw order — the candidates a hover can
             // read. A mark the engine refused is not on screen, so a pointer
             // cannot be resting on it, and offering it here would hand a reader a
@@ -559,6 +561,14 @@ pub(super) fn compose_from_results(
                 };
                 plot_marks.push(kinds[mi]);
                 drawn.push(mi);
+                for labelled in computed_labels(&channel_maps[mi]) {
+                    if !plot_column_labels
+                        .iter()
+                        .any(|(column, _)| *column == labelled.0)
+                    {
+                        plot_column_labels.push(labelled);
+                    }
+                }
                 if plot_x_column.is_none() {
                     plot_x_column = channel_maps[mi].get(Channel::X).map(str::to_string);
                 }
@@ -1332,6 +1342,7 @@ pub(super) fn compose_from_results(
                 // The legend scale is the plot's fill scale, or its stroke scale
                 // when no mark fills, so the name follows the same order.
                 fill_column: plot_fill_column.or(plot_stroke_column),
+                column_labels: plot_column_labels,
                 stack_offset: plot_nodes
                     .iter()
                     .find(|(p, _)| *p == plot.path)

@@ -100,8 +100,15 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Filter { input, .. } => axis_pushdown(input, column),
-        QueryPlan::Aggregation { group_by, .. } => {
-            if group_by.iter().any(|expr| group_key_provides(expr, column)) {
+        QueryPlan::Aggregation {
+            input, group_by, ..
+        } => {
+            // A computed channel's column is not one of the source's, so a key
+            // worked out in the grouping itself leaves nothing beneath it for
+            // a predicate to name.
+            let in_scope =
+                !brightfield_spec::transform::is_computed_column(column) || computes(input, column);
+            if in_scope && group_by.iter().any(|expr| group_key_provides(expr, column)) {
                 Pushdown::UnderGroupBy
             } else {
                 Pushdown::Decline
@@ -115,6 +122,17 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // could name.
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
+    }
+}
+
+/// Whether the rows of `plan` have a computed channel's `column`.
+fn computes(plan: &QueryPlan, column: &str) -> bool {
+    match plan {
+        QueryPlan::Compute { input, columns, .. } => {
+            columns.iter().any(|expr| group_key_provides(expr, column)) || computes(input, column)
+        }
+        QueryPlan::Filter { input, .. } => computes(input, column),
+        _ => false,
     }
 }
 

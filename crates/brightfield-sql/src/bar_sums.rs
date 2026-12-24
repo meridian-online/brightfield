@@ -10,6 +10,7 @@
 use brightfield_spec::analysis::{stacked_bar, StackedBar, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::MarkFacets;
+use brightfield_spec::transform::computed_column;
 use brightfield_spec::vocab::is_colour_literal;
 
 use crate::binding::ParamValues;
@@ -64,6 +65,10 @@ impl BarSumPass {
                 Some(ValueOrParamRef::Param(param)) => params.and_then(|p| p.get(&param.0)),
                 None => None,
             };
+            if matches!(written, Some(SpecValue::Transform(_))) {
+                keys.push(computed_column(channel));
+                continue;
+            }
             let Some(SpecValue::String(name)) = written else {
                 continue;
             };

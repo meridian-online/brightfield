@@ -1,0 +1,567 @@
+//! Filtering, hovering and navigating a mark whose channels are expressions or
+//! transforms, and the options a selection is written with, each run through a
+//! session over DuckDB.
+
+use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
+use brightfield_engine::{Engine, RecordBatch, Session};
+use brightfield_spec::analysis::{
+    analyse_spec, build_brushable_bindings, ChannelField, ComponentPath,
+};
+use brightfield_spec::{parse_spec, Format};
+use brightfield_sql::ir::{Predicate, ScalarValue};
+use duckdb::arrow::array::{Array, Float64Array, StringArray};
+use duckdb::arrow::compute::cast;
+use duckdb::arrow::datatypes::DataType;
+
+/// Six rows: two of each `kind`, a value that doubles, and a day in each of
+/// three months.
+const ROWS: &str = "
+data:
+  t:
+    - { kind: a, v: 1, day: '2024-01-10' }
+    - { kind: a, v: 2, day: '2024-01-20' }
+    - { kind: b, v: 3, day: '2024-02-10' }
+    - { kind: b, v: 4, day: '2024-02-20' }
+    - { kind: c, v: 5, day: '2024-03-10' }
+    - { kind: c, v: 6, day: '2024-03-20' }
+";
+
+fn session(rest: &str) -> Session {
+    let spec = parse_spec(&format!("{ROWS}{rest}"), Format::Yaml)
+        .expect("the spec parses")
+        .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    Engine::new()
+        .load_spec(spec, analysis, None)
+        .expect("the spec loads")
+        .session
+}
+
+fn numbers(batches: &[RecordBatch], column: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let values = batch
+            .column_by_name(column)
+            .unwrap_or_else(|| panic!("no `{column}` in {:?}", batch.schema()));
+        let values = cast(values, &DataType::Float64).expect("a number");
+        let values = values.as_any().downcast_ref::<Float64Array>().unwrap();
+        out.extend((0..values.len()).map(|i| values.value(i)));
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+fn texts(batches: &[RecordBatch], column: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for batch in batches {
+        let values = cast(batch.column_by_name(column).expect(column), &DataType::Utf8).unwrap();
+        let values = values.as_any().downcast_ref::<StringArray>().unwrap();
+        out.extend((0..values.len()).map(|i| values.value(i).to_string()));
+    }
+    out.sort();
+    out
+}
+
+fn rows(batches: &[RecordBatch]) -> usize {
+    batches.iter().map(RecordBatch::num_rows).sum()
+}
+
+fn at_least(column: &str, lo: f64) -> Predicate {
+    Predicate::Interval {
+        column: column.to_string(),
+        lo: ScalarValue::Float(lo),
+        hi: ScalarValue::Float(1e9),
+        meta: None,
+    }
+}
+
+fn plot(path: &str) -> ComponentPath {
+    ComponentPath(path.to_string())
+}
+
+const TWO_PLOTS: &str = "
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+";
+
+/// What each of the two plots draws once each has published a clause: the
+/// first `v >= 3`, then the second `v >= 5`.
+fn after_two_clauses(selection: &str) -> (Vec<f64>, Vec<f64>) {
+    let mut session = session(&format!("params:\n  sel: {selection}\n{TWO_PLOTS}"));
+    session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", 3.0));
+    session.propagate_selection("sel", plot("root/hconcat[1]"), at_least("v", 5.0));
+    let first = session.execute_mark(0).expect("the first plot draws");
+    let second = session.execute_mark(1).expect("the second plot draws");
+    (numbers(&first, "v"), numbers(&second, "v"))
+}
+
+/// `empty: true` holds no rows until something is selected, and the clause's
+/// rows once it is.
+#[test]
+fn a_selection_written_empty_starts_with_no_rows() {
+    let mut empty = session(&format!(
+        "params:\n  sel: {{ select: intersect, empty: true }}\n{TWO_PLOTS}"
+    ));
+    assert_eq!(rows(&empty.execute_mark(0).unwrap()), 0);
+    empty.propagate_selection("sel", plot("root/hconcat[1]"), at_least("v", 5.0));
+    assert_eq!(numbers(&empty.execute_mark(0).unwrap(), "v"), [5.0, 6.0]);
+    empty.clear_selection("sel", plot("root/hconcat[1]"));
+    assert_eq!(rows(&empty.execute_mark(0).unwrap()), 0);
+
+    let mut plain = session(&format!(
+        "params:\n  sel: {{ select: intersect }}\n{TWO_PLOTS}"
+    ));
+    assert_eq!(rows(&plain.execute_mark(0).unwrap()), 6);
+}
+
+/// `cross: true` leaves a plot out of its own clause under each resolution,
+/// and a crossfilter does so whatever its `cross:` says.
+#[test]
+fn a_cross_selection_leaves_each_plot_out_of_its_own_clause() {
+    let all = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let from_three = vec![3.0, 4.0, 5.0, 6.0];
+    let from_five = vec![5.0, 6.0];
+
+    let crossed = (from_five.clone(), from_three.clone());
+    for selection in [
+        "{ select: intersect, cross: true }",
+        "{ select: union, cross: true }",
+        "{ select: crossfilter }",
+        "{ select: crossfilter, cross: false }",
+    ] {
+        assert_eq!(after_two_clauses(selection), crossed, "{selection}");
+    }
+    // `single` holds the second plot's clause alone, so that plot has none.
+    assert_eq!(
+        after_two_clauses("{ select: single, cross: true }"),
+        (from_five.clone(), all)
+    );
+    assert_eq!(
+        after_two_clauses("{ select: intersect }"),
+        (from_five.clone(), from_five)
+    );
+    assert_eq!(
+        after_two_clauses("{ select: union }"),
+        (from_three.clone(), from_three)
+    );
+}
+
+/// A plot left out of the only clause of an `empty: true` selection draws every
+/// row: the selection holds a clause, so it is not empty.
+#[test]
+fn a_plot_alone_in_an_empty_cross_selection_keeps_its_rows() {
+    let mut session = session(&format!(
+        "params:\n  sel: {{ select: intersect, cross: true, empty: true }}\n{TWO_PLOTS}"
+    ));
+    session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", 5.0));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 6);
+    assert_eq!(rows(&session.execute_mark(1).unwrap()), 2);
+}
+
+/// A selection that includes others is given each clause they are, through a
+/// chain of them, and gives one back when it is cleared.
+#[test]
+fn an_including_selection_is_given_each_clause() {
+    let mut session = session(
+        "
+params:
+  one: { select: intersect }
+  two: { select: intersect, include: $one }
+  all: { select: intersect, include: [$two] }
+plot:
+  - mark: dot
+    data: { from: t, filterBy: $all }
+    x: v
+    y: v
+",
+    );
+    let drawn = session.propagate_selection("one", plot("root/a"), at_least("v", 3.0));
+    assert_eq!(
+        drawn.len(),
+        1,
+        "the clause reaches the mark through two selections"
+    );
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 4);
+    session.propagate_selection("two", plot("root/b"), at_least("v", 5.0));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 2);
+    session.clear_selection("one", plot("root/a"));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 2);
+    session.clear_selection("two", plot("root/b"));
+    assert_eq!(rows(&session.execute_mark(0).unwrap()), 6);
+}
+
+/// Two selections that include each other have no reading, so the file is
+/// refused, naming both.
+#[test]
+fn selections_that_include_each_other_are_refused() {
+    let circular = "
+params:
+  one: { select: intersect, include: $two }
+  two: { select: intersect, include: $one }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+";
+    let refused = parse_spec(&format!("{ROWS}{circular}"), Format::Yaml)
+        .expect_err("a circle of selections")
+        .to_string();
+    assert!(
+        refused.contains("`one`") && refused.contains("`two`"),
+        "{refused}"
+    );
+}
+
+/// A brush over an expression filters another plot by the expression, with the
+/// value its param has now.
+#[test]
+fn a_brush_over_an_expression_filters_by_it_as_its_param_moves() {
+    let yaml = "
+params:
+  sel: { select: crossfilter }
+  k: 10
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: { sql: 'v * $k' }
+        y: v
+      - select: intervalX
+        as: $sel
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $sel }
+        x: v
+        y: v
+";
+    let spec = parse_spec(&format!("{ROWS}{yaml}"), Format::Yaml)
+        .unwrap()
+        .spec;
+    let swept = build_brushable_bindings(&spec)[0]
+        .channels
+        .x
+        .clone()
+        .expect("an expression can be brushed");
+    assert!(matches!(swept, ChannelField::Expression(_)), "{swept:?}");
+
+    let mut session = session(yaml);
+    let clause = at_least(&swept.clause(str::to_string), 40.0);
+    session.propagate_selection("sel", plot("root/hconcat[0]"), clause);
+    assert_eq!(
+        numbers(&session.execute_mark(1).unwrap(), "v"),
+        [4.0, 5.0, 6.0]
+    );
+    session.propagate_param("k", brightfield_spec::ast::SpecValue::Integer(20));
+    assert_eq!(
+        numbers(&session.execute_mark(1).unwrap(), "v"),
+        [2.0, 3.0, 4.0, 5.0, 6.0]
+    );
+}
+
+/// A value of a group of rows, or of the rows around one, is no clause another
+/// chart can work out.
+#[test]
+fn an_aggregate_and_a_window_cannot_be_brushed() {
+    for x in [
+        "{ sum: v }",
+        "{ sql: 'sum(v)' }",
+        "{ row_number: , orderby: v }",
+    ] {
+        let yaml = format!(
+            "
+params:
+  sel: {{ select: crossfilter }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {x}
+    y: kind
+  - select: intervalX
+    as: $sel
+"
+        );
+        let spec = parse_spec(&format!("{ROWS}{yaml}"), Format::Yaml)
+            .unwrap()
+            .spec;
+        for binding in build_brushable_bindings(&spec) {
+            assert_eq!(binding.channels.x, None, "{x}");
+        }
+    }
+}
+
+/// The row under the pointer is found by an expression's value, and read back
+/// with it.
+#[test]
+fn hover_reads_the_nearest_row_of_a_computed_channel() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: { sql: 'v * 10' }
+    y: v
+",
+    );
+    let axis = |column: &str, at: f64| NearestAxis {
+        column: column.to_string(),
+        at,
+        per_pixel: 1.0,
+    };
+    let read = session
+        .nearest_row(
+            0,
+            &NearestProbe {
+                x: axis("__bf_ch_x", 41.0),
+                y: axis("v", 4.0),
+                read: vec!["__bf_ch_x".to_string(), "kind".to_string()],
+                radius: 5.0,
+            },
+        )
+        .expect("the read runs");
+    let cells: Vec<&str> = read.cells.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(cells, ["40", "b"]);
+}
+
+/// A bar over a month is found by a time in it, and says how many rows it has.
+#[test]
+fn hover_reads_a_bar_over_dates() {
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: 'CAST(day AS DATE)' }, interval: month }
+    y: { count: }
+",
+    );
+    let batches = session.execute_mark(0).expect("the bars draw");
+    assert_eq!(numbers(&batches, "__bf_ch_y"), [2.0, 2.0, 2.0]);
+    // Noon on 15 February 2024.
+    let bin_at = 1_707_998_400_000_000.0;
+    let read = session
+        .bin_at(
+            0,
+            &BinProbe {
+                bin_at,
+                value_at: 1.0,
+            },
+        )
+        .expect("the read runs")
+        .expect("a bar is there");
+    assert_eq!(read.count, 2);
+    // 1 February and 1 March, in microseconds.
+    assert_eq!(
+        (read.low, read.high),
+        (1_706_745_600_000_000.0, 1_709_251_200_000_000.0)
+    );
+    let above = session
+        .bin_at(
+            0,
+            &BinProbe {
+                bin_at,
+                value_at: 9.0,
+            },
+        )
+        .unwrap();
+    assert!(above.is_none());
+}
+
+/// A plot split by an expression has a panel for each of its values.
+#[test]
+fn a_plot_splits_by_an_expression() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+    fy: { sql: 'upper(kind)' }
+",
+    );
+    let drawn = texts(&session.execute_mark(0).unwrap(), "__bf_ch_fy");
+    assert_eq!(drawn, ["A", "A", "B", "B", "C", "C"]);
+}
+
+/// A transform whose extension the session does not have refuses its own mark
+/// and names the extension; the mark beside it draws.
+#[test]
+fn a_mark_without_its_extension_is_refused_alone() {
+    let spec = parse_spec(
+        &format!(
+            "{ROWS}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: kind
+    y: {{ hllEstimate: {{ hllSketch: v }} }}
+  - mark: dot
+    data: {{ from: t }}
+    x: kind
+    y: v
+"
+        ),
+        Format::Yaml,
+    )
+    .unwrap()
+    .spec;
+    let analysis = analyse_spec(&spec).unwrap();
+    let options = brightfield_engine::LoadOptions {
+        extensions: brightfield_engine::Extensions::BuiltIn,
+        ..brightfield_engine::LoadOptions::default()
+    };
+    let mut session = Engine::new()
+        .load_spec_with(spec, analysis, None, &options)
+        .expect("the page loads")
+        .session;
+    let refused = session
+        .execute_mark(0)
+        .expect_err("no extension")
+        .to_string();
+    assert!(refused.contains("datasketches"), "{refused}");
+    assert_eq!(rows(&session.execute_mark(1).unwrap()), 6);
+}
+
+/// Counts from a cube and counts from the table agree while a computed channel
+/// is what the bars are grouped by.
+#[test]
+fn a_brushed_count_over_a_computed_category_is_right() {
+    let mut session = session(
+        "
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: v
+        y: v
+  - plot:
+      - mark: barY
+        data: { from: t, filterBy: $sel }
+        x: { sql: 'upper(kind)' }
+        y: { count: }
+",
+    );
+    for (lo, counts) in [(4.0, vec![1.0, 2.0]), (2.0, vec![1.0, 2.0, 2.0])] {
+        let drawn = session.propagate_selection("sel", plot("root/hconcat[0]"), at_least("v", lo));
+        let (_, batches) = drawn.into_iter().next().expect("the bars are asked again");
+        assert_eq!(
+            numbers(&batches.expect("the bars draw"), "__bf_ch_y"),
+            counts
+        );
+    }
+}
+
+/// The two intervals Mosaic documents and its code passes to DuckDB as units
+/// of time, which DuckDB refuses, so there is no SQL of Mosaic's to compare
+/// with. `date` picks the unit, as no interval over a date does; `number` cuts
+/// the milliseconds, here into 500,000,000s.
+#[test]
+fn a_date_is_binned_as_a_date_or_as_a_number() {
+    let lows = |interval: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {{ bin: {{ sql: 'CAST(day AS DATE)' }}{interval} }}
+    y: v
+"
+        ));
+        session.execute_mark(0).expect("the dots draw")
+    };
+    assert_eq!(
+        texts(&lows(", interval: date"), "__bf_ch_x"),
+        texts(&lows(""), "__bf_ch_x")
+    );
+    assert_eq!(
+        numbers(&lows(", interval: number"), "__bf_ch_x"),
+        [
+            1_704_500_000_000.0,
+            1_705_500_000_000.0,
+            1_707_500_000_000.0,
+            1_708_000_000_000.0,
+            1_710_000_000_000.0,
+            1_710_500_000_000.0,
+        ]
+    );
+}
+
+/// Over a number, `interval: number` is the bin with no interval. Mosaic hands
+/// DuckDB `number` as a unit of time here, which it refuses, so the rows are
+/// held to the plain bin, which is compared with Mosaic's.
+#[test]
+fn a_number_binned_as_a_number_is_the_plain_bin() {
+    let lows = |interval: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: {{ bin: v, steps: 3{interval} }}
+    y: v
+"
+        ));
+        numbers(
+            &session.execute_mark(0).expect("the dots draw"),
+            "__bf_ch_x",
+        )
+    };
+    assert_eq!(lows(", interval: number"), lows(""));
+    assert_eq!(lows(""), [0.0, 2.0, 2.0, 4.0, 4.0, 6.0]);
+}
+
+/// A raster groups its rows into cells, and has a value of each cell on its
+/// fill: here the kind of the largest `v`, in two cells of three rows.
+#[test]
+fn a_raster_measures_each_of_its_cells() {
+    let cells = |fill: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: raster
+    data: {{ from: t }}
+    x: v
+    y: {{ sql: v * 2 }}
+    bins: 2
+    fill: {fill}
+"
+        ));
+        session.execute_mark(0).expect("the raster draws")
+    };
+    let kinds = cells("{ argmax: [kind, v] }");
+    assert_eq!(texts(&kinds, "__bf_ch_fill"), ["b", "c"]);
+    assert_eq!(numbers(&kinds, "__bf_count"), [3.0, 3.0]);
+    assert_eq!(numbers(&cells("{ median: v }"), "__bf_ch_fill"), [2.0, 5.0]);
+    assert_eq!(numbers(&cells("{ count: kind }"), "__bf_count"), [3.0, 3.0]);
+}
+
+/// A running total over grouped months: the window repeats the month's own
+/// expression, which binds only against a group key written in place. The
+/// totals are 3, 7 and 11, so the running ones are 3, 10 and 21.
+#[test]
+fn a_window_runs_over_grouped_rows() {
+    let mut session = session(
+        "
+plot:
+  - mark: dot
+    data: { from: t }
+    x: { sql: 'month(day::DATE)' }
+    y: { sql: 'sum(sum(v)) OVER (ORDER BY month(day::DATE))' }
+",
+    );
+    let drawn = session.execute_mark(0).expect("the running total draws");
+    assert_eq!(numbers(&drawn, "__bf_ch_x"), [1.0, 2.0, 3.0]);
+    assert_eq!(numbers(&drawn, "__bf_ch_y"), [3.0, 10.0, 21.0]);
+}

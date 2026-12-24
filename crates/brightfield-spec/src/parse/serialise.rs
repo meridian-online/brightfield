@@ -226,6 +226,7 @@ impl Serialize for SerSpecValue<'_> {
             }
             SpecValue::Param(r) => s.serialize_str(&r.to_wire()),
             SpecValue::Expression(e) => s.serialize_str(&e.to_wire()),
+            SpecValue::Transform(t) => SerSpecValue(&t.written).serialize(s),
             // Re-serialise the aggregate transform to its single-key map form:
             // `{count: null}` / `{avg: "col"}`, so parse → serialise → parse is
             // idempotent.

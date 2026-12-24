@@ -49,9 +49,10 @@ use brightfield_render::regions::{
 use brightfield_render::scale::Scale;
 use brightfield_render::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 use brightfield_spec::analysis::ChannelField;
-use brightfield_spec::ast::{Mark, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{BinOperand, Mark, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::parse::REGIONS_KEY;
+use brightfield_spec::transform::ChannelExpr;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::Spec;
 use brightfield_sql::emit::{collect_marks, collect_plot_groups};
@@ -224,6 +225,14 @@ fn axis_column(mark: &Mark, channel: &str) -> Option<String> {
         ValueOrParamRef::Value(SpecValue::String(column)) => Some(column.clone()),
         ValueOrParamRef::Value(SpecValue::Object(map)) => match map.get("bin")? {
             SpecValue::String(column) => Some(column.clone()),
+            _ => None,
+        },
+        ValueOrParamRef::Value(SpecValue::Bin {
+            operand: BinOperand::Column(column),
+            ..
+        }) => Some(column.clone()),
+        ValueOrParamRef::Value(SpecValue::Transform(computed)) => match computed.as_bin()?.0 {
+            ChannelExpr::Column(column) => Some(column.clone()),
             _ => None,
         },
         _ => None,

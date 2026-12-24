@@ -972,6 +972,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression: Option<String>,
             nonlinear_bin: bool,
             normalised_stack: bool,
+            on_time: bool,
             probe: BinProbe,
         },
     }
@@ -1001,6 +1002,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     expression: expression.clone(),
                     nonlinear_bin,
                     normalised_stack: plot.stack_offset == StackOffset::Normalize,
+                    on_time: matches!(plot.scales.get(*axis), Some(Scale::Time { .. })),
                     probe,
                 }
             }
@@ -1036,6 +1038,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                             .iter()
                             .find(|(_, col)| col == &cell.column)
                             .map(|(label, _)| label.as_str());
+                        let label = label.or_else(|| {
+                            layer
+                                .labels
+                                .iter()
+                                .find(|(column, _)| column == &cell.column)
+                                .map(|(_, label)| label.as_str())
+                        });
                         hover_line(facts.shown(), &layer, label, &cell.column, &cell.value)
                     })
                     .collect(),
@@ -1046,6 +1055,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             expression,
             nonlinear_bin,
             normalised_stack,
+            on_time,
             probe,
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
@@ -1057,8 +1067,11 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     &layer.tick_formats,
                     axis,
                     expression.as_deref(),
-                    nonlinear_bin,
-                    normalised_stack,
+                    BinReading {
+                        nonlinear: nonlinear_bin,
+                        normalised_stack,
+                        on_time,
+                    },
                     &read,
                 ),
             })
@@ -1084,6 +1097,32 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// A date or a time in microseconds since 1970, as DuckDB writes one: a date
+/// alone when it falls at midnight.
+fn moment(micros: f64) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp_micros(micros as i64) else {
+        return tip_number(micros);
+    };
+    let midnight = at.time() == chrono::NaiveTime::MIN;
+    at.format(if midnight {
+        "%Y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    })
+    .to_string()
+}
+
+/// How a hovered bar's bin is cut and stacked.
+#[derive(Clone, Copy)]
+struct BinReading {
+    /// The bins are even on a scale that is not linear, such as a log one.
+    nonlinear: bool,
+    /// The bar is a share of its stack, not a count.
+    normalised_stack: bool,
+    /// The bin is a stretch of time.
+    on_time: bool,
+}
+
 /// The readout lines for a hovered histogram bin: the column's bin range at the
 /// bin step's precision, its count, and (for a stacked histogram) its group
 /// category.
@@ -1092,8 +1131,7 @@ fn bin_hover_lines(
     tick_formats: &brightfield_spec::layout::TickFormats,
     axis: Channel,
     expression: Option<&str>,
-    nonlinear_bin: bool,
-    normalised_stack: bool,
+    bin: BinReading,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
@@ -1103,13 +1141,13 @@ fn bin_hover_lines(
     let (bin_axis_fmt, count_axis_fmt) = match axis {
         Channel::X => (
             number_format(tick_formats.x.as_ref()),
-            (!normalised_stack)
+            (!bin.normalised_stack)
                 .then(|| number_format(tick_formats.y.as_ref()))
                 .flatten(),
         ),
         _ => (
             number_format(tick_formats.y.as_ref()),
-            (!normalised_stack)
+            (!bin.normalised_stack)
                 .then(|| number_format(tick_formats.x.as_ref()))
                 .flatten(),
         ),
@@ -1136,11 +1174,16 @@ fn bin_hover_lines(
         rep,
         bin_axis_fmt.as_ref(),
         scaled_bin,
-        nonlinear_bin,
+        bin.nonlinear,
         read.low,
         read.high,
         read.step,
     );
+    let range = if bin.on_time {
+        format!("{} to {}", moment(read.low), moment(read.high))
+    } else {
+        range
+    };
     let mut lines = vec![
         format!("{}: {range}", read.source_column),
         format!(
@@ -2738,7 +2781,7 @@ fn draw_normalise_switches(
             bounds,
             clip,
             scale_rect,
-            (i, group, plot.stack_offset),
+            (i, plot.column_label(group), plot.stack_offset),
             mode,
         ) else {
             continue;
@@ -2774,7 +2817,10 @@ fn regions_state_label(on: bool) -> &'static str {
 /// so two plots' switches on one page read differently.
 fn regions_hover(plot: &PlotHandle) -> String {
     match (plot.x_column.as_deref(), plot.y_column.as_deref()) {
-        (Some(x), Some(y)) => format!("regions: {x} by {y}"),
+        (Some(x), Some(y)) => {
+            let (x, y) = (plot.column_label(x), plot.column_label(y));
+            format!("regions: {x} by {y}")
+        }
         _ => "regions".to_string(),
     }
 }
@@ -3616,6 +3662,7 @@ mod tests {
             mark: 0,
             channels: Vec::new(),
             tooltip_channels: Vec::new(),
+            labels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
             kind: HoverKind::Rows,
         };
@@ -3662,6 +3709,7 @@ mod tests {
             y_column: Some("y".to_string()),
             group_column: None,
             fill_column: None,
+            column_labels: Vec::new(),
             stack_offset: StackOffset::None,
             sample: None,
             rows_past: brightfield_render::past_ends::PastEnds::default(),
@@ -3669,6 +3717,7 @@ mod tests {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tooltip_channels: Vec::new(),
+                labels: Vec::new(),
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),

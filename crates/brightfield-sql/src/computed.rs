@@ -1,0 +1,568 @@
+//! Lowering a mark whose channels are computed: `{ sql: }` and the transforms
+//! of [`brightfield_spec::transform`].
+//!
+//! Two shapes, chosen by whether any computed channel aggregates.
+//!
+//! **Row by row.** Each computed channel becomes a column of the mark's source
+//! ([`QueryPlan::Compute`]) and the channel is rewritten to name it, so the
+//! mark's own lowerer reads it as it reads any column. A lowerer that measures
+//! an extent with a subquery of its own reads the computed relation too.
+//!
+//! **Grouped.** The query Mosaic's `markQuery` writes: each channel that does
+//! not aggregate is a group key and each that does is an aggregate. The keys
+//! are computed beneath the grouping, so a cube and a navigation extent can
+//! name them, except where a channel holds a window. A window over an
+//! aggregate has to repeat a key's own expression
+//! (`sum(sum(v)) OVER (ORDER BY month(d))`), and that binds only against a key
+//! written in place.
+
+use brightfield_spec::ast::{Mark, MarkData, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::transform::{
+    bin_high_column, computed_column, draws_bin_span, takes_aggregate, BinOptions, ChannelExpr,
+    ComputedChannel, TransformCall, TransformKind, TransformName,
+};
+use brightfield_spec::vocab::is_colour_literal;
+
+use crate::bins::{bin, lifted_date_bin, Bin, Binned};
+use crate::error::EmitError;
+use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SortDir};
+use crate::lower::{
+    aggregate_output_column, apply_split_sort, data_filter_sql, grouping_fill, opt_aggregate,
+    opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
+    POSITIONAL_CHANNEL_KEYS,
+};
+
+/// The name a rewritten mark reads its source under while it is lowered. Each
+/// place it turns up in the plan is then given the computed relation.
+const COMPUTED_SOURCE: &str = "__bf_computed_source";
+
+/// The options that hold a column when they hold a string, in the order the
+/// grouped rows are sorted by.
+const FIELD_CHANNELS: &[&str] = &[
+    "x",
+    "x1",
+    "x2",
+    "y",
+    "y1",
+    "y2",
+    "fx",
+    "fy",
+    "z",
+    "fill",
+    "stroke",
+    "symbol",
+    "r",
+    "size",
+    "text",
+    "title",
+    "opacity",
+    "fillOpacity",
+    "strokeOpacity",
+    "strokeWidth",
+    "rotate",
+    "length",
+    "weight",
+];
+
+/// Lower `mark` when any of its channels is computed, or `None` when none is
+/// and `lowerer` takes the mark as it stands.
+pub(crate) fn lower_computed(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    lowerer: &dyn MarkLower,
+) -> Result<Option<QueryPlan>, EmitError> {
+    let dated = |key: &str| lifted_date_bin(mark, key, ctx.dates).is_some();
+    let has_date_bin = dated("x") || dated("y");
+    let computed: Vec<(&str, &ComputedChannel)> = mark
+        .options
+        .iter()
+        .filter_map(|(key, value)| match value {
+            ValueOrParamRef::Value(SpecValue::Transform(t)) => Some((key.as_str(), &**t)),
+            _ => None,
+        })
+        .collect();
+    if computed.is_empty() && !has_date_bin {
+        return Ok(None);
+    }
+    let Some(MarkData::From { .. }) = &mark.data else {
+        return Err(EmitError::UnsupportedMark {
+            kind: format!(
+                "{} (a calculated channel requires data: {{ from: ... }})",
+                mark.kind.wire_name()
+            ),
+        });
+    };
+    // A hexbin, a raster or a map makes its own groups and reads an aggregate on `fill`
+    // itself, so only their other channels are computed here.
+    let groups_itself = !takes_aggregate(mark.kind, "y");
+    let aggregates = computed.iter().any(|(_, c)| c.expr.aggregates());
+    if (aggregates || has_date_bin || summarises(mark)) && !groups_itself {
+        return grouped(mark, ctx).map(Some);
+    }
+    row_by_row(mark, ctx, lowerer, &computed).map(Some)
+}
+
+/// The SQL of a computed channel over the source's rows.
+fn sql_of(key: &str, channel: &ComputedChannel) -> Result<String, EmitError> {
+    channel
+        .expr
+        .to_sql()
+        .ok_or_else(|| EmitError::UnsupportedMark {
+            kind: format!("a bin on `{key}`"),
+        })
+}
+
+fn row_by_row(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    lowerer: &dyn MarkLower,
+    computed: &[(&str, &ComputedChannel)],
+) -> Result<QueryPlan, EmitError> {
+    let mut rewritten = mark.clone();
+    let mut columns = Vec::new();
+    let mut scheme = Vec::new();
+    let mut windowed = false;
+    for (key, channel) in computed {
+        if channel.expr.aggregates() {
+            continue;
+        }
+        let name = computed_column(key);
+        if let Some((operand, options)) = channel.as_bin() {
+            let value = operand_sql(key, operand)?;
+            let raw = quoted_name(&format!("__bf_bin_value_{key}"));
+            let cut = cut(mark, ctx, key, &value, &raw, options);
+            scheme.push(format!("{value} AS {raw}"));
+            scheme.extend(cut.scheme);
+            columns.push(format!("{} AS {}", cut.low, quoted_name(&name)));
+            if draws_bin_span(mark.kind, key) {
+                columns.push(format!(
+                    "{} AS {}",
+                    cut.high,
+                    quoted_name(&bin_high_column(key))
+                ));
+            }
+        } else {
+            columns.push(format!(
+                "{} AS {}",
+                sql_of(key, channel)?,
+                quoted_name(&name)
+            ));
+        }
+        windowed |= channel.expr.has_window();
+        rewritten.options.insert(
+            (*key).to_string(),
+            ValueOrParamRef::Value(SpecValue::String(name)),
+        );
+    }
+    if columns.is_empty() {
+        return lowerer.lower(mark, ctx);
+    }
+    let Some(MarkData::From { source, extras, .. }) = &mut rewritten.data else {
+        return lowerer.lower(mark, ctx);
+    };
+    let mut rows = QueryPlan::Source {
+        table: std::mem::replace(source, COMPUTED_SOURCE.to_string()),
+    };
+    // A window covers the rows the mark is of, so the mark's own filter is
+    // applied before the window is worked out and not to its result.
+    if windowed {
+        if let Some(filter) = data_filter_sql(extras) {
+            extras.shift_remove("filter");
+            rows = QueryPlan::Filter {
+                input: Box::new(rows),
+                predicate: Predicate::Expr(filter),
+            };
+        }
+    }
+    if !scheme.is_empty() {
+        rows = QueryPlan::Compute {
+            input: Box::new(rows),
+            columns: scheme,
+            windowed: false,
+        };
+    }
+    let relation = QueryPlan::Compute {
+        input: Box::new(rows),
+        columns,
+        windowed,
+    };
+    let plan = lowerer.lower(&rewritten, ctx)?;
+    Ok(give_source(plan, &relation))
+}
+
+/// `plan` with `relation` in each place it reads [`COMPUTED_SOURCE`], as a
+/// source or as the table a subquery measures.
+fn give_source(plan: QueryPlan, relation: &QueryPlan) -> QueryPlan {
+    let name = quoted_name(COMPUTED_SOURCE);
+    let mut unbound = Vec::new();
+    let sql = format!(
+        "({}) AS {name}",
+        crate::render::render_query(relation, &mut unbound)
+    );
+    plan.map_leaves_and_text(
+        &|table| (table == COMPUTED_SOURCE).then(|| relation.clone()),
+        &|text| {
+            text.contains(&name)
+                .then(|| text.replace(&format!("FROM {name}"), &format!("FROM {sql}")))
+        },
+    )
+}
+
+/// The SQL of what a bin on `key` cuts.
+fn operand_sql(key: &str, operand: &ChannelExpr) -> Result<String, EmitError> {
+    operand.to_sql().ok_or_else(|| EmitError::UnsupportedMark {
+        kind: format!("a bin of a bin on `{key}`"),
+    })
+}
+
+/// The bin of `value` on `key`, where the rows above the scheme hold it in
+/// `column`.
+fn cut(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    key: &str,
+    value: &str,
+    column: &str,
+    options: &BinOptions,
+) -> Bin {
+    let table = match &mark.data {
+        Some(MarkData::From { source, .. }) => source.as_str(),
+        _ => "",
+    };
+    bin(&Binned {
+        table,
+        channel: key,
+        value,
+        column,
+        options,
+        is_date: ctx.dates.contains(&(table.to_string(), value.to_string())),
+        scale: match key {
+            "x" => ctx.scales.axis(PlotAxis::X),
+            "y" => ctx.scales.axis(PlotAxis::Y),
+            _ => ScaleType::Linear,
+        },
+    })
+}
+
+/// Whether a channel holds one of the five simple aggregates.
+fn summarises(mark: &Mark) -> bool {
+    mark.options
+        .values()
+        .any(|v| matches!(v, ValueOrParamRef::Value(SpecValue::Aggregate { .. })))
+}
+
+/// One group key: the SQL that works it out, the column it is returned as, and
+/// whether that SQL goes in the `GROUP BY` itself.
+struct Key {
+    sql: String,
+    column: String,
+    in_place: bool,
+}
+
+fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    let Some(MarkData::From { source, extras, .. }) = &mark.data else {
+        unreachable!("the caller checked the mark reads a source");
+    };
+    let mut keys: Vec<Key> = Vec::new();
+    let mut aggregates: Vec<AggregateExpr> = Vec::new();
+    let mut below: Vec<String> = Vec::new();
+    let mut binned: Vec<(BinAxis, String)> = Vec::new();
+    let windowed = mark.options.values().any(|value| {
+        matches!(value, ValueOrParamRef::Value(SpecValue::Transform(t)) if t.expr.has_window())
+    });
+    let channels = FIELD_CHANNELS.iter().copied().chain(
+        mark.options
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !FIELD_CHANNELS.contains(key)),
+    );
+    for key in channels {
+        // A bin is worked out over its value's own column, which the rows
+        // beneath the grouping hold under the name the low edge is returned
+        // in. A navigation extent over that name then narrows by the value.
+        let bin = match mark.options.get(key) {
+            Some(ValueOrParamRef::Value(SpecValue::Transform(channel))) => match channel.as_bin() {
+                Some((operand, options)) => Some((
+                    operand_sql(key, operand)?,
+                    quoted_name(&computed_column(key)),
+                    options.clone(),
+                )),
+                None => None,
+            },
+            _ => lifted_date_bin(mark, key, ctx.dates)
+                .map(|(operand, options)| (operand.sql(), quoted_name(operand.name()), options)),
+        };
+        if let Some((value, column, options)) = bin {
+            let cut = cut(mark, ctx, key, &value, &column, &options);
+            if value != column {
+                below.push(format!("{value} AS {column}"));
+            }
+            below.extend(cut.scheme);
+            match key {
+                "x" => binned.push((BinAxis::X, cut.low.clone())),
+                "y" => binned.push((BinAxis::Y, cut.low.clone())),
+                _ => {}
+            }
+            keys.push(Key {
+                sql: cut.low,
+                column,
+                in_place: true,
+            });
+            if draws_bin_span(mark.kind, key) {
+                keys.push(Key {
+                    sql: cut.high,
+                    column: quoted_name(&bin_high_column(key)),
+                    in_place: true,
+                });
+            }
+            continue;
+        }
+        match mark.options.get(key) {
+            Some(ValueOrParamRef::Value(SpecValue::Transform(channel))) => {
+                if channel.expr.aggregates() {
+                    aggregates.push(aggregate_expr(key, channel)?);
+                } else {
+                    let sql = sql_of(key, channel)?;
+                    let column = quoted_name(&computed_column(key));
+                    if !windowed {
+                        below.push(format!("{sql} AS {column}"));
+                    }
+                    keys.push(Key {
+                        sql,
+                        column,
+                        in_place: windowed,
+                    });
+                }
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => {
+                aggregates.extend(opt_aggregate(&mark.options, key));
+            }
+            Some(ValueOrParamRef::Value(SpecValue::String(name)))
+                if FIELD_CHANNELS.contains(&key) && names_a_column(key, name) =>
+            {
+                keys.push(plain_key(quoted_name(name)));
+            }
+            // A positional param is one value for the whole mark, carried
+            // through the grouping under the name the renderer reads.
+            Some(ValueOrParamRef::Param(param)) if POSITIONAL_CHANNEL_KEYS.contains(&key) => {
+                aggregates.push(AggregateExpr::Raw(format!(
+                    "any_value(CAST(${} AS DOUBLE)) AS {}",
+                    param.0,
+                    quoted_name(&param.0)
+                )));
+            }
+            _ => {}
+        }
+    }
+    // A dot's extra tooltip channels are read by name, so they are keys too.
+    if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = mark.options.get("channels") {
+        for value in extra.values() {
+            if let SpecValue::String(name) = value {
+                keys.push(plain_key(quoted_name(name)));
+            }
+        }
+    }
+    for facet in ctx.facet_keys(&[]) {
+        keys.push(plain_key(facet));
+    }
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|key| seen.insert(key.column.clone()));
+
+    let mut rows = QueryPlan::Source {
+        table: source.clone(),
+    };
+    if let Some(filter) = data_filter_sql(extras) {
+        rows = QueryPlan::Filter {
+            input: Box::new(rows),
+            predicate: Predicate::Expr(filter),
+        };
+    }
+    if let [(axis, low)] = binned.as_slice() {
+        let stack = stacked(mark, ctx, *axis, low, &aggregates);
+        aggregates.extend(stack);
+    }
+    if !below.is_empty() {
+        rows = QueryPlan::Compute {
+            input: Box::new(rows),
+            columns: below,
+            windowed: false,
+        };
+    }
+    if keys.is_empty() {
+        return Ok(QueryPlan::AggregateScalar {
+            input: Box::new(rows),
+            aggregates,
+        });
+    }
+    let plan = QueryPlan::Aggregation {
+        input: Box::new(rows),
+        group_by: keys
+            .iter()
+            .map(|key| {
+                if key.in_place {
+                    format!("{} AS {}", key.sql, key.column)
+                } else {
+                    key.column.clone()
+                }
+            })
+            .collect(),
+        aggregates,
+    };
+    if let Some(ranked) = ranked(mark, ctx, &plan) {
+        return Ok(ranked);
+    }
+    // `GROUP BY` returns its groups in no order and a mark draws in row order.
+    Ok(QueryPlan::Order {
+        input: Box::new(plan),
+        keys: keys.into_iter().map(|k| (k.column, SortDir::Asc)).collect(),
+    })
+}
+
+fn plain_key(column: String) -> Key {
+    Key {
+        sql: column.clone(),
+        column,
+        in_place: false,
+    }
+}
+
+/// Where each segment of a binned rect sits in its bin's stack, for a rect
+/// split by its `fill` and for any rect on a plot whose stacks are measured
+/// against their own totals. Empty for every other mark.
+fn stacked(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    axis: BinAxis,
+    low: &str,
+    aggregates: &[AggregateExpr],
+) -> Vec<AggregateExpr> {
+    let grows_on = match axis {
+        BinAxis::X => "y",
+        BinAxis::Y => "x",
+    };
+    let Some(measured) = opt_aggregate(&mark.options, grows_on) else {
+        return Vec::new();
+    };
+    if !mark.kind.bins_positionally() || !aggregates.contains(&measured) {
+        return Vec::new();
+    }
+    let order = match mark.options.get("fill") {
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
+            Some(quoted_name(&computed_column("fill")))
+        }
+        _ => grouping_fill(&mark.options).map(quoted_name),
+    };
+    let Some(order) = order else {
+        if ctx.stack_offset != StackOffset::Normalize {
+            return Vec::new();
+        }
+        let (from, to) = axis.stack_columns();
+        return vec![
+            AggregateExpr::Raw(format!("CAST(0.0 AS DOUBLE) AS {from}")),
+            AggregateExpr::Raw(format!("CAST(1.0 AS DOUBLE) AS {to}")),
+        ];
+    };
+    // The measure without its alias.
+    let written = measured.to_string();
+    let measure = crate::cube::find_top_level_as(&written).map_or(&*written, |at| &written[..at]);
+    let partition = std::iter::once(low.to_string())
+        .chain(ctx.facet_keys(&[]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    stack_exprs(&Stack {
+        partition: &partition,
+        order: &order,
+        measure,
+        axis,
+        offset: ctx.stack_offset,
+    })
+}
+
+/// The bars of a grouped plan in the order their `sort:` asks for, or `None`
+/// for a mark with no order of its own.
+fn ranked(mark: &Mark, ctx: &LowerCtx<'_>, plan: &QueryPlan) -> Option<QueryPlan> {
+    let sort = opt_sort(&mark.options)?;
+    let (value, band) = mark.kind.band_aggregate_axes()?;
+    let column = |key: &str| match opt_aggregate(&mark.options, key) {
+        Some(aggregate) => Some(aggregate_output_column(&aggregate)),
+        None => brightfield_spec::transform::channel_output(mark, key)
+            .map(|output| quoted_name(&output.column)),
+    };
+    Some(apply_split_sort(
+        plan.clone(),
+        &column(value)?,
+        column(band).as_deref(),
+        sort,
+        &ctx.facet_keys(&[]),
+    ))
+}
+
+/// Whether a string on `key` names a column, and not a constant.
+fn names_a_column(key: &str, value: &str) -> bool {
+    match key {
+        "fill" | "stroke" => !is_colour_literal(value),
+        // A size or an opacity written as text is still a number.
+        _ if key.to_ascii_lowercase().ends_with("opacity")
+            || matches!(key, "r" | "size" | "strokeWidth" | "rotate" | "length") =>
+        {
+            value.trim().trim_end_matches('%').parse::<f64>().is_err()
+        }
+        _ => true,
+    }
+}
+
+/// An aggregating channel as an output of the grouping. One a cube can work
+/// out from parts is typed; the rest are text the cube declines.
+pub(crate) fn aggregate_expr(
+    key: &str,
+    channel: &ComputedChannel,
+) -> Result<AggregateExpr, EmitError> {
+    let alias = quoted_name(&computed_column(key));
+    if let ChannelExpr::Call(call) = &channel.expr {
+        if let Some(func) = decomposable(call) {
+            let args = match call.args.first() {
+                None => vec!["*".to_string()],
+                Some(arg) => vec![arg.to_sql().ok_or_else(|| EmitError::UnsupportedMark {
+                    kind: format!("a bin on `{key}`"),
+                })?],
+            };
+            // A smallest or a largest is a value of the column, which may be a
+            // date or a word.
+            let keeps_type = matches!(func, AggregateFunction::Min | AggregateFunction::Max);
+            return Ok(AggregateExpr::Call(AggregateCall {
+                func,
+                args,
+                filter: None,
+                cast: (!keeps_type).then(|| "DOUBLE".to_string()),
+                alias: Some(alias),
+            }));
+        }
+    }
+    Ok(AggregateExpr::Raw(format!(
+        "{} AS {alias}",
+        sql_of(key, channel)?
+    )))
+}
+
+/// The typed aggregate of a plain call to one of the five a cube adds up.
+fn decomposable(call: &TransformCall) -> Option<AggregateFunction> {
+    if call.distinct
+        || call.is_window()
+        || call.name.kind() != TransformKind::Aggregate
+        || call
+            .args
+            .iter()
+            .any(|arg| arg.aggregates() || arg.has_window())
+    {
+        return None;
+    }
+    match call.name {
+        TransformName::Count => Some(AggregateFunction::Count),
+        TransformName::Sum => Some(AggregateFunction::Sum),
+        TransformName::Avg => Some(AggregateFunction::Avg),
+        TransformName::Min => Some(AggregateFunction::Min),
+        TransformName::Max => Some(AggregateFunction::Max),
+        _ => None,
+    }
+}

@@ -1,11 +1,16 @@
 //! Mark SQL emission, DuckDB execution, unsampled fact measurement, and primitive count estimates.
 
+use std::sync::Arc;
+
+use brightfield_spec::transform::is_computed_column;
 use brightfield_sql::bar_sums::BarSumPass;
 use brightfield_sql::binding::{EmittedQuery, ParamValues};
 use brightfield_sql::emit::emit_query_keyed;
 use brightfield_sql::ir::{SampleRate, SelectionPredicate};
 use brightfield_sql::passes::Pass;
+use duckdb::arrow::compute::cast;
 use duckdb::arrow::datatypes::SchemaRef;
+use duckdb::arrow::datatypes::{DataType, Schema, TimeUnit};
 use duckdb::arrow::record_batch::RecordBatch;
 
 use crate::error::EngineError;
@@ -148,6 +153,7 @@ impl Session {
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, EngineError> {
+        self.require_extensions(index)?;
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
         if self.sums_bar_rows(index, params)? {
@@ -163,7 +169,7 @@ impl Session {
             selections,
             &passes,
             sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .map_err(|cause| EngineError::EmitFailed { cause })
     }
@@ -235,7 +241,7 @@ impl Session {
                 None,
                 passes,
                 None,
-                &self.geometry_keys,
+                &self.source_facts,
             )
         };
         let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
@@ -357,7 +363,7 @@ impl Session {
             selections_ref,
             &nav,
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         ) {
             Ok(eq) => eq,
             Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
@@ -585,7 +591,7 @@ impl Session {
                     selections_ref,
                     &nav,
                     rate,
-                    &self.geometry_keys,
+                    &self.source_facts,
                 )
                 .map_err(|cause| EngineError::EmitFailed { cause })
             };
@@ -686,7 +692,7 @@ impl Session {
             self.record_scan(&cube_sql);
             let served = self.conn.prepare(&cube_sql).and_then(|mut stmt| {
                 let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
+                Ok(arrow.map(drawable).collect::<Vec<_>>())
             });
             match served {
                 Ok(batches) => {
@@ -716,7 +722,7 @@ impl Session {
             .prepare(&sql)
             .and_then(|mut stmt| {
                 let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
+                Ok(arrow.map(drawable).collect::<Vec<_>>())
             })
             .map_err(|e| self.classify_query_failure(mark_index, mark_kind, sql.clone(), e))?;
 
@@ -725,6 +731,58 @@ impl Session {
             self.record_mark_query_ms(mark_index, started.elapsed().as_secs_f64() * 1000.0);
         }
         Ok(batches)
+    }
+}
+
+/// `batch` with each calculated column in a type the renderer draws. A column
+/// of the source keeps its own; an expression may give any type DuckDB has, and
+/// the ones that differ only in width are cast to the widest here. One that
+/// does not cast is left as it is.
+fn drawable(batch: RecordBatch) -> RecordBatch {
+    let schema = batch.schema();
+    let mut changed = false;
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    let mut columns = Vec::with_capacity(schema.fields().len());
+    for (field, column) in schema.fields().iter().zip(batch.columns()) {
+        let wider = if is_calculated(field.name()) {
+            drawn_type(field.data_type())
+        } else {
+            None
+        };
+        match wider.and_then(|to| cast(column, &to).ok().map(|cast| (to, cast))) {
+            Some((to, cast)) => {
+                changed = true;
+                fields.push(Arc::new(field.as_ref().clone().with_data_type(to)));
+                columns.push(cast);
+            }
+            None => {
+                fields.push(field.clone());
+                columns.push(column.clone());
+            }
+        }
+    }
+    if !changed {
+        return batch;
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap_or(batch)
+}
+
+fn is_calculated(column: &str) -> bool {
+    is_computed_column(column) || column.starts_with("__bf_bin_")
+}
+
+/// The type a calculated column of type `kind` is drawn from, when it is not
+/// `kind` itself.
+fn drawn_type(kind: &DataType) -> Option<DataType> {
+    match kind {
+        DataType::Float16 | DataType::Float32 | DataType::UInt64 => Some(DataType::Float64),
+        DataType::Int8 | DataType::UInt8 | DataType::UInt16 | DataType::UInt32 => {
+            Some(DataType::Int64)
+        }
+        DataType::Timestamp(unit, zone) if *unit != TimeUnit::Microsecond => {
+            Some(DataType::Timestamp(TimeUnit::Microsecond, zone.clone()))
+        }
+        _ => None,
     }
 }
 

@@ -1,0 +1,1579 @@
+[
+ {
+  "name": "sql",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "v * 2 + 1"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT v * 2 + 1 AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql over a struct field",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "s.\"name\""
+   },
+   "y": "w"
+  },
+  "sql": "SELECT s.\"name\" AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql with a param",
+  "mark": "dot",
+  "params": {
+   "p": 3
+  },
+  "options": {
+   "x": {
+    "sql": "v + $p"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT v + 3 AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql with a text param",
+  "mark": "dot",
+  "params": {
+   "p": "it's"
+  },
+  "options": {
+   "x": {
+    "sql": "concat(g, $p, '$p')"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT concat(g, 'it''s', '$p') AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql with a column param",
+  "mark": "dot",
+  "params": {
+   "c": "v"
+  },
+  "options": {
+   "x": {
+    "sql": "$$c * 2"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT \"v\" * 2 AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql over source",
+  "mark": "lineY",
+  "params": {
+   "point": "2024-01-15"
+  },
+  "options": {
+   "x": "d",
+   "y": {
+    "sql": "v / (SELECT max(v) FROM t WHERE g = source.g AND d = $point)"
+   },
+   "stroke": "g"
+  },
+  "sql": "SELECT \"d\" AS \"x\", v / (SELECT max(v) FROM t WHERE g = source.g AND d = '2024-01-15') AS \"y\", \"g\" AS \"stroke\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "sql with a window",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "sql": "sum(v) OVER (ORDER BY d)"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", sum(v) OVER (ORDER BY d) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "column",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "column": "v"
+   },
+   "y": {
+    "column": "odd name"
+   }
+  },
+  "sql": "SELECT \"v\" AS \"x\", \"odd name\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "column from a param",
+  "mark": "dot",
+  "params": {
+   "c": "v"
+  },
+  "options": {
+   "x": {
+    "column": "$c"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT \"v\" AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateMonth",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateMonth": "d"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, month(\"d\"), 1) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateMonth over a timestamp",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateMonth": "at"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, month(\"at\"), 1) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateMonthDay",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateMonthDay": "d"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, month(\"d\"), day(\"d\")) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateMonthDay over a timestamp",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateMonthDay": "at"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, month(\"at\"), day(\"at\")) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateDay",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateDay": "d"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, 1, day(\"d\")) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dateDay over a timestamp",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateDay": "at"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT make_date(2012, 1, day(\"at\")) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "avg",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "avg": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", avg(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "avg by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "avg": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", avg(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "count",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "count": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", count(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "count by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "count": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", count(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "first",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "first": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", first(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "first by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "first": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", first(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "geomean",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "geomean": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", geomean(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "geomean by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "geomean": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", geomean(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "last",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "last": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", last(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "last by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "last": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", last(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "max",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "max": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", max(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "max by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "max": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", max(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "median",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "median": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", median(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "median by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "median": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", median(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "min",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "min": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", min(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "min by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "min": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", min(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "mode",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "mode": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", mode(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "mode by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "mode": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", mode(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "product",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "product": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", product(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "product by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "product": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", product(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "stddev",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "stddev": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", stddev(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "stddev by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "stddev": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", stddev(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "stddevPop",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "stddevPop": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", stddev_pop(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "stddevPop by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "stddevPop": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", stddev_pop(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "sum",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "sum": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", sum(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "sum by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "sum": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", sum(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "variance",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "variance": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", var_samp(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "variance by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "variance": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", var_samp(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "varPop",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "varPop": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", var_pop(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "varPop by an expression",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "upper(h)"
+   },
+   "y": {
+    "varPop": "v"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT upper(h) AS \"x\", var_pop(\"v\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"fill\""
+ },
+ {
+  "name": "argmax",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "argmax": [
+     "v",
+     "w"
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", arg_max(\"v\", \"w\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "argmin",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "argmin": [
+     "v",
+     "w"
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", arg_min(\"v\", \"w\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "covariance",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "covariance": [
+     "v",
+     "w"
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", covar_samp(\"v\", \"w\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "covarPop",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "covarPop": [
+     "v",
+     "w"
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", covar_pop(\"v\", \"w\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "quantile",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "quantile": [
+     "v",
+     0.9
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", quantile(\"v\", 0.9) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "quantile with a param",
+  "mark": "dot",
+  "params": {
+   "q": 0.25
+  },
+  "options": {
+   "x": "g",
+   "y": {
+    "quantile": [
+     "v",
+     "$q"
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", quantile(\"v\", 0.25) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "count of rows",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "dateMonth": "d"
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT make_date(2012, month(\"d\"), 1) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "count distinct",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "count": "h",
+    "distinct": true
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", count(DISTINCT \"h\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "sum distinct",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "h"
+   },
+   "y": {
+    "sum": "v",
+    "distinct": true
+   }
+  },
+  "sql": "SELECT h AS \"x\", sum(DISTINCT \"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "min and max of dates",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "min": "d"
+   },
+   "y": {
+    "max": "d"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT min(\"d\") AS \"x\", max(\"d\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"fill\""
+ },
+ {
+  "name": "aggregate of an expression",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "avg": {
+     "sql": "v * w"
+    }
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", avg(v * w) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "expression that aggregates",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "sql": "sum(v) / count(*)"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", sum(v) / count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "expression that aggregates over source",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "sql": "source.g"
+   },
+   "y": {
+    "sql": "sum(source.v)"
+   }
+  },
+  "sql": "SELECT source.g AS \"x\", sum(source.v) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "no group",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "avg": "v"
+   },
+   "y": {
+    "median": "w"
+   }
+  },
+  "sql": "SELECT avg(\"v\") AS \"x\", median(\"w\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "grouped bars",
+  "mark": "barY",
+  "options": {
+   "x": {
+    "sql": "lower(g)"
+   },
+   "y": {
+    "median": "v"
+   }
+  },
+  "sql": "SELECT lower(g) AS \"x\", median(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "grouped lines",
+  "mark": "lineY",
+  "options": {
+   "x": {
+    "dateMonth": "d"
+   },
+   "y": {
+    "avg": "v"
+   },
+   "stroke": "g"
+  },
+  "sql": "SELECT make_date(2012, month(\"d\"), 1) AS \"x\", avg(\"v\") AS \"y\", \"g\" AS \"stroke\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"stroke\""
+ },
+ {
+  "name": "grouped cells",
+  "mark": "cell",
+  "options": {
+   "x": "g",
+   "y": {
+    "sql": "month(d)"
+   },
+   "fill": {
+    "stddev": "v"
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", month(d) AS \"y\", stddev(\"v\") AS \"fill\" FROM \"t\" AS \"source\" GROUP BY \"x\", \"y\""
+ },
+ {
+  "name": "row_number",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "row_number": null,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", row_number() OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "rank",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "rank": null,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", rank() OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "dense_rank",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "dense_rank": null,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", dense_rank() OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "percent_rank",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "percent_rank": null,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", percent_rank() OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "cume_dist",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "cume_dist": null,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", cume_dist() OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "ntile",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "ntile": 3,
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", ntile(3) OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "lag",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "lag": "v",
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", lag(\"v\") OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "lag by two",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "lag": [
+     "v",
+     2,
+     0
+    ],
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", lag(\"v\", 2, 0) OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "lead",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "lead": "v",
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", lead(\"v\") OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "lead by two",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "lead": [
+     "v",
+     2,
+     0
+    ],
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", lead(\"v\", 2, 0) OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "first_value",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "first_value": "v",
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", first_value(\"v\") OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "last_value",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "last_value": "v",
+    "partitionby": "g",
+    "orderby": "d",
+    "rows": [
+     0,
+     null
+    ]
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", last_value(\"v\") OVER (PARTITION BY \"g\" ORDER BY \"d\" ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "nth_value",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "nth_value": [
+     "v",
+     2
+    ],
+    "partitionby": "g",
+    "orderby": "d"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", nth_value(\"v\", 2) OVER (PARTITION BY \"g\" ORDER BY \"d\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "running total",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "sum": "v",
+    "orderby": "d"
+   },
+   "fill": "g"
+  },
+  "sql": "SELECT \"d\" AS \"x\", sum(\"v\") OVER (ORDER BY \"d\") AS \"y\", \"g\" AS \"fill\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "moving average",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "avg": "v",
+    "orderby": "d",
+    "rows": [
+     -2,
+     0
+    ]
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", avg(\"v\") OVER (ORDER BY \"d\" ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "moving average with a param",
+  "mark": "dot",
+  "params": {
+   "frame": [
+    -1,
+    1
+   ]
+  },
+  "options": {
+   "x": "d",
+   "y": {
+    "avg": "v",
+    "orderby": "d",
+    "rows": "$frame"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", avg(\"v\") OVER (ORDER BY \"d\" ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "centred frame",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "avg": "v",
+    "orderby": "d",
+    "rows": [
+     1,
+     1
+    ]
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", avg(\"v\") OVER (ORDER BY \"d\" ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "range in days",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "sum": "v",
+    "orderby": "d",
+    "range": [
+     {
+      "days": 20
+     },
+     {
+      "days": 0
+     }
+    ]
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", sum(\"v\") OVER (ORDER BY \"d\" RANGE BETWEEN INTERVAL 20 DAYS PRECEDING AND INTERVAL 0 DAYS FOLLOWING) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "share of a group",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "sum": "v",
+    "partitionby": "g"
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", sum(\"v\") OVER (PARTITION BY \"g\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "two partitions",
+  "mark": "dot",
+  "options": {
+   "x": "d",
+   "y": {
+    "count": "v",
+    "partitionby": [
+     "g",
+     "h"
+    ]
+   }
+  },
+  "sql": "SELECT \"d\" AS \"x\", count(\"v\") OVER (PARTITION BY \"g\", \"h\") AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v"
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (2 * floor((\"v\" / (2)::DOUBLE))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v"
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (2 * floor((\"v\" / (2)::DOUBLE))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin in ten",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "steps": 10
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (5 * floor((\"v\" / (5)::DOUBLE))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin in ten, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "steps": 10
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (5 * floor((\"v\" / (5)::DOUBLE))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin by a step",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "step": 3
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (3 * floor((\"v\" / (3)::DOUBLE))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by a step, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "step": 3
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (3 * floor((\"v\" / (3)::DOUBLE))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin by a least step",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "minstep": 4
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (4 * floor((\"v\" / (4)::DOUBLE))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by a least step, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "minstep": 4
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (4 * floor((\"v\" / (4)::DOUBLE))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin not rounded",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "nice": false,
+    "steps": 7
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (1.5 + (5.714285714285714 * floor(((\"v\" - 1.5) / (5.714285714285714)::DOUBLE)))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin not rounded, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "nice": false,
+    "steps": 7
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (1.5 + (5.714285714285714 * floor(((\"v\" - 1.5) / (5.714285714285714)::DOUBLE)))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin offset",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "offset": 1
+   },
+   "y": "w"
+  },
+  "sql": "SELECT (2 * (1 + floor((\"v\" / (2)::DOUBLE)))) AS \"x\", \"w\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin offset, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "v",
+    "offset": 1
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (2 * (1 + floor((\"v\" / (2)::DOUBLE)))) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin of dates",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 7 day, \"d\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin of dates, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d"
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 7 day, \"d\") AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin of dates, over times",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "at"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 day, \"at\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin of dates in five",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "steps": 5
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"d\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin of dates in five, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "steps": 5
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"d\") AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin of dates in five, over times",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "at",
+    "steps": 5
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 7 day, \"at\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by month",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "month"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"d\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by month, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "month"
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"d\") AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin by month, over times",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "at",
+    "interval": "month"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"at\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by two weeks",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "day",
+    "step": 14
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 14 day, \"d\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by two weeks, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "day",
+    "step": 14
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 14 day, \"d\") AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin by two weeks, over times",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "at",
+    "interval": "day",
+    "step": 14
+   },
+   "y": "v"
+  },
+  "sql": "SELECT time_bucket(INTERVAL 14 day, \"at\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by month offset",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "month",
+    "offset": 1
+   },
+   "y": "v"
+  },
+  "sql": "SELECT (time_bucket(INTERVAL 1 month, \"d\") + INTERVAL 1 month) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bin by month offset, counted",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "month",
+    "offset": 1
+   },
+   "y": {
+    "count": null
+   }
+  },
+  "sql": "SELECT (time_bucket(INTERVAL 1 month, \"d\") + INTERVAL 1 month) AS \"x\", count(*) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "bin by month offset, over times",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "bin": "at",
+    "interval": "month",
+    "offset": 1
+   },
+   "y": "v"
+  },
+  "sql": "SELECT (time_bucket(INTERVAL 1 month, \"at\") + INTERVAL 1 month) AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "bars by month",
+  "mark": "rectY",
+  "options": {
+   "x": {
+    "bin": "d",
+    "interval": "month"
+   },
+   "y": {
+    "median": "v"
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 1 month, \"d\") AS \"x1\", (time_bucket(INTERVAL 1 month, \"d\") + INTERVAL 1 month) AS \"x2\", median(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x1\", \"x2\""
+ },
+ {
+  "name": "bars of dates",
+  "mark": "rectY",
+  "options": {
+   "x": {
+    "bin": "d"
+   },
+   "y": {
+    "max": "v"
+   }
+  },
+  "sql": "SELECT time_bucket(INTERVAL 7 day, \"d\") AS \"x1\", (time_bucket(INTERVAL 7 day, \"d\") + INTERVAL 7 day) AS \"x2\", max(\"v\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x1\", \"x2\""
+ },
+ {
+  "name": "bars of numbers",
+  "mark": "rectY",
+  "options": {
+   "x": {
+    "bin": "v",
+    "steps": 8
+   },
+   "y": {
+    "median": "w"
+   }
+  },
+  "sql": "SELECT (5 * floor((\"v\" / (5)::DOUBLE))) AS \"x1\", (5 * (1 + floor((\"v\" / (5)::DOUBLE)))) AS \"x2\", median(\"w\") AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x1\", \"x2\""
+ },
+ {
+  "name": "centroid",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "centroid": "geom"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT st_centroid(\"geom\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "centroidX",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "centroidX": "geom"
+   },
+   "y": {
+    "centroidY": "geom"
+   }
+  },
+  "sql": "SELECT st_x(st_centroid(\"geom\")) AS \"x\", st_y(st_centroid(\"geom\")) AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "geojson",
+  "mark": "dot",
+  "options": {
+   "x": {
+    "geojson": "geom"
+   },
+   "y": "v"
+  },
+  "sql": "SELECT st_asgeojson(\"geom\") AS \"x\", \"v\" AS \"y\" FROM \"t\" AS \"source\""
+ },
+ {
+  "name": "hll",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "hllEstimate": {
+     "hllSketch": "i"
+    }
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", datasketch_hll_estimate(datasketch_hll(12, \"i\")) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "hll merged",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "hllEstimate": {
+     "hllUnion": "hll"
+    }
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", datasketch_hll_estimate(datasketch_hll_union(12, \"hll\")) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "cpc",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "cpcEstimate": {
+     "cpcSketch": "i"
+    }
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", datasketch_cpc_estimate(datasketch_cpc(11, \"i\")) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "cpc merged",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "cpcEstimate": {
+     "cpcUnion": "cpc"
+    }
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", datasketch_cpc_estimate(datasketch_cpc_union(11, \"cpc\")) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ },
+ {
+  "name": "kll",
+  "mark": "dot",
+  "options": {
+   "x": "g",
+   "y": {
+    "kllQuantile": [
+     {
+      "kllSketch": "v"
+     },
+     0.5
+    ]
+   }
+  },
+  "sql": "SELECT \"g\" AS \"x\", datasketch_kll_quantile(datasketch_kll(200, \"v\"), 0.5, TRUE) AS \"y\" FROM \"t\" AS \"source\" GROUP BY \"x\""
+ }
+]

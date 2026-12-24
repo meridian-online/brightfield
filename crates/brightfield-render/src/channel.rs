@@ -14,6 +14,9 @@ use brightfield_spec::layout::{
     resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
     StackOffset,
 };
+use brightfield_spec::transform::{
+    bin_high_column, computed_column, draws_bin_span, takes_aggregate,
+};
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
@@ -200,6 +203,9 @@ pub struct ChannelMap {
     /// The non-positional channels bound to a `$param`, which this build does
     /// not draw from yet but which read data all the same.
     param_bound: Vec<Channel>,
+    /// What a computed channel is called where a person reads it. Its column's
+    /// own name is internal.
+    computed_labels: HashMap<Channel, String>,
     label: Option<LabelForm>,
     equal_aspect: bool,
     stroke_width: Option<f64>,
@@ -334,6 +340,8 @@ fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
             }
         }
         cm.set_opacity_column(s.clone());
+    } else if let SpecValue::Transform(_) = v {
+        cm.set_opacity_column(computed_column("opacity"));
     }
 }
 
@@ -536,6 +544,13 @@ impl ChannelMap {
     /// Look up the column name for a channel.
     pub fn get(&self, channel: Channel) -> Option<&str> {
         self.map.get(&channel).map(|s| s.as_str())
+    }
+
+    /// What a computed channel (`{ sql: }`, a transform) is called where a
+    /// person reads it, or `None` for a channel that names its column.
+    #[must_use]
+    pub fn computed_label(&self, channel: Channel) -> Option<&str> {
+        self.computed_labels.get(&channel).map(String::as_str)
     }
 
     /// Look up the constant literal value bound to a channel, if any.
@@ -935,6 +950,30 @@ impl ChannelMap {
                         cm.insert(hi, hi_col.to_string());
                         cm.insert(*ch, operand.name().to_string());
                     }
+                    // A computed channel is read from the column its lowerer
+                    // returns it under. On a mark that draws a bin from edge
+                    // to edge, a bin binds the two edges as well, as the
+                    // lifted bin above does.
+                    ValueOrParamRef::Value(SpecValue::Transform(computed)) => {
+                        let name = ch.wire_name();
+                        if computed.expr.aggregates() && !takes_aggregate(mark.kind, name) {
+                            continue;
+                        }
+                        let column = computed_column(name);
+                        let edges = match ch {
+                            Channel::X => Some((Channel::X1, Channel::X2)),
+                            Channel::Y => Some((Channel::Y1, Channel::Y2)),
+                            _ => None,
+                        };
+                        if let Some((lo, hi)) = edges.filter(|_| {
+                            computed.as_bin().is_some() && draws_bin_span(mark.kind, name)
+                        }) {
+                            cm.insert(lo, column.clone());
+                            cm.insert(hi, bin_high_column(name));
+                        }
+                        cm.insert(*ch, column);
+                        cm.computed_labels.insert(*ch, computed.label());
+                    }
                     ValueOrParamRef::Param(param_ref) => {
                         // A positional channel bound to a `$param` is projected
                         // into the query as `$param AS "<param>"` by the lowerer
@@ -1031,15 +1070,17 @@ impl ChannelMap {
             apply_opacity_option(&mut cm, v);
         }
         cm.bind_stacked_value_axis(mark, false);
-        // A band channel bound to a plain column. A transform there (a bin, an
-        // aggregate) is the lowerer's to shape, and is left as it was.
+        // A band channel bound to a column or to an expression over one. A
+        // lifted bin or aggregate there is the lowerer's to shape, and is left
+        // as it was.
         for ch in band_channels_of(mark.kind) {
-            if let Some(ValueOrParamRef::Value(SpecValue::String(_))) =
-                mark.options.get(ch.wire_name())
-            {
-                if cm.has(ch) {
-                    cm.bands.push(ch);
-                }
+            let names_categories = match mark.options.get(ch.wire_name()) {
+                Some(ValueOrParamRef::Value(SpecValue::String(_))) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => !t.expr.aggregates(),
+                _ => false,
+            };
+            if names_categories && cm.has(ch) {
+                cm.bands.push(ch);
             }
         }
         cm.bar_stack = match mark.kind {
@@ -1136,7 +1177,11 @@ impl ChannelMap {
     /// emits `[0.0, 1.0]` stack edges for ungrouped binned rects and
     /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
-        if !include_ungrouped && self.get(Channel::Fill).is_none() {
+        let fill_is_measured = matches!(
+            mark.options.get("fill"),
+            Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.aggregates()
+        );
+        if !include_ungrouped && (self.get(Channel::Fill).is_none() || fill_is_measured) {
             return;
         }
         for (bin_key, count_key, lo, hi, lo_col, hi_col) in [
@@ -1157,18 +1202,19 @@ impl ChannelMap {
                 STACK_HI_X_COL,
             ),
         ] {
-            let bins = matches!(
-                mark.options.get(bin_key),
-                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
-            );
-            let counts = matches!(
-                mark.options.get(count_key),
-                Some(ValueOrParamRef::Value(SpecValue::Aggregate {
-                    func: AggregateFunc::Count,
-                    ..
-                }))
-            );
-            if bins && counts {
+            let bins = match mark.options.get(bin_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => {
+                    t.as_bin().is_some() && mark.kind.bins_positionally()
+                }
+                _ => false,
+            };
+            let measures = match mark.options.get(count_key) {
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => true,
+                Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => t.expr.aggregates(),
+                _ => false,
+            };
+            if bins && measures {
                 self.insert(lo, lo_col.to_string());
                 self.insert(hi, hi_col.to_string());
                 // The BARE value channel moves to the stack top too, and this

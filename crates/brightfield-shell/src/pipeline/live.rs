@@ -741,6 +741,11 @@ impl LiveDashboard {
                         if matches!(
                             mark.options.get("y"),
                             Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        ) || matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                                SpecValue::Transform(computed)
+                            )) if computed.as_bin().is_some()
                         )
                 )
             })
@@ -1725,6 +1730,11 @@ impl LiveDashboard {
                     .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
+                // Every clause it holds is a skipped one, which is not the
+                // same as holding none.
+                if by_source.is_empty() && !contributors.is_empty() {
+                    return None;
+                }
                 let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
                 (clause != Predicate::True).then(|| (name.clone(), clause))
             })
@@ -1923,6 +1933,11 @@ fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelFi
         return false;
     };
     match swept {
+        // A computed channel's column is the plot's own, so the clause is
+        // matched on what the plot's gesture sweeps.
+        Some(field) if brightfield_spec::transform::is_computed_column(drawn) => {
+            field.clause(crate::sql_ident::quote) == column
+        }
         Some(field @ ChannelField::Expression(expr)) => {
             expr == drawn && field.clause(crate::sql_ident::quote) == column
         }

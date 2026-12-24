@@ -750,29 +750,15 @@ fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
     )
     .unwrap();
 
-    // Text column, missing column, and unaggregated `{count:}` on `dot` must
-    // still draw dots at DOT_RADIUS rather than blanking the layer.
-    for (spec, expects_warning) in [
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
-            false,
-        ),
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
-            false,
-        ),
-        (
-            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
-            true,
-        ),
+    // A text column, a missing column, and a count whose column is not in the
+    // batch must still draw dots at DOT_RADIUS rather than blanking the layer.
+    for spec in [
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
     ] {
         let parsed = parse_spec(spec, Format::Yaml).expect("spec parses");
-        assert_eq!(
-            !parsed.warnings.is_empty(),
-            expects_warning,
-            "unexpected warning state for {spec}: {:?}",
-            parsed.warnings
-        );
+        assert!(parsed.warnings.is_empty(), "{spec}: {:?}", parsed.warnings);
         let Some(Component::Plot(plot)) = &parsed.spec.root else {
             panic!("expected plot root");
         };

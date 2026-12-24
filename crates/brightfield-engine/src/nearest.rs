@@ -57,7 +57,7 @@ pub(crate) const BIN_HOVER_GROUP_COL: &str = "__bf_hover_group";
 /// `STACK_*_COL` in `brightfield-sql`.
 const BIN_HI_X_COL: &str = "__bf_bin_x2";
 const BIN_HI_Y_COL: &str = "__bf_bin_y2";
-const DENSITY_COUNT_COL: &str = "__bf_count";
+pub(crate) const DENSITY_COUNT_COL: &str = "__bf_count";
 const STACK_LO_X_COL: &str = "__bf_stack_x1";
 const STACK_HI_X_COL: &str = "__bf_stack_x2";
 const STACK_LO_Y_COL: &str = "__bf_stack_y1";
@@ -123,33 +123,46 @@ pub struct BinRead {
 pub fn bin_at_sql(
     bins_sql: &str,
     axis: BinAxis,
-    low_column: &str,
-    group_column: Option<&str>,
+    bins: &BinColumns<'_>,
     probe: &BinProbe,
 ) -> Option<String> {
     if !probe.bin_at.is_finite() || !probe.value_at.is_finite() || probe.value_at < 0.0 {
         return None;
     }
-    let q_low = quote(low_column);
+    let BinColumns {
+        low,
+        count,
+        group,
+        is_date,
+    } = *bins;
     let hi_col = match axis {
         BinAxis::X => BIN_HI_X_COL,
         BinAxis::Y => BIN_HI_Y_COL,
     };
+    // A date's edges in the units the time scale is drawn in.
+    let edge = |column: &str| {
+        if is_date {
+            format!("CAST(epoch_us({}) AS DOUBLE)", quote(column))
+        } else {
+            format!("CAST({} AS DOUBLE)", quote(column))
+        }
+    };
+    let (low, high, count) = (edge(low), edge(hi_col), quote(count));
     let bin_at = literal(probe.bin_at);
     let value_at = literal(probe.value_at);
     let mut sql = String::new();
-    match group_column {
+    match group {
         None => {
             let _ = write!(
                 sql,
-                "SELECT CAST({q_low} AS DOUBLE) AS {BIN_HOVER_LO_COL}, \
-                 CAST(\"{hi_col}\" AS DOUBLE) AS {BIN_HOVER_HI_COL}, \
-                 CAST(\"{DENSITY_COUNT_COL}\" AS BIGINT) AS {BIN_HOVER_COUNT_COL} \
+                "SELECT {low} AS {BIN_HOVER_LO_COL}, \
+                 {high} AS {BIN_HOVER_HI_COL}, \
+                 CAST({count} AS BIGINT) AS {BIN_HOVER_COUNT_COL} \
                  FROM ({bins_sql}) AS {BINS_ALIAS} \
-                 WHERE CAST({q_low} AS DOUBLE) <= {bin_at} \
-                 AND {bin_at} < CAST(\"{hi_col}\" AS DOUBLE) \
-                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) >= {value_at} \
-                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) > 0 \
+                 WHERE {low} <= {bin_at} \
+                 AND {bin_at} < {high} \
+                 AND CAST({count} AS DOUBLE) >= {value_at} \
+                 AND CAST({count} AS DOUBLE) > 0 \
                  LIMIT 1"
             );
         }
@@ -161,22 +174,35 @@ pub fn bin_at_sql(
             };
             let _ = write!(
                 sql,
-                "SELECT CAST({q_low} AS DOUBLE) AS {BIN_HOVER_LO_COL}, \
-                 CAST(\"{hi_col}\" AS DOUBLE) AS {BIN_HOVER_HI_COL}, \
-                 CAST(\"{DENSITY_COUNT_COL}\" AS BIGINT) AS {BIN_HOVER_COUNT_COL}, \
+                "SELECT {low} AS {BIN_HOVER_LO_COL}, \
+                 {high} AS {BIN_HOVER_HI_COL}, \
+                 CAST({count} AS BIGINT) AS {BIN_HOVER_COUNT_COL}, \
                  CAST({q_group} AS VARCHAR) AS {BIN_HOVER_GROUP_COL} \
                  FROM ({bins_sql}) AS {BINS_ALIAS} \
-                 WHERE CAST({q_low} AS DOUBLE) <= {bin_at} \
-                 AND {bin_at} < CAST(\"{hi_col}\" AS DOUBLE) \
+                 WHERE {low} <= {bin_at} \
+                 AND {bin_at} < {high} \
                  AND CAST(\"{stack_lo}\" AS DOUBLE) <= {value_at} \
                  AND {value_at} <= CAST(\"{stack_hi}\" AS DOUBLE) \
-                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) > 0 \
+                 AND CAST({count} AS DOUBLE) > 0 \
                  ORDER BY CAST(\"{stack_lo}\" AS DOUBLE) DESC \
                  LIMIT 1"
             );
         }
     }
     Some(sql)
+}
+
+/// The columns [`bin_at_sql`] reads a binned rect's bars from.
+#[derive(Clone, Copy, Debug)]
+pub struct BinColumns<'a> {
+    /// The low edge.
+    pub low: &'a str,
+    /// The count of rows.
+    pub count: &'a str,
+    /// The category that splits each bar.
+    pub group: Option<&'a str>,
+    /// Whether the edges are dates or times.
+    pub is_date: bool,
 }
 
 /// The source column name a [`BinOperand`] reads: the bare column name for a
@@ -597,7 +623,18 @@ mod tests {
             },
         ] {
             assert!(
-                bin_at_sql("SELECT * FROM bins", BinAxis::X, "revenue", None, &bad).is_none(),
+                bin_at_sql(
+                    "SELECT * FROM bins",
+                    BinAxis::X,
+                    &BinColumns {
+                        low: "revenue",
+                        count: DENSITY_COUNT_COL,
+                        group: None,
+                        is_date: false
+                    },
+                    &bad
+                )
+                .is_none(),
                 "expected no query for {bad:?}"
             );
         }
@@ -612,8 +649,12 @@ mod tests {
         let x_sql = bin_at_sql(
             "SELECT * FROM bins",
             BinAxis::X,
-            "\"revenue\" / 1e9",
-            None,
+            &BinColumns {
+                low: "\"revenue\" / 1e9",
+                count: DENSITY_COUNT_COL,
+                group: None,
+                is_date: false,
+            },
             &probe,
         )
         .expect("a query");
@@ -625,8 +666,12 @@ mod tests {
         let y_stacked = bin_at_sql(
             "SELECT * FROM bins",
             BinAxis::Y,
-            "delay",
-            Some("carrier"),
+            &BinColumns {
+                low: "delay",
+                count: DENSITY_COUNT_COL,
+                group: Some("carrier"),
+                is_date: false,
+            },
             &probe,
         )
         .expect("a stacked query");

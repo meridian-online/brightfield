@@ -96,6 +96,16 @@ fn resolve_axis(
         AxisTitle::Suppress => None,
         AxisTitle::Derive => maps.iter().find_map(|m| {
             let col = m.get(channel)?;
+            // A stack measured against its own total is a share, whatever its
+            // segments add up. Any other calculated axis says what it is of.
+            let is_share =
+                STACK_TOP_COLUMNS.contains(&col) && matches!(offset, StackOffset::Normalize);
+            if let Some(label) = m.computed_label(channel).filter(|_| !is_share) {
+                return Some(match label {
+                    "count" => COUNT_TITLE.to_string(),
+                    label => label.to_string(),
+                });
+            }
             if col == COUNT_COLUMN {
                 return Some(COUNT_TITLE.to_string());
             }

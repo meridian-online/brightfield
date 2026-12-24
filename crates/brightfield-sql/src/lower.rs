@@ -14,6 +14,7 @@ use brightfield_spec::ast::{
 use brightfield_spec::layout::{MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 
+use crate::bins::NumberScheme;
 use crate::error::EmitError;
 use crate::ir::{
     AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SelectionResolution,
@@ -63,6 +64,19 @@ pub struct LowerCtx<'a> {
     /// is the slow part of a choropleth. Empty when nothing declares a key;
     /// the layer then groups by the geometry, which any Mosaic reader does.
     pub geometry_keys: &'a IndexMap<String, GeometryKey>,
+    /// See [`SourceFacts::dates`].
+    pub dates: &'a std::collections::BTreeSet<(String, String)>,
+}
+
+/// What a spec's tables hold that its text does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceFacts {
+    /// See [`LowerCtx::geometry_keys`].
+    pub geometry_keys: IndexMap<String, GeometryKey>,
+    /// The binned values that are dates or times, each as the table it is read
+    /// from and its SQL ([`crate::bins::binned_operands`]). A value missing
+    /// from here is cut as a number.
+    pub dates: std::collections::BTreeSet<(String, String)>,
 }
 
 /// How a table takes its geometry from another table: `key`, a column of the
@@ -81,7 +95,7 @@ pub struct GeometryKey {
 impl LowerCtx<'_> {
     /// The split's columns as quoted names, without the ones `held` already
     /// has: a bar split by its own category is grouped by it once.
-    fn facet_keys(&self, held: &[&str]) -> Vec<String> {
+    pub(crate) fn facet_keys(&self, held: &[&str]) -> Vec<String> {
         self.facets
             .columns()
             .into_iter()
@@ -252,7 +266,7 @@ fn portable_geo_plan(
     filter: Option<&str>,
     src: &str,
     spatial: bool,
-    agg: &(AggregateFunc, Option<String>),
+    agg: &AggregateExpr,
 ) -> QueryPlan {
     let canon = quoted_name(brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN);
     let column = quoted_name(src);
@@ -274,7 +288,7 @@ fn portable_geo_plan(
         input: Box::new(QueryPlan::Aggregation {
             input: Box::new(rows),
             group_by: vec![geometry],
-            aggregates: vec![hex_aggregate_expr(agg)],
+            aggregates: vec![agg.clone()],
         }),
         keys: vec![(canon, SortDir::Asc)],
     }
@@ -300,7 +314,7 @@ fn keyed_geo_plan(
     source: &str,
     filter: Option<&str>,
     key: &GeometryKey,
-    agg: &(AggregateFunc, Option<String>),
+    agg: &AggregateExpr,
 ) -> QueryPlan {
     let base = QueryPlan::Source {
         table: source.to_string(),
@@ -312,7 +326,7 @@ fn keyed_geo_plan(
         },
         None => base,
     };
-    let aggregate = hex_aggregate_expr(agg);
+    let aggregate = agg.clone();
     let value = aggregate_output_column(&aggregate);
     let mut shape_columns = vec![brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN.to_string()];
     for column in [key.shapes_key.as_str(), SHAPE_NAME_COLUMN] {
@@ -419,7 +433,7 @@ fn source_is_spatial(ctx: &LowerCtx<'_>, source: &str) -> bool {
 /// query (Decision 2). Kept in sync with brightfield-render's
 /// positional `Channel` set (x/y/x1/y1/x2/y2); non-positional channels
 /// (fill/stroke/size/text) bound to a param are the deferred render-only case.
-const POSITIONAL_CHANNEL_KEYS: &[&str] = &["x", "y", "x1", "y1", "x2", "y2"];
+pub(crate) const POSITIONAL_CHANNEL_KEYS: &[&str] = &["x", "y", "x1", "y1", "x2", "y2"];
 
 /// If `mark` binds any positional channel to a bare `$param`, wrap `base` in a
 /// Projection that keeps `*` and adds `$param AS "<param>"` for each DISTINCT
@@ -485,7 +499,7 @@ pub(crate) fn apply_data_filter(
 /// (hexbin / self-aggregating cell) need this text — not just the plan wrapper
 /// [`apply_data_filter`] returns — so they can push it into their extent
 /// subqueries as well as the row WHERE.
-fn data_filter_sql(extras: &IndexMap<String, SpecValue>) -> Option<String> {
+pub(crate) fn data_filter_sql(extras: &IndexMap<String, SpecValue>) -> Option<String> {
     match extras.get("filter") {
         Some(expr @ SpecValue::Expression(_)) => Some(crate::emit::spec_value_to_sql_literal(expr)),
         Some(SpecValue::String(s)) => Some(s.clone()),
@@ -688,7 +702,10 @@ impl MarkLower for DensityLowerer {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
                     kind: "density (missing y)".to_string(),
                 })?;
-                Ok(build_density_2d(&source, x, y, bin_count))
+                let measured = (mark.kind == MarkKind::Raster)
+                    .then(|| opt_aggregate(&mark.options, "fill"))
+                    .flatten();
+                Ok(build_density_2d(&source, x, y, bin_count, measured))
             }
         }
     }
@@ -779,14 +796,29 @@ fn build_density_1d(table: &str, col: &str, bins: i64) -> QueryPlan {
 }
 
 /// Build a 2D density plan: equiwidth-bin both x and y, group by both, and emit
-/// each axis's bucket centre aliased to its channel column name (plus `count`).
-fn build_density_2d(table: &str, x_col: &str, y_col: &str, bins: i64) -> QueryPlan {
+/// each axis's bucket centre aliased to its channel column name (plus `count`,
+/// and `measured`, a raster's own value for each cell).
+fn build_density_2d(
+    table: &str,
+    x_col: &str,
+    y_col: &str,
+    bins: i64,
+    measured: Option<AggregateExpr>,
+) -> QueryPlan {
     let x_q = quoted_name(x_col);
     let y_q = quoted_name(y_col);
     let x_centre = format!("{} AS {x_q}", equiwidth_bin_centre(table, x_col, bins));
     let y_centre = format!("{} AS {y_q}", equiwidth_bin_centre(table, y_col, bins));
-    // Reserved occupancy alias — see build_density_1d.
-    let count_expr = density_count_expr();
+    // Reserved occupancy alias — see build_density_1d. A count of one column's
+    // values is returned under the same name, and stands in for it.
+    let aggregates = match measured {
+        Some(AggregateExpr::Call(call)) if call.alias.as_deref() == Some(HEX_COUNT_COL) => {
+            vec![AggregateExpr::Call(call)]
+        }
+        measured => std::iter::once(density_count_expr())
+            .chain(measured)
+            .collect(),
+    };
 
     // Deterministic row order (x centre, then y centre) — see build_density_1d.
     QueryPlan::Order {
@@ -798,7 +830,7 @@ fn build_density_2d(table: &str, x_col: &str, y_col: &str, bins: i64) -> QueryPl
                 predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL")),
             }),
             group_by: vec![x_centre, y_centre],
-            aggregates: vec![count_expr],
+            aggregates,
         }),
         keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
     }
@@ -899,7 +931,8 @@ impl MarkLower for HexbinLowerer {
         let bin_width = opt_f64(&mark.options, "binWidth").unwrap_or(DEFAULT_BIN_WIDTH);
         let (plot_w, plot_h) = ctx.plot_px.unwrap_or(FALLBACK_PLOT_PX);
         // Default aggregate is count (Mosaic's hexbin default fill).
-        let agg = opt_aggregate(&mark.options, "fill").unwrap_or((AggregateFunc::Count, None));
+        let agg = opt_aggregate(&mark.options, "fill")
+            .unwrap_or_else(|| hex_aggregate_expr(&(AggregateFunc::Count, None)));
 
         Ok(build_hexbin_plan(HexbinInputs {
             table: &source,
@@ -914,14 +947,18 @@ impl MarkLower for HexbinLowerer {
     }
 }
 
-/// Read a self-aggregating channel (`SpecValue::Aggregate`) at `key`.
-fn opt_aggregate(
+/// The aggregate the mark puts on `key`, as an output of its grouping: one of
+/// the five a [`SpecValue::Aggregate`] holds, or an aggregating transform.
+pub(crate) fn opt_aggregate(
     options: &IndexMap<String, ValueOrParamRef<SpecValue>>,
     key: &str,
-) -> Option<(AggregateFunc, Option<String>)> {
+) -> Option<AggregateExpr> {
     match options.get(key)? {
         ValueOrParamRef::Value(SpecValue::Aggregate { func, column }) => {
-            Some((*func, column.clone()))
+            Some(hex_aggregate_expr(&(*func, column.clone())))
+        }
+        ValueOrParamRef::Value(SpecValue::Transform(t)) if t.expr.aggregates() => {
+            crate::computed::aggregate_expr(key, t).ok()
         }
         _ => None,
     }
@@ -935,7 +972,7 @@ struct HexbinInputs<'a> {
     bin_width: f64,
     plot_w: f64,
     plot_h: f64,
-    agg: &'a (AggregateFunc, Option<String>),
+    agg: &'a AggregateExpr,
     filter: Option<&'a str>,
 }
 
@@ -1064,7 +1101,7 @@ fn build_hexbin_plan(inputs: HexbinInputs<'_>) -> QueryPlan {
 
     // The aggregate: count → reserved column; column-taking aggregates → the
     // source column aliased to itself (so the fill channel reads it).
-    let agg_expr = hex_aggregate_expr(agg);
+    let agg_expr = agg.clone();
 
     let aggregation = QueryPlan::Aggregation {
         input: Box::new(hexed),
@@ -1218,7 +1255,8 @@ impl MarkLower for RectLowerer {
         // by that name from then on, as a column would be. The name is what
         // the low edge is aliased back to, so a navigation extent that pushes
         // under the GROUP BY lands where that name is in scope.
-        let steps = steps.filter(|s| *s > 0).unwrap_or(DEFAULT_BIN_STEPS);
+        let scheme =
+            NumberScheme::hinted(steps.filter(|s| *s > 0).unwrap_or(DEFAULT_BIN_STEPS) as f64);
         let mut columns = vec!["*".to_string()];
         let binned_value = match &operand {
             BinOperand::Column(_) => value.clone(),
@@ -1230,11 +1268,11 @@ impl MarkLower for RectLowerer {
         };
         columns.push(format!(
             "{} AS {BIN_LO_EXTENT_COL}",
-            bin_spec_field(&source, &value, steps, BinSpecField::Min, kind)
+            bin_spec_field(&source, &value, &scheme, BinSpecField::Min, kind)
         ));
         columns.push(format!(
             "{} AS {BIN_STEP_COL}",
-            bin_spec_field(&source, &value, steps, BinSpecField::Alpha, kind)
+            bin_spec_field(&source, &value, &scheme, BinSpecField::Alpha, kind)
         ));
         let binned = QueryPlan::Projection {
             input: Box::new(filtered),
@@ -1251,15 +1289,11 @@ impl MarkLower for RectLowerer {
         // place each segment above the ones beneath it are computed here rather
         // than at draw time — see [`stack_exprs`].
         let group = grouping_fill(&mark.options);
+        let edge = |offset| bin_edge(&binned_value, BIN_LO_EXTENT_COL, BIN_STEP_COL, offset, kind);
+        let low_edge = edge(0.0);
         let mut group_by = vec![
-            format!(
-                "{} AS {binned_value}",
-                bin_edge(&binned_value, BinEdge::Low, kind)
-            ),
-            format!(
-                "{} AS {hi_col}",
-                bin_edge(&binned_value, BinEdge::High, kind)
-            ),
+            format!("{low_edge} AS {binned_value}"),
+            format!("{} AS {hi_col}", edge(1.0)),
         ];
         let mut aggregates = vec![density_count_expr()];
         // Deterministic row order — the same reason the density lowerers order:
@@ -1279,14 +1313,18 @@ impl MarkLower for RectLowerer {
         }
         if let (Some(fill), Some(fill_q)) = (group, fill_q) {
             group_by.push(fill_q.clone());
-            aggregates.extend(stack_exprs(
-                &binned_value,
-                fill,
-                kind,
+            let mut partition = low_edge;
+            for facet in ctx.facet_keys(&[&binned_value]) {
+                partition.push_str(", ");
+                partition.push_str(&facet);
+            }
+            aggregates.extend(stack_exprs(&Stack {
+                partition: &partition,
+                order: &quoted_name(fill),
+                measure: "CAST(COUNT(*) AS DOUBLE)",
                 axis,
-                ctx.stack_offset,
-                &ctx.facet_keys(&[&binned_value]),
-            ));
+                offset: ctx.stack_offset,
+            }));
             keys.push((fill_q, SortDir::Asc));
         } else if ctx.stack_offset == StackOffset::Normalize {
             // An ungrouped binned count rect (such as a grey ghost layer behind
@@ -1295,10 +1333,7 @@ impl MarkLower for RectLowerer {
             // occupied bin is 100% of itself (`[0.0, 1.0]`); emitting raw
             // counts alone would keep the shared axis on raw counts and crush
             // the normalised sibling down to `< 1` pixel.
-            let (lo_col, hi_col) = match axis {
-                BinAxis::X => (STACK_LO_Y_COL, STACK_HI_Y_COL),
-                BinAxis::Y => (STACK_LO_X_COL, STACK_HI_X_COL),
-            };
+            let (lo_col, hi_col) = axis.stack_columns();
             aggregates.push(AggregateExpr::Raw(format!(
                 "CAST(0.0 AS DOUBLE) AS {lo_col}"
             )));
@@ -1319,25 +1354,18 @@ impl MarkLower for RectLowerer {
 
 /// Which positional axis a rect's `bin` sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BinAxis {
+pub(crate) enum BinAxis {
     X,
     Y,
 }
 
-/// Which edge of a bin an expression produces. Mosaic emits the two as one
-/// function differing only by an integer bin `offset` (0 and 1), and so do we.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BinEdge {
-    Low,
-    High,
-}
-
-impl BinEdge {
-    /// Mosaic's `offset` option — the number of bin steps to shift the result.
-    fn offset(self) -> u8 {
+impl BinAxis {
+    /// The columns a stack over bins on this axis is returned in. It grows on
+    /// the axis opposite the bins.
+    pub(crate) fn stack_columns(self) -> (&'static str, &'static str) {
         match self {
-            Self::Low => 0,
-            Self::High => 1,
+            Self::X => (STACK_LO_Y_COL, STACK_HI_Y_COL),
+            Self::Y => (STACK_LO_X_COL, STACK_HI_X_COL),
         }
     }
 }
@@ -1368,7 +1396,9 @@ pub(crate) fn quoted_name(name: &str) -> String {
 /// `brightfield_render::ChannelMap::from_mark` asks before it binds the channel
 /// to a column. One predicate on all three sides, so they cannot disagree about
 /// which one a spec wrote.
-fn grouping_fill(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Option<&str> {
+pub(crate) fn grouping_fill(
+    options: &IndexMap<String, ValueOrParamRef<SpecValue>>,
+) -> Option<&str> {
     match options.get("fill") {
         Some(ValueOrParamRef::Value(SpecValue::String(s)))
             if !brightfield_spec::vocab::is_colour_literal(s) =>
@@ -1408,44 +1438,45 @@ fn grouping_fill(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Opti
 ///
 /// A bin with no rows produces no row here, so the divisor is positive wherever
 /// it is evaluated and there is no zero to guard.
-fn stack_exprs(
-    bin_value: &str,
-    group: &str,
-    kind: ScaleType,
-    axis: BinAxis,
-    offset: StackOffset,
-    facets: &[String],
-) -> Vec<AggregateExpr> {
-    let mut partition = bin_edge(bin_value, BinEdge::Low, kind);
-    for facet in facets {
-        partition.push_str(", ");
-        partition.push_str(facet);
-    }
-    let count = "CAST(COUNT(*) AS DOUBLE)";
-    let running = format!(
-        "SUM({count}) OVER (PARTITION BY {partition} ORDER BY {})",
-        quoted_name(group)
-    );
+pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
+    let Stack {
+        partition,
+        order,
+        measure,
+        axis,
+        offset,
+    } = stack;
+    let running = format!("SUM({measure}) OVER (PARTITION BY {partition} ORDER BY {order})");
     let divisor = match offset {
         StackOffset::None => None,
-        StackOffset::Normalize => Some(format!("SUM({count}) OVER (PARTITION BY {partition})")),
+        StackOffset::Normalize => Some(format!("SUM({measure}) OVER (PARTITION BY {partition})")),
     };
     let measured = |expr: String| match &divisor {
         Some(total) => format!("(({expr}) / ({total}))"),
         None => format!("({expr})"),
     };
-    let (lo_col, hi_col) = match axis {
-        // The stack grows on the axis OPPOSITE the bins.
-        BinAxis::X => (STACK_LO_Y_COL, STACK_HI_Y_COL),
-        BinAxis::Y => (STACK_LO_X_COL, STACK_HI_X_COL),
-    };
+    let (lo_col, hi_col) = axis.stack_columns();
     vec![
         AggregateExpr::Raw(format!(
             "{} AS {lo_col}",
-            measured(format!("{running} - {count}"))
+            measured(format!("{running} - {measure}"))
         )),
         AggregateExpr::Raw(format!("{} AS {hi_col}", measured(running.clone()))),
     ]
+}
+
+/// What [`stack_exprs`] stacks.
+pub(crate) struct Stack<'a> {
+    /// The keys of one stack: its bin's low edge, then the split's columns.
+    pub partition: &'a str,
+    /// What the segments of a stack are ordered by.
+    pub order: &'a str,
+    /// The aggregate each segment is as long as.
+    pub measure: &'a str,
+    /// The axis the bins are on.
+    pub axis: BinAxis,
+    /// What the stack is measured against.
+    pub offset: StackOffset,
 }
 
 /// One edge of the bin containing `value` (SQL: a quoted column), in data
@@ -1461,14 +1492,19 @@ fn stack_exprs(
 /// where the raw maximum does fall exactly on a step boundary, Mosaic puts it
 /// in a bin of its own. Clamping would be a silent divergence from the
 /// reference on a shape the vendored corpus contains.
-fn bin_edge(value: &str, edge: BinEdge, kind: ScaleType) -> String {
+///
+/// `lo` and `step` name the columns that hold the bin scheme, and `offset` is
+/// how many bins to move along: 0 for the low edge and 1 for the high one,
+/// which is Mosaic's own option.
+pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: ScaleType) -> String {
     let value = bin_space_expr(value, kind);
-    let index = format!("floor(({value} - {BIN_LO_EXTENT_COL}) / CAST({BIN_STEP_COL} AS DOUBLE))");
-    let index = match edge.offset() {
-        0 => index,
-        n => format!("({n} + {index})"),
+    let index = format!("floor(({value} - {lo}) / CAST({step} AS DOUBLE))");
+    let index = if offset == 0.0 {
+        index
+    } else {
+        format!("({offset} + {index})")
     };
-    let edge_in_bin_space = format!("{BIN_LO_EXTENT_COL} + {BIN_STEP_COL} * {index}");
+    let edge_in_bin_space = format!("{lo} + {step} * {index}");
     format!(
         "CAST({} AS DOUBLE)",
         from_bin_space_expr(&edge_in_bin_space, kind)
@@ -1530,7 +1566,7 @@ fn nonpositive_filter(value: &str, kind: ScaleType) -> String {
 /// width. Mosaic computes both in JavaScript from a stats query; brightfield has
 /// no stats phase, so each is a scalar subquery over the raw table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BinSpecField {
+pub(crate) enum BinSpecField {
     Min,
     Alpha,
 }
@@ -1540,10 +1576,10 @@ enum BinSpecField {
 /// The degenerate `max == min` column takes Mosaic's degenerate branch —
 /// `binHistogram` returns a bare `floor(field)` when the extent has no width,
 /// which is what `bmin = 0`, `alpha = 1` reproduces exactly.
-fn bin_spec_field(
+pub(crate) fn bin_spec_field(
     table: &str,
     value: &str,
-    steps: i64,
+    scheme: &NumberScheme,
     field: BinSpecField,
     kind: ScaleType,
 ) -> String {
@@ -1555,7 +1591,7 @@ fn bin_spec_field(
     };
     format!(
         "(SELECT {projection} FROM ({}) AS _bs)",
-        bin_spec_query(table, value, steps, kind)
+        bin_spec_query(table, value, scheme, kind)
     )
 }
 
@@ -1573,36 +1609,76 @@ fn bin_spec_field(
 /// so `span / step ≤ 10^(0.5 + level)` while `steps > 10^(level − 1)`, giving a
 /// ratio below `10^1.5 < 32`; two decades of division take it under 1.
 ///
-/// `minstep` is 0 throughout (brightfield exposes no such knob), so `binStep`'s
-/// two `v >= minstep` guards are vacuous and are not emitted.
-fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> String {
-    // `Math.ceil(Math.log(steps) / Math.LN10)`. `steps` is a spec literal, so
-    // this is a plan-time constant rather than more SQL.
-    let level = ((steps as f64).ln() / std::f64::consts::LN_10).ceil();
+/// `binStep`'s two `v >= minstep` guards are written when there is a `minstep`
+/// to hold to. A `step:` takes the place of `binStep`, and `nice: false` cuts
+/// the raw extent into `steps` equal parts, whatever `step:` says.
+fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, kind: ScaleType) -> String {
     // The `eps` nudge Mosaic applies before flooring the low extent, expressed
     // over `step`: `precision = step >= 1 ? 0 : trunc(-ln(step)/LN10) + 1`,
     // `eps = 10^(-precision - 1)`.
     let eps = format!(
         "pow(10, -(CASE WHEN ln(step) >= 0 THEN 0 ELSE trunc(-ln(step) / {JS_LN10}) + 1 END) - 1)"
     );
-    format!(
-        "SELECT span, step, CASE WHEN lo < v THEN v - step ELSE v END AS bmin, \
-         ceil(hi / step) * step AS bmax FROM (\
-         SELECT lo, hi, span, step, floor(lo / step + {eps}) * step AS v FROM (\
-         SELECT lo, hi, span, CASE WHEN span / (s2 / 2) <= {steps} THEN s2 / 2 ELSE s2 END AS step FROM (\
-         SELECT lo, hi, span, CASE WHEN span / (s1 / 5) <= {steps} THEN s1 / 5 ELSE s1 END AS s2 FROM (\
-         SELECT lo, hi, span, CASE WHEN ceil(span / s0) <= {steps} THEN s0 \
-         WHEN ceil(span / (s0 * 10)) <= {steps} THEN s0 * 10 ELSE s0 * 100 END AS s1 FROM (\
-         SELECT lo, hi, span, pow(10, floor(ln(span) / {JS_LN10} + 0.5) - {level}) AS s0 FROM (\
-         SELECT lo, hi, nullif(hi - lo, 0) AS span FROM (\
-         SELECT min({value}) AS lo, max({value}) AS hi FROM {table}{domain_filter}\
-         ) AS _b0) AS _b1) AS _b2) AS _b3) AS _b4) AS _b5) AS _b6",
+    let extent = format!(
+        "SELECT lo, hi, nullif(hi - lo, 0) AS span FROM (\
+         SELECT min({value}) AS lo, max({value}) AS hi FROM {table}{alias}{domain_filter}\
+         ) AS _b0",
         value = bin_space_expr(value, kind),
+        alias = crate::render::source_alias(value),
         table = quoted_name(table),
         domain_filter = match nonpositive_filter(value, kind).strip_prefix(" AND ") {
             Some(predicate) => format!(" WHERE {predicate}"),
             None => String::new(),
         },
+    );
+    if !scheme.nice {
+        return format!(
+            "SELECT span, span / {} AS step, lo AS bmin, hi AS bmax FROM ({extent}) AS _b1",
+            scheme.steps
+        );
+    }
+    let stepped = match scheme.step {
+        Some(step) => format!("SELECT lo, hi, span, {step} AS step FROM ({extent}) AS _b1"),
+        None => bin_step_layers(&extent, scheme.steps, scheme.minstep),
+    };
+    format!(
+        "SELECT span, step, CASE WHEN lo < v THEN v - step ELSE v END AS bmin, \
+         ceil(hi / step) * step AS bmax FROM (\
+         SELECT lo, hi, span, step, floor(lo / step + {eps}) * step AS v FROM (\
+         {stepped}\
+         ) AS _b5) AS _b6"
+    )
+}
+
+/// `binStep` over the one row of `extent`, which holds `lo`, `hi` and `span`:
+/// the same row with the `step` that cuts its span into about `steps` parts.
+pub(crate) fn bin_step_layers(extent: &str, steps: f64, minstep: f64) -> String {
+    // `Math.ceil(Math.log(steps) / Math.LN10)`. `steps` is a spec literal, so
+    // this is a plan-time constant rather than more SQL.
+    let level = (steps.ln() / std::f64::consts::LN_10).ceil();
+    let wide_enough = |part: &str| {
+        if minstep > 0.0 {
+            format!("{part} >= {minstep} AND ")
+        } else {
+            String::new()
+        }
+    };
+    let first = format!("pow(10, floor(ln(span) / {JS_LN10} + 0.5) - {level})");
+    let first = if minstep > 0.0 {
+        format!("greatest({minstep}, {first})")
+    } else {
+        first
+    };
+    format!(
+        "SELECT lo, hi, span, CASE WHEN {half}span / (s2 / 2) <= {steps} THEN s2 / 2 ELSE s2 END AS step FROM (\
+         SELECT lo, hi, span, CASE WHEN {fifth}span / (s1 / 5) <= {steps} THEN s1 / 5 ELSE s1 END AS s2 FROM (\
+         SELECT lo, hi, span, CASE WHEN ceil(span / s0) <= {steps} THEN s0 \
+         WHEN ceil(span / (s0 * 10)) <= {steps} THEN s0 * 10 ELSE s0 * 100 END AS s1 FROM (\
+         SELECT lo, hi, span, {first} AS s0 FROM (\
+         {extent}\
+         ) AS _b1) AS _b2) AS _b3) AS _b4",
+        half = wide_enough("s2 / 2"),
+        fifth = wide_enough("s1 / 5"),
     )
 }
 
@@ -1735,7 +1811,7 @@ impl MarkLower for SummaryLowerer {
 fn grouped_plan(
     mark: &Mark,
     ctx: &LowerCtx<'_>,
-    agg: &(AggregateFunc, Option<String>),
+    agg: &AggregateExpr,
     group_key: &str,
     sort: Option<(bool, Option<u64>)>,
 ) -> Result<Option<QueryPlan>, EmitError> {
@@ -1764,7 +1840,7 @@ fn grouped_plan(
         input: Box::new(QueryPlan::Source { table: source }),
         predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
     };
-    let aggregate = hex_aggregate_expr(agg);
+    let aggregate = agg.clone();
     let value_alias = aggregate_output_column(&aggregate);
     let facets = ctx.facet_keys(&[&band_key]);
     let aggregated = QueryPlan::Aggregation {
@@ -1798,7 +1874,7 @@ fn grouped_plan(
 /// by its largest value in any panel (its smallest, ascending), which is how
 /// Observable Plot reduces a band with several bars, and `limit: 10` keeps ten
 /// bands with every panel's bar for each.
-fn apply_split_sort(
+pub(crate) fn apply_split_sort(
     plan: QueryPlan,
     by: &str,
     band: Option<&str>,
@@ -1907,7 +1983,9 @@ pub(crate) fn ranks_bands(columns: &[String]) -> bool {
 
 /// The `(descending, limit)` a parser-lifted [`SpecValue::Sort`] carries, or
 /// `None` when the mark wrote no `sort:` the parser could lift.
-fn opt_sort(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Option<(bool, Option<u64>)> {
+pub(crate) fn opt_sort(
+    options: &IndexMap<String, ValueOrParamRef<SpecValue>>,
+) -> Option<(bool, Option<u64>)> {
     match options.get("sort")? {
         ValueOrParamRef::Value(SpecValue::Sort {
             descending, limit, ..
@@ -1922,10 +2000,11 @@ fn opt_sort(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Option<(b
 /// The alias rule (`count` to the reserved `__bf_count`, everything else to
 /// its source column) is [`hex_aggregate_expr`]'s, and an `ORDER BY` that
 /// restated it would be a second copy free to drift from the first.
-fn aggregate_output_column(aggregate: &AggregateExpr) -> String {
+pub(crate) fn aggregate_output_column(aggregate: &AggregateExpr) -> String {
     match aggregate {
         AggregateExpr::Call(call) => call.alias.clone().unwrap_or_default(),
-        AggregateExpr::Raw(raw) => raw.clone(),
+        AggregateExpr::Raw(raw) => crate::cube::find_top_level_as(raw)
+            .map_or_else(|| raw.clone(), |at| raw[at + 4..].trim().to_string()),
     }
 }
 
@@ -2026,7 +2105,7 @@ impl MarkLower for CellLowerer {
             input: Box::new(QueryPlan::Aggregation {
                 input: Box::new(filtered),
                 group_by: group_by.clone(),
-                aggregates: vec![hex_aggregate_expr(&agg)],
+                aggregates: vec![agg],
             }),
             keys: group_by.into_iter().map(|k| (k, SortDir::Asc)).collect(),
         })
@@ -2211,7 +2290,9 @@ pub const NO_SELF_EXCLUDE: &str = "\u{0}__bf_no_self_exclude";
 /// Compile a selection into a predicate.
 ///
 /// Crossfilter resolution drops predicates whose source matches `self_source`.
-/// Empty selections render as `Predicate::True` (WHERE TRUE).
+/// So does any other resolution written with `cross: true`.
+/// Empty selections render as `Predicate::True` (WHERE TRUE), or as
+/// `Predicate::False` for a selection written with `empty: true`.
 /// Union combines with OR; Intersect combines with AND.
 pub fn compile_selection(
     selection: &SelectionNode,
@@ -2220,17 +2301,22 @@ pub fn compile_selection(
 ) -> Predicate {
     let resolution = SelectionResolution::from(selection.select);
 
-    let active: Vec<Predicate> = match resolution {
-        SelectionResolution::Crossfilter => {
-            // Drop predicates from self_source
-            predicates
-                .iter()
-                .filter(|(source, _)| source != self_source)
-                .map(|(_, p)| p.clone())
-                .collect()
-        }
-        _ => predicates.iter().map(|(_, p)| p.clone()).collect(),
+    if predicates.is_empty() && selection.holds_nothing_when_empty() {
+        return Predicate::False;
+    }
+
+    // `single` holds the last clause alone, so a plot that made it is left
+    // with none rather than with the one before.
+    let held = match resolution {
+        SelectionResolution::Single => &predicates[predicates.len().saturating_sub(1)..],
+        _ => predicates,
     };
+    let leaves_out_own = selection.leaves_out_own_clause();
+    let active: Vec<Predicate> = held
+        .iter()
+        .filter(|(source, _)| !(leaves_out_own && source == self_source))
+        .map(|(_, p)| p.clone())
+        .collect();
 
     if active.is_empty() {
         return Predicate::True;
@@ -2278,6 +2364,7 @@ mod tests {
             stack_offset: StackOffset::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
+            dates: Box::leak(Box::default()),
         }
     }
 
@@ -2325,6 +2412,7 @@ mod tests {
             stack_offset: StackOffset::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
+            dates: Box::leak(Box::default()),
         }
     }
 

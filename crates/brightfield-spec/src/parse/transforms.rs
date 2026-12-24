@@ -36,6 +36,10 @@ pub(super) const RENDERED_CHANNEL_FIELDS: &[&str] = &[
     "x", "y", "x1", "y1", "x2", "y2", "fill", "stroke", "size", "text",
 ];
 
+/// Mark options whose map is not a value a channel is computed from: the order
+/// of a band, the extra channels by name, and the tooltip's own options.
+pub(super) const NOT_CHANNEL_FIELDS: &[&str] = &["sort", "channels", "tip"];
+
 /// The two positional channels a `bin` + `count` pair can occupy, in the order
 /// [`binned_histogram`] tries them: `bin` on `x` counting on `y` (a `rectY`
 /// histogram), then the transpose (`rectX`).
@@ -544,6 +548,15 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
     })
 }
 
+/// Whether a channel's map names an expression or a transform. One that cannot
+/// be read as its transform has a warning of its own.
+fn names_a_transform(val: &serde_yaml::Value) -> bool {
+    matches!(val, serde_yaml::Value::Mapping(map) if map.keys().any(|key| {
+        key.as_str()
+            .is_some_and(|key| key == "sql" || crate::transform::TransformName::from_wire(key).is_some())
+    }))
+}
+
 /// If `v` is a lift-shaped form, return the lifted ParamRef.
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
@@ -570,11 +583,12 @@ pub(super) fn consumed_option_shape_is_readable(
                     })
         );
     }
-    // A split is by a column named in the file. `facet` is read where it says
+    // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
         "fx" | "fy" => {
-            return maybe_lift(val).is_none() && val.as_str().is_some_and(|s| !s.is_empty())
+            return maybe_lift(val).is_none()
+                && (val.as_str().is_some_and(|s| !s.is_empty()) || names_a_transform(val))
         }
         "facet" => {
             return matches!(
@@ -594,7 +608,11 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
+        ("dot", "r") => {
+            is_finite_number(val)
+                || matches!(val, serde_yaml::Value::String(_))
+                || names_a_transform(val)
+        }
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
         ("text", "fontSize") => match val {
@@ -613,6 +631,7 @@ pub(super) fn consumed_option_shape_is_readable(
         },
         (_, "opacity") => {
             is_finite_number(val)
+                || names_a_transform(val)
                 || matches!(val, serde_yaml::Value::String(s) if !s.trim().ends_with('%'))
         }
         _ => true,

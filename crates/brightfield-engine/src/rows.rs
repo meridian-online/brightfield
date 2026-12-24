@@ -1,7 +1,8 @@
 //! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
 
+use std::collections::BTreeSet;
+
 use brightfield_spec::ast::SpecValue;
-use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::emit::{collect_marks, emit_rows_query, RowsAudience};
 use brightfield_sql::ir::SelectionPredicate;
 use duckdb::arrow::record_batch::RecordBatch;
@@ -185,39 +186,91 @@ fn read_bin(
     })
 }
 
-/// The binned-rect metadata `Session::bin_at` needs for a mark: which axis
-/// carries the bin, the bin's operand, and the optional `fill:` grouping
-/// column. Mirrors `RectLowerer`'s own `positional_bin` and `grouping_fill`.
-fn binned_rect_spec(
+/// What `Session::bin_at` reads a binned rect's bars by.
+struct BinnedRect {
+    axis: nearest::BinAxis,
+    low: String,
+    count: String,
+    /// The fill's column, and what a person calls it.
+    group: Option<(String, String)>,
+    /// What a person calls the binned value.
+    of: String,
+    is_date: bool,
+}
+
+/// The bars of `mark`, for a rect that counts the rows in each bin of one axis.
+/// `None` for any other mark, and for a rect that measures something else,
+/// which has no count to report.
+fn binned_rect(
     mark: &brightfield_spec::ast::Mark,
-) -> Option<(
-    nearest::BinAxis,
-    brightfield_spec::ast::BinOperand,
-    Option<String>,
-)> {
-    if !matches!(
-        mark.kind,
-        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
-    ) {
+    dates: &BTreeSet<(String, String)>,
+) -> Option<BinnedRect> {
+    use brightfield_spec::ast::{AggregateFunc, MarkData, ValueOrParamRef};
+    use brightfield_spec::transform::{
+        channel_output, computed_column, ChannelExpr, TransformName,
+    };
+    if !mark.kind.bins_positionally() {
         return None;
     }
-    let (axis, operand) = [("x", nearest::BinAxis::X), ("y", nearest::BinAxis::Y)]
-        .into_iter()
-        .find_map(|(key, axis)| match mark.options.get(key) {
-            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin {
-                operand, ..
-            })) => Some((axis, operand.clone())),
-            _ => None,
-        })?;
-    let group = match mark.options.get("fill") {
-        Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::String(s)))
-            if !brightfield_spec::vocab::is_colour_literal(s) =>
-        {
-            Some(s.clone())
-        }
+    let Some(MarkData::From { source, .. }) = &mark.data else {
+        return None;
+    };
+    let value = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
         _ => None,
     };
-    Some((axis, operand, group))
+    let (axis, low, of, is_date) = [("x", nearest::BinAxis::X), ("y", nearest::BinAxis::Y)]
+        .into_iter()
+        .find_map(|(key, axis)| match value(key)? {
+            SpecValue::Bin { operand, .. } => Some((
+                axis,
+                operand.name().to_string(),
+                nearest::bin_source_column(operand),
+                dates.contains(&(source.clone(), operand.sql())),
+            )),
+            SpecValue::Transform(t) => {
+                let (operand, options) = t.as_bin()?;
+                let is_date = match options.interval.as_deref() {
+                    Some("number") => false,
+                    None => operand
+                        .to_sql()
+                        .is_some_and(|sql| dates.contains(&(source.clone(), sql))),
+                    Some(_) => true,
+                };
+                Some((axis, computed_column(key), operand.label(), is_date))
+            }
+            _ => None,
+        })?;
+    let measured_on = match axis {
+        nearest::BinAxis::X => "y",
+        nearest::BinAxis::Y => "x",
+    };
+    let count = match value(measured_on)? {
+        SpecValue::Aggregate {
+            func: AggregateFunc::Count,
+            ..
+        } => nearest::DENSITY_COUNT_COL.to_string(),
+        SpecValue::Transform(t) => match &t.expr {
+            ChannelExpr::Call(call) if call.name == TransformName::Count && !call.is_window() => {
+                computed_column(measured_on)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let group = match value("fill") {
+        Some(SpecValue::String(s)) if brightfield_spec::vocab::is_colour_literal(s) => None,
+        Some(SpecValue::Transform(t)) if t.expr.aggregates() => None,
+        _ => channel_output(mark, "fill").map(|fill| (fill.column, fill.label)),
+    };
+    Some(BinnedRect {
+        axis,
+        low,
+        count,
+        group,
+        of,
+        is_date,
+    })
 }
 
 /// A read-only view of a session's database on its own connection, `Send` so a
@@ -960,7 +1013,7 @@ impl Session {
         index: usize,
         probe: &nearest::NearestProbe,
     ) -> Result<nearest::NearestRead, EngineError> {
-        let rows_sql = self.step_rows_sql(index, RowsAudience::Plot)?;
+        let rows_sql = self.drawn_rows_sql(index)?;
         let Some(sql) = nearest::nearest_row_sql(&rows_sql, probe) else {
             return Ok(nearest::NearestRead::default());
         };
@@ -968,6 +1021,35 @@ impl Session {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })?;
         Ok(read_nearest(&batches, probe))
+    }
+
+    /// The rows the mark at `index` draws, before any sample: its source's rows
+    /// under its filter and selection, or, where a channel is computed, the
+    /// rows of the mark's own query, which hold the computed columns.
+    fn drawn_rows_sql(&self, index: usize) -> Result<String, EngineError> {
+        let computes = collect_marks(&self.spec).get(index).is_some_and(|mark| {
+            mark.options.values().any(|value| {
+                matches!(
+                    value,
+                    brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Transform(_))
+                )
+            })
+        });
+        if !computes {
+            return self.step_rows_sql(index, RowsAudience::Plot);
+        }
+        let selections = self.selection_predicates_for_emit();
+        brightfield_sql::emit::emit_query_keyed(
+            &self.spec,
+            index,
+            Some(&self.param_state),
+            Some(selections.as_slice()),
+            &self.navigation_passes(index),
+            None,
+            &self.source_facts,
+        )
+        .map(|query| query.sql)
+        .map_err(|cause| EngineError::EmitFailed { cause })
     }
 
     /// **The histogram bin under a point on a binned rect mark**: its low and
@@ -994,16 +1076,20 @@ impl Session {
         index: usize,
         probe: &nearest::BinProbe,
     ) -> Result<Option<nearest::BinRead>, EngineError> {
-        let Some((axis, operand, group)) = collect_marks(&self.spec)
+        let Some(bars) = collect_marks(&self.spec)
             .get(index)
-            .and_then(|mark| binned_rect_spec(mark))
+            .and_then(|mark| binned_rect(mark, &self.source_facts.dates))
         else {
             return Ok(None);
         };
         let bins_sql = self.emitted_sql_for_mark(index)?;
-        let Some(sql) =
-            nearest::bin_at_sql(&bins_sql, axis, operand.name(), group.as_deref(), probe)
-        else {
+        let columns = nearest::BinColumns {
+            low: &bars.low,
+            count: &bars.count,
+            group: bars.group.as_ref().map(|(column, _)| column.as_str()),
+            is_date: bars.is_date,
+        };
+        let Some(sql) = nearest::bin_at_sql(&bins_sql, bars.axis, &columns, probe) else {
             return Ok(None);
         };
         let batches = self.execute_uncached(&sql).map_err(|e| {
@@ -1011,8 +1097,8 @@ impl Session {
         })?;
         Ok(read_bin(
             &batches,
-            nearest::bin_source_column(&operand),
-            group,
+            bars.of,
+            bars.group.map(|(_, label)| label),
         ))
     }
 

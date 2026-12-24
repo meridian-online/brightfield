@@ -103,6 +103,9 @@ pub(crate) fn named_mark_facets(mark: &Mark) -> MarkFacets {
     }
     let column = |key: &str| match mark.options.get(key) {
         Some(ValueOrParamRef::Value(SpecValue::String(c))) if !c.is_empty() => Some(c.clone()),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
+            Some(crate::transform::computed_column(key))
+        }
         _ => None,
     };
     MarkFacets {

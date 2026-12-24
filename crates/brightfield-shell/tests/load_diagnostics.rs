@@ -193,9 +193,9 @@ fn mixed_unused_setting_and_repeated_colours_uses_notes_heading() {
     assert!(!title.contains("were not used") && !title.contains("had no effect"));
 }
 
-/// A positional `bin` this build does not lower leaves its layer blank. The
-/// load says so and says nothing else, and each thing it says is a note that
-/// something did not draw, not a setting that was not used.
+/// A fit is made of the rows themselves, so an average on one leaves its layer
+/// blank over the dots. Each thing the load says is a note that something did
+/// not draw, not a setting that was not used.
 #[test]
 fn a_layer_that_drew_nothing_alone_is_a_note_not_an_unused_setting() {
     let spec = r#"
@@ -206,8 +206,12 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-    x: { bin: a }
+    x: a
     y: b
+  - mark: regressionY
+    data: { from: t }
+    x: { max: a }
+    y: { avg: b }
 "#;
     let app = window_over(spec);
     let diagnostics = app.load_diagnostics();
