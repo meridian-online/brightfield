@@ -291,12 +291,6 @@ impl Window {
         self.run(vec![Vec::new(), Vec::new()]);
     }
 
-    /// Let `secs` pass, as for a toast to expire, and settle.
-    pub fn wait(&mut self, secs: f64) {
-        self.time += secs;
-        self.settle();
-    }
-
     /// Press `key`, then a frame for what it did.
     pub fn key(&mut self, key: egui::Key) {
         self.run(vec![vec![press(key)], Vec::new()]);

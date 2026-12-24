@@ -1306,8 +1306,7 @@ pub const CHANGED_MEANWHILE: &str = "The Protocol changed while the step was bei
 /// steps[<i>]`, which takes the step's entry out of `arcform.yaml` with the comment flush above it,
 /// leaves every other byte as it was, checks the result still loads before it writes, and keeps the
 /// state it replaces in the Protocol's history. arc refuses a result a later step's `depends_on`
-/// breaks, and the folder is then left as it was, but for a line in its version history saying the
-/// step's SQL was kept.
+/// breaks, and the folder is then left as it was.
 ///
 /// arc deletes by position, and an agent may write `arcform.yaml` between the read that finds the
 /// step's position and arc's own read, or after arc's write. So the manifest is read immediately
@@ -1343,11 +1342,6 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     let Some(at) = before.steps.iter().position(|s| s.name == name) else {
         return Ok(StepRemoval::Gone);
     };
-    // Kept in the store arc records the delete in, so stepping the Protocol back can bring the step
-    // back whole. A store that cannot keep it does not stop the removal, as it stops no Save.
-    if let Err(why) = brightfield_protocol::HistoryStore::Arcform.keep_step_sql(dir, name) {
-        eprintln!("the SQL of {name} was not kept in the history: {why}");
-    }
     // The history as it stands, so the entries arc's delete adds are known for its own.
     let history_before = history_ids(runner, dir);
     let path = format!("steps[{at}]");

@@ -1,6 +1,6 @@
-# Copying, pasting, marking rows and the Protocol's versions
+# Copying, pasting and marking rows
 
-Four things an explorer does by hand over the grid, none of which is a step: they take rows out, bring a table in, mark rows to come back to, and go back to an earlier state of the Protocol. Read this before changing `grid_copy.rs`, `paste_table.rs`, `row_marks.rs`, `versions.rs`, `brightfield-protocol`'s `protocol_history.rs`, or the window's `paste_sheet.rs`, `marks_sheet.rs` and `protocol_versions.rs`.
+Three things an explorer does by hand over the grid, none of which is a step: they take rows out, bring a table in, and mark rows to come back to. Read this before changing `grid_copy.rs`, `paste_table.rs`, `row_marks.rs`, or the window's `paste_sheet.rs` and `marks_sheet.rs`.
 
 | What | Key | Also reached from |
 | --- | --- | --- |
@@ -10,7 +10,6 @@ Four things an explorer does by hand over the grid, none of which is a step: the
 | Mark the row selected, flagged or starred | `1`, `2`, `3` in the grid | the Edit menu, the ribbon's Grid tab, the palette |
 | Mark the rows shown | `4` in the grid | the same |
 | Show marked rows | `5` in the grid | the same, and a click on the count at the grid's foot |
-| List the Protocol's versions, or the chart's again | `p` in the Versions panel | the switch at the panel's head, the palette |
 
 The keys are digits and symbols because each bare and shifted letter over the grid already starts an operation on the cursor's column. The digits follow the order a row draws its marks in.
 
@@ -39,12 +38,4 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 - **Up to 100,000 rows of a table can be marked**, because the rows shown alone are named one by one in the grid's query.
 - The page reads its rows' keys only once the table has a mark, so a table with none reads as it did.
 
-## The Protocol's versions
-
-- **The Versions panel lists the chart's versions or the Protocol's.** A switch at its head goes between them. With no chart to list it lists the Protocol's, and the switch is not drawn. arc records the Protocol's versions as it writes `arcform.yaml`, and the panel says which steps each one added, changed or removed.
-- **Stepping back writes the folder and opens the Protocol again**, where a chart's step back is an unsaved edit. A Protocol's tables are made by a run, so there is no preview to draw under the cursor.
-- **A step's SQL goes back with it.** `arcform.yaml` names SQL files and does not hold them, so each is put back as the history says that version last held it, just before the next version. Editing a step's SQL alone writes no version, so the edit belongs to the version it was made in and goes back with it. SQL rewritten in the same action as a change to the steps, such as a join rewritten to do without its cleaning step, belongs to the version that action made. Removing a step, by a Save or by dropping a join, records its SQL before the file is deleted, so the step can come back. A version whose SQL was not kept is refused before anything is written.
-- **A step back is undone the same way.** What it replaces is recorded first, so it is listed and can be stepped back to. A version that differs from now in its SQL alone is refused, because the history does not record the same steps twice in a row and what was replaced would be in no version.
-- **It is refused over unsaved work, during a run, and to a version from before a source was added.** The folder's record of its sources is not part of a version, so such a version would leave the two disagreeing.
-
-`tests/grid_copy.rs`, `tests/paste_a_table.rs`, `tests/row_marks.rs` and `tests/protocol_versions.rs` hold each of these by key and by command.
+`tests/grid_copy.rs`, `tests/paste_a_table.rs` and `tests/row_marks.rs` hold each of these by key and by command.

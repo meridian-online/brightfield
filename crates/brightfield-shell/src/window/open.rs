@@ -1350,17 +1350,6 @@ impl MeridianApp {
         self.open_protocol_path_with(ctx, path, ProtocolOpenTelemetry::User(how));
     }
 
-    /// Open the Protocol in `dir` again after it was stepped back to a version of itself, before
-    /// this returns, so the window never shows the steps replaced over the folder's new ones.
-    pub(super) fn reopen_stepped_back(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
-        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
-        self.open_protocol_path_with(
-            ctx,
-            &manifest.to_string_lossy(),
-            ProtocolOpenTelemetry::Internal,
-        );
-    }
-
     fn open_protocol_path_with(
         &mut self,
         ctx: &egui::Context,

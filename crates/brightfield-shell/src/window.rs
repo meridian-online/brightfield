@@ -3232,13 +3232,6 @@ impl MeridianApp {
                 .and_then(PanelTiles::panels)
                 .map(|panels| panels.dir.clone()),
         );
-        let folder = self.held_protocol_dir();
-        let asked = self.charts.doc.versions().protocol_asked();
-        let own = self
-            .history
-            .clone()
-            .zip(folder)
-            .map(|(store, dir)| crate::versions::Source::protocol(store, dir));
         let source = self.history.as_ref().and_then(|store| {
             if let Some((file, dir)) = tile {
                 return Some(crate::versions::Source {
@@ -3273,17 +3266,6 @@ impl MeridianApp {
                 dir: protocol.dir.clone(),
             })
         });
-        let both = own.is_some() && source.is_some();
-        // The Protocol's own when they are asked for, or no chart has any to list.
-        let source = if asked {
-            own.or(source)
-        } else {
-            source.or(own)
-        };
-        // The chart's edits are no change to the Protocol, whose removed steps are.
-        let of_protocol = source
-            .as_ref()
-            .is_some_and(crate::versions::Source::is_protocol);
         let tiles = self.charts.doc.tile_names();
         let tile_of = |plot: &str| {
             tiles
@@ -3294,17 +3276,12 @@ impl MeridianApp {
         let target = source.as_ref().map(|s| s.file.clone());
         let mut versions = std::mem::take(self.charts.doc.versions_mut());
         versions.set_removed(self.charts.doc.removal_lines());
-        versions.set_both(both);
         versions.sync(
             source,
             shown,
             &tile_of,
-            if of_protocol {
-                &[]
-            } else {
-                self.charts.doc.unsaved_edits()
-            },
-            self.charts.doc.stepped_back_to().filter(|_| !of_protocol),
+            self.charts.doc.unsaved_edits(),
+            self.charts.doc.stepped_back_to(),
             || {
                 target
                     .as_deref()
@@ -3781,7 +3758,6 @@ mod credentials_state;
 mod dashboard_add_sheet;
 mod destination;
 mod paste_sheet;
-mod protocol_versions;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;

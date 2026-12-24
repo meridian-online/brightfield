@@ -295,7 +295,6 @@ it is. The step back is **Data**-tier, since Save writes it and `u` takes it bac
 | `move-version-cursor-up` | `k` · `up` | 4 / 4 / 5 | home-row `k` = up (vim, lazygit's commit list); the arrow is its twin; agrees with the grid's, the shelf's and the Protocol panel's `k` |
 | `step-back-to-version` | `enter` | 3 / 4 / 5 | enter = take the row under the cursor (the shelf's keep, telescope, fzf); a Data verb, since Save writes it; `u` takes it back |
 | `return-to-now` | `escape` | 4 / 4 / 5 | esc = back out one level (the Esc ladder), as the shelf's `back-out-of-shelf`; writes nothing |
-| `open-protocol-versions` | `p` | 2 / 5 / 3 | p = Protocol, in the Versions panel's own context |
 
 ### The spine's pick — the table an operation reads, in a key context of its own
 

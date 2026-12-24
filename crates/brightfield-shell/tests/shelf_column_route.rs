@@ -1054,20 +1054,6 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} showed no table"
                 );
             }
-            "open-protocol-versions" => {
-                let mut at = Window::own_protocol();
-                at.graph_to_canvas();
-                at.confirm(verb);
-                at.settle();
-                assert_eq!(
-                    at.app
-                        .rail_pane_title(brightfield_workbench::arrangement::LEDGER_RAIL)
-                        .as_deref(),
-                    Some("Versions"),
-                    "{verb} opened the console on the wrong tab"
-                );
-                assert!(at.app.chart_doc().versions().protocol_asked());
-            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);
