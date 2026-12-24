@@ -291,7 +291,7 @@ impl Session {
         };
 
         // Derive from the mark's pre-selection plan.
-        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.geometry_keys).ok()?;
+        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.source_facts).ok()?;
         let derivation = cube::derive_cube(&plan, active, rest.as_ref())?;
 
         // The exact direct SQL the dispatch will execute for this mark under
@@ -316,7 +316,7 @@ impl Session {
             selections_ref,
             &[],
             None,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?
         .sql;
@@ -395,7 +395,7 @@ impl Session {
             mark_index,
             selections_ref,
             self.sample,
-            &self.geometry_keys,
+            &self.source_facts,
         )
         .ok()?;
         let mut clauses = pass.cube_active_clauses(&plan)?;
