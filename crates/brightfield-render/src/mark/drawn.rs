@@ -1,0 +1,686 @@
+//! What a mark drew, as shapes a pointer can be tested against.
+//!
+//! Each arm places its rows with the helpers its renderer places them with, and
+//! `each_list_is_the_paths_the_mark_drew` holds the two to the same paths, so a
+//! click lands on what is on screen.
+
+use std::collections::HashMap;
+
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::vocab::MarkKind;
+use kurbo::{BezPath, Circle, Point, Rect};
+
+use crate::channel::{Channel, ChannelMap};
+use crate::pick::{Element, Outline};
+use crate::scale::{Scale, ScaleSet};
+use crate::text::measure_width;
+
+use super::bar::bar_spans;
+use super::dot::{dot_position, DotRadius};
+use super::text::{column_as_labels, TEXT_MARK_SIZE};
+use super::{
+    column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
+    RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
+};
+
+/// The elements a mark of `kind` drew from `batch`, in drawing order and in the
+/// plot's pixels.
+///
+/// A mark that draws a summary of its rows rather than its rows (a density, a
+/// raster, a contour, a regression) has no element that stands for one, so the
+/// list is empty.
+#[must_use]
+pub fn elements(
+    kind: MarkKind,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Element> {
+    let found = match kind {
+        MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
+            dots(batch, channel_map, scales)
+        }
+        MarkKind::BarX => bars(BarAxis::X, batch, channel_map, scales),
+        MarkKind::BarY => bars(BarAxis::Y, batch, channel_map, scales),
+        MarkKind::Rect => rects(RectKind::Xy, batch, channel_map, scales),
+        MarkKind::RectX => rects(RectKind::X, batch, channel_map, scales),
+        MarkKind::RectY => rects(RectKind::Y, batch, channel_map, scales),
+        MarkKind::Cell => cells(batch, channel_map, scales),
+        MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
+        MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
+        MarkKind::AreaY => area(LineAxis::Y, batch, channel_map, scales),
+        MarkKind::AreaX => area(LineAxis::X, batch, channel_map, scales),
+        MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
+        MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
+        MarkKind::Text => labels(batch, channel_map, scales),
+        MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
+        _ => None,
+    };
+    found.unwrap_or_default()
+}
+
+/// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
+/// pick measures to. A mark that places a row by one axis alone has the plot's
+/// own middle on the other, so a pick along the placed axis still finds it.
+#[must_use]
+pub fn row_points(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Option<Point>> {
+    let axis = |channel: Channel| {
+        let scale = scales.get(channel)?;
+        Some((scale, Place::of(batch, channel_map.get(channel)?, scale)))
+    };
+    let middle = |channel: Channel| {
+        scales
+            .get(channel)
+            .map_or(0.0, |s| f64::midpoint(s.range_start(), s.range_end()))
+    };
+    let (x, y) = (axis(Channel::X), axis(Channel::Y));
+    let projection = channel_map.projection();
+    (0..batch.num_rows())
+        .map(|i| match (&x, &y) {
+            (Some((xs, x)), Some((ys, y))) => {
+                let (px, py) = dot_position(
+                    projection,
+                    xs,
+                    ys,
+                    x.number(i),
+                    x.key(i),
+                    y.number(i),
+                    y.key(i),
+                )?;
+                Some(Point::new(px, py))
+            }
+            (Some((xs, x)), None) => Some(Point::new(x.at(xs, i)?, middle(Channel::Y))),
+            (None, Some((ys, y))) => Some(Point::new(middle(Channel::X), y.at(ys, i)?)),
+            (None, None) => None,
+        })
+        .map(|point| point.filter(|p| p.x.is_finite() && p.y.is_finite()))
+        .collect()
+}
+
+/// The category each row of `column` is drawn under on `scale`, as the marks
+/// find their band by it.
+#[must_use]
+pub fn band_keys(batch: &RecordBatch, column: &str, scale: &Scale) -> Option<Vec<Option<String>>> {
+    position_keys(batch, column, scale)
+}
+
+/// One position column, read as numbers and as categories, since which of the
+/// two places it is the scale's to say.
+struct Place {
+    numbers: Option<Vec<Option<f64>>>,
+    keys: Option<Vec<Option<String>>>,
+}
+
+impl Place {
+    fn of(batch: &RecordBatch, column: &str, scale: &Scale) -> Self {
+        Self {
+            numbers: column_as_f64(batch, column),
+            keys: position_keys(batch, column, scale),
+        }
+    }
+
+    fn number(&self, row: usize) -> Option<f64> {
+        self.numbers.as_ref()?[row]
+    }
+
+    fn key(&self, row: usize) -> Option<&str> {
+        self.keys.as_ref()?[row].as_deref()
+    }
+
+    fn at(&self, scale: &Scale, row: usize) -> Option<f64> {
+        resolve_position(scale, self.number(row), self.key(row))
+    }
+}
+
+/// A position scale and the column placed on it.
+type Placed<'a> = (&'a Scale, Place);
+
+/// The two position scales and the columns placed on them.
+fn placed<'a>(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &'a ScaleSet,
+) -> Option<(Placed<'a>, Placed<'a>)> {
+    let axis = |channel: Channel| {
+        let scale = scales.get(channel)?;
+        Some((scale, Place::of(batch, channel_map.get(channel)?, scale)))
+    };
+    Some((axis(Channel::X)?, axis(Channel::Y)?))
+}
+
+fn dots(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
+    let radius = DotRadius::of(scales, map, batch);
+    let mut order: Vec<(usize, f64)> = (0..batch.num_rows())
+        .filter_map(|i| Some((i, radius.radius(i)?)))
+        .collect();
+    if radius.is_channel() {
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+    Some(
+        order
+            .into_iter()
+            .filter_map(|(row, r)| {
+                let at = dot_position(
+                    map.projection(),
+                    xs,
+                    ys,
+                    x.number(row),
+                    x.key(row),
+                    y.number(row),
+                    y.key(row),
+                )?;
+                Some(Element {
+                    row,
+                    outline: Outline::Circle(Circle::new(at, r)),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn bars(
+    axis: BarAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let (band, value) = match axis {
+        BarAxis::Y => (Channel::X, Channel::Y),
+        BarAxis::X => (Channel::Y, Channel::X),
+    };
+    let (band_scale, value_scale) = (scales.get(band)?, scales.get(value)?);
+    let half = band_scale.band_width()? / 2.0;
+    let keys = position_keys(batch, map.get(band)?, band_scale)?;
+    let values = column_as_f64(batch, map.get(value)?)?;
+    let spans = bar_spans(&keys, &values, map.bar_stack().is_some());
+    let inset = map.inset().unwrap_or(0.0);
+    Some(
+        keys.iter()
+            .zip(spans)
+            .enumerate()
+            .filter_map(|(row, (key, span))| {
+                let (span, centre) = (span?, band_scale.map_category(key.as_deref()?)?);
+                let (from, to) = (value_scale.map_f64(span.from), value_scale.map_f64(span.to));
+                let (lo, hi) = (from.min(to), from.max(to));
+                let rect = match axis {
+                    BarAxis::Y => inset_rect(centre - half, lo, centre + half, hi, inset),
+                    BarAxis::X => inset_rect(lo, centre - half, hi, centre + half, inset),
+                }?;
+                Some(boxed(row, rect))
+            })
+            .collect(),
+    )
+}
+
+fn rects(
+    kind: RectKind,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let (xs, ys) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    let ((xa, xb), (ya, yb)) = RectRenderer { kind }.edges(batch, map)?;
+    let inset = map.inset().unwrap_or(0.0);
+    Some(
+        (0..batch.num_rows())
+            .filter_map(|i| {
+                let (x0, x1) = (xs.map_f64(xa[i]?), xs.map_f64(xb[i]?));
+                let (y0, y1) = (ys.map_f64(ya[i]?), ys.map_f64(yb[i]?));
+                // As the mark drops them: one edge that is no number collapses
+                // onto the other, and two leave nothing finite.
+                let (left, right) = (x0.min(x1), x0.max(x1));
+                let (top, bottom) = (y0.min(y1), y0.max(y1));
+                [left, right, top, bottom]
+                    .iter()
+                    .all(|edge| edge.is_finite())
+                    .then(|| inset_rect(left, top, right, bottom, inset))?
+                    .map(|rect| boxed(i, rect))
+            })
+            .collect(),
+    )
+}
+
+fn cells(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
+    let (half_w, half_h) = (xs.band_width()? / 2.0, ys.band_width()? / 2.0);
+    let inset = map.inset().unwrap_or(0.0);
+    Some(
+        (0..batch.num_rows())
+            .filter_map(|i| {
+                let (cx, cy) = (xs.map_category(x.key(i)?)?, ys.map_category(y.key(i)?)?);
+                let rect = inset_rect(cx - half_w, cy - half_h, cx + half_w, cy + half_h, inset)?;
+                Some(boxed(i, rect))
+            })
+            .collect(),
+    )
+}
+
+/// One element for each series, which carries the first row the series holds.
+fn lines(
+    axis: LineAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
+    let groups = map
+        .get(Channel::Stroke)
+        .filter(|_| map.colour(Channel::Stroke).is_none())
+        .and_then(|column| column_as_labels(batch, column));
+    let mut series: Vec<(usize, Vec<Point>)> = Vec::new();
+    let mut seen: HashMap<Option<&str>, usize> = HashMap::new();
+    for row in 0..batch.num_rows() {
+        let (Some(px), Some(py)) = (x.at(xs, row), y.at(ys, row)) else {
+            continue;
+        };
+        let key = groups.as_ref().and_then(|g| g[row].as_deref());
+        let slot = *seen.entry(key).or_insert_with(|| {
+            series.push((row, Vec::new()));
+            series.len() - 1
+        });
+        series[slot].1.push(Point::new(px, py));
+    }
+    Some(
+        series
+            .into_iter()
+            .filter_map(|(row, points)| {
+                Some(Element {
+                    row,
+                    outline: Outline::Stroke {
+                        path: BezPath::from_vec(
+                            along(axis, points)?
+                                .enumerate()
+                                .map(|(i, p)| match i {
+                                    0 => kurbo::PathEl::MoveTo(p),
+                                    _ => kurbo::PathEl::LineTo(p),
+                                })
+                                .collect(),
+                        ),
+                        width: LINE_STROKE_WIDTH,
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
+/// `points` in order along the axis the mark is drawn over, or `None` for fewer
+/// than the two a line needs.
+fn along(axis: LineAxis, mut points: Vec<Point>) -> Option<impl Iterator<Item = Point>> {
+    points.sort_by(|a, b| {
+        match axis {
+            LineAxis::Y => a.x.partial_cmp(&b.x),
+            LineAxis::X => a.y.partial_cmp(&b.y),
+        }
+        .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    (points.len() >= 2).then(|| points.into_iter())
+}
+
+fn area(
+    axis: LineAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
+    if [xs, ys].iter().any(|s| matches!(s, Scale::Band { .. })) {
+        return None;
+    }
+    let mut first = None;
+    let mut points = Vec::new();
+    for row in 0..batch.num_rows() {
+        if let (Some(xv), Some(yv)) = (x.number(row), y.number(row)) {
+            first.get_or_insert(row);
+            points.push(Point::new(xs.map_f64(xv), ys.map_f64(yv)));
+        }
+    }
+    let points: Vec<Point> = along(axis, points)?.collect();
+    let foot = |p: Point| match axis {
+        LineAxis::Y => Point::new(p.x, ys.map_f64(0.0)),
+        LineAxis::X => Point::new(xs.map_f64(0.0), p.y),
+    };
+    let mut path = BezPath::new();
+    path.move_to(foot(points[0]));
+    for &p in &points {
+        path.line_to(p);
+    }
+    path.line_to(foot(points[points.len() - 1]));
+    path.close_path();
+    Some(vec![Element {
+        row: first?,
+        outline: Outline::Filled(path),
+    }])
+}
+
+fn rules(
+    axis: RuleAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let (position, span) = match axis {
+        RuleAxis::X => (Channel::X, Channel::Y),
+        RuleAxis::Y => (Channel::Y, Channel::X),
+    };
+    let (scale, across) = (scales.get(position)?, scales.get(span)?);
+    let values = match map.literal(position) {
+        Some(value) => vec![Some(value)],
+        None => column_as_f64(batch, map.get(position)?)?,
+    };
+    let (from, to) = (across.range_start(), across.range_end());
+    Some(
+        values
+            .into_iter()
+            .enumerate()
+            .filter_map(|(row, value)| {
+                let at = scale.map_f64(value?);
+                let mut path = BezPath::new();
+                match axis {
+                    RuleAxis::X => {
+                        path.move_to((at, from));
+                        path.line_to((at, to));
+                    }
+                    RuleAxis::Y => {
+                        path.move_to((from, at));
+                        path.line_to((to, at));
+                    }
+                }
+                Some(Element {
+                    row,
+                    outline: Outline::Stroke {
+                        path,
+                        width: LINE_STROKE_WIDTH,
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
+/// A label is picked by the box of its line of text, which stands on the
+/// baseline the label is drawn at.
+fn labels(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
+    let labels = column_as_labels(batch, map.get(Channel::Text)?)?;
+    let (dx, dy) = (map.dx().unwrap_or(0.0), map.dy().unwrap_or(0.0));
+    let size = map.font_size().unwrap_or(TEXT_MARK_SIZE);
+    Some(
+        labels
+            .iter()
+            .enumerate()
+            .filter_map(|(row, label)| {
+                let half = measure_width(label.as_deref()?, size) / 2.0;
+                let (cx, base) = (x.at(xs, row)? + dx, y.at(ys, row)? + dy);
+                Some(boxed(
+                    row,
+                    Rect::new(cx - half, base - f64::from(size), cx + half, base),
+                ))
+            })
+            .collect(),
+    )
+}
+
+fn boxed(row: usize, rect: Rect) -> Element {
+    Element {
+        row,
+        outline: Outline::Box(rect),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array, StringArray};
+    use kurbo::{Affine, Shape, Stroke};
+    use peniko::{Color, Fill};
+    use vello::Scene;
+
+    use super::super::{default_renderers, find_renderer};
+    use super::*;
+    use crate::scale::infer_scales;
+
+    const X: (f64, f64) = (40.0, 600.0);
+    const Y: (f64, f64) = (450.0, 20.0);
+
+    fn numbers(values: &[Option<f64>]) -> ArrayRef {
+        Arc::new(Float64Array::from(values.to_vec()))
+    }
+
+    fn words(values: &[&str]) -> ArrayRef {
+        Arc::new(StringArray::from(values.to_vec()))
+    }
+
+    /// The paths `kind` draws, and the paths of its elements drawn the same way,
+    /// each as the words the renderer hands the rasteriser.
+    fn paths(
+        kind: MarkKind,
+        columns: Vec<(&str, ArrayRef)>,
+        channels: &[(Channel, &str)],
+    ) -> (Vec<Element>, Vec<u32>, Vec<u32>) {
+        let batch = RecordBatch::try_from_iter_with_nullable(
+            columns
+                .into_iter()
+                .map(|(name, values)| (name, values, true)),
+        )
+        .expect("the columns are one length");
+        let mut map = ChannelMap::new();
+        for (channel, column) in channels {
+            map.insert(*channel, (*column).to_string());
+        }
+        let registry = default_renderers();
+        let renderer = find_renderer(&registry, kind).expect("the mark is drawn");
+        let mut scales = infer_scales(&batch, &map, X, Y);
+        renderer.augment_scales(&mut scales, &batch, &map, X, Y);
+        let mut mark = Scene::new();
+        renderer.render(&mut mark, &batch, &map, &scales, None);
+
+        let found = elements(kind, &batch, &map, &scales);
+        let mut again = Scene::new();
+        let ink = Color::BLACK;
+        let mut fill = |shape: &dyn Fn(&mut Scene)| shape(&mut again);
+        for element in &found {
+            match &element.outline {
+                Outline::Circle(c) => {
+                    fill(&|s| s.fill(Fill::NonZero, Affine::IDENTITY, ink, None, c));
+                }
+                Outline::Box(r) => {
+                    fill(&|s| s.fill(Fill::NonZero, Affine::IDENTITY, ink, None, r));
+                }
+                Outline::Filled(p) => {
+                    fill(&|s| s.fill(Fill::NonZero, Affine::IDENTITY, ink, None, p));
+                }
+                Outline::Stroke { path, width } => {
+                    for piece in path.segments() {
+                        let piece = piece.to_path(0.1);
+                        fill(&|s| {
+                            s.stroke(&Stroke::new(*width), Affine::IDENTITY, ink, None, &piece);
+                        });
+                    }
+                }
+            }
+        }
+        (
+            found,
+            mark.encoding().path_data.clone(),
+            again.encoding().path_data.clone(),
+        )
+    }
+
+    #[test]
+    fn each_list_is_the_paths_the_mark_drew() {
+        let xy = [(Channel::X, "x"), (Channel::Y, "y")];
+        let gap = || numbers(&[Some(1.0), None, Some(3.0), Some(2.0)]);
+        let full = || numbers(&[Some(10.0), Some(20.0), Some(30.0), Some(-5.0)]);
+        let names = || words(&["a", "b", "c", "d"]);
+        let turn = || words(&["p", "q", "p", "q"]);
+        let edges = [
+            (Channel::X1, "x"),
+            (Channel::X2, "x2"),
+            (Channel::Y1, "y"),
+            (Channel::Y2, "y2"),
+        ];
+        let ends = || numbers(&[Some(2.0), Some(2.0), Some(5.0), Some(4.0)]);
+        let tops = || numbers(&[Some(20.0), Some(25.0), Some(45.0), Some(5.0)]);
+        // The rows each mark has an element for, in the order it draws them.
+        let cases: Vec<(
+            MarkKind,
+            Vec<(&str, ArrayRef)>,
+            &[(Channel, &str)],
+            &[usize],
+        )> = vec![
+            (
+                MarkKind::Dot,
+                vec![("x", gap()), ("y", full())],
+                &xy,
+                &[0, 2, 3],
+            ),
+            // Larger dots first, so a small one is on top.
+            (
+                MarkKind::Dot,
+                vec![("x", full()), ("y", full()), ("r", ends())],
+                &[(Channel::X, "x"), (Channel::Y, "y"), (Channel::R, "r")],
+                &[2, 3, 0, 1],
+            ),
+            (
+                MarkKind::BarY,
+                vec![("x", names()), ("y", gap())],
+                &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::BarX,
+                vec![("x", full()), ("y", names())],
+                &xy,
+                &[0, 1, 2, 3],
+            ),
+            (
+                MarkKind::Cell,
+                vec![("x", names()), ("y", turn())],
+                &xy,
+                &[0, 1, 2, 3],
+            ),
+            (
+                MarkKind::Rect,
+                vec![("x", gap()), ("x2", ends()), ("y", full()), ("y2", tops())],
+                &edges,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::RectY,
+                vec![("x", gap()), ("x2", ends()), ("y", full())],
+                &[(Channel::X1, "x"), (Channel::X2, "x2"), (Channel::Y, "y")],
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::Line,
+                vec![("x", full()), ("y", full()), ("s", turn())],
+                &[(Channel::X, "x"), (Channel::Y, "y"), (Channel::Stroke, "s")],
+                &[0, 1],
+            ),
+            (
+                MarkKind::LineX,
+                vec![("x", gap()), ("y", full())],
+                &xy,
+                &[0],
+            ),
+            (
+                MarkKind::AreaY,
+                vec![("x", gap()), ("y", full())],
+                &xy,
+                &[0],
+            ),
+            (
+                MarkKind::AreaX,
+                vec![("x", full()), ("y", full())],
+                &xy,
+                &[0],
+            ),
+            (
+                MarkKind::RuleX,
+                vec![("x", gap()), ("y", full())],
+                &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::RuleY,
+                vec![("x", full()), ("y", gap())],
+                &xy,
+                &[0, 2, 3],
+            ),
+        ];
+        for (kind, columns, channels, rows) in cases {
+            let (found, drawn, again) = paths(kind, columns, channels);
+            let found: Vec<usize> = found.iter().map(|e| e.row).collect();
+            assert_eq!(found, rows, "{kind:?}");
+            assert!(!drawn.is_empty(), "{kind:?} drew nothing");
+            assert_eq!(drawn, again, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_is_picked_by_the_line_of_text_it_draws() {
+        let (found, ..) = paths(
+            MarkKind::Text,
+            vec![
+                ("x", numbers(&[Some(1.0), Some(2.0)])),
+                ("y", numbers(&[Some(1.0), Some(2.0)])),
+                ("t", words(&["i", "a long label"])),
+            ],
+            &[(Channel::X, "x"), (Channel::Y, "y"), (Channel::Text, "t")],
+        );
+        let boxes: Vec<Rect> = found
+            .iter()
+            .map(|e| match e.outline {
+                Outline::Box(rect) => rect,
+                _ => panic!("a label is a box"),
+            })
+            .collect();
+        assert!(boxes[1].width() > 5.0 * boxes[0].width());
+        assert!(boxes[0].bounding_box().area() > 0.0);
+    }
+
+    #[test]
+    fn a_mark_that_draws_a_summary_has_no_elements() {
+        let (found, ..) = paths(
+            MarkKind::RegressionY,
+            vec![("x", numbers(&[Some(1.0)])), ("y", numbers(&[Some(1.0)]))],
+            &[(Channel::X, "x"), (Channel::Y, "y")],
+        );
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_row_placed_on_one_axis_sits_midway_on_the_other() {
+        let batch = RecordBatch::try_from_iter_with_nullable([(
+            "x",
+            numbers(&[Some(0.0), None, Some(10.0)]),
+            true,
+        )])
+        .expect("one column");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::X, "x".to_string());
+        let mut scales = infer_scales(&batch, &map, X, Y);
+        let (lo, hi) = (scales.get(Channel::X).expect("x").map_f64(0.0), X.1);
+        assert!(lo < hi);
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: Y.0,
+                range_end: Y.1,
+            },
+        );
+        let points = row_points(&batch, &map, &scales);
+        assert_eq!(points[0], Some(Point::new(lo, 235.0)));
+        assert_eq!(points[1], None);
+        assert_eq!(points[2].expect("placed").y, 235.0);
+    }
+}

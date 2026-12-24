@@ -15,10 +15,14 @@ use crate::pipeline::{IntervalControl, LiveDashboard, MarkFault};
 /// brush: the clause filters every chart, and only the grid retracts it.
 pub const GRID_CONTRIBUTOR: &str = "grid";
 
-/// The names of the conjunctive selections `spec` declares (`select:
-/// crossfilter` or `select: intersect`). Both combine contributors with `AND`,
-/// so publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them
-/// and conjoins cleanly with any subsequent brush.
+/// The names of the conjunctive selections in `spec`: those it declares `select:
+/// crossfilter` or `select: intersect`, and those a `filterBy` reads undeclared,
+/// which resolve as `intersect`. Both combine contributors with `AND`, so
+/// publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them and
+/// conjoins cleanly with any subsequent brush.
+///
+/// An undeclared one that only a highlight reads is left out: a condition
+/// published there would grey a chart instead of filtering it.
 pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
     use brightfield_spec::ast::ParamNode;
     use brightfield_spec::vocab::SelectionResolution;
@@ -35,6 +39,9 @@ pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) ->
             }
             _ => None,
         })
+        .chain(brightfield_spec::analysis::undeclared_filter_selections(
+            spec,
+        ))
         .collect()
 }
 
@@ -171,6 +178,27 @@ impl ChartDoc {
         contributor: &ComponentPath,
     ) -> Option<brightfield_engine::SqlPredicate> {
         self.live.as_ref()?.held_clause(name, contributor).cloned()
+    }
+
+    /// The clause a click on `contributor`'s marks adds to or takes from, see
+    /// [`LiveDashboard::standing_clause`].
+    #[must_use]
+    pub fn standing_clause(
+        &self,
+        name: &str,
+        contributor: &ComponentPath,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        self.live
+            .as_ref()?
+            .standing_clause(name, contributor)
+            .cloned()
+    }
+
+    /// What the plain value `name` is set to now, or `None` with no live
+    /// session.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&brightfield_spec::ast::SpecValue> {
+        self.live.as_ref()?.param_value(name)
     }
 
     /// The selection a click at raster-local `p` on plot `plot` makes on a
@@ -373,6 +401,12 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Under a `single` selection this clause replaced the others.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 // A gesture that lands clears the last one that did not: the
                 // fault describes the picture on screen, and this is a new one.
                 self.interaction_fault = None;

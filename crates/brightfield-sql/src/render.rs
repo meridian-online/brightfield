@@ -376,9 +376,12 @@ fn render_predicate(predicate: &Predicate, bindings: &mut Vec<Binding>) -> Strin
                 format!("({})", parts.join(" OR "))
             }
         },
-        // No binding to record: the cell list and extent are literals, so it
+        // No binding to record: every value in these is a literal, so each
         // renders the way `Display` does.
-        Predicate::Cells { .. } => predicate.to_string(),
+        Predicate::Cells { .. }
+        | Predicate::PointSet { .. }
+        | Predicate::Match { .. }
+        | Predicate::ListContains { .. } => predicate.to_string(),
     }
 }
 

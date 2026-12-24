@@ -272,7 +272,7 @@ impl Live {
 
     /// The clause the map holds in its selection now.
     fn held(&self) -> Option<SqlPredicate> {
-        let path = ComponentPath(self.doc().composed.plots[0].path.clone());
+        let path = self.doc().composed.plots[0].gestures[0].contributor.clone();
         self.doc().held_clause(SELECTION, &path)
     }
 

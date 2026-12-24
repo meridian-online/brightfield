@@ -642,7 +642,7 @@ fn selected_rows(app: &MeridianApp, column: &str) -> Vec<i64> {
     let plot = &app.chart_doc().composed.plots[0];
     let held = app
         .chart_doc()
-        .held_clause("brush", &ComponentPath(plot.path.clone()))
+        .held_clause("brush", &plot.gestures[0].contributor)
         .expect("the drag committed a clause");
     let SqlPredicate::Interval {
         column: held_column,

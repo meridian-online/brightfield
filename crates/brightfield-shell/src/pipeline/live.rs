@@ -11,14 +11,16 @@ use brightfield_engine::facts::MarkFacts;
 use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
 use brightfield_engine::{DeclinedMark, NavigationExtent, ScanTally, Session};
 use brightfield_render::canvas_host::SurfaceRect;
+use brightfield_render::channel::Channel;
 use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
 use brightfield_spec::analysis::{
-    analyse_spec, rows_page, ChannelField, ComponentPath, SpecAnalysis,
+    analyse_spec, rows_page, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
 };
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
+use brightfield_spec::contributor::from_plot;
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::layout::{
     collect_plot_nodes, resolve_fixed_domains, resolve_plot_stack_offset, Rect, StackOffset,
@@ -26,7 +28,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::as_bound_selection_default;
+use brightfield_sql::emit::selection_named;
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -37,7 +39,7 @@ use super::compose::{
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
-use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed};
+use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed, GestureBinding};
 use crate::design::Mode;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 
@@ -1657,8 +1659,8 @@ impl LiveDashboard {
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
-    /// [`as_bound_selection_default`], the same fallback the highlight emit
-    /// path takes. Skipping those names would go silent on exactly the specs
+    /// [`selection_named`], as it does where a mark is filtered or
+    /// highlighted. Skipping those names would go silent on exactly the specs
     /// whose selection is born from the gesture rather than declared ahead of
     /// it. A declared VALUE param of the same name is not a selection and is
     /// skipped, as it is at emit.
@@ -1708,24 +1710,19 @@ impl LiveDashboard {
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
             .session()
             .current_selections()
             .iter()
             .filter_map(|(name, contributors)| {
-                let node = match self.spec.params.get(name) {
-                    Some(ParamNode::Selection(node)) => node,
-                    Some(ParamNode::Value(_)) => return None,
-                    None => &as_bound,
-                };
+                let node = selection_named(&self.spec, name)?;
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
                     .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
-                let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
+                let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
                 (clause != Predicate::True).then(|| (name.clone(), clause))
             })
             .collect();
@@ -1749,6 +1746,27 @@ impl LiveDashboard {
         self.coordinator
             .session()
             .contributor_predicate(name, &contributor.0)
+    }
+
+    /// The clause a click adds to or takes from: `contributor`'s own, or under
+    /// a `single` selection whichever stands, since a clause there replaces
+    /// every other.
+    #[must_use]
+    pub fn standing_clause(&self, name: &str, contributor: &ComponentPath) -> Option<&Predicate> {
+        let single = selection_named(&self.spec, name).is_some_and(|node| {
+            node.select == brightfield_spec::vocab::SelectionResolution::Single
+        });
+        if !single {
+            return self.held_clause(name, contributor);
+        }
+        let held = self.coordinator.session().current_selections().get(name)?;
+        held.last().map(|(_, predicate)| predicate)
+    }
+
+    /// What the plain value `name` is set to now.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&SpecValue> {
+        self.coordinator.session().current_params().get(name)
     }
 
     /// The local files this dashboard's spec reads through `file:` data
@@ -1805,11 +1823,11 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     }
 }
 
-/// What `plot`'s own gesture is holding right now, read from the live
+/// What `plot`'s own gestures are holding right now, read from the live
 /// per-contributor selection store.
 ///
-/// Keyed on the contributor path, which is the plot's own node path — so a
-/// plot draws the clause IT contributed and never a sibling's, whatever the
+/// Keyed on the contributor's name, which says the plot it came from, so a
+/// plot draws the clauses IT contributed and never a sibling's, whatever the
 /// selection's resolution mode does with the two downstream. That is what
 /// makes the band true under `crossfilter`, where the brushed plot's own query
 /// omits its own clause and the rows under the band are therefore unfiltered.
@@ -1817,7 +1835,12 @@ fn plot_selection(session: &Session, plot: &PlotHandle) -> CommittedSelection {
     let mut held = CommittedSelection::default();
     for contributors in session.current_selections().values() {
         for (contributor, predicate) in contributors {
-            if contributor.0 == plot.path {
+            // A resting pointer's row and a region's rows are not a band.
+            let banded = !plot.gestures.iter().any(|g| {
+                g.contributor == *contributor
+                    && matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region)
+            });
+            if banded && from_plot(&contributor.0, &plot.path) {
                 gather_selected(predicate, plot, &mut held);
             }
         }
@@ -1850,11 +1873,26 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
             }
         }
         Predicate::Point { column, values, .. } => {
+            // A band is named by its label, which for a number or a date is not
+            // the value the clause holds.
+            let label = |value: &ScalarValue| {
+                [Channel::X, Channel::Y]
+                    .iter()
+                    .filter_map(|channel| plot.scales.get(*channel))
+                    .find_map(|scale| {
+                        plot.gestures
+                            .iter()
+                            .filter_map(|g| g.pick.as_ref())
+                            .find_map(|pick| pick.band_of(column, value, scale))
+                    })
+            };
             let categories: Vec<String> = values
                 .iter()
-                .filter_map(|v| match v {
-                    ScalarValue::Text(s) => Some(s.clone()),
-                    _ => None,
+                .filter_map(|v| {
+                    label(v).or_else(|| match v {
+                        ScalarValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
                 })
                 .collect();
             if categories.is_empty() || categories.len() != values.len() {
@@ -1875,6 +1913,8 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
         // rectangle, so a second click on the region is a click and toggles
         // it off rather than starting a move.
         Predicate::Cells { .. } => {}
+        // Drawn by whatever published them, not as a band on an axis.
+        Predicate::PointSet { .. } | Predicate::Match { .. } | Predicate::ListContains { .. } => {}
     }
 }
 
@@ -1897,13 +1937,17 @@ fn channel_slot<'a>(
     column: &str,
     held: &'a mut CommittedSelection,
 ) -> Option<&'a mut Option<Selected>> {
-    let gesture = plot.gesture.as_ref();
-    let x_field = gesture.and_then(|g| g.x_field.as_ref());
-    if clause_names_axis(column, plot.x_column.as_deref(), x_field) && held.x.is_none() {
+    let named = |drawn: Option<&str>, field: fn(&GestureBinding) -> Option<&ChannelField>| {
+        clause_names_axis(column, drawn, None)
+            || plot
+                .gestures
+                .iter()
+                .any(|g| clause_names_axis(column, drawn, field(g)))
+    };
+    if named(plot.x_column.as_deref(), |g| g.x_field.as_ref()) && held.x.is_none() {
         return Some(&mut held.x);
     }
-    let y_field = gesture.and_then(|g| g.y_field.as_ref());
-    if clause_names_axis(column, plot.y_column.as_deref(), y_field) && held.y.is_none() {
+    if named(plot.y_column.as_deref(), |g| g.y_field.as_ref()) && held.y.is_none() {
         return Some(&mut held.y);
     }
     None
@@ -1932,13 +1976,13 @@ fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelFi
 
 /// A bound's position in the units its scale reads — microseconds for the two
 /// timestamp forms, matching what `Scale::inverse_f64` returned to build them.
-/// `None` for a text bound, which no continuous scale can place.
+/// `None` for a text or true-or-false bound, which no continuous scale can place.
 fn bound_position(value: &ScalarValue) -> Option<f64> {
     match value {
         ScalarValue::Float(n) => Some(*n),
         ScalarValue::Int(i) => Some(*i as f64),
         ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
-        ScalarValue::Text(_) => None,
+        ScalarValue::Text(_) | ScalarValue::Bool(_) => None,
     }
 }
 

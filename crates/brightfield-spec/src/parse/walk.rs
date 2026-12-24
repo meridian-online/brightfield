@@ -51,10 +51,6 @@ pub(super) struct Walker {
     /// plot inherits from `plotDefaults:` is not here: it is read before the
     /// defaults are filled in, and named once at `plotDefaults:`.
     pub(super) pending_unread_axis: Vec<(usize, String)>,
-    /// Whether the plot being walked holds a `geo` mark, set by `walk_plot`
-    /// before it walks the plot's items. A `select: toggle` there is a click
-    /// on a shape, which this build draws; on any other plot it is not.
-    in_geo_plot: bool,
 }
 
 impl Walker {
@@ -528,21 +524,10 @@ impl Walker {
                 })
             }
         };
-        let has_geo = seq.iter().any(|item| {
-            item.get("mark").and_then(serde_yaml::Value::as_str) == Some(MarkKind::Geo.wire_name())
-        });
-        let outer_geo = std::mem::replace(&mut self.in_geo_plot, has_geo);
         let mut plot_items = Vec::with_capacity(seq.len());
         for item in seq {
-            match self.walk_component(item) {
-                Ok(component) => plot_items.push(component),
-                Err(e) => {
-                    self.in_geo_plot = outer_geo;
-                    return Err(e);
-                }
-            }
+            plot_items.push(self.walk_component(item)?);
         }
-        self.in_geo_plot = outer_geo;
         // Plot-level inset attributes (axis-inset round). Distinct
         // from the mark-level `inset*` names in the attribute allowlist — these
         // resolve into positional-scale range insets.
@@ -1331,10 +1316,7 @@ impl Walker {
             span: None,
         })?;
         let status = kind.status();
-        // A `toggle` on a plot that draws shapes selects the shape clicked,
-        // which this build does; on any other plot it does nothing yet.
-        let shape_toggle = kind == InteractorKind::Toggle && self.in_geo_plot;
-        if status != ImplStatus::Implemented && !shape_toggle {
+        if status != ImplStatus::Implemented {
             self.warnings.push(ParseWarning::Unimplemented {
                 name: name.to_string(),
                 surface: NameSurface::Interactor,
@@ -2644,10 +2626,10 @@ plot:
         );
     }
 
-    /// **A `select: toggle` on a plot that draws shapes is read, and on any
-    /// other plot it is still named as doing nothing.** The geo plot's `tip`
-    /// is read too, so a choropleth parses clean; the same two keys on a dot
-    /// plot each earn their warning.
+    /// **A `select: toggle` that names no channel is a click on a shape where
+    /// the plot draws shapes, and is named as doing nothing on any other
+    /// plot.** The geo plot's `tip` is read too, so a choropleth parses clean;
+    /// the same two keys on a dot plot each earn their warning.
     #[test]
     fn a_toggle_on_a_plot_of_shapes_is_read_and_elsewhere_is_named() {
         let shapes = r#"
@@ -2686,8 +2668,8 @@ plot:
         assert!(
             out.warnings.iter().any(|w| matches!(
                 w,
-                ParseWarning::Unimplemented { name, surface: NameSurface::Interactor, .. }
-                    if name == "toggle"
+                ParseWarning::InteractorChannelMissing { interactor, channel }
+                    if interactor == "toggle" && channel == "channels"
             )),
             "{:?}",
             out.warnings

@@ -90,18 +90,21 @@ pub enum ParseWarning {
         widget_kind: String,
     },
 
-    /// An interactor's `as:` references a param name that is not declared
-    /// in `params:`. Non-fatal because Mosaic may create selections implicitly.
-    InteractorBindingMissing {
-        /// The undeclared param name.
-        name: String,
-    },
-
     /// An interactor's `as:` references a param that is declared as a
     /// `ParamNode::Value`, not a `ParamNode::Selection`.
     InteractorBindingNonSelection {
         /// The param name.
         name: String,
+    },
+
+    /// A click, a hover or a region publishes the value of a channel that no
+    /// mark of its plot draws a column on, so it has nothing to publish.
+    /// `channel` is `channels` when the file names none and has to.
+    InteractorChannelMissing {
+        /// The interactor kind's wire name.
+        interactor: String,
+        /// The channel, or `channels`.
+        channel: String,
     },
 
     /// A legend's `as:` references a param name that is not declared in
@@ -861,15 +864,26 @@ impl fmt::Display for ParseWarning {
                  {}, so the control may not work.",
                 param_type_words(expected)
             ),
-            Self::InteractorBindingMissing { name } => write!(
-                f,
-                "An interactive selection references `{name}`, which is not declared under \
-                 `params:`."
-            ),
             Self::InteractorBindingNonSelection { name } => write!(
                 f,
                 "An interactive selection references `{name}`, which `params:` declares as a \
                  value, not a selection."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } if channel == "channels" => write!(
+                f,
+                "`{interactor}` needs `channels:` to say which columns it filters by, so it does \
+                 nothing."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } => write!(
+                f,
+                "`{interactor}` filters by `{channel}`, which no mark in this chart sets to a \
+                 column, so it does nothing."
             ),
             Self::LegendBindingMissing { name } => write!(
                 f,
@@ -1204,8 +1218,15 @@ mod tests {
                 expected: s("Selection"),
                 widget_kind: s("slider"),
             },
-            W::InteractorBindingMissing { name: s("brush") },
             W::InteractorBindingNonSelection { name: s("brush") },
+            W::InteractorChannelMissing {
+                interactor: s("region"),
+                channel: s("z"),
+            },
+            W::InteractorChannelMissing {
+                interactor: s("toggle"),
+                channel: s("channels"),
+            },
             W::LegendBindingMissing { name: s("brush") },
             W::LegendBindingNonSelection { name: s("brush") },
             W::UnknownAggregate {

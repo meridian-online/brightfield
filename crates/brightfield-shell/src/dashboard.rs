@@ -231,11 +231,9 @@ pub const HERO_BOUND: u32 = 0;
 
 /// The crossfilter param every tile drives and reads.
 ///
-/// One name for the whole dashboard, declared once under `params:`. An
-/// interactor binding a name no `params:` entry declares raises
-/// [`brightfield_spec::ParseWarning::InteractorBindingMissing`], which the
-/// window puts on screen as an amber notes banner over the picture, so
-/// the declaration is not decoration.
+/// One name for the whole dashboard, declared once under `params:` as a
+/// `crossfilter`. A name no entry declares resolves as `intersect`, under which
+/// a brushed tile would filter itself, so the declaration is not decoration.
 pub const SELECTION: &str = "sel";
 
 /// The label whose column draws as counts per year in time order, whatever the category ceiling

@@ -388,7 +388,10 @@ fn the_readout_carries_the_stores_bounds_unrounded() {
     brush_x(&mut app, &ctx, 0, 0.25, 0.7);
 
     let line = readout(app.chart_doc()).expect("a committed brush is shown");
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -457,7 +460,10 @@ fn a_second_brush_replaces_the_line_the_first_one_left() {
          first one's clause, which is the failure nobody sees"
     );
 
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -764,6 +770,67 @@ fn two_contributors_to_one_selection_read_back_combined() {
     );
 }
 
+/// A view filtered by a selection the file never declares, beside one that only
+/// a highlight reads.
+const UNDECLARED: &str = "
+data: { t: [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }] }
+hconcat:
+- plot:
+  - { mark: dot, data: { from: t, filterBy: $picked }, x: x, y: y }
+- plot:
+  - { mark: dot, data: { from: t }, x: x, y: y }
+  - { select: highlight, by: $lit }
+";
+
+/// An undeclared selection reads back as the clause its view was filtered by, and
+/// two brushes on it must both hold.
+#[test]
+fn an_undeclared_selection_reads_back_as_the_filter_its_view_ran() {
+    let mut doc = live_doc(UNDECLARED);
+    for (plot, clause) in [("root/hconcat[8]", "x > 1"), ("root/hconcat[9]", "x < 3")] {
+        doc.apply_interaction(Interaction::Select {
+            name: "picked".to_string(),
+            contributor: ComponentPath(plot.to_string()),
+            predicate: SqlPredicate::Expr(clause.to_string()),
+        });
+    }
+    assert_eq!(
+        doc.selection_sql().as_deref(),
+        Some("$picked = (x > 1 AND x < 3)")
+    );
+    assert_eq!(mark_rows(&mut doc, 0), 1);
+    let sql = emitted_chart_sql(
+        doc.live_coordinator().expect("live").session(),
+        &spec_of_str(UNDECLARED),
+        0,
+    );
+    assert!(sql.contains("x > 1 AND x < 3"), "{sql}");
+}
+
+/// The grid's `where` narrows a chart filtered by an undeclared selection, and
+/// leaves alone one that only highlights by it.
+#[test]
+fn the_grids_condition_reaches_an_undeclared_selection_a_view_is_filtered_by() {
+    let mut doc = live_doc(UNDECLARED);
+    let condition = |sql: Option<&str>| brightfield_engine::RowsView {
+        condition: sql.map(str::to_string),
+        ..Default::default()
+    };
+    doc.apply_grid_view(condition(Some("x > 2")));
+    assert_eq!(mark_rows(&mut doc, 0), 1);
+    let held = doc.live_coordinator().expect("live").session();
+    assert_eq!(
+        live_selections(held)
+            .iter()
+            .filter(|(_, clauses)| !clauses.is_empty())
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["picked"]
+    );
+    doc.apply_grid_view(condition(None));
+    assert_eq!(mark_rows(&mut doc, 0), 3);
+}
+
 /// The pane declares the readout on the LEADING end — what the reader came
 /// for, not a notice about the frame — and offers `clear-selection` as the way
 /// out, which is the verb that actually retracts it. A `WithRail` dismissal
@@ -936,7 +1003,10 @@ fn a_category_click_reads_back_as_the_clicked_values_own_equality() {
     // equality and NOT the OR chain several values would render as. The one
     // thing wrapped around it is `compile_selection`'s AND-of-one, exactly as
     // in the interval case.
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -979,6 +1049,39 @@ fn a_category_click_reads_back_as_the_clicked_values_own_equality() {
         Some("$pick = (\"region\" = 'East')"),
         "the readout did not follow the second click"
     );
+}
+
+/// Every interaction a plot declares hears the hand: a click is each toggle's, a
+/// sweep is the brush's, and none of the three replaces another's clause.
+#[test]
+fn three_interactions_in_one_plot_each_hold_their_own_clause() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("three.yaml");
+    std::fs::write(
+        &path,
+        "data:\n  t: [{ g: a, v: 4 }, { g: b, v: 6 }, { g: c, v: 5 }]\n\
+         plot:\n\
+         - { mark: barY, data: { from: t }, x: g, y: v }\n\
+         - { select: toggleX, as: $first }\n\
+         - { select: toggleX, as: $second }\n\
+         - { select: intervalY, as: $third }\n\
+         width: 400\nheight: 300\n",
+    )
+    .expect("written");
+    let mut app = live_window(&path);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    click_x(&mut app, &ctx, 0, 0.55);
+    assert_eq!(
+        readout(app.chart_doc()).as_deref(),
+        Some("$first = (\"g\" = 'b') \u{b7} $second = (\"g\" = 'b')")
+    );
+    brush_xy(&mut app, &ctx, 0, 0.4, 0.6);
+    let line = readout(app.chart_doc()).expect("three are held");
+    assert!(line.starts_with("$first = (\"g\" = 'b') \u{b7} $second = (\"g\" = 'b')"));
+    assert!(line.contains("$third = (\"v\" >= "), "{line}");
 }
 
 /// **A second click on the same bar takes the cross-filter off.** The gesture
@@ -1168,7 +1271,10 @@ fn a_point_gesture_can_never_hold_an_empty_clause() {
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, Vec::new());
     frame(&mut app, &ctx, Vec::new());
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
 
     for (at, region) in [(0.25, "North"), (0.55, "South"), (0.85, "East")] {
         click_x(&mut app, &ctx, 0, at);

@@ -776,7 +776,7 @@ fn timed_frames(
             brush_column: def.brush_column,
             brush_domain: def.brush_domain,
             selection: &b.selection,
-            contributor: &b.parent_plot,
+            contributor: &b.contributor,
         },
         FRAME_SCALE,
         args.warmup_frames,

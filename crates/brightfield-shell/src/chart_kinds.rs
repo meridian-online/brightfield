@@ -27,7 +27,7 @@
 //!   under a `data:` block without knowing which kind built it;
 //! - it **loads clean**: the composed document's diagnostics carry nothing
 //!   advisory, because the window raises those as a banner over the picture. A
-//!   block whose interactor binds an undeclared param draws a chart and tells
+//!   block that asks for something the load cannot do draws a chart and tells
 //!   the reader, in the same frame, that one of its instructions had no effect.
 //!   `no_kinds_block_asks_for_something_the_load_says_had_no_effect` is what
 //!   says so;
@@ -166,12 +166,10 @@ const GHOST_INK: meridian_design::colour::Rgba = meridian_design::scales::GRAY_L
 /// nothing at all.
 ///
 /// The name is arbitrary and the **declaration** is not: a block writing `as:
-/// $sel` on an interactor has to declare `sel` under `params:`, because an
-/// interactor binding a name no `params:` entry declares raises
-/// [`brightfield_spec::ParseWarning::InteractorBindingMissing`] — which the
-/// window puts on screen as an amber notes banner over the picture it has
-/// just drawn. [`crate::ranked_bars::Dashboard::to_spec`] declares the same
-/// entry for the same reason.
+/// $sel` on an interactor has to declare `sel` as a `crossfilter` under
+/// `params:`. A name no entry declares resolves as `intersect`, under which a
+/// brushed tile would filter itself. [`crate::ranked_bars::Dashboard::to_spec`]
+/// declares the same entry for the same reason.
 const SELECTION: &str = "sel";
 
 /// The two axes a count grid crosses. Both required: one category is a bar
@@ -1624,6 +1622,36 @@ mod tests {
                 kind.id
             );
         }
+    }
+
+    /// A block that brushes or reads `$sel` declares it a crossfilter. Without
+    /// the entry it would load without a word and resolve as `intersect`, and a
+    /// brushed tile would filter itself.
+    #[test]
+    fn a_block_that_uses_the_selection_declares_it_a_crossfilter() {
+        use brightfield_spec::ast::ParamNode;
+        use brightfield_spec::vocab::SelectionResolution;
+        let mut using = 0;
+        for kind in registry().kinds() {
+            let source = document_of(kind, &inline_rows(kind));
+            if !source.contains(&format!("${SELECTION}")) {
+                continue;
+            }
+            using += 1;
+            let spec = brightfield_spec::parse_spec(&source, brightfield_spec::Format::Yaml)
+                .unwrap_or_else(|e| panic!("{}: {e}\n{source}", kind.id))
+                .spec;
+            assert!(
+                matches!(
+                    spec.params.get(SELECTION),
+                    Some(ParamNode::Selection(node))
+                        if node.select == SelectionResolution::Crossfilter
+                ),
+                "{}:\n{source}",
+                kind.id
+            );
+        }
+        assert!(using > 0, "no kind uses the selection, so nothing was held");
     }
 
     /// Four rows carrying the columns [`document_of`] binds, under the name

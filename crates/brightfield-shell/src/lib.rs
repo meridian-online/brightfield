@@ -219,6 +219,7 @@ pub mod overlays;
 pub mod own_files;
 pub mod palette_history;
 pub mod panel_tiles;
+pub mod pick;
 pub mod pipeline;
 pub mod preferences;
 pub mod preview_writes;

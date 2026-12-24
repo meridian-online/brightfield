@@ -15,7 +15,7 @@ use super::{
 };
 
 /// Font size for text-mark labels, in logical pixels.
-const TEXT_MARK_SIZE: f32 = 11.0;
+pub(super) const TEXT_MARK_SIZE: f32 = 11.0;
 
 /// Renders a `text` mark: a string label centred at each `(x, y)` data position.
 /// The label content comes from the `text` channel: a string column as it is,

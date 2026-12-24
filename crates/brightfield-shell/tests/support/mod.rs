@@ -10,5 +10,6 @@ pub mod harness;
 pub mod http_stub;
 pub mod operations;
 pub mod orders_protocol;
+pub mod picks;
 pub mod scenes;
 pub mod shipped_protocol;
