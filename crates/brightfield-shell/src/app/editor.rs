@@ -38,9 +38,27 @@ pub struct Making {
     pub form_event: crate::operation_ui::FormEvent,
     /// Interactive grid-editing state while making `patch-rows`.
     pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// The destination the Destination modal last gave it, with the saved credential
+    /// set picked there. Its form may have changed the path since: ask
+    /// [`Making::credential_for`].
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl Making {
+    /// The saved credential set picked for `path`, by its id in the vault, when `path`
+    /// is still in the store it was picked for.
+    #[must_use]
+    pub fn credential_for(&self, path: &str) -> Option<&str> {
+        use crate::destination_picker::RemoteService;
+        let chosen = self.destination.as_ref()?;
+        let store = RemoteService::of_address(path)?;
+        (RemoteService::of_address(&chosen.path) == Some(store))
+            .then_some(chosen.credential.as_deref())
+            .flatten()
+    }
+
     /// **The form the operation asks with now**, when it has one: always for an
     /// operation kept on Enter, and for one kept at once only while it corrects its
     /// kept step. The first draft of an operation kept at once asks for nothing, so
