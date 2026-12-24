@@ -27,7 +27,7 @@ A split preserves behaviour. It changes where code lives and nothing else: not w
 
 A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct in place of the run of positional arguments, because a call of nine positional arguments does not say which is which and the lint is right about it.
 
-- **The struct is named for what it carries** (`ColumnListRequest`, `HeldTableContext`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
+- **The struct is named for what it carries** (`ComposeInputs`, `HeldTableContext`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
@@ -276,7 +276,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 ## What is left to split
 
-To list the source files over 5,000 lines, run `find crates -path '*/src/*' -name '*.rs' -exec wc -l {} + | sort -rn | head`; to list the attributes, `grep -rn 'allow(clippy::too_many_arguments)' crates`. Each file or function they name is still to split or to group.
+To list the source files over 5,000 lines, run `find crates -path '*/src/*' -name '*.rs' -exec wc -l {} + | awk '$1 > 5000 && $2 != "total"' | sort -rn`; to list the attributes, `grep -rn 'allow(clippy::too_many_arguments)' crates/*/src`. Each file or function they name is still to split or to group.
 
 ## Not done in a split
 

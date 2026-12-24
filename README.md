@@ -6,7 +6,7 @@ GPU-native desktop application for interactive data visualisation over large tab
 
 The goal is a tool that can interactively visualise and explore datasets from thousands to billions of records with fluid, GPU-rendered interactions, without the performance ceiling of browser-based rendering or the overhead of a webview shell — reached today for aggregating marks and not for row-level ones, which is the split [what makes an interaction fast](docs/interaction-speed.md) sets out and [`benchmarks/results/`](benchmarks/results/) measures.
 
-This README describes `main`, which can be ahead of the newest release. [`CHANGELOG.md`](CHANGELOG.md) says what each release holds, and the README at a release's tag describes that release.
+On the `main` branch, this README can describe changes that are not in a release yet. [`CHANGELOG.md`](CHANGELOG.md) says which release each change is in, and the README at a release's tag is the one for that release.
 
 ## Quick Start
 
@@ -64,7 +64,7 @@ The live window and the headless shot both run on the egui/wgpu stack. macOS (Me
 - **Mosaic spec compatibility** — author dashboards as portable YAML/JSON spec files; specs authored for Mosaic's web environment should work unchanged
 - **Reactive params** — single-value variables shared across components; slider and menu widgets drive live re-queries
 - **Cross-filtered selections** — first-class query predicates combine filters from multiple interactors across multiple views, with `intersect`, `union`, `single`, and cross-filter resolution
-- **Grammar-of-graphics marks** — dot, bar, rect, cell, text, rule, line, area, density (KDE), regression, geo (GeoJSON), hexbin, contour, raster/heatmap ([every mark and option it draws](docs/mosaic-support.md))
+- **Grammar-of-graphics marks** — dot, bar, rect, cell, text, rule, line, area, density (KDE), regression, geo (GeoJSON), hexbin, contour, raster/heatmap ([how much of Mosaic's published schema is supported, and which marks are not yet](docs/mosaic-support.md))
 - **Interactive navigation** — pan, zoom, brush (`intervalX/Y/XY`), toggle, nearest-point hover, highlight
 - **Multi-view composition** — `hconcat`, `vconcat`, `hspace`, `vspace` arrange plots, inputs, and legends into dashboards
 - **Query optimisation** — automatic pre-aggregation at pixel resolution, result caching, and interactions coalesced to the newest, with the query in flight interrupted. Interaction cost stops tracking row count *where a summary can be pre-computed*: 0.6 to 5.8 ms per gesture at ten million rows on an aggregating mark, against 65.7 to 91.2 ms without one (p50 to p95). [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
@@ -438,7 +438,7 @@ The three libraries are designed to compose: Arcform prepares data, FineType typ
 Brightfield's look — every colour, gap, radius, and the egui `Style`/`Visuals`/font
 bridge — comes from the [Meridian design system](https://github.com/meridian-online/design),
 consumed as two git dependencies: `meridian-design` (the framework-neutral tokens) and
-`meridian-egui` (the egui emitter). Both are pinned in the crates that use them.
+`meridian-egui` (the egui emitter). Both are pinned once, in the workspace root `Cargo.toml`, and the crates that use them inherit that entry.
 
 To iterate on a token or the theme bridge without a publish-and-bump round trip, clone the
 design repo **beside** this one so the two sit side by side:
