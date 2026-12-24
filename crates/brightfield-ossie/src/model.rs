@@ -64,7 +64,40 @@ impl Dataset {
     pub fn has_own_table(&self) -> bool {
         !self.meta.excluded && self.meta.folded_into.is_none() && self.meta.combined_into.is_none()
     }
+
+    /// Whether discovery called the dataset's role by little: one more `ROLE_MARGIN` of evidence
+    /// against it would have left the role unclear. An unclear role says so itself, and a dataset
+    /// the analyst decided is settled, so neither is marginal; nor is one with no scores, nor a part
+    /// of a combined table, whose scores are copied from the combined table.
+    #[must_use]
+    pub fn role_is_marginal(&self) -> bool {
+        if self.meta.decided_by == DecidedBy::Analyst
+            || self.meta.role == Role::Unclear
+            || self.meta.combined_into.is_some()
+        {
+            return false;
+        }
+        let Some(scores) = &self.meta.role_scores else {
+            return false;
+        };
+        let ranked = scores.ranked();
+        let [(top, first), (_, second), ..] = ranked.as_slice() else {
+            return false;
+        };
+        // Scores that put another role first do not describe the role the dataset has.
+        *top == self.meta.role
+            && (first + EPS < ROLE_FLOOR + ROLE_MARGIN || first - second + EPS < 2.0 * ROLE_MARGIN)
+    }
 }
+
+/// The score under which dovetail calls no role, leaving the table unclear.
+const ROLE_FLOOR: f64 = 0.5;
+
+/// The lead over the runner-up under which dovetail calls no role.
+const ROLE_MARGIN: f64 = 0.15;
+
+/// Absorbs float noise, so a lead of exactly the margin counts as clear, as dovetail counts it.
+const EPS: f64 = 1e-9;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
@@ -202,6 +235,23 @@ pub struct RoleScores {
     /// Roles Brightfield does not type, carried through a read and write unchanged.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl RoleScores {
+    /// The five roles a table can be called, highest score first and in dovetail's order on a tie.
+    /// Unclear is what a table is when none of them stands out, so it is not among them.
+    #[must_use]
+    pub fn ranked(&self) -> Vec<(Role, f64)> {
+        let mut ranked = vec![
+            (Role::Entity, self.entity),
+            (Role::Event, self.event),
+            (Role::Reference, self.reference),
+            (Role::Bridge, self.bridge),
+            (Role::Snapshot, self.snapshot),
+        ];
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ranked
+    }
 }
 
 /// How the parts of a combined table relate. A kind Brightfield does not know reads as
