@@ -1,0 +1,677 @@
+{
+  "example": "splom",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"body_mass","expression":"\"body_mass\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[2700,6300]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "y": {"column":"body_mass","expression":"\"body_mass\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "y": {"type":"linear","time":false,"domain":[2700,6300]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "y": {"column":"body_mass","expression":"\"body_mass\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[172,231]},
+        "y": {"type":"linear","time":false,"domain":[2700,6300]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"body_mass","expression":"\"body_mass\""},
+            "y": {"column":"body_mass","expression":"\"body_mass\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[2700,6300]},
+        "y": {"type":"linear","time":false,"domain":[2700,6300]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[172,231]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "y": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "y": {"type":"linear","time":false,"domain":[172,231]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "y": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[172,231]},
+        "y": {"type":"linear","time":false,"domain":[172,231]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"body_mass","expression":"\"body_mass\""},
+            "y": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[2700,6300]},
+        "y": {"type":"linear","time":false,"domain":[172,231]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[172,231]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"body_mass","expression":"\"body_mass\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[2700,6300]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_length","expression":"\"bill_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "y": {"column":"bill_length","expression":"\"bill_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "y": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"flipper_length","expression":"\"flipper_length\""},
+            "y": {"column":"bill_length","expression":"\"bill_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "flipper_length": {"type":"value","nulls":0,"min":172,"max":231,"sum":68713},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[172,231]},
+        "y": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    },
+    {
+      "marks": [
+        {"type":"frame","class":"Mark","channels":{"stroke":{"value":"#ccc"}}},
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"body_mass","expression":"\"body_mass\""},
+            "y": {"column":"bill_length","expression":"\"bill_length\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "body_mass": {"type":"value","nulls":0,"min":2700,"max":6300,"sum":1437000},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[2700,6300]},
+        "y": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[38.82222222,52.67407407],[3606.666667,5420]],
+          "predicate": "((\"bill_length\" BETWEEN 38.82222222222222 AND 52.67407407407407) AND (\"body_mass\" BETWEEN 3606.666666666667 AND 5420))",
+          "rows": 178
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[15.15333333,19.38444444],[3606.666667,5420]],
+          "predicate": "((\"bill_depth\" BETWEEN 15.153333333333332 AND 19.384444444444444) AND (\"body_mass\" BETWEEN 3606.666666666667 AND 5420))",
+          "rows": 103
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 2,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[186.4222222,216.1407407],[3606.666667,5420]],
+          "predicate": "((\"flipper_length\" BETWEEN 186.42222222222222 AND 216.14074074074074) AND (\"body_mass\" BETWEEN 3606.666666666667 AND 5420))",
+          "rows": 165
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 3,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[3580,5393.333333],[3606.666667,5420]],
+          "predicate": "((\"body_mass\" BETWEEN 3580 AND 5393.333333333333) AND (\"body_mass\" BETWEEN 3606.666666666667 AND 5420))",
+          "rows": 206
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 4,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[38.82222222,52.67407407],[186.8592593,216.5777778]],
+          "predicate": "((\"bill_length\" BETWEEN 38.82222222222222 AND 52.67407407407407) AND (\"flipper_length\" BETWEEN 186.85925925925926 AND 216.57777777777778))",
+          "rows": 180
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 5,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[15.15333333,19.38444444],[186.8592593,216.5777778]],
+          "predicate": "((\"bill_depth\" BETWEEN 15.153333333333332 AND 19.384444444444444) AND (\"flipper_length\" BETWEEN 186.85925925925926 AND 216.57777777777778))",
+          "rows": 138
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 6,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[186.4222222,216.1407407],[186.8592593,216.5777778]],
+          "predicate": "((\"flipper_length\" BETWEEN 186.42222222222222 AND 216.14074074074074) AND (\"flipper_length\" BETWEEN 186.85925925925926 AND 216.57777777777778))",
+          "rows": 235
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 7,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[3580,5393.333333],[186.8592593,216.5777778]],
+          "predicate": "((\"body_mass\" BETWEEN 3580 AND 5393.333333333333) AND (\"flipper_length\" BETWEEN 186.85925925925926 AND 216.57777777777778))",
+          "rows": 167
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 8,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[38.82222222,52.67407407],[15.21555556,19.44666667]],
+          "predicate": "((\"bill_length\" BETWEEN 38.82222222222222 AND 52.67407407407407) AND (\"bill_depth\" BETWEEN 15.215555555555554 AND 19.446666666666665))",
+          "rows": 150
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 9,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[15.15333333,19.38444444],[15.21555556,19.44666667]],
+          "predicate": "((\"bill_depth\" BETWEEN 15.153333333333332 AND 19.384444444444444) AND (\"bill_depth\" BETWEEN 15.215555555555554 AND 19.446666666666665))",
+          "rows": 220
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 10,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[186.4222222,216.1407407],[15.21555556,19.44666667]],
+          "predicate": "((\"flipper_length\" BETWEEN 186.42222222222222 AND 216.14074074074074) AND (\"bill_depth\" BETWEEN 15.215555555555554 AND 19.446666666666665))",
+          "rows": 140
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 11,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[3580,5393.333333],[15.21555556,19.44666667]],
+          "predicate": "((\"body_mass\" BETWEEN 3580 AND 5393.333333333333) AND (\"bill_depth\" BETWEEN 15.215555555555554 AND 19.446666666666665))",
+          "rows": 108
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 12,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[38.82222222,52.67407407],[39.02592593,52.87777778]],
+          "predicate": "((\"bill_length\" BETWEEN 38.82222222222222 AND 52.67407407407407) AND (\"bill_length\" BETWEEN 39.025925925925925 AND 52.87777777777777))",
+          "rows": 249
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 13,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[15.15333333,19.38444444],[39.02592593,52.87777778]],
+          "predicate": "((\"bill_depth\" BETWEEN 15.153333333333332 AND 19.384444444444444) AND (\"bill_length\" BETWEEN 39.025925925925925 AND 52.87777777777777))",
+          "rows": 146
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 14,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[186.4222222,216.1407407],[39.02592593,52.87777778]],
+          "predicate": "((\"flipper_length\" BETWEEN 186.42222222222222 AND 216.14074074074074) AND (\"bill_length\" BETWEEN 39.025925925925925 AND 52.87777777777777))",
+          "rows": 180
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 15,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "brush",
+          "value": [[3580,5393.333333],[39.02592593,52.87777778]],
+          "predicate": "((\"body_mass\" BETWEEN 3580 AND 5393.333333333333) AND (\"bill_length\" BETWEEN 39.025925925925925 AND 52.87777777777777))",
+          "rows": 176
+        }
+      ],
+      "changed": []
+    }
+  ]
+}

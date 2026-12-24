@@ -1,0 +1,65 @@
+- layer: 3
+  at: plot 1, mark 1 (areaY), fillOpacity
+  mosaic: '0.25'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (areaY), curve
+  mosaic: monotone-x
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (areaY), x
+  mosaic: 12 values, 1325376000000 to 1354320000000, sum 16078003200000 (#b8f033bb)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (areaY), y1
+  mosaic: 12 values, 16.7 to 35.6, sum 313.6 (#94a27d7b)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (areaY), y2
+  mosaic: 12 values, -7.1 to 10, sum 16.9 (#87ab5b25)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (areaY), fillOpacity
+  mosaic: '0.75'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (areaY), curve
+  mosaic: monotone-x
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (areaY), x
+  mosaic: 12 values, 1325376000000 to 1354320000000, sum 16078003200000 (#b8f033bb)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (areaY), y1
+  mosaic: 12 values, 8.19435 to 26.1121, sum 196.834 (#4e8e5ff9)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (areaY), y2
+  mosaic: 12 values, 2.69677 to 14.7694, sum 98.5344 (#fdaeb5a8)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 3 (ruleY)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
+  cause: common-marks
+- layer: 3
+  at: plot 1, x scale
+  mosaic: utc 1325376000000 to 1354320000000
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear -7.1 to 35.6
+  brightfield: none
+  cause: channel-expressions

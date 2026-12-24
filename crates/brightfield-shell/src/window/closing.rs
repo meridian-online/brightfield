@@ -830,6 +830,15 @@ impl MeridianApp {
                     (doc.generated_text_saved() && doc.stepped_back_to().is_none())
                         .then(|| name.into_owned())
                 })
+                .or_else(|| {
+                    // Saved into the generated file of the chart behind a draft.
+                    self.charts
+                        .doc
+                        .text_saved_behind_draft()
+                        .then(|| self.opened_chart_keep_file())
+                        .flatten()
+                        .and_then(|file| Some(file.file_name()?.to_string_lossy().into_owned()))
+                })
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
         );
         let chart_edits = edits.len();
@@ -1082,6 +1091,73 @@ impl MeridianApp {
     }
 
     fn keep_unsaved_inner(&mut self, include_model: bool) -> Result<(), String> {
+        let in_view = self.keep_unsaved_in_view(include_model);
+        // Kept last, so it is the newest version of its file: a draft no cell
+        // was picked on is kept against the same one.
+        let behind = self.keep_text_behind_the_draft();
+        in_view.and(behind.map(|_| ()))
+    }
+
+    /// Keep text the YAML editor saved into the generated file of the chart a
+    /// draft took the place of, as a version of the file a Save of that chart
+    /// would write, answering that file. `None` while there is no such text.
+    ///
+    /// # Errors
+    ///
+    /// A window with no Protocol to keep it beside, and
+    /// [`crate::app::ChartDoc::keep_text_at`]'s.
+    pub(super) fn keep_text_behind_the_draft(&mut self) -> Result<Option<PathBuf>, String> {
+        if !self.charts.doc.text_saved_behind_draft() {
+            return Ok(None);
+        }
+        let file = self
+            .opened_chart_keep_file()
+            .ok_or_else(|| NO_PROTOCOL_TO_KEEP_BESIDE.to_string())?;
+        let Some(stash) = self.charts.draft_stash.as_mut() else {
+            return Ok(None);
+        };
+        let history = self.history.as_ref();
+        let kept = self
+            .charts
+            .doc
+            .with_stashed(stash, |doc| doc.keep_text_at(&file, history));
+        self.charts.doc.versions_mut().invalidate();
+        kept.map(|()| Some(file))
+    }
+
+    /// The file unsaved work on the held table's own chart is kept as a
+    /// version of, a draft or a saved chart over it aside. `None` for a window
+    /// with no Protocol to keep versions beside.
+    fn opened_chart_keep_file(&self) -> Option<PathBuf> {
+        let model = &self.protocol.doc.model;
+        let Some(source) = model.source() else {
+            // Never key unsaved pending steps against `arcform.yaml`: a
+            // comment-only version recorded under the manifest path would count
+            // against the manifest's retention bound and overwrite
+            // `arcform.yaml` if restored. Key them under a dedicated
+            // non-manifest companion path in the Protocol folder instead.
+            return self
+                .editable_protocol_dir()
+                .map(|dir| dir.join(".brightfield-unsaved-steps.yaml"));
+        };
+        // Edits over a moved table are kept under that table's own dashboard
+        // companion path, so they never collide with the opened table's chart
+        // history or trap navigation.
+        Some(match self.moved.as_ref() {
+            Some(moved) => {
+                let label = model
+                    .tabular_label_of(&moved.node)
+                    .or_else(|| model.label_of(&moved.node))
+                    .unwrap_or(&moved.node);
+                brightfield_model::panel_capture::table_dashboard_file(&source.dir, label)
+            }
+            None => source.chart_file(),
+        })
+    }
+
+    /// [`Self::keep_unsaved_inner`] for the work in view: the YAML editor's
+    /// buffer, the model pane's draft and the chart document's own.
+    fn keep_unsaved_in_view(&mut self, include_model: bool) -> Result<(), String> {
         // Attempt each unsaved surface so a failure on one (for example, an
         // editor buffer) does not skip keeping the others in Versions.
         let mut first_err: Option<String> = None;
@@ -1095,7 +1171,7 @@ impl MeridianApp {
         }
         // A column kept while its page loaded is one of the edits kept.
         self.charts.doc.settle_shelf_keep();
-        if !self.charts.doc.has_unsaved_work() {
+        if !self.charts.doc.has_unsaved_work_in_view() {
             return first_err.map_or(Ok(()), Err);
         }
         // A Protocol's panel open from its tile is kept as a version of its
@@ -1111,37 +1187,14 @@ impl MeridianApp {
             }
             return first_err.map_or(Ok(()), Err);
         }
-        let file = if let Some(source) = self.protocol.doc.model.source() {
-            // A draft is kept as a version of the file its Save would write, a
-            // saved chart as one of its own file, and edits over a moved table
-            // under that table's own dashboard companion path so they never
-            // collide with the opened table's chart history or trap navigation.
+        // A draft is kept as a version of the file its Save would write, and a
+        // saved chart as one of its own file.
+        let file = self.opened_chart_keep_file().map(|own| {
             self.draft_target()
                 .or_else(|| self.saved_chart_file())
-                .unwrap_or_else(|| {
-                    if let Some(moved) = self.moved.as_ref() {
-                        let label = self
-                            .protocol
-                            .doc
-                            .model
-                            .tabular_label_of(&moved.node)
-                            .or_else(|| self.protocol.doc.model.label_of(&moved.node))
-                            .unwrap_or(&moved.node);
-                        brightfield_model::panel_capture::table_dashboard_file(&source.dir, label)
-                    } else {
-                        source.chart_file()
-                    }
-                })
-        } else if let Some(dir) = self.editable_protocol_dir() {
-            // Never key unsaved pending steps against `arcform.yaml`: a
-            // comment-only version recorded under the manifest path would count
-            // against the manifest's retention bound and overwrite
-            // `arcform.yaml` if restored. Key them under a dedicated
-            // non-manifest companion path in the Protocol folder instead.
-            self.draft_target()
-                .or_else(|| self.saved_chart_file())
-                .unwrap_or_else(|| dir.join(".brightfield-unsaved-steps.yaml"))
-        } else {
+                .unwrap_or(own)
+        });
+        let Some(file) = file else {
             first_err.get_or_insert_with(|| NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
             return first_err.map_or(Ok(()), Err);
         };
@@ -1221,7 +1274,17 @@ impl MeridianApp {
         } else {
             PromoteReopen::Sync
         };
+        // A Save that could only keep YAML text in Versions says so in a banner, which nobody
+        // would read once a quit closed the window: that quit waits, and the next one goes
+        // through (`quitting_with_a_save_that_only_kept_the_text_stays_to_say_so`). Any other way
+        // out goes ahead with the banner up. An earlier Save's banner is taken down first, so it
+        // holds nothing up.
+        let text_kept = NotificationId::new(super::draft_save::TEXT_KEPT_BANNER);
+        self.notifications.dismiss(text_kept);
         if self.save_for_close_with_reopen(ctx, reopen_promoted) {
+            if matches!(to, Leaving::Quit) && self.notifications.iter().any(|n| n.id == text_kept) {
+                return;
+            }
             self.go(ctx, to);
         } else {
             // The save failed, so the way out is dropped, as Keep editing drops it.

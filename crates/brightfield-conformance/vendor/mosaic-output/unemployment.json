@@ -1,0 +1,33 @@
+{
+  "example": "unemployment",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "fill": {"column":"rate","expression":"\"rate\""},
+            "title": {"column":"title","expression":"concat(rate, '%')"},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 3219,
+            "summary": {
+              "geometry": {"type":"value","nulls":0,"distinct":3219,"common":{"box -100.0034 35.8425 -99.3825 36.5933":1,"box -100.0034 36.5924 -99.2963 37.0013":1,"box -100.0501 33.7335 -99.4758 34.2420":1,"box -100.0644 29.6237 -99.6014 30.0825":1,"box -100.0680 47.3272 -99.2640 47.8470":1}},
+              "rate": {"type":"value","nulls":0,"min":1.6,"max":26.4,"sum":17457.7},
+              "title": {"type":"value","nulls":0,"distinct":154,"common":{"4.5%":92,"4.6%":92,"4.8%":90,"5.1%":87,"4.9%":84}}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "color": {"type":"threshold","time":false,"domain":[3.2,3.8,4.4,4.8,5.2,5.7,6.5,7.6]},
+        "projection": {"type":"albers-usa"}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}

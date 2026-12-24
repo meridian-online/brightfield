@@ -961,6 +961,45 @@ plot:
         );
     }
 
+    /// A selection only an interactor's `as:` names is served from a cube as a
+    /// declared one is, with the rows the direct query returns.
+    #[test]
+    fn an_undeclared_selection_is_served_from_the_cube() {
+        const UNDECLARED: &str = r#"
+data:
+  events_base: { query: "SELECT (i % 200) AS x, (i % 100) AS y FROM range(20000) t(i)" }
+vconcat:
+  - plot:
+      - mark: densityX
+        data: { from: events_base, filterBy: $brush }
+        x: x
+  - plot:
+      - mark: densityX
+        data: { from: events_base }
+        x: y
+      - select: intervalX
+        as: $brush
+"#;
+        let brushed = |predicate| {
+            let mut coord = coordinator_from(UNDECLARED);
+            let at_rest = column_f64(&coord.chart_rows(0).expect("rows at rest"), "__bf_count");
+            coord.apply(Interaction::Select {
+                name: "brush".to_string(),
+                contributor: ComponentPath("root/vconcat[99]".to_string()),
+                predicate,
+            });
+            let stats = coord.session().preagg_stats().clone();
+            let counts = column_f64(&coord.chart_rows(0).expect("brushed rows"), "__bf_count");
+            assert_ne!(counts, at_rest, "the brush narrows the chart");
+            (stats.cubes_built, stats.cube_hits, counts)
+        };
+        let (built, hits, served) = brushed(structured_y_interval(10.0, 49.0));
+        assert_eq!((built, hits), (1, 1), "served from one cube");
+        let (built, _, direct) = brushed(string_y_interval(10.0, 49.0));
+        assert_eq!(built, 0, "the string predicate is queried directly");
+        assert_eq!(served, direct);
+    }
+
     /// Fallback matrix: shapes the cube must NOT serve still work, directly.
     #[test]
     fn non_derivable_shapes_fall_back_to_the_direct_query() {

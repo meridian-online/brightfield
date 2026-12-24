@@ -100,17 +100,17 @@ fn dfconf_cli_reports_per_layer_cell_counts() {
             "ten curated specs per layer: {line}"
         );
     }
-    // Layers 1 and 2 are gated; 3 and 4 are accounted for by the registry.
     assert!(
         layer_lines[0].contains("passed=10"),
         "layer 1 gates all ten: {}",
         layer_lines[0]
     );
-    assert!(
-        layer_lines[2].contains("suppressed=10") && layer_lines[3].contains("suppressed=10"),
-        "layers 3 and 4 are suppressed against a written deviation record, not \
-         silently pending:\n{stdout}"
-    );
+    for line in &layer_lines[2..] {
+        assert!(
+            line.contains("suppressed=0") && !line.contains("passed=0 "),
+            "layers 3 and 4 judge the examples themselves: {line}"
+        );
+    }
 
     let summary = stdout
         .lines()

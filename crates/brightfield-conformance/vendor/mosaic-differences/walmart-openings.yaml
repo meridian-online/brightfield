@@ -1,0 +1,20 @@
+- layer: 3
+  at: plot 1, mark 2 (geo), stroke
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 1, mark 3 (dot), fy
+  mosaic: 3109 values, 1960 to 2000, sum 6177920
+  brightfield: not read
+  cause: facet-of-one-side
+- layer: 3
+  at: plot 1, mark 4 (axisFy)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: axisFy'
+  cause: common-marks
+- layer: 3
+  at: plot 1, fy scale
+  mosaic: band, 1960 first, 2000 last, 5 values, 1960 to 2000, sum 9900 (#5ef29259)
+  brightfield: none
+  cause: facet-of-one-side
