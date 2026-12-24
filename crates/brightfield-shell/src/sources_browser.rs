@@ -269,13 +269,6 @@ impl Place {
 /// The label of the places' last entry in the managed edition, which asks for a folder to grant.
 pub const GRANT_A_FOLDER: &str = "Allow access to a folder…";
 
-/// The analyst's own home folder. Under App Sandbox the home the app is given is its container,
-/// whose Downloads is a link to the analyst's: listed through it, a file added would be recorded
-/// in the Protocol by its container path.
-pub(crate) fn home() -> PathBuf {
-    crate::protocols_dir::home_outside_container(&std::env::home_dir().unwrap_or_default())
-}
-
 /// The places the browser offers on this Mac: the home folder, its Desktop, Documents and
 /// Downloads, the Protocols folder, and each volume mounted under `/Volumes` (a removable disk
 /// among them), leaving out a folder that is not there.
@@ -285,7 +278,7 @@ pub(crate) fn home() -> PathBuf {
 /// (`the_sources_browser_lists_granted_places_and_downloads`).
 #[must_use]
 pub fn places() -> Vec<Place> {
-    let home = home();
+    let home = crate::protocols_dir::home();
     if !crate::edition::current().allows(crate::edition::Capability::UngrantedPaths) {
         return granted_places(&crate::grants::store().folders(), &home.join("Downloads"));
     }
@@ -445,7 +438,7 @@ impl Browser {
     /// home folder when there is no source, over this Mac's [`places`].
     #[must_use]
     pub fn open_at(first_source: Option<&Path>, fs: &dyn Listing) -> Self {
-        let home = home();
+        let home = crate::protocols_dir::home();
         // The managed edition cannot list the home folder, so it opens on Downloads, which it can.
         let start = if crate::edition::current().allows(crate::edition::Capability::UngrantedPaths)
         {

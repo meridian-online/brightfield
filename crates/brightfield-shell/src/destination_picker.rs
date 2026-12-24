@@ -34,8 +34,8 @@ use crate::edition::Edition;
 use crate::operation_ui::{Draft, FormEvent};
 use crate::operator_ui::OperatorFieldCx;
 use crate::protocol::{mono_font, ui_font};
+use crate::protocols_dir::home;
 use crate::secrets::{CredentialKind, CredentialsVault, GroupTemplate};
-use crate::sources_browser::home;
 use crate::storage_browser::{
     StorageBrowser, StorageCredential, StorageEntry, StorageEntryKind, StorageFailure,
     StorageLister, StorageRequest,
