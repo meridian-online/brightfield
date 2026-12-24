@@ -24,11 +24,10 @@ The profile pass (`Profiler` in `brightfield-engine`) runs on any DuckDB connect
 
 ## How columns are ordered
 
-The grid's columns can be ordered by a field: index, name, valid share, median or range (`column_order` in `brightfield-shell`). What is kept is the field and its direction (`GridSort` in the workbench's layout file), not the rule, so a change to the rule reorders a saved layout without migrating it.
+The Columns tab's list can be ordered by a field: source order, name, valid share or distinct count (`column_order` in `brightfield-shell`). What is kept is the field and its direction (`GridSort` in the workbench's layout file), not the rule, so a change to the rule reorders a saved layout without migrating it.
 
 - Index ascending is the source order; a second click on a heading reverses it, and a click on a new heading starts ascending.
-- Median and range group columns by kind: numbers, then dates and timestamps, then times of day, then text. Within a kind a number sorts by its median or its minimum, a date or time by its rendered quantile or minimum, and a text column by its most frequent value. Times of day are their own kind because "12:30:00" and "2020-01-01" compared as text interleave.
-- A descending sort reverses both the kinds and the order within each. A column with no value for the field (an all-null column, a NaN median, a table of no rows for the valid share) stays last in both directions, and ties keep the source order in both, since the sort is stable over a reversed comparison rather than a reversed list.
+- A column with no value for the field (a table of no rows for the valid share) stays last in both directions, and ties keep the source order in both, since the sort is stable over a reversed comparison rather than a reversed list.
 
 ## How a step's table is read
 
@@ -47,4 +46,4 @@ When the canvas holds a table a later step makes, the inspector describes that t
 - A read the inspector started is stopped when the canvas moves off the table, so the grid's own reads of the next table do not wait behind it. The preview gate runs one read at a time.
 - While the columns are being read, the inspector says "Reading the columns of *table*…" rather than drawing an empty list.
 
-The column's full sections (what it is, its values and what can be done with it) are drawn on top of this profile by a later change.
+The column's full sections (what it is, its values and what can be done with it) are drawn on top of this profile by the inspector's Column section (`docs/inspector.md`).
