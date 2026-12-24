@@ -23,7 +23,7 @@ use crate::design::Mode;
 use crate::join_profile_ui::{
     draw_collapsed_strip, draw_join_grid_tabs, draw_workbench, BarSlice, JoinGridTabsDrawn,
     JoinWorkbenchAction, JoinWorkbenchDrawn, JoinWorkbenchMode, JoinWorkbenchState, KeyFilter,
-    COLLAPSED_STRIP_HEIGHT, MAX_WORKBENCH_HEIGHT, MIN_WORKBENCH_HEIGHT,
+    COLLAPSED_STRIP_HEIGHT,
 };
 use crate::join_profile_worker::{
     join_profile_warning_mark, JoinProfileCacheKey, JoinProfileEvent, JoinProfileWorker,
@@ -1429,8 +1429,8 @@ pub(super) fn draw_grid_join_in_body(
     let wb_height = if overlay.state.expanded {
         overlay
             .state
-            .expanded_height()
-            .min((rest.height() * 0.55).max(COLLAPSED_STRIP_HEIGHT))
+            .expanded_height(rest.height() * 0.55)
+            .min(rest.height())
     } else {
         COLLAPSED_STRIP_HEIGHT
     };

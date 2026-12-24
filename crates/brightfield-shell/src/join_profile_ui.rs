@@ -119,12 +119,14 @@ pub struct JoinWorkbenchState {
 
 impl JoinWorkbenchState {
     /// The height the expanded workbench takes: the height the person set,
-    /// plus the Changes bar when a key fix is on. The bar adds to the panel,
-    /// so the columns above it keep what they showed.
-    pub(crate) fn expanded_height(&self) -> f32 {
+    /// held to the host's `cap`, plus the Changes bar when a key fix is on.
+    /// The bar adds to the panel, so the columns above it keep what they
+    /// showed.
+    pub(crate) fn expanded_height(&self, cap: f32) -> f32 {
         let set = self
             .height
-            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
+            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT)
+            .min(cap);
         if self.cleaning.is_empty() {
             set
         } else {
@@ -922,7 +924,11 @@ pub fn draw_workbench(
     state.height = state
         .height
         .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
-    let total_height = state.expanded_height();
+    // Where the host has less room than this, the columns give way and the
+    // Changes bar stays.
+    let total_height = state
+        .expanded_height(f32::INFINITY)
+        .min(ui.available_height());
     let ctx = WorkbenchCtx {
         mode_ctx,
         left_cols,
@@ -3791,6 +3797,35 @@ mod tests {
         assert_eq!(after.summary_bars.len(), before.summary_bars.len());
     }
 
+    /// A host on a short pane hands over less room than the panel asks for.
+    #[test]
+    fn a_short_host_keeps_the_whole_changes_bar_in_view() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        state.profile = Some(unmatched_profile());
+        state.cleaning.normalise.trim_spaces = true;
+        let cols = vec!["country".to_string(), "code".to_string()];
+        let mode_ctx = JoinWorkbenchMode::GridDraft;
+
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 200.0), |ui| {
+            draw_workbench(ui, &mut state, &mode_ctx, &cols, &cols, Mode::Light)
+        });
+
+        let undo = drawn
+            .action_buttons
+            .iter()
+            .find(|(label, _)| label == "Undo all")
+            .expect("Undo all drew")
+            .1;
+        assert!(undo.max.y <= 200.0, "Undo all is below the pane: {undo:?}");
+    }
+
     #[test]
     fn expanded_workbench_renders_three_columns_venn_bars_normalise_and_changes_bar() {
         let ctx = egui::Context::default();
@@ -4604,7 +4639,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_viewport_stays_bounded_within_state_height_without_top_bar_overlap() {
+    fn narrow_viewport_stays_bounded_within_its_height_without_top_bar_overlap() {
         let ctx = egui::Context::default();
         crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
 
@@ -4632,10 +4667,10 @@ mod tests {
             draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
         });
         assert!(
-            drawn.rect.height() <= state.height + 6.0,
-            "narrow workbench height {} exceeded state.height {}",
+            drawn.rect.height() <= state.expanded_height(f32::INFINITY) + 6.0,
+            "narrow workbench height {} exceeded its height {}",
             drawn.rect.height(),
-            state.height
+            state.expanded_height(f32::INFINITY)
         );
 
         // No two action buttons may overlap each other, and every recorded rect
@@ -4673,10 +4708,10 @@ mod tests {
             )
         });
         assert!(
-            drawn_warn.rect.height() <= state.height + 6.0,
-            "narrow workbench with schema warning height {} exceeded state.height {}",
+            drawn_warn.rect.height() <= state.expanded_height(f32::INFINITY) + 6.0,
+            "narrow workbench with schema warning height {} exceeded its height {}",
             drawn_warn.rect.height(),
-            state.height
+            state.expanded_height(f32::INFINITY)
         );
     }
 
