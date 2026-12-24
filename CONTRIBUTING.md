@@ -114,7 +114,7 @@ We close fully automated submissions, and changes their author cannot explain.
 
 - Keep it to one change, and say what it does and why.
 - Read [REVIEW.md](REVIEW.md). It is the checklist we review against.
-- Add a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) if someone using Brightfield would notice the change.
+- Add a file to [`changelog.d/`](changelog.d/README.md) if someone using Brightfield would notice the change. Do not edit `CHANGELOG.md`.
 - Check the licence of each dependency you add. Permissive licences such as MIT, BSD and Apache-2.0 are fine. We do not accept GPL or AGPL dependencies. Name any other licence in the pull request so we can decide.
 
 ## Licence

@@ -361,6 +361,9 @@ pub(crate) struct TypedWhere {
     pub(crate) rows: Option<u64>,
     /// The column band of the rows the condition keeps.
     pub(crate) statistics: crate::data_grid::PreviewStatistics,
+    /// Whether the rows are an earlier text's, kept on screen while the
+    /// statement as it stands is refused.
+    pub(crate) faded: bool,
 }
 
 /// The band's state: the field being edited, if one is, the typed filter the
@@ -752,6 +755,7 @@ impl ChartDoc {
             page,
             rows,
             statistics,
+            faded: false,
         });
     }
 
@@ -770,6 +774,16 @@ impl ChartDoc {
     #[must_use]
     pub fn typed_where_statistics(&self) -> Option<&crate::data_grid::PreviewStatistics> {
         self.grid_foot.typed.as_ref().map(|typed| &typed.statistics)
+    }
+
+    /// Whether the rows of the typed filter the grid previews are drawn faded,
+    /// being those of an earlier text: false while it previews none.
+    #[must_use]
+    pub fn typed_where_faded(&self) -> bool {
+        self.grid_foot
+            .typed
+            .as_ref()
+            .is_some_and(|typed| typed.faded)
     }
 
     /// The condition of the typed filter the grid previews, while it previews

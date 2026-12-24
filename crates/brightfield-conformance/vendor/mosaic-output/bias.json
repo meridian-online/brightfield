@@ -1,0 +1,52 @@
+{
+  "example": "bias",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"t","expression":"\"t\""},
+            "y": {"column":"y","expression":"v + 0"},
+            "fill": {"value":"steelblue"}
+          },
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "t": {"type":"value","nulls":0,"min":0,"max":50000,"sum":1250025000},
+              "y": {"type":"value","nulls":0,"min":-114.4239635,"max":36.68711471,"sum":-1398623.811}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,50000]},
+        "y": {"type":"linear","time":false,"domain":[-114.4239635,36.68711471]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"slider","as":"point","min":0,"max":1000,"step":1}],
+  "actions": [
+    {
+      "input": 0,
+      "action": "move to",
+      "selections": [{"name":"point","value":500}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 50001,
+            "summary": {
+              "t": {"type":"value","nulls":0,"min":0,"max":50000,"sum":1250025000},
+              "y": {"type":"value","nulls":0,"min":385.5760365,"max":536.6871147,"sum":23601876.19}
+            }
+          },
+          "channels": {"y":{"column":"y","expression":"v + 500"}}
+        }
+      ]
+    }
+  ]
+}

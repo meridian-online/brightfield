@@ -295,6 +295,12 @@ pub struct ProtocolModel {
     model_joins: Option<ModelJoins>,
     /// See [`ProtocolInputs::manifest_dir`].
     manifest_dir: Option<PathBuf>,
+    /// The files the Protocol's record of its sources names, by their path in
+    /// lower case, which is how arc names the asset: what a file's row on the
+    /// spine is spelled from.
+    written_paths: BTreeMap<String, PathBuf>,
+    /// The analyst's home folder, which a file's row reads from as `~`.
+    home: PathBuf,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
     /// frame so the Outline's `z` and the inspector's heading cannot name two
@@ -429,6 +435,15 @@ impl ProtocolModel {
             reading_refused: inputs.reading_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
+            written_paths: inputs
+                .manifest_dir
+                .as_deref()
+                .and_then(|dir| crate::own_files::read_sources(dir).ok())
+                .into_iter()
+                .flat_map(|sources| sources.tables)
+                .map(|t| (t.file.to_string_lossy().to_lowercase(), t.file))
+                .collect(),
+            home: crate::protocols_dir::home(),
             manifest_dir: inputs.manifest_dir,
             selected_column: None,
             previewed_columns: None,
@@ -800,9 +815,21 @@ pub struct ProtocolDoc {
     /// place. Set by the window each frame, read by the Step section and the
     /// spine's step menu.
     pub edit_step_refusal: Option<String>,
+    /// Whether the Protocol has a file on disk for **Step settings** to read. A
+    /// data file opened and not saved has none. Set by the window each frame.
+    pub holds_manifest: bool,
     /// The saved operator step a reader asked to edit this frame, from the
     /// Step section's **Edit step** or a step row's menu. Taken by the window.
     edit_step_ask: Option<String>,
+    /// The settings of the saved step the Step section describes, or `None`
+    /// where it describes no such step. Set by the window each frame.
+    pub step_settings: Option<crate::step_settings::SettingsView>,
+    /// The saved step whose settings a reader asked to set this frame, from the
+    /// Step section's **Step settings** or a step row's menu. Taken by the window.
+    step_settings_ask: Option<String>,
+    /// The parameters the Protocol declares, for the Run parameters section.
+    /// Set by the window each frame.
+    pub run_params: Vec<crate::run_params::ParamField>,
     /// The condition of the saved filter the Step section describes, or `None`
     /// where it describes no such step. Set by the window each frame.
     pub filter_condition: Option<FilterCondition>,
@@ -1480,6 +1507,17 @@ impl ProtocolDoc {
         self.edit_step_ask.take()
     }
 
+    /// Ask to set the settings of the saved step `step`, as **Step settings**
+    /// does. Answered by the window after the panes draw.
+    pub fn ask_step_settings(&mut self, step: &str) {
+        self.step_settings_ask = Some(step.to_string());
+    }
+
+    /// Take the saved step whose settings a reader asked for this frame, if any.
+    pub fn take_step_settings_ask(&mut self) -> Option<String> {
+        self.step_settings_ask.take()
+    }
+
     /// Take what the condition field asked for this frame, if anything.
     pub fn take_condition_edit(&mut self) -> Option<ConditionEdit> {
         self.condition_edit.take()
@@ -1511,7 +1549,11 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            holds_manifest: false,
             edit_step_ask: None,
+            step_settings: None,
+            step_settings_ask: None,
+            run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
             spine_pick: None,
@@ -1563,7 +1605,11 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            holds_manifest: false,
             edit_step_ask: None,
+            step_settings: None,
+            step_settings_ask: None,
+            run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
             spine_pick: None,

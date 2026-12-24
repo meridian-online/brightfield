@@ -1,0 +1,45 @@
+- layer: 3
+  at: plot 1, mark 1 (heatmap), x cells
+  mosaic: 0.0851393 wide
+  brightfield: 0.275 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (heatmap), y cells
+  mosaic: 0.0376682 wide
+  brightfield: 0.084 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (heatmap), fill
+  mosaic: '1332 values, 3 different: Adelie x586, Gentoo x476, Chinstrap x270'
+  brightfield: not read
+  cause: grid-colours
+- layer: 3
+  at: plot 1, mark 2 (contour), x cells
+  mosaic: 0.0851393 wide
+  brightfield: 0.275 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (contour), y cells
+  mosaic: 0.0376682 wide
+  brightfield: 0.084 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (contour), stroke
+  mosaic: '1332 values, 3 different: Adelie x586, Gentoo x476, Chinstrap x270'
+  brightfield: not read
+  cause: grid-colours
+- layer: 3
+  at: plot 1, mark 3 (dot), fill
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 1, color scale
+  mosaic: ordinal Adelie to Chinstrap to Gentoo
+  brightfield: linear 0 to 0.125592
+  cause: grid-colours
+- layer: 3
+  at: plot 1, opacity scale
+  mosaic: linear 0 to 0.0172204
+  brightfield: none
+  cause: grid-colours

@@ -403,7 +403,13 @@ fn every_place_names_an_operation_by_its_title() {
     // Ribbon entries, menu bar rows, and unmet-need sentences for every built operation.
     let menus = menu_rows(&Situation::default(), Sheet::None);
     for ui in operation_ui::built() {
-        let title = expected_title(ui.long_name);
+        let catalogue_title = expected_title(ui.long_name);
+        // Read a file opens the Add sources sheet, and its command is called what the sheet is.
+        let title = if ui.starts == [Start::SourcesBrowser] {
+            "Add sources".to_string()
+        } else {
+            catalogue_title.clone()
+        };
         let ribbon = ribbon_views(
             &stage_commands(ui.stage),
             &Situation::default(),
@@ -467,8 +473,8 @@ fn every_place_names_an_operation_by_its_title() {
         };
         if let Err(refused) = (ui.begin)(&empty) {
             assert!(
-                refused.starts_with(&title),
-                "begin refusal for {} should start with {title:?}, got {refused:?}",
+                refused.starts_with(&catalogue_title),
+                "begin refusal for {} should start with {catalogue_title:?}, got {refused:?}",
                 ui.long_name
             );
         }

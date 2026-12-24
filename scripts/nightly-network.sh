@@ -51,6 +51,12 @@
 #       - the Splink form's step run through `uv`, which resolves Splink from
 #         the network. It needs `uv` on PATH.
 #
+#   the conformance binary, with --require-all
+#       - each published Mosaic example compared with what Mosaic made of it.
+#         Seven read their data with DuckDB's spatial extension, which a
+#         pull request's gate leaves out with a network or without; here a
+#         missing extension fails.
+#
 # PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
 # above did, so a network failure never hides them):
 #
@@ -259,6 +265,13 @@ fi
 
 if [ "$mode" = drift ]; then
   exit "$failed"
+fi
+
+conformance_code=0
+cargo run --locked --bin conformance -- --layers 3,4 --corpus observed --require-all || conformance_code=$?
+if [ "$conformance_code" -ne 0 ]; then
+  error "the Mosaic examples were not all compared, or differ" "conformance --require-all exited ${conformance_code} - read the lines marked FAIL and the 'not compared' line above"
+  failed=1
 fi
 
 # A failure above is remembered, not acted on yet: the bundle tests below run

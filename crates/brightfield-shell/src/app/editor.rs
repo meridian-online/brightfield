@@ -38,9 +38,27 @@ pub struct Making {
     pub form_event: crate::operation_ui::FormEvent,
     /// Interactive grid-editing state while making `patch-rows`.
     pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// The destination the Destination modal last gave it, with the saved credential
+    /// set picked there. Its form may have changed the path since: ask
+    /// [`Making::credential_for`].
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl Making {
+    /// The saved credential set picked for `path`, by its id in the vault, when `path`
+    /// is still in the store it was picked for.
+    #[must_use]
+    pub fn credential_for(&self, path: &str) -> Option<&str> {
+        use crate::destination_picker::RemoteService;
+        let chosen = self.destination.as_ref()?;
+        let store = RemoteService::of_address(path)?;
+        (RemoteService::of_address(&chosen.path) == Some(store))
+            .then_some(chosen.credential.as_deref())
+            .flatten()
+    }
+
     /// **The form the operation asks with now**, when it has one: always for an
     /// operation kept on Enter, and for one kept at once only while it corrects its
     /// kept step. The first draft of an operation kept at once asks for nothing, so
@@ -225,6 +243,27 @@ impl ChartDoc {
     /// Close the open `op:` operator step form and return it.
     pub(crate) fn take_making_operator(&mut self) -> Option<crate::operator_form::MakingOperator> {
         self.making_operator.take()
+    }
+
+    /// The step settings form currently open, if any.
+    #[must_use]
+    pub const fn making_settings(&self) -> Option<&crate::step_settings::MakingSettings> {
+        self.making_settings.as_ref()
+    }
+
+    /// Mutable access to the open step settings form.
+    pub fn making_settings_mut(&mut self) -> Option<&mut crate::step_settings::MakingSettings> {
+        self.making_settings.as_mut()
+    }
+
+    /// Open a step settings form on the document.
+    pub(crate) fn set_making_settings(&mut self, making: crate::step_settings::MakingSettings) {
+        self.making_settings = Some(making);
+    }
+
+    /// Close the open step settings form and return it.
+    pub(crate) fn take_making_settings(&mut self) -> Option<crate::step_settings::MakingSettings> {
+        self.making_settings.take()
     }
 
     /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values

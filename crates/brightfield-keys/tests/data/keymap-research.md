@@ -150,6 +150,7 @@ mark's cell rather than popping out, because Esc is the way out. On a settings r
 | `go-to-x-cell` | `x` | 3 / 5 / 3 | `x` = the x channel, printed on the cell; the Shelf context keeps it apart from `cycle-axis-lock` |
 | `go-to-y-cell` | `y` | 3 / 5 / 3 | `y` = the y channel, printed on the cell; the Shelf context keeps it apart from `yank-address` |
 | `go-to-colour-cell` | `c` | 3 / 5 / 3 | `c` = colour, printed on the cell; the Shelf context keeps it apart from `cycle-colour-scheme` |
+| `add-shelf-layer` | `a` | 3 / 5 / 4 | `a` = add, the button's own word; opens the Add layer sheet from the band or an open list; a Data verb |
 | `move-shelf-next-row` | `j` · `down` | 5 / 4 / 5 | home-row `j` = down/next (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `j` |
 | `move-shelf-prev-row` | `k` · `up` | 5 / 4 / 5 | home-row `k` = up/prev (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `k` |
 | `move-shelf-left` | `h` · `left` | 5 / 4 / 5 | home-row `h` = left (vim), as drawn: mark, x, y, colour run left to right; stops at the mark |
@@ -325,8 +326,8 @@ drawn is never written anywhere.
 | `show-model-file` | `3` | 2 / 3 / 3 | `3` = the third of the three views; the file is the model as written |
 
 The model pane's reshape verbs change the model itself: keep or drop a join, add one or change its
-keys, give a table another role, fold or unfold it, leave it out or bring it back, and retype a column.
-Each writes the Ossie file, so all ten are **Data**-tier spec edits, and each acts on what is selected,
+keys, give a table another role, fold or unfold it, split a combined one, leave it out or bring it back, and retype a column.
+Each writes the Ossie file, so all eleven are **Data**-tier spec edits, and each acts on what is selected,
 addressed by its name in the model (`relationship.<name>`, `dataset.<name>`) rather than by where it is
 drawn. They apply at the model altitude only. Their keys keep off `h j k l`, `v` and the digits, and off
 the bare letters the chart already binds in the same context (`a`, `c`, `d`, `x`), whose shifted forms
@@ -347,6 +348,7 @@ it takes the shifted form of the role key beside it.
 | `set-role` | `r` | 3 / 5 / 2 | `r` = role; reload keeps `cmd-r` |
 | `fold-table` | `z` | 2 / 3 / 4 | `z` = fold (vim's `z` fold family) |
 | `unfold-table` | `shift-z` | 2 / 3 / 3 | `shift-z` = the undoing sibling of `z` |
+| `split-combined-table` | `shift-s` | 1 / 4 / 2 | `shift-s` = split; the shift makes taking a table apart deliberate, as it does for leave out |
 | `leave-out-table` | `shift-x` | 2 / 4 / 3 | `shift-x` = cut it out (vim `X`); bare `x` is the chart's axis lock |
 | `include-table` | `i` | 1 / 4 / 2 | `i` = include (vim's insert) |
 | `retype-column` | `shift-t` | 2 / 4 / 2 | `shift-t` = type; bare `t` stays with the deferred point-select verb |
@@ -366,6 +368,7 @@ The sources browser follows yazi: three columns, the places, the current folder'
 | `mark-or-accept` | `space` | 4 / 4 / 5 | `space` = toggle the selection (yazi, ranger); accepts or drops a join on a folder's canvas |
 | `next-browser-pane` | `tab` | 3 / 3 / 4 | `tab` = the next pane (dual-pane file managers, a dialog's next control) |
 | `type-glob` | `/` | 3 / 4 / 5 | `/` = search and filter (vim, less, yazi's filter) |
+| `sort-browser-list` | `s` | 3 / 5 / 4 | `s` = sort; ranger and lf also lead their sort keys with `s`; one key turns the list between newest first and by name |
 | `fill-browser-with-preview` | `g t` | 2 / 3 / 3 | a `g` chord, so a stray `g` changes nothing; a filled canvas has room for a folder's joins |
 | `switch-folder-preview` | `v` | 3 / 5 / 4 | `v` = view, as the model pane's `v` steps its views |
 | `close-sources-browser` | `escape` | 4 / 4 / 5 | esc = close the sheet (macOS sheets, the Esc ladder) |

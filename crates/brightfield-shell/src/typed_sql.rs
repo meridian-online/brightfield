@@ -30,6 +30,16 @@
 //! reason once the text has rested for [`REFUSAL_PAUSE`], so the reasons for
 //! half-typed text do not come and go between keys. Cmd+Enter gives it at once.
 //!
+//! **A refused statement fades the last good rows** ([`TypedReads::faded`]).
+//! They stay in the grid, drawn at [`crate::data_grid::FADED_PREVIEW_OPACITY`],
+//! from the first refusal the form says until a text answers or the line returns to the
+//! statement they are of. The grid gives them up only when the form closes or
+//! its text stops being a statement and the palette is a search again. A
+//! statement that returns no rows is an answer, and the grid says so with
+//! [`crate::data_grid::TYPED_NO_ROWS`]
+//! (`a_statement_that_returns_no_rows_says_so` in
+//! `tests/typed_sql_palette.rs`).
+//!
 //! **The file is loaded once for the form.** The reader keeps one preview
 //! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
 //! when [`TypedReads::warm_up`] loads the data file, until it closes. It holds
@@ -48,6 +58,13 @@
 //! choose, Enter or Tab takes the chosen one, quoted where it must be, and Esc
 //! closes the list and not the form; Ctrl+Space lists them with no letter
 //! typed. With no list, those keys do what they do on the form.
+//!
+//! **The part at the cursor is previewed** (`typed_sql/part.rs`): with the cursor in a
+//! CTE or a bracketed subquery, the grid shows that part's rows and its column
+//! band, under a line naming the part by the CTE's name or the subquery's
+//! alias. The field washes the query the cursor is in and boxes the
+//! expression or name under it, over the syntax's own ink, as the step editor
+//! does. Keeping and the row under the statement stay the whole statement's.
 //!
 //! **The statistics row is the preview's.** Once a read has sent its page, the
 //! same worker profiles every row the statement returns, on the connection the
@@ -166,8 +183,10 @@ use crate::operation::{recognise_until, Recognised, RECOGNISE_DEADLINE};
 use crate::run::Runner;
 
 mod names;
+mod part;
 
 pub use names::NamesOffered;
+pub use part::{CaretFocus, PartAnswer, PartView, StatementPart};
 
 /// The name for a step made from the statement `reading` describes: the first
 /// table it reads and the column it turns on, made free of `taken`.
@@ -899,6 +918,9 @@ pub struct TypedReads {
     /// Whether the text as it stands was read because the author asked
     /// ([`Self::ask`]), so its refusal is said without waiting.
     asked: bool,
+    /// Whether the shown rows are an earlier statement's, a refusal having been
+    /// said since they were read ([`Self::faded`]).
+    stale: bool,
     started: usize,
     superseded: usize,
     /// The connection the reads share, dropped with the reader.
@@ -911,6 +933,8 @@ pub struct TypedReads {
     workers: Vec<std::thread::JoinHandle<()>>,
     /// What the names offered as the text is typed are worked out from.
     names: names::Names,
+    /// The part of the statement at the cursor, and its reads.
+    parts: part::Parts,
 }
 
 impl TypedReads {
@@ -935,12 +959,14 @@ impl TypedReads {
             shown: None,
             refused: None,
             asked: false,
+            stale: false,
             started: 0,
             superseded: 0,
             warm: WarmSlot::default(),
             over: PreviewStop::default(),
             workers: Vec::new(),
             names: names::Names::default(),
+            parts: part::Parts::default(),
         }
     }
 
@@ -1003,7 +1029,11 @@ impl TypedReads {
             text.clone_into(&mut self.text);
             self.asked = false;
             self.stop_profiling();
+            self.stop_part_of_other_text();
             self.profile_again();
+            // Back at the statement the rows are of, they are its answer.
+            self.stale &= self.current().is_none();
+            self.unfade_part_on_return();
             if self
                 .in_flight
                 .as_ref()
@@ -1027,6 +1057,7 @@ impl TypedReads {
         {
             self.read_now();
         }
+        self.tick_part(now);
     }
 
     /// How long until the pause since the last edit is over, when the text is
@@ -1035,7 +1066,7 @@ impl TypedReads {
     #[must_use]
     pub fn pause_left(&self, now: Instant) -> Option<Duration> {
         let edited = self.edited?;
-        if !self.wants_read() {
+        if !self.wants_read() && !self.wants_part_read() {
             return None;
         }
         Some(
@@ -1110,7 +1141,7 @@ impl TypedReads {
     /// names are offered from. True when what is shown, said or offered may
     /// have changed.
     pub fn poll(&mut self) -> bool {
-        let named = self.poll_names();
+        let named = self.poll_names() | self.poll_parts();
         let profiled = self.poll_profile() || named;
         let Some((text, _, answer)) = &self.in_flight else {
             return profiled;
@@ -1139,6 +1170,7 @@ impl TypedReads {
                 // in `tests/typed_sql_reads.rs`).
                 debug_assert_eq!(answer.text, self.text);
                 self.refused = None;
+                self.stale = false;
                 self.shown = Some(answer);
                 // A profile quick enough to be sent already is taken now.
                 self.poll_profile();
@@ -1275,6 +1307,29 @@ impl TypedReads {
             .map(|(_, reason)| reason.as_str())
     }
 
+    /// Whether the grid draws [`Self::shown`] faded: a refusal has been said
+    /// since those rows were read, so they are an earlier statement's. They
+    /// stay faded while an edit of refused text is being read, so the grid
+    /// does not flicker at each pause of a statement being written, and are
+    /// drawn whole again once a text answers or the line returns to theirs.
+    #[must_use]
+    pub const fn faded(&self) -> bool {
+        self.stale
+    }
+
+    /// Fade the shown rows once the text's refusal is said
+    /// ([`Self::refusal_left`]), so they fade with the reason and not ahead of
+    /// it, and the last rows of the part at the cursor by the same rule. True
+    /// when either was whole until now.
+    pub fn fade_once_said(&mut self, now: Instant) -> bool {
+        let fades = !self.stale
+            && self.shown.is_some()
+            && self.refusal_left(now).is_some_and(|left| left.is_zero());
+        self.stale |= fades;
+        // The part at the cursor's last rows fade by the same rule.
+        self.fade_part_once_said(now) || fades
+    }
+
     /// Read the text now because the author asked for it: started without
     /// waiting out the pause, and its refusal said as soon as it lands.
     pub fn ask(&mut self) {
@@ -1309,6 +1364,7 @@ impl TypedReads {
             stop.stop();
         }
         self.stop_profiling();
+        self.stop_part();
         self.edited = None;
     }
 
@@ -1622,8 +1678,17 @@ fn read_typed(
                 Err(PreviewRefusal::Superseded) => return None,
                 Err(_) => None,
             };
-            // The page ends in the window SQL the applied grid reads through:
-            // ordered when an order is pending, `ORDER BY ALL` when not.
+            // The page is in the order the applied grid shows the same rows
+            // in: the pending order when there is one, the order a run stored
+            // its table in, and `ORDER BY ALL` for a data file.
+            // A condition with a star keeps `ORDER BY ALL` there and here.
+            if source.order.is_none()
+                && crate::node_rows::is_run_copy(&source.data)
+                && !brightfield_engine::condition_has_star(condition)
+            {
+                filter[0].1 =
+                    PreviewOp::Statement(stored_order_filter(&source.root_table, condition));
+            }
             if let Some(order) = &source.order {
                 let taken: Vec<_> = of.chain.iter().chain(&filter).cloned().collect();
                 filter.push((
@@ -1680,19 +1745,37 @@ fn read_typed(
     ))
 }
 
+/// The rows of `table` that `condition` keeps, in the order `table` holds
+/// them. The rows are numbered before the condition runs, because DuckDB can
+/// answer a condition with a join, which hands rows back in another order.
+fn stored_order_filter(table: &str, condition: &str) -> String {
+    let table = format!("\"{}\"", table.replace('"', "\"\""));
+    format!(
+        "SELECT * EXCLUDE (\"__bf_stored_row\") \
+         FROM (SELECT *, row_number() OVER () AS \"__bf_stored_row\" FROM {table}) AS {table} \
+         WHERE (\n{condition}\n) ORDER BY \"__bf_stored_row\""
+    )
+}
+
 /// A table name for the typed statement's own step that neither the root
 /// table nor a step of `chain` already uses.
 fn free_step_name(root_table: &str, chain: &[(String, PreviewOp)]) -> String {
+    free_table_name("typed_statement", root_table, chain)
+}
+
+/// `base`, or `base` with a number after it, whichever neither the root table
+/// nor a step of `chain` already uses.
+fn free_table_name(base: &str, root_table: &str, chain: &[(String, PreviewOp)]) -> String {
     let taken = |name: &str| {
         name.eq_ignore_ascii_case(root_table)
             || chain
                 .iter()
                 .any(|(step, _)| step.eq_ignore_ascii_case(name))
     };
-    let mut name = "typed_statement".to_string();
+    let mut name = base.to_string();
     let mut n = 2;
     while taken(&name) {
-        name = format!("typed_statement_{n}");
+        name = format!("{base}_{n}");
         n += 1;
     }
     name

@@ -1,0 +1,105 @@
+{
+  "example": "crossfilter",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "rectY",
+          "class": "Mark",
+          "channels": {
+            "x1": {"column":"x1","expression":"(-60 + (10 * floor(((\"delay\" - -60) / (10)::DOUBLE))))"},
+            "x2": {"column":"x2","expression":"(-60 + (10 * (1 + floor(((\"delay\" - -60) / (10)::DOUBLE)))))"},
+            "y": {"column":"y","expression":"count(*)"},
+            "fill": {"value":"steelblue"},
+            "insetLeft": {"value":0.5},
+            "insetRight": {"value":0.5}
+          },
+          "data": {
+            "rows": 25,
+            "columns": {
+              "x1": {"type":"value","values":[-60,-50,-40,-30,-20,-10,0,10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180]},
+              "x2": {"type":"value","values":[-50,-40,-30,-20,-10,0,10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190]},
+              "y": {"type":"value","values":[5,19,256,1871,15972,80940,65489,26015,13248,8031,5314,3563,2621,1901,1380,1074,738,590,432,342,286,205,171,146,474]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[-60,190]},
+        "y": {"type":"linear","time":false,"domain":[0,80940]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "rectY",
+          "class": "Mark",
+          "channels": {
+            "x1": {"column":"x1","expression":"floor(\"time\")"},
+            "x2": {"column":"x2","expression":"(1 + floor(\"time\"))"},
+            "y": {"column":"y","expression":"count(*)"},
+            "fill": {"value":"steelblue"},
+            "insetLeft": {"value":0.5},
+            "insetRight": {"value":0.5}
+          },
+          "data": {
+            "rows": 23,
+            "columns": {
+              "x1": {"type":"value","values":[0,1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23]},
+              "x2": {"type":"value","values":[1,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]},
+              "y": {"type":"value","values":[124,25,5,2,339,11648,16334,15919,14078,13816,14646,15079,13718,13947,14055,13995,16166,14958,13991,12769,10638,3939,892]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,24]},
+        "y": {"type":"linear","time":false,"domain":[0,16334]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [{"name":"brush","value":[2.5,127.5],"predicate":"(\"delay\" BETWEEN 2.5 AND 127.5)","rows":99039}],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 21,
+            "summary": {
+              "x1": {"type":"value","nulls":0,"min":0,"max":23,"sum":267},
+              "x2": {"type":"value","nulls":0,"min":1,"max":24,"sum":288},
+              "y": {"type":"value","nulls":0,"min":2,"max":8000,"sum":99039}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [{"name":"brush","value":[6,18],"predicate":"(\"time\" BETWEEN 6 AND 18)","rows":174528}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 25,
+            "summary": {
+              "x1": {"type":"value","nulls":0,"min":-60,"max":180,"sum":1500},
+              "x2": {"type":"value","nulls":0,"min":-50,"max":190,"sum":1750},
+              "y": {"type":"value","nulls":0,"min":4,"max":65077,"sum":174528}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

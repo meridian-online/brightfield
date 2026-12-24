@@ -16,7 +16,7 @@ use super::{
     FINDER_MOVE_NOT_FOLLOWED_TITLE, NOT_FOLLOWED_BANNER, RELOAD_DATA, REST_NOT_OPENED_BANNER,
 };
 
-/// Why [`MeridianApp::adopt_one_source`] is loading a single-table own-files Protocol.
+/// Why [`MeridianApp::adopt_one_source_boot`] is loading a single-table own-files Protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OneSourceOpenKind {
     /// First-time open of a data file: records both `file_opened` and `chart_made`.
@@ -65,6 +65,28 @@ pub(super) struct OpeningProtocol {
     answer: std::sync::mpsc::Receiver<OpenRead>,
     /// What arrived while a test held the landing ([`MeridianApp::hold_worker_opens`]).
     arrived: Option<OpenRead>,
+    /// What is being added, when this is sources added to the open Protocol.
+    adding: Option<String>,
+    /// The folder of the Protocol they are added to, as it was named when they were asked for.
+    adds_to: Option<PathBuf>,
+    /// The folder of that Protocol once the sources are written, which the first of them may have
+    /// renamed: set by the add's worker, which goes on to read the canvas.
+    now_in: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
+}
+
+impl OpeningProtocol {
+    /// Take what the worker sent, if it has sent it or ended without sending.
+    fn take_answer(&mut self) {
+        if self.arrived.is_none() {
+            self.arrived = match self.answer.try_recv() {
+                Ok(opened) => Some(opened),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(OpenRead::Saved(Err(
+                    "the open stopped before it finished".to_string(),
+                ))),
+            };
+        }
+    }
 }
 
 /// A worker's open that finished over unsaved work made while it read, waiting on the close
@@ -118,6 +140,8 @@ pub(super) enum OpenRead {
     /// A new Protocol made in the Protocols folder of the paths named, and the runner it ran
     /// with.
     Made(Vec<PathBuf>, Result<MadeRead, String>, crate::run::Runner),
+    /// Sources added to the open Protocol.
+    Added(Box<super::sources::AddedRead>),
 }
 
 impl OpenRead {
@@ -128,6 +152,9 @@ impl OpenRead {
             Self::Saved(read) => read.is_ok(),
             Self::OneSource(_, read) => read.is_ok(),
             Self::Model(_, read, _) => read.is_ok(),
+            // An add changes the Protocol the window holds, so it lands whatever came of it
+            // ([`MeridianApp::land_added`]).
+            Self::Added(_) => false,
         }
     }
 }
@@ -322,53 +349,28 @@ impl MeridianApp {
         self.note_first_file_opened();
     }
 
-    /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
-    /// grid copy opened: the chart its `panels/` holds when Save wrote one, else the dashboard
-    /// generated over it, with the Protocol held behind the grid.
-    pub(super) fn adopt_one_source(
-        &mut self,
-        ctx: &egui::Context,
-        opened: crate::data_file::OpenedFile,
-        protocol: crate::own_files::OwnProtocol,
-        kind: OneSourceOpenKind,
-    ) {
-        self.adopt_one_source_inner(ctx, opened, protocol, kind, false);
-    }
-
-    /// [`Self::adopt_one_source`] for reloading the already-open own-files
-    /// Protocol in place, keeping the reader's canvas view, spine width, and
-    /// rail collapse state.
+    /// Take the one table of the own-files Protocol `protocol` into the window again, `opened`
+    /// being its grid copy opened: a reload in place, keeping the reader's canvas view, spine
+    /// width, and rail collapse state.
     pub(super) fn adopt_one_source_reloading(
         &mut self,
         ctx: &egui::Context,
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
     ) {
-        self.adopt_one_source_inner(ctx, opened, protocol, OneSourceOpenKind::Reload, true);
-    }
-
-    fn adopt_one_source_inner(
-        &mut self,
-        ctx: &egui::Context,
-        opened: crate::data_file::OpenedFile,
-        protocol: crate::own_files::OwnProtocol,
-        kind: OneSourceOpenKind,
-        preserve_chrome: bool,
-    ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
         match Boot::of_one_source(opened, protocol, None, self.mode) {
-            Ok(read) => self.adopt_one_source_boot_inner(ctx, read, kind, preserve_chrome),
-            Err(e) => match kind {
-                OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
-                OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => {
-                    self.say_protocol_open_failed(ctx, &dir, e);
-                }
-            },
+            Ok(read) => {
+                self.adopt_one_source_boot_inner(ctx, read, OneSourceOpenKind::Reload, true);
+            }
+            Err(e) => self.say_protocol_open_failed(ctx, &dir, e),
         }
     }
 
-    /// [`Self::adopt_one_source`] once its saved chart is drawn.
-    fn adopt_one_source_boot(
+    /// Take the one table of an own-files Protocol into the window: the chart its `panels/` holds
+    /// when Save wrote one, else the dashboard generated over it, with the Protocol held behind
+    /// the grid.
+    pub(super) fn adopt_one_source_boot(
         &mut self,
         ctx: &egui::Context,
         read: OneSourceRead,
@@ -1262,8 +1264,8 @@ impl MeridianApp {
     }
 
     /// Remove an abandoned container-staged Protocol folder `dir` once nothing in this window
-    /// holds or writes into it. If a background run is still writing into `dir`, queue it for
-    /// removal as soon as its run lands ([`Self::cleanup_abandoned_staged_dirs`]).
+    /// holds or writes into it. If a background run or an add of sources is still writing into
+    /// `dir`, queue it for removal as soon as that lands ([`Self::cleanup_abandoned_staged_dirs`]).
     pub(super) fn discard_staged_dir(&mut self, dir: &std::path::Path) {
         if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
             return;
@@ -1271,7 +1273,7 @@ impl MeridianApp {
         if self.open_protocol_dir().as_deref() == Some(dir) {
             return;
         }
-        if self.running.iter().any(|r| r.run.dir() == dir) {
+        if self.running.iter().any(|r| r.run.dir() == dir) || self.adding_to(dir) {
             if !self
                 .abandoned_staged_dirs
                 .iter()
@@ -1295,11 +1297,20 @@ impl MeridianApp {
             .iter()
             .map(|r| r.run.dir().to_path_buf())
             .collect();
+        let adding: Vec<PathBuf> = self
+            .adds_left
+            .iter()
+            .chain(&self.opening)
+            .filter_map(|o| o.adds_to.clone())
+            .collect();
         self.abandoned_staged_dirs.retain(|dir| {
             if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
                 return false;
             }
-            if open.as_deref() == Some(dir.as_path()) || running.iter().any(|r| r == dir) {
+            if open.as_deref() == Some(dir.as_path())
+                || running.contains(dir)
+                || adding.contains(dir)
+            {
                 return true;
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -1357,6 +1368,18 @@ impl MeridianApp {
         then: Option<AfterOpen>,
     ) -> bool {
         let named = std::path::Path::new(path);
+        // A Protocol sources are being added to is not opened again until they are in: its files
+        // are half written, and what the window did with them would be done under the add
+        // (`a_protocol_being_added_to_is_not_opened_again_until_the_add_ends`).
+        if self.being_added_to(named) {
+            self.say_protocol_open_failed(
+                ctx,
+                path,
+                "Sources are still being added to this Protocol. Open it again once they are in."
+                    .to_string(),
+            );
+            return false;
+        }
         // In the managed edition a Protocol whose folder, or a source folder it reads, is not
         // granted is asked for, from Recents or the door, and reported at a launch's restore: it
         // is never opened half-read (`recents_without_a_grant_ask_rather_than_open_half_read`).
@@ -1498,7 +1521,7 @@ impl MeridianApp {
     /// so in a banner. An open already under way is dropped for this one, the last asked for.
     /// Answers whether the open is under way there: with no thread to run it on, it opens here
     /// before this returns.
-    fn begin_opening(
+    pub(super) fn begin_opening(
         &mut self,
         ctx: &egui::Context,
         path: &str,
@@ -1508,8 +1531,12 @@ impl MeridianApp {
         then: AfterOpen,
     ) -> bool {
         // An open this one replaces says nothing of the files handed over with it.
-        if let Some(replaced) = self.opening.take().filter(|o| o.path != path) {
-            self.forget_rest_of_open(&replaced.path);
+        if let Some(replaced) = self.opening.take() {
+            if replaced.adding.is_some() {
+                self.leave_add(replaced);
+            } else if replaced.path != path {
+                self.forget_rest_of_open(&replaced.path);
+            }
         }
         let (send, answer) = std::sync::mpsc::channel();
         let wake = ctx.clone();
@@ -1577,9 +1604,142 @@ impl MeridianApp {
             then,
             answer,
             arrived: None,
+            adding: None,
+            adds_to: None,
+            now_in: std::sync::Arc::default(),
         });
         ctx.request_repaint();
         true
+    }
+
+    /// The open just begun on a worker adds `what` to the open Protocol, in `dir`: a sheet says so
+    /// until it lands, in place of the banner an open stands under.
+    pub(super) fn opening_adds(
+        &mut self,
+        what: String,
+        dir: PathBuf,
+        now_in: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
+    ) {
+        self.notifications
+            .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+        if let Some(opening) = self.opening.as_mut() {
+            opening.adding = Some(what.clone());
+            opening.adds_to = Some(dir);
+            opening.now_in = now_in;
+            self.overlay = Some(Overlay::Adding(what));
+        }
+    }
+
+    /// Whether sources are being added on a worker, from the ask until the window has taken what
+    /// came of it. The Protocol on disk is then ahead of the one the window holds: its folder may
+    /// have its new name already, and a save would write over the add's files.
+    pub(super) fn adding_sources(&self) -> bool {
+        !self.adds_left.is_empty() || self.opening.as_ref().is_some_and(|o| o.adding.is_some())
+    }
+
+    /// Whether sources are being added to the Protocol in `dir`, named as it was when they were
+    /// asked for: the name a window holding it still has once the first sources rename it.
+    pub(super) fn adding_to(&self, dir: &std::path::Path) -> bool {
+        self.adds_left
+            .iter()
+            .chain(&self.opening)
+            .any(|o| o.adds_to.as_deref() == Some(dir))
+    }
+
+    /// Whether `named`, a Protocol's folder or a file in it, is in a folder sources are being
+    /// added to, by the name it had before the add or has since, however either path is spelt.
+    fn being_added_to(&self, named: &std::path::Path) -> bool {
+        let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        self.adds_left
+            .iter()
+            .chain(&self.opening)
+            .filter_map(|o| o.adds_to.as_deref().map(|dir| (dir, o.now_in.get())))
+            .any(|(was, now)| {
+                let named = real(named);
+                named.starts_with(real(was)) || now.is_some_and(|now| named.starts_with(real(now)))
+            })
+    }
+
+    /// Keep `add`, which another open has taken the place of, to be landed by
+    /// [`Self::land_adds_left`].
+    fn leave_add(&mut self, add: OpeningProtocol) {
+        self.adds_left.push(add);
+        self.stand_the_adding_sheet();
+    }
+
+    /// Keep the add's sheet over the window for as long as it holds the Protocol being added to,
+    /// whatever took the sheet's place meanwhile, and take it down once it does not. An open that
+    /// takes the add's place leaves the window on that Protocol until it lands, or for good when
+    /// it fails.
+    fn stand_the_adding_sheet(&mut self) {
+        let held = self.open_protocol_dir();
+        let adding = self
+            .opening
+            .iter()
+            .chain(&self.adds_left)
+            .filter(|o| o.adds_to.is_some() && o.adds_to == held)
+            .find_map(|o| o.adding.clone());
+        match (&self.overlay, adding) {
+            (None, Some(what)) => self.overlay = Some(Overlay::Adding(what)),
+            (Some(Overlay::Adding(_)), None) => self.overlay = None,
+            _ => {}
+        }
+    }
+
+    /// Take the adds that have finished since the window left their Protocol. What remembers the
+    /// Protocol follows it and a failure is said; the window stays on what it holds
+    /// ([`Self::land_added`]). When that is still their Protocol, they show their sources, once a
+    /// close question is answered. An add to a staged Protocol the analyst discarded is dropped,
+    /// and its folder removed.
+    fn land_adds_left(&mut self, ctx: &egui::Context) {
+        if self.holding_opens || matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
+            return;
+        }
+        for mut left in std::mem::take(&mut self.adds_left) {
+            left.take_answer();
+            // Its canvas would take the place of the newer open: that one lands first, or fails
+            // (`an_open_that_takes_an_adds_place_lands_though_the_add_ends_first`).
+            if self.opening.is_some() && left.adds_to == self.open_protocol_dir() {
+                self.adds_left.push(left);
+                continue;
+            }
+            let Some(read) = left.arrived.take() else {
+                self.adds_left.push(left);
+                continue;
+            };
+            let discarded = left
+                .adds_to
+                .as_ref()
+                .and_then(|dir| self.abandoned_staged_dirs.iter().position(|d| d == dir));
+            if let OpenRead::Added(added) = &read {
+                // The first sources renamed the folder that is to go.
+                if let (Some(at), Some(dir)) = (discarded, added.dir()) {
+                    self.abandoned_staged_dirs[at] = dir.to_path_buf();
+                }
+            }
+            if discarded.is_none() {
+                self.land_add(ctx, &left.path, read);
+            }
+            self.cleanup_abandoned_staged_dirs();
+        }
+    }
+
+    /// Take what came of an add of `path`, or say that its worker ended without an answer.
+    fn land_add(&mut self, ctx: &egui::Context, path: &str, read: OpenRead) {
+        if matches!(self.overlay, Some(Overlay::Adding(_))) {
+            self.overlay = None;
+        }
+        // A node whose preview waited for the add is asked for again.
+        self.unreached = None;
+        if let OpenRead::Added(read) = read {
+            self.land_added(ctx, *read);
+        } else {
+            self.say_open_failed(
+                ctx,
+                path,
+                "Brightfield stopped before it finished adding it. Add it again.".to_string(),
+            );
+        }
     }
 
     /// Take the Protocol a worker has finished opening, if it has: called at the head of
@@ -1590,19 +1750,18 @@ impl MeridianApp {
     /// it read to land once agreed ([`Leaving::Landed`]). A window closing once its runs land
     /// refuses it.
     pub(super) fn poll_opening(&mut self, ctx: &egui::Context) {
+        self.land_adds_left(ctx);
+        self.stand_the_adding_sheet();
         let Some(opening) = self.opening.as_mut() else {
             return;
         };
-        if opening.arrived.is_none() {
-            opening.arrived = match opening.answer.try_recv() {
-                Ok(opened) => Some(opened),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(OpenRead::Saved(Err(
-                    "the open stopped before it finished".to_string(),
-                ))),
-            };
-        }
-        if opening.arrived.is_none() || self.holding_opens {
+        opening.take_answer();
+        // An add lands once a close question over it is answered: the canvas it brings replaces
+        // what the question is about, and a canvas left on the Protocol from before the add could
+        // write the old sources over the new.
+        let asked_first =
+            opening.adding.is_some() && matches!(self.overlay, Some(Overlay::CloseQuestion(_)));
+        if opening.arrived.is_none() || self.holding_opens || asked_first {
             return;
         }
         let Some(OpeningProtocol {
@@ -1610,11 +1769,16 @@ impl MeridianApp {
             telemetry,
             then,
             arrived: Some(opened),
+            adding,
             ..
         }) = self.opening.take()
         else {
             return;
         };
+        if adding.is_some() {
+            self.land_add(ctx, &path, opened);
+            return;
+        }
         if opened.is_ok()
             && (self.close_after_runs
                 || self.carries_unsaved_mark()
@@ -1663,15 +1827,34 @@ impl MeridianApp {
             return;
         }
         self.land_opened(ctx, &path, telemetry, opened, then);
+        // The window may have let go of a Protocol being added to.
+        self.stand_the_adding_sheet();
     }
 
-    /// Drop the open running on a worker, if one is: its channel goes with it, and the document
-    /// the worker builds is dropped on that thread.
+    /// [`Self::open_protocol_path`] on a worker, over an add under way there: how an open held for
+    /// a folder's grant takes an add's place. A test hook.
+    #[doc(hidden)]
+    pub fn open_protocol_in_an_adds_place(&mut self, ctx: &egui::Context, path: &str) {
+        self.open_protocol_path_then(
+            ctx,
+            path,
+            ProtocolOpenTelemetry::Internal,
+            Some(AfterOpen::Nothing),
+        );
+    }
+
+    /// Drop the open running on a worker, if one is. An add is kept to be landed by
+    /// [`Self::land_adds_left`], on its canvas when the window still holds its Protocol. An
+    /// open's channel goes with it, and the document the worker builds is dropped on that thread.
     pub(super) fn drop_opening(&mut self) {
         if let Some(dropped) = self.opening.take() {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
-            self.forget_rest_of_open(&dropped.path);
+            if dropped.adding.is_some() {
+                self.leave_add(dropped);
+            } else {
+                self.forget_rest_of_open(&dropped.path);
+            }
         }
     }
 
@@ -1688,6 +1871,14 @@ impl MeridianApp {
     #[doc(hidden)]
     pub fn hold_worker_opens(&mut self, hold: bool) {
         self.holding_opens = hold;
+    }
+
+    /// How many times the window has copied a step's table out of a Protocol's database. A test
+    /// hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_tables_read(&self) -> usize {
+        self.table_sessions.exports()
     }
 
     /// Whether the open on a worker has finished reading and waits to land, held by
@@ -1742,6 +1933,11 @@ impl MeridianApp {
                     self.telemetry_open_how = how;
                 }
                 self.land_made(ctx, &paths, read, runner);
+            }
+            OpenRead::Added(read) => {
+                self.notifications
+                    .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+                self.land_added(ctx, *read);
             }
         }
         self.grant_report_only = report_only;
@@ -2019,6 +2215,6 @@ impl MeridianApp {
     /// folder, so a rename, a move or a source added waits for it as it waits for a run.
     #[must_use]
     pub fn open_writing(&self) -> bool {
-        self.open_writers.iter().any(|w| !w.is_finished())
+        self.adding_sources() || self.open_writers.iter().any(|w| !w.is_finished())
     }
 }

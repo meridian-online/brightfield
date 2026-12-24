@@ -576,13 +576,24 @@ pub(crate) fn keep_old_written(fresh: &mut Value, existing: &Path, fields: &[Str
     }
 }
 
-/// [`prune_records`] over Brightfield's data folder, the first time it is called in this process;
-/// the flat route calls it on its first open. A failure is reported and otherwise ignored.
-pub(crate) fn prune_once() {
+/// [`prune_records`] over Brightfield's data folder on a thread of its own, the first time it is
+/// called in this process; the flat route calls it on its first open. It looks up every recorded
+/// file, which can be slow (a network drive, say), so the open does not wait for it. Nothing waits
+/// for the thread: a process that ends first leaves the rest to a later one. A failure is reported
+/// and otherwise ignored.
+pub(crate) fn prune_once_in_background() {
     static PRUNED: std::sync::Once = std::sync::Once::new();
     PRUNED.call_once(|| {
+        // Resolved here, so the thread does not read the environment.
         let datasets = crate::starts::datasets_dir();
-        if let Err(e) = prune_records(&datasets) {
+        let spawned = std::thread::Builder::new()
+            .name("column-record-prune".to_string())
+            .spawn(move || {
+                if let Err(e) = prune_records(&datasets) {
+                    eprintln!("warning: stale column records were not pruned: {e}");
+                }
+            });
+        if let Err(e) = spawned {
             eprintln!("warning: stale column records were not pruned: {e}");
         }
     });

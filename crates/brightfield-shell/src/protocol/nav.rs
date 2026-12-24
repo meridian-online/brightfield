@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract_graph::SeamStatus;
-use brightfield_protocol::filter::{evaluate_filter, FilterSignals, FilterState, LineageDirection};
+use brightfield_protocol::filter::{evaluate_filter, FilterState, LineageDirection};
 use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::Flow;
 use brightfield_protocol::stage::{ClassificationInput, KindBadge, ResolvedStage};
 use brightfield_protocol::{fold_graph, Dir, FoldState, ProtocolNav};
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::spine::NodeView;
+use super::spine::{is_about, is_about_one_item, FilterSignalMaps, NodeView};
 use super::ProtocolModel;
 
 // ---------------------------------------------------------------------------
@@ -328,9 +328,9 @@ impl ProtocolModel {
         self.recompute_layout();
     }
 
-    /// Collect per-asset quarantine row counts and per-step warning flags used
-    /// by graph and Spine filter evaluation.
-    pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
+    /// Collect the quarantine row counts and step warnings used by graph and
+    /// Spine filter evaluation.
+    pub(super) fn filter_signal_maps(&self) -> FilterSignalMaps {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
             if node.kind.is_tabular() && node.label.ends_with("__failed") {
@@ -345,9 +345,23 @@ impl ProtocolModel {
             }
         }
         let mut warning_steps: BTreeSet<StepId> = BTreeSet::new();
+        let mut one_item_warnings: BTreeMap<StepId, BTreeSet<AssetId>> = BTreeMap::new();
         for (step, marks) in &self.marks {
-            if !marks.is_empty() {
-                warning_steps.insert(step.clone());
+            for mark in marks {
+                if !is_about_one_item(mark) {
+                    warning_steps.insert(step.clone());
+                    continue;
+                }
+                let items = self
+                    .graph_full
+                    .nodes
+                    .iter()
+                    .filter(|(id, node)| is_about(mark, step, id, node))
+                    .map(|(id, _)| id.clone());
+                one_item_warnings
+                    .entry(step.clone())
+                    .or_default()
+                    .extend(items);
             }
         }
         warning_steps.extend(self.join_warnings.keys().cloned());
@@ -360,18 +374,18 @@ impl ProtocolModel {
                 warning_steps.insert(step.clone());
             }
         }
-        (quarantine_rows, warning_steps)
+        FilterSignalMaps {
+            quarantine_rows,
+            warning_steps,
+            one_item_warnings,
+        }
     }
 
     /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
     /// run/warning signals without re-laying-out the graph.
     pub(super) fn recompute_filter_matches(&mut self) {
-        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
-        let signals = FilterSignals {
-            statuses: &self.statuses,
-            quarantine_rows: &quarantine_rows,
-            warning_steps: &warning_steps,
-        };
+        let maps = self.filter_signal_maps();
+        let signals = maps.signals(&self.statuses);
         let next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
         if next != self.filter_matches {
             self.filter_matches = next;
@@ -1428,7 +1442,7 @@ mod tests {
             .expect("family tile");
         m.select_id(family.clone());
         let start = family;
-        let (sx, sy) = centre(&m, &start);
+        let sy = centre(&m, &start).1;
 
         // j = down: the new selection sits strictly BELOW the start (a consumer).
         assert!(
@@ -1458,27 +1472,50 @@ mod tests {
             );
         }
 
+        // `h` and `l` start from a node with a sibling on each side of its row,
+        // so each key has somewhere to go and must move.
+        let m = model_stages_open(Flow::Vertical);
+        let same_row = |a: &AssetId, b: &AssetId| (centre(&m, a).1 - centre(&m, b).1).abs() < 0.5;
+        let ids: Vec<AssetId> = m.displayed_graph().nodes.keys().cloned().collect();
+        let middle = ids
+            .iter()
+            .find(|id| {
+                let x = centre(&m, id).0;
+                let beside = |right: bool| {
+                    ids.iter().any(|other| {
+                        same_row(id, other)
+                            && if right {
+                                centre(&m, other).0 > x + 0.5
+                            } else {
+                                centre(&m, other).0 < x - 0.5
+                            }
+                    })
+                };
+                beside(false) && beside(true)
+            })
+            .cloned()
+            .expect("a node with a sibling on each side");
+        let mx = centre(&m, &middle).0;
+
         // l = right: a same-row sibling strictly to the RIGHT.
         let mut m = model_stages_open(Flow::Vertical);
-        m.select_id(start.clone());
-        if m.feed_events(&[key(egui::Key::L)], None) {
-            let right = m.selected().cloned().unwrap();
-            assert!(
-                centre(&m, &right).0 > sx + 0.5,
-                "l landed strictly right: {right}"
-            );
-        }
+        m.select_id(middle.clone());
+        assert!(m.feed_events(&[key(egui::Key::L)], None), "l moved");
+        let right = m.selected().cloned().unwrap();
+        assert!(
+            centre(&m, &right).0 > mx + 0.5,
+            "l landed strictly right: {right}"
+        );
 
         // h = left: a same-row sibling strictly to the LEFT.
         let mut m = model_stages_open(Flow::Vertical);
-        m.select_id(start);
-        if m.feed_events(&[key(egui::Key::H)], None) {
-            let left = m.selected().cloned().unwrap();
-            assert!(
-                centre(&m, &left).0 < sx - 0.5,
-                "h landed strictly left: {left}"
-            );
-        }
+        m.select_id(middle);
+        assert!(m.feed_events(&[key(egui::Key::H)], None), "h moved");
+        let left = m.selected().cloned().unwrap();
+        assert!(
+            centre(&m, &left).0 < mx - 0.5,
+            "h landed strictly left: {left}"
+        );
     }
 
     /// Horizontal flow rotates the axes: `l`/`h` become producer/consumer and

@@ -1894,6 +1894,7 @@ fn run_record(outcome: Outcome) -> RunView {
         finished_at: Some("2026-09-16T09:04:00Z".to_string()),
         complete: true,
         params: Vec::new(),
+        param_sources: std::collections::BTreeMap::new(),
         checks: brightfield_protocol::contract::ChecksSummary::default(),
     }
 }

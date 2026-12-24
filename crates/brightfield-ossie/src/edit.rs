@@ -66,6 +66,10 @@ pub enum Edit {
     Unfold {
         dataset: String,
     },
+    /// Take a combined table apart: its parts become tables of their own and it leaves the model.
+    Split {
+        dataset: String,
+    },
     Exclude {
         dataset: String,
     },
@@ -264,6 +268,7 @@ pub fn apply(model: &Model, edit: &Edit) -> Result<Model, EditError> {
             d.meta.folded_into = None;
             d.meta.decided_by = DecidedBy::Analyst;
         }
+        Edit::Split { dataset } => split(&mut m, dataset)?,
         Edit::Exclude { dataset } => {
             let d = dataset_mut(&mut m, dataset)?;
             d.meta.excluded = true;
@@ -432,6 +437,94 @@ pub fn apply(model: &Model, edit: &Edit) -> Result<Model, EditError> {
     }
     refuse_new_strands(model, &m)?;
     Ok(m)
+}
+
+/// Take the combined dataset `name` out of `m` and make each of its parts a table of its own,
+/// decided by the analyst, so a later discovery pass does not combine them again
+/// ([`crate::merge_discovery`]).
+///
+/// What was said of the combined table goes to the parts where it still holds:
+///
+/// - each of its joins becomes one join per part that has the columns, unmeasured. A join that
+///   pointed at the combined table is only possible for a part, which holds some of its keys.
+/// - a column the analyst retyped keeps that type in each part.
+///
+/// The role scores and the evidence that named the combination do not: they were measured on the
+/// combined rows. The role itself stays, for the analyst to change.
+fn split(m: &mut Model, name: &str) -> Result<(), EditError> {
+    let at = dataset_index(m, name)?;
+    let Some(combination) = m.datasets[at].meta.combination.clone() else {
+        return err(format!("{name} is not combined from other tables"));
+    };
+    if combination.parts.is_empty() {
+        return err(format!("{name} names no tables to split into"));
+    }
+    for part in &combination.parts {
+        dataset_index(m, part)?;
+    }
+    let combined = m.datasets.remove(at);
+    for part in &combination.parts {
+        let d = dataset_mut(m, part)?;
+        d.meta.combined_into = None;
+        d.meta.role_scores = None;
+        d.meta.role_evidence.clear();
+        // The analyst's own role for the part outranks the one they gave the combined table.
+        if combined.meta.decided_by == DecidedBy::Analyst && d.meta.decided_by != DecidedBy::Analyst
+        {
+            d.meta.role = combined.meta.role;
+        }
+        d.meta.decided_by = DecidedBy::Analyst;
+        for f in &mut d.fields {
+            let retyped = combined
+                .fields
+                .iter()
+                .find(|c| c.name == f.name && c.meta.decided_by == DecidedBy::Analyst);
+            if let Some(c) = retyped.filter(|_| f.meta.decided_by != DecidedBy::Analyst) {
+                f.meta.finetype.clone_from(&c.meta.finetype);
+                f.meta.decided_by = DecidedBy::Analyst;
+            }
+        }
+    }
+    let (theirs, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut m.relationships)
+        .into_iter()
+        .partition(|r| r.from == name || r.to == name);
+    m.relationships = kept;
+    for r in theirs {
+        // A join of the combined table to itself has no one part to go to on each side.
+        if r.from == r.to {
+            continue;
+        }
+        for part in &combination.parts {
+            let mut carried = r.clone();
+            let columns = if r.from == name {
+                carried.from.clone_from(part);
+                &r.from_columns
+            } else {
+                carried.to.clone_from(part);
+                carried.meta.grade = Grade::Possible;
+                &r.to_columns
+            };
+            let d = &m.datasets[dataset_index(m, part)?];
+            let has_columns = columns
+                .iter()
+                .all(|c| d.fields.iter().any(|f| f.name == *c));
+            if !has_columns || m.relationships.iter().any(|x| same_join(x, &carried)) {
+                continue;
+            }
+            let base = format!("{}_{}", carried.from, carried.to);
+            carried.name = unique_name(&base, &m.relationships, &m.meta.rejected);
+            carried.meta.verified = Verified::Unmeasured;
+            carried.meta.evidence = empty_evidence();
+            carried.meta.warning = None;
+            carried.meta.decided_by = DecidedBy::Analyst;
+            // The step joins the combined table, so it is none of the parts'.
+            carried.meta.materialised_step = None;
+            carried.meta.left_clean_step = None;
+            carried.meta.right_clean_step = None;
+            m.relationships.push(carried);
+        }
+    }
+    Ok(())
 }
 
 /// `base`, or `base_2`, `base_3`... when a kept or rejected relationship already has the name.

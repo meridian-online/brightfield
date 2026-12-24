@@ -217,6 +217,29 @@ fn a_refused_text_keeps_the_last_good_rows_and_says_why() {
     assert!(r.refusal().unwrap().contains("nowhere"));
 }
 
+/// The rows fade with the reason and not ahead of it: a refusal that has not
+/// been said fades nothing, a further edit leaves faded rows faded, and an
+/// answer draws its rows whole.
+#[test]
+fn the_rows_fade_when_the_refusal_is_said_and_not_before() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    answer(&mut r, FILTER);
+    let t0 = Instant::now();
+    r.edit("select * from nowhere", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert!(!r.fade_once_said(t0 + REFUSAL_PAUSE - Duration::from_millis(1)));
+    assert!(!r.faded(), "faded before the reason was said");
+    assert!(r.fade_once_said(t0 + REFUSAL_PAUSE));
+    assert!(r.faded());
+    r.edit("select * from nowhere at", Instant::now());
+    assert!(r.faded(), "an edit of refused text drew the rows whole");
+    answer(&mut r, "select 1 as one");
+    assert!(r.current().is_some(), "{:?}", r.refusal());
+    assert!(!r.faded(), "an answer's own rows are faded");
+}
+
 /// A refusal is not kept once other text has answered, so a refusal that
 /// may pass on a second try, such as the deadline, is read again when the
 /// text comes back to it.
@@ -579,6 +602,52 @@ fn a_filter_is_recognised_without_starting_the_runner() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Over a copy of a table a run made, the filter's preview page is in the order
+/// the run stored the rows, as the applied view of that table is.
+#[test]
+fn an_unordered_filter_of_a_runs_table_previews_its_stored_order() {
+    let _beside = beside_the_others();
+    use_own_preview_gate_on_this_thread();
+    let dir = std::env::temp_dir().join(format!("bf_stored_filter_{}", std::process::id()));
+    let grid = dir.join(".grid");
+    std::fs::create_dir_all(&grid).expect("a scratch directory");
+    let data = grid.join("tally.csv");
+    let body: String = (1..=1000).rev().map(|n| format!("{n}\n")).collect();
+    std::fs::write(&data, format!("v\n{body}")).expect("the file");
+    let source = TypedSource {
+        data,
+        reader: FileReader::Csv,
+        root_table: "tally".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
+    };
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, "select * from tally where v <= 900");
+    let a = r.current().expect("the filter was answered").clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(a.filter_rows, Some(900));
+    let page = a.filter_page.as_ref().expect("a page for the filter");
+    assert_eq!(
+        page.columns.len(),
+        1,
+        "the page shows only the table's columns"
+    );
+    let got: Vec<&str> = page.rows.iter().map(|row| row[0].full()).collect();
+    let want: Vec<String> = (1..=900)
+        .rev()
+        .take(got.len())
+        .map(|n: u32| n.to_string())
+        .collect();
+    assert!(got.len() > 10);
+    assert_eq!(got, want);
+}
+
 /// A statement over a step keeps that step loaded while the text passes
 /// through words that do not parse: the file, changed since, is not read again.
 #[test]
@@ -608,6 +677,72 @@ fn text_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
     answer(&mut r, "select * from doubled where w > 0");
     assert_eq!(
         r.current().expect("answered").page.rows.len(),
+        3,
+        "the rows loaded before the text stopped parsing"
+    );
+}
+
+/// The part of the statement at the cursor, the caret after `marker`, read
+/// to its profile or refused.
+fn part(r: &mut TypedReads, text: &str, marker: &str) {
+    let caret = text.find(marker).expect("the marker") + marker.len();
+    r.edit(text, Instant::now());
+    let until = Instant::now() + Duration::from_secs(60);
+    // The part found for earlier text is not the part of this text.
+    while r.part().is_none() {
+        assert!(Instant::now() < until, "no part found");
+        r.caret_at(text, caret);
+        r.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.ask_part();
+    poll_until(r, TypedReads::part_answered, Duration::from_secs(60));
+}
+
+/// A part over a step keeps that step loaded while its text passes through
+/// words that do not parse, as the statement's own read does.
+#[test]
+fn a_part_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
+    use brightfield_shell::typed_sql::PartView;
+    let _beside = beside_the_others();
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let data = dir.path().join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let mut source = housing_source();
+    source.data = data.clone();
+    source.reader = FileReader::Csv;
+    source.root_table = "tally".into();
+    source.runner = None;
+    source.steps = vec![sql_step(
+        "doubled",
+        "select v * 2 as w from tally",
+        &["tally"],
+    )];
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    let rows = |r: &TypedReads| match r.part_view() {
+        Some(PartView::Rows(part)) => part.page.rows.len(),
+        _ => panic!("the part's rows are shown"),
+    };
+    part(
+        &mut r,
+        "with a as (select * from doubled) select * from a",
+        "doubled",
+    );
+    assert_eq!(rows(&r), 3);
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    part(
+        &mut r,
+        "with a as (select * from doubled where) select * from a",
+        "where",
+    );
+    part(
+        &mut r,
+        "with a as (select * from doubled where w > 0) select * from a",
+        "w > 0",
+    );
+    assert_eq!(
+        rows(&r),
         3,
         "the rows loaded before the text stopped parsing"
     );
