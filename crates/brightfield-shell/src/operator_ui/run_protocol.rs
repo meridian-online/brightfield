@@ -490,11 +490,11 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
     faults
 }
 
-/// The faults arc would refuse the step for only when the run starts, each
-/// under `inputs`, `params` or `outputs`: see [`row_faults`]. A reference the
-/// form cannot read (a registry one, or a folder with no Protocol file that
-/// parses) raises none of them, and nothing is checked while the Protocol's
-/// folder is not known.
+/// The faults of [`row_faults`], each under `inputs`, `params` or `outputs`,
+/// which arc reports when the run starts and not when the step is recorded. A
+/// reference the form cannot read (a registry one, or a folder with no Protocol
+/// file that parses) raises no fault here, and the draft is not checked while
+/// the Protocol's folder is not known.
 #[must_use]
 pub fn check(draft: &OperatorDraft, protocol_dir: Option<&Path>) -> Vec<(String, String)> {
     let Some(dir) = protocol_dir else {
