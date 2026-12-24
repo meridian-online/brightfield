@@ -536,10 +536,10 @@ fn step_itself_matches(
             })
             .map(|(id, _)| id)
             .peekable();
+        // A step is in the lineage by what it makes, changes or checks, not by
+        // a table it only reads.
         let in_lineage = warned_items.is_some_and(|items| !items.is_disjoint(lineage))
             || if made.peek().is_some() {
-                // Reading a table in the lineage does not put what the step
-                // makes there.
                 made.any(|id| lineage.contains(id))
             } else {
                 folded
@@ -553,8 +553,7 @@ fn step_itself_matches(
                         .and_then(|seam| seam.gate_target.as_ref())
                         .is_some_and(|target| lineage.contains(target))
                     || eval_graph.edges.iter().any(|edge| {
-                        edge.via.as_deref() == Some(step_id)
-                            && (lineage.contains(&edge.from) || lineage.contains(&edge.to))
+                        edge.via.as_deref() == Some(step_id) && lineage.contains(&edge.to)
                     })
             };
         if !in_lineage {

@@ -3295,8 +3295,6 @@ steps:
 
     #[test]
     fn a_warned_step_that_only_reads_the_focused_table_is_outside_its_upstream_lineage() {
-        use brightfield_protocol::filter::LineageDirection;
-
         let mut model = placed_model_read_through_arc(
             &[
                 (
@@ -3312,6 +3310,30 @@ steps:
             ],
             |r| unknown_operator(r, "send"),
         );
+        assert_lit_from_customers(&mut model, &["Publish"], &["Publish"]);
+    }
+
+    #[test]
+    fn a_warned_step_that_only_changes_a_table_is_outside_the_lineage_of_one_it_reads() {
+        let mut model = model_read_through_arc(
+            &[
+                ("make", "CREATE TABLE customers AS SELECT 1 AS id;"),
+                ("add", "INSERT INTO orders SELECT * FROM customers;"),
+            ],
+            |_| {},
+        );
+        // `add` makes no table, so it is listed beside the one it reads.
+        // Nothing creates `orders`, so it is in Acquire.
+        assert_lit_from_customers(&mut model, &[], &["Acquire", "Shape", "add", "orders"]);
+        assert_lit_from_customers(&mut model, &["Shape"], &["Acquire", "Shape", "orders"]);
+    }
+
+    /// With `Warnings` on, the stages in `closed` collapsed and a lineage focus
+    /// on `customers`, the rows in `downstream` are lit downstream and none are
+    /// upstream.
+    fn assert_lit_from_customers(model: &mut ProtocolModel, closed: &[&str], downstream: &[&str]) {
+        use brightfield_protocol::filter::LineageDirection;
+
         let customers = model
             .graph_full
             .nodes
@@ -3320,14 +3342,11 @@ steps:
             .map(|(id, _)| id.clone())
             .expect("customers");
         model.filter.lineage_anchor = Some(customers);
-        for (direction, lit) in [
-            (LineageDirection::Upstream, vec![]),
-            (LineageDirection::Downstream, vec!["Publish"]),
-        ] {
-            model.filter.lineage_dir = Some(direction);
-            assert_eq!(lit_rows(&mut model, &["Publish"]), lit, "{direction:?}");
-            assert_eq!(lit_cards(&model), lit, "{direction:?}");
-        }
+        model.filter.lineage_dir = Some(LineageDirection::Upstream);
+        assert!(lit_rows(model, closed).is_empty(), "upstream rows");
+        assert!(lit_cards(model).is_empty(), "upstream cards");
+        model.filter.lineage_dir = Some(LineageDirection::Downstream);
+        assert_eq!(lit_rows(model, closed), downstream);
     }
 
     #[test]
