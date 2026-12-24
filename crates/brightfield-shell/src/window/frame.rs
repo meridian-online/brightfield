@@ -445,6 +445,7 @@ impl MeridianApp {
         self.protocol.doc.spine_filter_drawn = None;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
+        self.charts.shelf.held_label = self.held_label().map(str::to_string);
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_drawers.clear();
