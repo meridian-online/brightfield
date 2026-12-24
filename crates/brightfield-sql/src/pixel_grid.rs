@@ -1,0 +1,392 @@
+//! Marks drawn as a grid of pixel-sized cells over the plot: `denseLine`, which
+//! adds up the lines that cross each cell, and `rasterTile`, which counts the
+//! rows that fall in it.
+//!
+//! Both queries follow Mosaic's own: the same bins, the same line steps and the
+//! same normalisation. They return one row for each cell that holds anything,
+//! as whole numbers counted from the low end of each axis, beside the two ends
+//! of each axis in the column's own type, so a date axis stays one.
+
+use brightfield_spec::ast::{MarkData, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::DomainReading;
+use brightfield_spec::vocab::{is_colour_literal, MarkKind};
+
+use crate::error::EmitError;
+use crate::ir::{Predicate, QueryPlan};
+use crate::lower::{
+    apply_data_filter, bin_space_expr, quoted_name, LowerCtx, MarkLower, FALLBACK_PLOT_PX,
+};
+use brightfield_spec::ast::Mark;
+
+/// The low and high ends of the grid on x, in the column's own type.
+pub const GRID_X_ENDS: [&str; 2] = ["__bf_grid_x0", "__bf_grid_x1"];
+/// The low and high ends of the grid on y, in the column's own type.
+pub const GRID_Y_ENDS: [&str; 2] = ["__bf_grid_y0", "__bf_grid_y1"];
+/// How many cells the grid has across and up.
+pub const GRID_SIZE: [&str; 2] = ["__bf_grid_nx", "__bf_grid_ny"];
+/// Which cell a row is, across from the low end of x and up from that of y.
+pub const GRID_CELL: [&str; 2] = ["__bf_grid_i", "__bf_grid_j"];
+
+/// The word that asks for a cell's density where a column's name would go.
+pub const DENSITY: &str = "density";
+
+/// The most cells on one side. A grid is drawn as one picture, and this is well
+/// past the pixels of any plot.
+const MOST_CELLS: u32 = 4096;
+
+/// One axis of a [`PixelGrid`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GridAxis {
+    /// The column, quoted.
+    pub column: String,
+    /// The two ends as SQL, where the plot or a selection sets them; the
+    /// column's own least and greatest values otherwise.
+    pub ends: Option<(String, String)>,
+    /// How many cells it has, as SQL.
+    pub cells: String,
+    /// The plot's scale over `{}`, a number: the space the cells are even in.
+    pub space: String,
+}
+
+/// What each cell of a [`PixelGrid`] adds up.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GridCells {
+    /// The lines that cross it, one line for each value of `series`.
+    Lines {
+        /// The columns that tell one line from another, quoted.
+        series: Vec<String>,
+        /// Whether a line adds one to each column of cells it crosses, however
+        /// steep it is there, as SQL.
+        normalize: String,
+    },
+    /// The rows that fall in it.
+    Points {
+        /// The column added up in place of counting rows, quoted.
+        weight: Option<String>,
+        /// Whether a row is shared among the four cells nearest it, as SQL.
+        linear: String,
+        /// Where the cells are counted from on x and on y, as SQL.
+        origin: [String; 2],
+    },
+}
+
+/// A grid of cells over two columns. See the module documentation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PixelGrid {
+    /// The horizontal axis.
+    pub x: GridAxis,
+    /// The vertical axis.
+    pub y: GridAxis,
+    /// The rows the axes' ends are taken from: the mark's rows before any
+    /// selection, so the grid holds still while one moves.
+    pub rows: Box<QueryPlan>,
+    /// The columns that each have a grid of their own, quoted.
+    pub groups: Vec<String>,
+    /// How much less than its cells an axis is measured by: 1 gives the
+    /// greatest value a cell of its own. As SQL.
+    pub pad: String,
+    /// What each cell adds up.
+    pub cells: GridCells,
+}
+
+impl PixelGrid {
+    /// Take from `predicate` the ranges it sets on the grid's own columns, which
+    /// become the ends of the axes, and return what is left for the rows.
+    ///
+    /// A line is cut at the edge of the grid and not at the last of its points
+    /// inside, so its rows are not narrowed by them. An axis whose ends the plot
+    /// writes keeps them.
+    pub fn narrow(&mut self, predicate: Predicate) -> Predicate {
+        match predicate {
+            Predicate::And(parts) => {
+                let mut left: Vec<Predicate> = parts
+                    .into_iter()
+                    .map(|p| self.narrow(p))
+                    .filter(|p| *p != Predicate::True)
+                    .collect();
+                match left.len() {
+                    0 => Predicate::True,
+                    1 => left.remove(0),
+                    _ => Predicate::And(left),
+                }
+            }
+            Predicate::Interval {
+                column,
+                lo,
+                hi,
+                meta,
+            } => {
+                for axis in [&mut self.x, &mut self.y] {
+                    if column == axis.column || quoted_name(&column) == axis.column {
+                        if axis.ends.is_none() {
+                            axis.ends = Some((lo.to_sql_literal(), hi.to_sql_literal()));
+                        }
+                        return Predicate::True;
+                    }
+                }
+                Predicate::Interval {
+                    column,
+                    lo,
+                    hi,
+                    meta,
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// The query over `input`, the rows the cells are filled from, with `rows`
+    /// the rows the axes' ends are taken from.
+    #[must_use]
+    pub fn sql(&self, input: &str, rows: &str) -> String {
+        let end = |axis: &GridAxis, which: usize| match &axis.ends {
+            Some((lo, hi)) => [lo, hi][which].clone(),
+            None => format!("{}({})", ["min", "max"][which], axis.column),
+        };
+        let place = |axis: &GridAxis, value: &str| {
+            format!("TRY({})", axis.space.replace("{}", &as_number(value)))
+        };
+        let (x, y, pad) = (&self.x, &self.y, &self.pad);
+        let groups = keys("g", self.groups.len());
+        let head = format!(
+            "WITH e AS (SELECT {} AS x0, {} AS x1, {} AS y0, {} AS y1 FROM ({rows}) AS _e), \
+             n AS (SELECT *, {} AS nx, {} AS ny, {} AS xl, {} AS xh, {} AS yl, {} AS yh FROM e), \
+             s AS (SELECT *, CASE WHEN xh = xl THEN 0 ELSE (nx - {pad}) / (xh - xl) END AS xs, \
+             CASE WHEN yh = yl THEN 0 ELSE (ny - {pad}) / (yh - yl) END AS ys FROM n)",
+            end(x, 0),
+            end(x, 1),
+            end(y, 0),
+            end(y, 1),
+            x.cells,
+            y.cells,
+            place(x, "x0"),
+            place(x, "x1"),
+            place(y, "y0"),
+            place(y, "y1"),
+        );
+        let named = |prefix: &str, columns: &[String]| -> String {
+            columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("q.{c} AS {prefix}{i}, "))
+                .collect()
+        };
+        let (px, py) = (
+            place(x, &format!("q.{}", x.column)),
+            place(y, &format!("q.{}", y.column)),
+        );
+        let cells = match &self.cells {
+            GridCells::Lines { series, normalize } => {
+                let all = format!("{groups}{}", keys("z", series.len()));
+                let own = all.trim_end_matches(", ");
+                let split = if own.is_empty() {
+                    String::new()
+                } else {
+                    format!("PARTITION BY {own} ")
+                };
+                format!(
+                    "p AS (SELECT {}{}({px} - s.xl) * s.xs AS xp, ({py} - s.yl) * s.ys AS yp \
+                     FROM ({input}) AS q, s), \
+                     b AS (SELECT *, TRY_CAST(floor(xp) AS INTEGER) AS x, \
+                     TRY_CAST(floor(yp) AS INTEGER) AS y FROM p), \
+                     pairs AS (SELECT {all}x AS xa, y AS ya, lead(x) OVER w - x AS dx, \
+                     lead(y) OVER w - y AS dy FROM b WINDOW w AS ({split}ORDER BY x, xp, yp)), \
+                     kept AS (SELECT pairs.* FROM pairs, s \
+                     WHERE (xa < nx OR xa + dx < nx) AND (ya < ny OR ya + dy < ny) \
+                     AND (xa > 0 OR xa + dx > 0) AND (ya > 0 OR ya + dy > 0)), \
+                     steps AS (SELECT CAST(unnest(range((SELECT \
+                     greatest(max(abs(dx)), max(abs(dy))) FROM kept))) AS INTEGER) AS i), \
+                     drawn AS (SELECT {all}xa + i AS x, \
+                     ya + CAST(round(i * dy / dx) AS INTEGER) AS y FROM kept, steps \
+                     WHERE abs(dy) <= abs(dx) AND i < abs(dx) \
+                     UNION ALL SELECT {all}\
+                     xa + CAST(round(sign(dy) * i * dx / dy) AS INTEGER) AS x, \
+                     ya + sign(dy) * i AS y FROM kept, steps \
+                     WHERE abs(dy) > abs(dx) AND i < abs(dy) \
+                     UNION ALL SELECT {all}xa AS x, ya AS y FROM kept WHERE dx IS NULL), \
+                     inside AS (SELECT {all}x, y, 1 / count(*) OVER (PARTITION BY {all}x) AS w \
+                     FROM drawn, s WHERE 0 <= x AND x < nx AND 0 <= y AND y < ny), \
+                     c AS (SELECT {groups}x AS i, y AS j, \
+                     CASE WHEN {normalize} THEN sum(w) ELSE count(*) END AS density \
+                     FROM inside GROUP BY ALL)",
+                    named("g", &self.groups),
+                    named("z", series),
+                )
+            }
+            GridCells::Points {
+                weight,
+                linear,
+                origin: [ox, oy],
+            } => {
+                let weight = weight
+                    .as_ref()
+                    .map_or_else(|| "1".to_string(), |w| format!("q.{w}"));
+                // The cell a value is in is counted from the origin, and the
+                // grid starts at the cell its low end is in.
+                format!(
+                    "p AS (SELECT {}{weight} AS w, (v.vx - ({ox})) * s.xs AS xp, \
+                     (v.vy - ({oy})) * s.ys AS yp, floor((s.xl - ({ox})) * s.xs) AS xb, \
+                     floor((s.yl - ({oy})) * s.ys) AS yb \
+                     FROM ({input}) AS q, s, LATERAL (SELECT {px} AS vx, {py} AS vy) AS v \
+                     WHERE v.vx >= s.xl AND v.vy >= s.yl \
+                     AND (v.vx < s.xh OR ({pad} > 0 AND v.vx = s.xh)) \
+                     AND (v.vy < s.yh OR ({pad} > 0 AND v.vy = s.yh))), \
+                     o AS (SELECT * FROM (VALUES (0, 0), (1, 0), (0, 1), (1, 1)) AS t(a, b) \
+                     WHERE ({linear}) OR (a = 0 AND b = 0)), \
+                     c AS (SELECT {groups}TRY_CAST(floor(xp) - xb AS INTEGER) + a AS i, \
+                     TRY_CAST(floor(yp) - yb AS INTEGER) + b AS j, \
+                     sum(CASE WHEN {linear} THEN w * abs(1 - a - (xp - floor(xp))) \
+                     * abs(1 - b - (yp - floor(yp))) ELSE w END) AS density \
+                     FROM p, o GROUP BY ALL)",
+                    named("g", &self.groups),
+                )
+            }
+        };
+        let columns: String = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("c.g{i} AS {c}, "))
+            .collect();
+        let order: String = (0..self.groups.len())
+            .map(|i| format!("c.g{i}, "))
+            .collect();
+        let [x0, x1] = GRID_X_ENDS;
+        let [y0, y1] = GRID_Y_ENDS;
+        let [nx, ny] = GRID_SIZE;
+        let [i, j] = GRID_CELL;
+        format!(
+            "{head}, {cells} SELECT {columns}s.x0 AS {x0}, s.x1 AS {x1}, s.y0 AS {y0}, \
+             s.y1 AS {y1}, s.nx AS {nx}, s.ny AS {ny}, c.i AS {i}, c.j AS {j}, \
+             CAST(c.density AS DOUBLE) AS __bf_count FROM c, s \
+             WHERE c.density <> 0 AND c.i >= 0 AND c.i < s.nx AND c.j >= 0 AND c.j < s.ny \
+             ORDER BY {order}c.j, c.i"
+        )
+    }
+}
+
+/// `g0, g1, ` for two columns, and nothing for none.
+fn keys(prefix: &str, n: usize) -> String {
+    (0..n).map(|i| format!("{prefix}{i}, ")).collect()
+}
+
+/// `value` as a number whatever its type: a date or a time in milliseconds, as
+/// Mosaic counts it. A date casts to no number, and a number to no time, so one
+/// expression reads either without the column's type being known here.
+fn as_number(value: &str) -> String {
+    format!(
+        "COALESCE(TRY_CAST({value} AS DOUBLE), \
+         epoch_us(TRY_CAST(CAST({value} AS VARCHAR) AS TIMESTAMP)) / 1000.0)"
+    )
+}
+
+/// An option as SQL: a number, a switch or the `$param` that holds it.
+fn option_sql(mark: &Mark, key: &str) -> Option<String> {
+    match mark.options.get(key)? {
+        ValueOrParamRef::Param(p) => Some(format!("${}", p.0)),
+        ValueOrParamRef::Value(v) => literal_sql(v),
+    }
+}
+
+fn literal_sql(value: &SpecValue) -> Option<String> {
+    match value {
+        SpecValue::Integer(i) => Some(i.to_string()),
+        SpecValue::Float(f) if f.is_finite() => Some(f.to_string()),
+        SpecValue::Bool(b) => Some(b.to_string()),
+        SpecValue::Param(p) => Some(p.to_wire()),
+        _ => None,
+    }
+}
+
+/// The column an option names, or `None` for a constant or [`DENSITY`].
+fn option_column(mark: &Mark, key: &str) -> Option<String> {
+    match mark.options.get(key)? {
+        ValueOrParamRef::Value(SpecValue::String(s))
+            if s != DENSITY && !(matches!(key, "fill" | "stroke") && is_colour_literal(s)) =>
+        {
+            Some(quoted_name(s))
+        }
+        _ => None,
+    }
+}
+
+/// Lowers `denseLine` and `rasterTile` to a [`PixelGrid`].
+pub struct PixelGridLowerer;
+
+impl MarkLower for PixelGridLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        let missing = |what: &str| EmitError::UnsupportedMark {
+            kind: format!("{} ({what})", mark.kind.wire_name()),
+        };
+        let Some(MarkData::From { source, extras, .. }) = &mark.data else {
+            return Err(missing("requires data: { from: ... }"));
+        };
+        let column =
+            |key| option_column(mark, key).ok_or_else(|| missing(&format!("missing {key}")));
+        let rows = apply_data_filter(
+            extras,
+            QueryPlan::Source {
+                table: source.clone(),
+            },
+        );
+        let (width, height) = ctx.plot_px.unwrap_or(FALLBACK_PLOT_PX);
+        let pixel = option_sql(mark, "pixelSize").unwrap_or_else(|| "1".to_string());
+        let axis = |column: String, pixels: f64, key: &str, domain: &DomainReading, scale| {
+            let cells = option_sql(mark, key)
+                .unwrap_or_else(|| format!("round({pixels} / nullif({pixel}, 0))"));
+            GridAxis {
+                column,
+                ends: match domain {
+                    DomainReading::Ends { lo, hi, .. } => Some((lo.to_string(), hi.to_string())),
+                    _ => None,
+                },
+                cells: format!("CAST(least({MOST_CELLS}, greatest(1, {cells})) AS INTEGER)"),
+                space: bin_space_expr("{}", scale),
+            }
+        };
+        let cells = if mark.kind == MarkKind::DenseLine {
+            GridCells::Lines {
+                series: option_column(mark, "z").into_iter().collect(),
+                normalize: option_sql(mark, "normalize").unwrap_or_else(|| "true".to_string()),
+            }
+        } else {
+            let origin = |at: usize| {
+                let written = match mark.options.get("origin") {
+                    Some(ValueOrParamRef::Value(SpecValue::Array(ends))) => {
+                        ends.get(at).and_then(literal_sql)
+                    }
+                    Some(ValueOrParamRef::Param(p)) => match ctx.params.get(&p.0) {
+                        Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(ends))) => {
+                            ends.get(at).and_then(literal_sql)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                written.unwrap_or_else(|| "0".to_string())
+            };
+            GridCells::Points {
+                weight: option_column(mark, "weight"),
+                linear: match mark.options.get("interpolate") {
+                    Some(ValueOrParamRef::Param(p)) => format!("lower(${}) = 'linear'", p.0),
+                    Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                        s.eq_ignore_ascii_case("linear").to_string()
+                    }
+                    _ => "false".to_string(),
+                },
+                origin: [origin(0), origin(1)],
+            }
+        };
+        Ok(QueryPlan::PixelGrid {
+            input: Box::new(rows.clone()),
+            grid: Box::new(PixelGrid {
+                x: axis(column("x")?, width, "width", &ctx.domains.x, ctx.scales.x),
+                y: axis(column("y")?, height, "height", &ctx.domains.y, ctx.scales.y),
+                rows: Box::new(rows),
+                groups: option_column(mark, "fill").into_iter().collect(),
+                pad: option_sql(mark, "pad").unwrap_or_else(|| "1".to_string()),
+                cells,
+            }),
+        })
+    }
+}

@@ -268,6 +268,8 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// The pictures read so far, for the `image` marks.
+    pub(super) pictures: std::sync::Arc<brightfield_render::mark::Pictures>,
 }
 
 /// Build the composited dashboard from a spec and its per-mark execution
@@ -300,6 +302,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        ref pictures,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -343,11 +346,15 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
-        channel_maps.push(ChannelMap::from_mark_in_spec(
+        let mut channels = ChannelMap::from_mark_in_spec(
             marks[i],
             mark_plots.get(i).copied().flatten(),
             &spec.params,
-        ));
+        );
+        if marks[i].kind == brightfield_spec::vocab::MarkKind::Image {
+            channels.set_pictures(std::sync::Arc::clone(pictures));
+        }
+        channel_maps.push(channels);
         kinds.push(marks[i].kind);
     }
     // Whether ANYTHING in this composition actually drew a row — the gate the
@@ -1095,6 +1102,11 @@ pub(super) fn compose_from_results(
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
                 .filter(|&&k| refs[k].batch.num_rows() > 0)
+                // A picture still being read, or left out, has a note of its own.
+                .filter(|&&k| {
+                    plot_marks[k] != brightfield_spec::vocab::MarkKind::Image
+                        || !crate::pictures::lacks_one(refs[k].batch, refs[k].channel_map, pictures)
+                })
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -2153,6 +2165,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            pictures: Default::default(),
         };
         let full = compose_from_results(
             &spec,
@@ -2244,6 +2257,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                pictures: Default::default(),
             },
             &mut PlotPins::new(),
             &mut None,

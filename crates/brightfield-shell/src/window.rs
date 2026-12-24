@@ -1290,6 +1290,8 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// What the banner about undrawn pictures last said.
+    last_pictures_note: Option<String>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -2053,6 +2055,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_pictures_note: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),

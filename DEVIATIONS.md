@@ -528,8 +528,8 @@ Marks that draw no count: `areaY`, `areaX`, `barY`, `barX`, `cell`,
 `cellX`, `cellY`, `line`, `lineX`, `lineY`, `rect`, `rectX`, `rectY`,
 `rule`, `ruleX`, `ruleY`, `tickX`, `tickY`, `text`, `textX`, `textY`,
 `link`, `vector`, `vectorX`, `vectorY`, `arrow`, `density`, `densityX`,
-`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `hexbin`,
-`hexgrid`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
+`densityY`, `denseLine`, `heatmap`, `contour`, `raster`, `rasterTile`,
+`hexbin`, `hexgrid`, `hexagon`, `spike`, `waffleX`, `waffleY`, `regressionY`, `regressionX`,
 `errorbarX`, `errorbarY`, `frame`, `axisX`, `axisY`, `axisFx`, `axisFy`,
 `gridX`, `gridY`, `gridFx`, `gridFy`, `geo`, `sphere`, `graticule`,
 `voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink`, `hull`,
@@ -630,6 +630,21 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Affected specs:** facet-interval.yaml
+
+**Conformance layers suppressed:** 3
+
+## DEV-0022 — specialist marks — `image`, `vector`, `denseLine`, `sphere` and `graticule`
+
+**Mosaic behaviour.** `image` hands each address to the browser, which reads any site and any size, and `crossOrigin` says how it asks another site. `vector` takes a `shape` that is a word (`arrow`, `spike`) or an object with a drawing function of its own. `denseLine` leaves the order of two points of one line in one column of cells to the database. A plot that holds `graticule` draws those lines and labels none of them.
+
+
+**Brightfield behaviour.** Pictures are read off the window's thread and a chart draws before they land. One picture may be 10 MB, 40 million pixels and 30 seconds, and a chart's together 2,000 addresses, 200 MB, 200 million pixels and 60 seconds. PNG, JPEG, WebP, SVG and the first frame of a GIF are drawn. A path is read from the chart's folder and nowhere above it, and a Protocol nobody has trusted asks nothing of the web. A picture that is not drawn is counted in a note. `crossOrigin` is named as not used.
+
+`vector` draws the two named shapes; another `shape` is named as not used. `denseLine` orders two points of one line in one column by their exact position, so a chart draws the same each time. A `graticule` mark replaces the grid Brightfield draws behind a map by itself, and its lines are labelled at the frame's edges as that grid's are.
+
+
+**Rationale.** A chart's file and the addresses in its data are often somebody else's, and a desktop app has none of a browser's rules between a page and the machine it runs on, so each read is bounded and none is made for work nobody has trusted. A drawing function is JavaScript, which a chart file cannot hold.
+
 
 **Conformance layers suppressed:** 3
 

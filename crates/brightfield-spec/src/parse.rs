@@ -489,13 +489,13 @@ plot:
 
     #[test]
     fn unimplemented_mark_warns_with_stub() {
-        // `voronoi` is a genuinely-unimplemented mark (no renderer/lowerer), so
+        // `rule` is a genuinely-unimplemented mark (no renderer/lowerer), so
         // it still warns. (cell was this test's stub until the density
         // marks promoted it — the swap keeps exactly one always-unimplemented
         // stand-in exercising the warning path.)
         let src = r#"
 plot:
-  - mark: voronoi
+  - mark: rule
     x: a
     y: b
 "#;
@@ -503,7 +503,7 @@ plot:
         assert!(out
             .warnings
             .iter()
-            .any(|w| matches!(w, ParseWarning::Unimplemented { name, .. } if name == "voronoi")));
+            .any(|w| matches!(w, ParseWarning::Unimplemented { name, .. } if name == "rule")));
     }
 
     #[test]

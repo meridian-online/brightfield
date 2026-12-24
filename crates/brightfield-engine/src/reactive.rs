@@ -946,8 +946,8 @@ plot:
     #[test]
     fn partial_failure_mixed_ok_err() {
         // Two marks subscribe to "brush" via filterBy. Dot is supported by
-        // SimpleLowerer (Ok), voronoi is not (Err). Each mark is dispatched
-        // independently — voronoi's failure must not prevent dot from succeeding.
+        // SimpleLowerer (Ok), rule is not (Err). Each mark is dispatched
+        // independently — rule's failure must not prevent dot from succeeding.
         let yaml = r#"
 params:
   brush:
@@ -961,7 +961,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -991,7 +991,7 @@ plot:
         let ok_count = results.iter().filter(|(_, r)| r.is_ok()).count();
         let err_count = results.iter().filter(|(_, r)| r.is_err()).count();
         assert_eq!(ok_count, 1, "dot should succeed via SimpleLowerer");
-        assert_eq!(err_count, 1, "voronoi should fail (UnsupportedMark)");
+        assert_eq!(err_count, 1, "rule should fail (UnsupportedMark)");
 
         // The successful mark should have returned data (2 rows from inline source).
         let (_, ok_result) = results.iter().find(|(_, r)| r.is_ok()).unwrap();
@@ -1537,7 +1537,7 @@ plot:
     /// partial failure — strengthens the v2 case by naming the
     /// EngineError discriminant, the lowerer registration scheme, and the
     /// param_state assertion. Two marks subscribe to $brush via the same
-    /// edge (data.filterBy): one dot (registered lowerer → Ok) and one voronoi
+    /// edge (data.filterBy): one dot (registered lowerer → Ok) and one rule
     /// (no registered lowerer → Err with EmitFailed { cause: UnsupportedMark }).
     /// The walk continues across mixed Ok/Err and updates param_state.
     #[test]
@@ -1554,7 +1554,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -1572,18 +1572,18 @@ plot:
             "both marks must be dispatched; got {results:?}"
         );
 
-        // (b) dot mark Ok with non-empty batches; (c) voronoi mark Err with the
+        // (b) dot mark Ok with non-empty batches; (c) rule mark Err with the
         // EmitFailed { cause: UnsupportedMark } discriminant.
         let dot_idx = 0usize;
-        let voronoi_idx = 1usize;
+        let rule_idx = 1usize;
         let dot_result = results
             .iter()
             .find(|(i, _)| *i == dot_idx)
             .expect("dot at index 0 in results");
-        let voronoi_result = results
+        let rule_result = results
             .iter()
-            .find(|(i, _)| *i == voronoi_idx)
-            .expect("voronoi at index 1 in results");
+            .find(|(i, _)| *i == rule_idx)
+            .expect("rule at index 1 in results");
 
         let dot_batches = dot_result
             .1
@@ -1595,16 +1595,16 @@ plot:
             "dot must return 2 rows from inline data (no contributor → no filter); got {dot_rows}"
         );
 
-        match &voronoi_result.1 {
+        match &rule_result.1 {
             Err(EngineError::EmitFailed { cause }) => {
                 let msg = format!("{cause:?}");
                 assert!(
                     msg.contains("Unsupported"),
-                    "voronoi Err cause must indicate UnsupportedMark; got {msg}"
+                    "rule Err cause must indicate UnsupportedMark; got {msg}"
                 );
             }
             other => panic!(
-                "voronoi must produce Err(EngineError::EmitFailed {{ cause: UnsupportedMark }}); got {other:?}"
+                "rule must produce Err(EngineError::EmitFailed {{ cause: UnsupportedMark }}); got {other:?}"
             ),
         }
 
@@ -2082,7 +2082,7 @@ plot:
     }
 
     /// partial failure. Two subscribers — one supported (dot)
-    /// and one unsupported (voronoi). One Ok + one Err; selection_state
+    /// and one unsupported (rule). One Ok + one Err; selection_state
     /// updated regardless. Mirrors the v2 partial-failure case.
     #[test]
     fn partial_failure() {
@@ -2099,7 +2099,7 @@ plot:
     data: { from: t, filterBy: $brush }
     x: x
     y: y
-  - mark: voronoi
+  - mark: rule
     data: { from: t, filterBy: $brush }
     x: x
     y: y
@@ -2126,7 +2126,7 @@ plot:
         let ok_count = results.iter().filter(|(_, r)| r.is_ok()).count();
         let err_count = results.iter().filter(|(_, r)| r.is_err()).count();
         assert_eq!(ok_count, 1, "dot succeeds via SimpleLowerer");
-        assert_eq!(err_count, 1, "voronoi fails (UnsupportedMark)");
+        assert_eq!(err_count, 1, "rule fails (UnsupportedMark)");
 
         // selection_state updated regardless of partial failure.
         assert!(session.current_selections().contains_key("brush"));

@@ -72,6 +72,7 @@ mod shelf_fallback;
 mod shot_size;
 mod snapshot;
 mod sorted_bar_ink;
+mod specialist_marks_baseline;
 mod split_charts;
 mod step_pane_baseline;
 mod surfaces;

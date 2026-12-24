@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use crate::mark::{is_specialist, SpecialistOptions};
 use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
@@ -220,6 +221,7 @@ pub struct ChannelMap {
     ordered_bands: Vec<Channel>,
     bar_stack: Option<BarStack>,
     facets: MarkFacets,
+    specialist: SpecialistOptions,
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -586,6 +588,11 @@ impl ChannelMap {
         self.stroke_width
     }
 
+    /// Hand an `image` mark the pictures read so far.
+    pub fn set_pictures(&mut self, pictures: std::sync::Arc<crate::mark::Pictures>) {
+        self.specialist.set_pictures(pictures);
+    }
+
     /// Set the horizontal pixel offset (`dx:` mark option).
     pub fn set_dx(&mut self, dx: f64) {
         self.dx = Some(dx);
@@ -637,6 +644,18 @@ impl ChannelMap {
     #[must_use]
     pub fn inset(&self) -> Option<f64> {
         self.inset
+    }
+
+    /// The options only the specialist marks read, empty for any other mark.
+    #[must_use]
+    pub fn specialist(&self) -> &SpecialistOptions {
+        &self.specialist
+    }
+
+    /// The same options, for a layer drawn a panel at a time to hold a scale
+    /// over all of its rows.
+    pub fn specialist_mut(&mut self) -> &mut SpecialistOptions {
+        &mut self.specialist
     }
 
     /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
@@ -1030,6 +1049,9 @@ impl ChannelMap {
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, v);
         }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
+        }
         cm.bind_stacked_value_axis(mark, false);
         // A band channel bound to a plain column. A transform there (a bin, an
         // aggregate) is the lowerer's to shape, and is left as it was.
@@ -1043,8 +1065,12 @@ impl ChannelMap {
             }
         }
         cm.bar_stack = match mark.kind {
-            MarkKind::BarY => Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2])),
-            MarkKind::BarX => Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2])),
+            MarkKind::BarY | MarkKind::WaffleY => {
+                Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2]))
+            }
+            MarkKind::BarX | MarkKind::WaffleX => {
+                Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2]))
+            }
             _ => None,
         }
         .filter(|(_, _, ends)| {
@@ -1251,6 +1277,12 @@ impl ChannelMap {
                     cm.insert(Channel::R, col.clone());
                 }
             }
+        }
+        if is_specialist(mark.kind) {
+            cm.specialist = SpecialistOptions::of(mark, params);
+            cm.specialist.set_plot_has_scheme(
+                plot.is_some_and(|plot| plot.attributes.contains_key("colorScheme")),
+            );
         }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot

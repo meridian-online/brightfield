@@ -1,0 +1,203 @@
+//! The pictures of an `image` mark, end to end: read while the window stays
+//! drawn, waited for by an export, left out and counted when they cannot be
+//! read, and never asked of the web for a Protocol nobody has trusted.
+
+use std::io::{Cursor, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use brightfield_protocol::layout::Flow;
+use brightfield_shell::design::Mode;
+use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
+
+fn png() -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a PNG is written");
+    bytes.into_inner()
+}
+
+/// A server on this machine. `/a.png` answers with a picture once `open` is
+/// set, `/large.png` with 11 MB, `/silent.png` never answers, and anything else
+/// is not there.
+struct Server {
+    address: String,
+    open: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Server {
+    fn start(open: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", listener.local_addr().expect("its address"));
+        let open = Arc::new(AtomicBool::new(open));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (gate, count) = (Arc::clone(&open), Arc::clone(&asked));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let (gate, count) = (Arc::clone(&gate), Arc::clone(&count));
+                std::thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let n = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let path = request.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = match path {
+                        "/a.png" => {
+                            while !gate.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            ("200 OK", png())
+                        }
+                        "/large.png" => ("200 OK", vec![0; 11 * 1024 * 1024]),
+                        "/silent.png" => {
+                            std::thread::sleep(Duration::from_secs(120));
+                            return;
+                        }
+                        _ => ("404 Not Found", Vec::new()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                });
+            }
+        });
+        Self {
+            address,
+            open,
+            asked,
+        }
+    }
+
+    /// A chart of one picture for each of `paths`, side by side.
+    fn chart(&self, paths: &[&str]) -> String {
+        let rows: String = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                format!(
+                    "    - {{ x: {i}, y: 1, portrait: \"{}{path}\" }}\n",
+                    self.address
+                )
+            })
+            .collect();
+        format!(
+            "data:\n  people:\n{rows}plot:\n  - mark: image\n    data: {{ from: people }}\n    \
+             x: x\n    y: y\n    src: portrait\n    r: 12\n"
+        )
+    }
+}
+
+/// The pictures drawn on the page: one draw tag each, the one the renderer's
+/// encoding gives a picture.
+fn drawn(composed: &Composed) -> usize {
+    const PICTURE: u32 = 0x28C;
+    let tags = &composed.scene.encoding().draw_tags;
+    tags.iter().filter(|tag| tag.0 == PICTURE).count()
+}
+
+fn notes(composed: &Composed) -> Vec<String> {
+    composed
+        .diagnostics
+        .notes()
+        .into_iter()
+        .filter(|note| note.contains("pictures could not be drawn"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn an_export_waits_for_its_pictures_and_counts_the_ones_it_leaves_out() {
+    let server = Server::start(true);
+    let started = Instant::now();
+    let composed = compose_spec_str(
+        &server.chart(&["/a.png", "/missing.png", "/large.png", "/silent.png"]),
+        None,
+    )
+    .expect("the chart composes");
+    assert_eq!(drawn(&composed), 1);
+    let notes = notes(&composed);
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].starts_with("3 of the chart's 4 pictures"),
+        "{notes:?}"
+    );
+    // The server that says nothing holds the export for ten seconds, and no
+    // longer.
+    assert!(started.elapsed() < Duration::from_secs(25));
+}
+
+#[test]
+fn an_untrusted_protocols_chart_asks_nothing_of_the_web() {
+    let folder = tempfile::tempdir().expect("a folder");
+    std::fs::write(folder.path().join("arcform.yaml"), "name: x\n").expect("written");
+    let server = Server::start(true);
+    let composed = compose_spec_str(&server.chart(&["/a.png"]), Some(folder.path()))
+        .expect("the chart composes");
+    assert_eq!(drawn(&composed), 0);
+    assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+    let notes = notes(&composed);
+    assert!(
+        notes[0].contains("until you trust the Protocol"),
+        "{notes:?}"
+    );
+}
+
+fn frame(app: &mut MeridianApp, ctx: &egui::Context) {
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+}
+
+fn said(app: &MeridianApp) -> bool {
+    app.notifications()
+        .iter()
+        .any(|n| n.title == "Some pictures were not drawn")
+}
+
+/// The window draws the chart while its picture is on its way, draws it again
+/// once it lands, and says then which it could not draw.
+#[test]
+fn the_window_draws_a_picture_when_it_lands() {
+    let server = Server::start(false);
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("people.yaml");
+    std::fs::write(&path, server.chart(&["/a.png", "/missing.png"])).expect("written");
+    let boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+        .expect("the chart opens live");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(drawn(&app.chart_doc().composed), 0, "nothing has landed");
+
+    server.open.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while drawn(&app.chart_doc().composed) == 0 || !said(&app) {
+        assert!(Instant::now() < deadline, "the picture was never drawn");
+        std::thread::sleep(Duration::from_millis(10));
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        2,
+        "each is asked for once"
+    );
+}

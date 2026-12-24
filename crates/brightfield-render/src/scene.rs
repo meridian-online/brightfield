@@ -229,6 +229,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             data.layout.y_range(),
         );
     }
+    show_the_globe(&mut scales, &[data]);
 
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
@@ -272,12 +273,12 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     }
 
     // A projected plot's graticule, as `draw_multi_mark_scene` draws it.
-    let graticule = crate::mark::PlotGraticule::of(&scales);
+    let graticule = plot_graticule(&scales, &[data]);
 
     // Marks, clipped to the plot area so geometry can't spill onto axes/margins.
     let plot_clip = plot_area_rect(&data.layout);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
     render_entry(&mut scene, data, &scales);
@@ -303,7 +304,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             );
         }
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, &data.layout, &meridians, &parallels, ink);
     }
@@ -1390,6 +1391,8 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         );
     }
 
+    show_the_globe(&mut scales, entries);
+
     // Anchor value axes at zero for any mark that needs it (e.g. bars).
     let mut zero_channels: Vec<Channel> = Vec::new();
     for entry in entries {
@@ -1484,6 +1487,42 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     }
 
     scales
+}
+
+/// Give a plot that draws its globe (a `sphere` or a `graticule`) the frame the
+/// projection has with no data on it, as Observable Plot gives every projected
+/// plot, so the outline is in view whatever its other layers hold. A projected
+/// plot with neither mark keeps the frame its data fits.
+fn show_the_globe(scales: &mut ScaleSet, entries: &[&ChartData<'_>]) {
+    let projection = entries
+        .iter()
+        .filter(|entry| entry.renderer.globe().is_some())
+        .find_map(|entry| entry.channel_map.projection());
+    if let (Some(projection), Some(entry)) = (projection, entries.first()) {
+        crate::mark::fit_globe(
+            scales,
+            projection,
+            entry.layout.x_range(),
+            entry.layout.y_range(),
+        );
+    }
+}
+
+/// The graticule a projected plot draws and labels by itself, and whether it is
+/// still to be drawn: a `graticule` mark among `entries` draws its own lines, and
+/// takes the labels.
+fn plot_graticule(
+    scales: &ScaleSet,
+    entries: &[&ChartData<'_>],
+) -> Option<(crate::mark::PlotGraticule, bool)> {
+    let graticule = crate::mark::PlotGraticule::of(scales)?;
+    let marked = entries
+        .iter()
+        .any(|entry| entry.renderer.globe() == Some(crate::mark::GlobeMark::Graticule));
+    Some(match scales.projection().filter(|_| marked) {
+        Some(projection) => (graticule.every_ten(projection), false),
+        None => (graticule, true),
+    })
 }
 
 /// Frame-drawing options shared across axis layout, gridlines, and multi-mark
@@ -1697,13 +1736,13 @@ fn draw_multi_mark_scene(
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
     let graticule = (!frame.strip_chrome)
-        .then(|| crate::mark::PlotGraticule::of(scales))
+        .then(|| plot_graticule(scales, entries))
         .flatten();
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
     let mut blank = Vec::new();
@@ -1726,7 +1765,7 @@ fn draw_multi_mark_scene(
     if !suppress_frame {
         draw_axes(&mut scene, layout, scales, frame, ink);
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, layout, &meridians, &parallels, ink);
     }

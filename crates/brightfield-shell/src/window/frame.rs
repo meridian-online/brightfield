@@ -3224,6 +3224,7 @@ impl MeridianApp {
         // is answered in this frame's banner, not the next one's.
         self.say_interaction_fault();
         self.sync_check_banners();
+        self.say_pictures_left_out();
 
         // The overlay plane, over everything the frame drew, then the two
         // notification layers over that. All three draw nothing when empty,

@@ -274,6 +274,48 @@ impl ChartDoc {
         }
     }
 
+    /// Draw the page again when pictures it asked for have landed since it was
+    /// drawn. True when it was. `wake` is asked for a frame as each one lands,
+    /// and when one still being read is given up on.
+    pub fn tend_pictures(&mut self, wake: Option<&egui::Context>) -> bool {
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if let Some(ctx) = wake {
+            if let Some(left) = live.pictures().pending_for() {
+                if !live.pictures().has_wake() {
+                    let ctx = ctx.clone();
+                    live.pictures().set_wake(move || ctx.request_repaint());
+                }
+                ctx.request_repaint_after(left.min(crate::pictures::REDRAW));
+            }
+        }
+        // A page mid-gesture is about to be drawn again by the gesture's end.
+        if self.nav.is_moving() || self.input_dragging || !live.owes_pictures() {
+            return false;
+        }
+        match live.present() {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: the page was not drawn again with its pictures: {e}");
+                false
+            }
+        }
+    }
+
+    /// Whether a picture the page asked for is still being read, or has landed
+    /// and is not drawn yet.
+    #[must_use]
+    pub fn pictures_pending(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.pictures().pending_for().is_some() || live.owes_pictures())
+    }
+
     /// Whether a region run is under way.
     #[must_use]
     pub fn regions_pending(&self) -> bool {

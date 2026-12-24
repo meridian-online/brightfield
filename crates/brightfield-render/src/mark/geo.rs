@@ -425,6 +425,18 @@ impl PlotGraticule {
         })
     }
 
+    /// This graticule at one line every 10 degrees: the lines a `graticule` mark
+    /// draws, so the labels at the plot's edges name them.
+    #[must_use]
+    pub fn every_ten(self, projection: Projection) -> Self {
+        let step = 10.0;
+        Self {
+            step,
+            lines: graticule_at(projection, self.extent, step, step),
+            ..self
+        }
+    }
+
     /// Stroke every line through the plot's scales in `ink`, clipped to the
     /// plot area.
     pub fn stroke(&self, scene: &mut Scene, ink: Color) {
@@ -524,7 +536,10 @@ pub fn graticule_label(degrees: f64, step: f64) -> String {
 
 /// Split a pixel polyline into the runs that lie inside `rect`, interpolating a
 /// crossing segment to the boundary. Liang–Barsky per segment.
-fn clip_polyline(points: &[(f64, f64)], rect: (f64, f64, f64, f64)) -> Vec<Vec<(f64, f64)>> {
+pub(super) fn clip_polyline(
+    points: &[(f64, f64)],
+    rect: (f64, f64, f64, f64),
+) -> Vec<Vec<(f64, f64)>> {
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut run: Vec<(f64, f64)> = Vec::new();
     for pair in points.windows(2) {

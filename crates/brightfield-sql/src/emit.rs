@@ -624,6 +624,19 @@ pub fn plot_of_each_mark(spec: &Spec) -> Vec<Option<&PlotNode>> {
     out
 }
 
+/// The ends the mark's enclosing plot writes for its axes.
+fn enclosing_plot_domains(
+    spec: &Spec,
+    mark_index: usize,
+) -> brightfield_spec::layout::DomainReadings {
+    plot_of_each_mark(spec)
+        .get(mark_index)
+        .copied()
+        .flatten()
+        .map(|plot| brightfield_spec::layout::read_domains_in(plot, &spec.params))
+        .unwrap_or_default()
+}
+
 /// Collect marks paired with their depth-first component paths.
 ///
 /// Path format mirrors `brightfield-engine`'s `build_mark_index_map`:
@@ -849,6 +862,7 @@ pub fn lower_mark_plan_keyed(
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        domains: enclosing_plot_domains(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys,
     };
@@ -954,6 +968,13 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
                 input: Box::new(apply_selection_filter(*input, predicate)),
                 predicate: outer,
             }
+        }
+        QueryPlan::PixelGrid { input, mut grid } => {
+            let input = match grid.narrow(predicate) {
+                Predicate::True => input,
+                predicate => Box::new(QueryPlan::Filter { input, predicate }),
+            };
+            QueryPlan::PixelGrid { input, grid }
         }
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
@@ -1823,6 +1844,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
     match plan {
         QueryPlan::Aggregation { .. }
         | QueryPlan::AggregateScalar { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::AttachShapes { .. } => true,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1852,6 +1874,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::PixelGrid { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1919,6 +1942,7 @@ mod query_tests {
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
+            domains: Default::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
         };
@@ -2181,14 +2205,14 @@ mod query_tests {
 
     #[test]
     fn emit_query_unsupported_mark() {
-        // Use a mark kind that has no lowerer (voronoi is the unimplemented
+        // Use a mark kind that has no lowerer (rule is the unimplemented
         // stand-in now that geo is wired — the placeholder swap dance).
-        let src = "plot:\n  - mark: voronoi\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
+        let src = "plot:\n  - mark: rule\n    data: { from: flights }\ndata:\n  flights: { file: flights.parquet }\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let result = emit_query(&spec, 0, None, None);
         assert!(result.is_err());
         match result.unwrap_err() {
-            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "voronoi"),
+            EmitError::UnsupportedMark { kind } => assert_eq!(kind, "rule"),
             other => panic!("expected UnsupportedMark, got {other:?}"),
         }
     }

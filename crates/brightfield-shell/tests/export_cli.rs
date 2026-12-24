@@ -541,7 +541,7 @@ fn data_of_a_chart_that_does_not_draw_still_exports() {
     panel_as_chart(&ran.dir, CHANGE, "change");
     let file = ran.dir.join("charts/change.yaml");
     let text = std::fs::read_to_string(&file).expect("the chart");
-    std::fs::write(&file, text.replace("mark: barX", "mark: waffleY")).expect("edits");
+    std::fs::write(&file, text.replace("mark: barX", "mark: rule")).expect("edits");
 
     let png = export(&["export-png", path_arg(&ran.dir), "change"]);
     assert_eq!(code(&png), 1);
@@ -743,11 +743,11 @@ fn data_of_a_panel_with_an_unsupported_mark_still_exports() {
     let ran = ran_fixture("co2-per-capita");
     let file = ran.dir.join(format!("panels/{CHANGE}.yaml"));
     let text = std::fs::read_to_string(&file).expect("the panel");
-    std::fs::write(&file, text.replace("mark: barX", "mark: waffleY")).expect("edits");
+    std::fs::write(&file, text.replace("mark: barX", "mark: rule")).expect("edits");
 
     let png = export(&["export-png", path_arg(&ran.dir), CHANGE]);
     assert_eq!(code(&png), 1);
-    assert!(stderr(&png).contains("waffleY"), "{}", stderr(&png));
+    assert!(stderr(&png).contains("rule"), "{}", stderr(&png));
 
     let out = export(&["export-data", path_arg(&ran.dir), CHANGE]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -790,7 +790,7 @@ fn data_of_a_panel_with_an_unsupported_mark_still_refuses_missing_table_or_colum
     std::fs::write(
         &file,
         original
-            .replace("mark: barX", "mark: waffleY")
+            .replace("mark: barX", "mark: rule")
             .replace("x: change_pct", "x: change_percent"),
     )
     .expect("edits");
@@ -806,7 +806,7 @@ fn data_of_a_panel_with_an_unsupported_mark_still_refuses_missing_table_or_colum
     std::fs::write(
         &file,
         original
-            .replace("mark: barX", "mark: waffleY")
+            .replace("mark: barX", "mark: rule")
             .replace("from: co2_per_capita_change", "from: no_such_table"),
     )
     .expect("edits");

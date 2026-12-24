@@ -332,8 +332,10 @@ fn capture_window(
         // capture waits for both as it waits on `ready`: otherwise the picture
         // would hold them or not by how fast the workers ran.
         let unready = !ready(&app);
-        waiting_on_regions =
-            !unready && (app.chart_doc().regions_pending() || app.four_square_pending());
+        waiting_on_regions = !unready
+            && (app.chart_doc().regions_pending()
+                || app.chart_doc().pictures_pending()
+                || app.four_square_pending());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, app.mode(), target_format, out)

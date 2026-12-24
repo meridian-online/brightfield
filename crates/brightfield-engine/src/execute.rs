@@ -746,7 +746,7 @@ data:
   t:
     - { x: 1 }
 plot:
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -766,7 +766,7 @@ plot:
     // --- execute_all with partial failure ---
     #[test]
     fn execute_all_partial_failure() {
-        // Mix a supported mark (dot with data.from) and an unsupported mark (voronoi)
+        // Mix a supported mark (dot with data.from) and an unsupported mark (rule)
         let yaml = r#"
 data:
   t:
@@ -774,7 +774,7 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -785,8 +785,8 @@ plot:
         assert_eq!(results.len(), 2);
         // dot with data.from succeeds via SimpleLowerer
         assert!(results[0].is_ok(), "dot with data.from should succeed");
-        // voronoi is unsupported
-        assert!(results[1].is_err(), "voronoi should be unsupported");
+        // rule is unsupported
+        assert!(results[1].is_err(), "rule should be unsupported");
     }
 
     // --- SimpleLowerer end-to-end via Session ---
@@ -1418,7 +1418,7 @@ data:
 plot:
   - mark: dot
     data: { from: t }
-  - mark: voronoi
+  - mark: rule
     data: { from: t }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
@@ -1430,7 +1430,7 @@ plot:
         assert!(ok_result.is_ok(), "mark 0 should succeed via SimpleLowerer");
         assert!(!ok_result.unwrap().is_empty());
 
-        // Mark 1 fails via execute_mark (voronoi is unsupported).
+        // Mark 1 fails via execute_mark (rule is unsupported).
         let err_result = session.execute_mark(1);
         assert!(err_result.is_err(), "mark 1 should fail (unsupported)");
         assert!(matches!(

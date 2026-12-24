@@ -109,7 +109,7 @@ fn rendered_channels_raise_nothing() {
 #[test]
 fn an_unimplemented_mark_does_not_itemise_its_options() {
     let out = parse_spec(
-        "plot:\n  - mark: voronoi\n    data: { from: t }\n    r: 3\n    curve: monotone-x\n",
+        "plot:\n  - mark: rule\n    data: { from: t }\n    r: 3\n    curve: monotone-x\n",
         Format::Yaml,
     )
     .expect("spec parses");

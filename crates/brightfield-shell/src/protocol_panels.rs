@@ -29,7 +29,8 @@ use brightfield_spec::layout::Rect;
 use serde_yaml::{Mapping, Value};
 
 use crate::design::Mode;
-use crate::pipeline::{compose_spec_str_in, Composed, LiveDashboard};
+use crate::pictures::PictureStore;
+use crate::pipeline::{Composed, LiveDashboard};
 use crate::sql_ident::quote;
 
 /// The panels folder of a Protocol, relative to it.
@@ -63,6 +64,8 @@ pub struct ProtocolPanels {
     /// The tables the snapshot could not copy, by their names in lower case, with what stopped
     /// each: a panel reading one holds that as its problem, and the other panels draw.
     skipped: BTreeMap<String, String>,
+    /// The pictures the tiles draw, read once however often a tile is composed.
+    pictures: PictureStore,
     /// Whether the tiles are composed with DuckDB confined to the snapshot, as a Protocol nobody
     /// has trusted is drawn ([`load_shipped`]).
     pub confined: bool,
@@ -100,7 +103,7 @@ impl ProtocolPanels {
                     &self.skipped,
                     viewport,
                     mode,
-                    self.confined,
+                    &self.pictures,
                 ));
                 tile.outcome = outcome;
                 tile.notes = notes;
@@ -133,7 +136,7 @@ impl ProtocolPanels {
             &self.skipped,
             viewport,
             mode,
-            self.confined,
+            &self.pictures,
         )
         .map(|(composed, _)| composed)
     }
@@ -675,6 +678,7 @@ pub(crate) fn load_in(
     }
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
 
+    let pictures = PictureStore::new(Some(dir), false);
     let mut tiles = Vec::new();
     for (file, mut findings) in checked
         .into_iter()
@@ -696,7 +700,7 @@ pub(crate) fn load_in(
                 &skipped,
                 viewport,
                 mode,
-                false,
+                &pictures,
             ))
         } else {
             (
@@ -721,6 +725,7 @@ pub(crate) fn load_in(
         tiles,
         tables: Arc::new(tables),
         skipped,
+        pictures,
         confined: false,
         mode,
     })
@@ -819,6 +824,7 @@ pub(crate) fn load_shipped_in(
         return Err(cancelled_error());
     }
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
+    let pictures = PictureStore::new(Some(dir), true);
     let mut tiles = Vec::with_capacity(paths.len());
     for (file, source) in read {
         if cancel.is_cancelled() {
@@ -848,7 +854,7 @@ pub(crate) fn load_shipped_in(
             &skipped,
             viewport,
             mode,
-            true,
+            &pictures,
         ));
         tiles.push(PanelTile {
             file,
@@ -866,6 +872,7 @@ pub(crate) fn load_shipped_in(
         tiles,
         tables: Arc::new(tables),
         skipped,
+        pictures,
         confined: true,
         mode,
     })
@@ -1200,6 +1207,7 @@ pub fn load_report_charts(
         }
     };
 
+    let pictures = PictureStore::new(Some(dir), confined_compose);
     let mut composed_tiles = Vec::with_capacity(pending.len());
     for item in pending {
         match compose_tile(
@@ -1209,7 +1217,7 @@ pub fn load_report_charts(
             &skipped,
             viewport,
             mode,
-            confined_compose,
+            &pictures,
         ) {
             Ok((composed, _notes)) => composed_tiles.push(ReportChartTile {
                 path: item.rel_str,
@@ -1566,7 +1574,7 @@ fn compose_tile(
     skipped: &BTreeMap<String, String>,
     viewport: Rect,
     mode: Mode,
-    confined: bool,
+    pictures: &PictureStore,
 ) -> Result<(Composed, NoteBand), PanelProblem> {
     if let Some(problem) = unreadable_table(source, skipped) {
         return Err(problem);
@@ -1577,18 +1585,16 @@ fn compose_tile(
         .canonicalize()
         .unwrap_or_else(|_| tables_dir.to_path_buf());
     let text = with_protocol_tables(source, tables_dir).map_err(PanelProblem::Failed)?;
+    let allowed = pictures.is_confined().then(|| tables_dir.clone());
     let compose = |viewport: Rect| {
-        if confined {
-            crate::pipeline::compose_spec_str_confined(
-                &text,
-                Some(dir),
-                viewport,
-                mode,
-                std::slice::from_ref(tables_dir),
-            )
-        } else {
-            compose_spec_str_in(&text, Some(dir), viewport, mode)
-        }
+        crate::pipeline::compose_panel(
+            &text,
+            Some(dir),
+            viewport,
+            mode,
+            allowed.as_ref().map(std::slice::from_ref),
+            pictures,
+        )
     };
     let parsed = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
         .map_err(|e| PanelProblem::Failed(unread_chart(&e)))?;
@@ -2558,7 +2564,7 @@ mod tests {
                 from: "orders".to_string(),
                 column: "total".to_string(),
             },
-            PanelProblem::Unsupported(vec!["waffleY".to_string(), "no-such-mark".to_string()]),
+            PanelProblem::Unsupported(vec!["rule".to_string(), "no-such-mark".to_string()]),
             PanelProblem::UnreadableTable {
                 from: "orders".to_string(),
                 reason: "its type has no Parquet form".to_string(),
@@ -2603,7 +2609,7 @@ mod tests {
         // one with none is the word alone.
         assert_eq!(
             panel[3].message(),
-            "Brightfield cannot show the waffle chart (`waffleY`), `no-such-mark` yet."
+            "Brightfield cannot show the rule line (`rule`), `no-such-mark` yet."
         );
         assert_eq!(
             panel[2].message(),

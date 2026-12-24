@@ -703,7 +703,8 @@ const DENSITY_NAME: &str = "density";
 /// `colorLabel` attribute applies (`colorLabel: null` or `colorLabel: ""`
 /// suppresses the name). Otherwise a fill that is a column is named for the
 /// column, and a fill the transform produced has no column of the author's to
-/// name, so it is named for the transform: `density` for a heatmap, and `count`
+/// name, so it is named for the transform: `density` for a heatmap, a dense line
+/// or a raster tile, and `count`
 /// for a hexbin coloured by `fill: { count: }`, a raster, or any other mark
 /// whose fill is the count. A raster and a heatmap set no fill channel and
 /// colour by their bins all the same, so a plot with none is named for them.
@@ -721,7 +722,7 @@ pub fn legend_name(plot: &PlotHandle) -> Option<&str> {
         return Some(column);
     }
     let transform = plot.marks.iter().find_map(|kind| match kind {
-        MarkKind::Heatmap => Some(DENSITY_NAME),
+        MarkKind::Heatmap | MarkKind::DenseLine | MarkKind::RasterTile => Some(DENSITY_NAME),
         MarkKind::Hexbin | MarkKind::Raster => Some(COUNT_NAME),
         _ => None,
     });
