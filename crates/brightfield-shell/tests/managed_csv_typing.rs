@@ -15,6 +15,7 @@ use brightfield_engine::{SemanticType, ValueCheck};
 use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
 use brightfield_shell::grants;
+use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 use duckdb::arrow::array::Array;
@@ -297,14 +298,31 @@ fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows()
         let _ = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
     }
 
-    let spine_labels: Vec<String> = app
-        .spine_rows()
+    // The step that keeps failed values sits in its table's drawer: closed, the drawer counts
+    // them, and opened, it lists the step.
+    let drawer = app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|row| row.role == SpineRole::PlumbingDrawer)
+        .expect("the airports table has a drawer of ingest steps");
+    assert_eq!(
+        drawer.badge_text.as_deref(),
+        Some("2 failed"),
+        "the closed drawer counts the rows that failed to cast"
+    );
+    app.protocol_model_mut().expand_all_folds();
+    let rows = app.protocol_model().spine();
+    let quarantined = rows
         .iter()
-        .map(|row| row.label.clone())
-        .collect();
-    assert!(
-        spine_labels.iter().any(|l| l == "airports__failed"),
-        "navigator spine omitted airports__failed: {spine_labels:?}"
+        .filter(|row| row.role == SpineRole::DrawerStep)
+        .filter_map(|row| row.quarantine_step.as_ref())
+        .map(|(_, _, table, rows, _)| (table.as_str(), *rows))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        quarantined,
+        vec![("airports__failed", 2)],
+        "the opened drawer lists the step that keeps failed values"
     );
 
     app.chart_doc_mut().select_column("country");

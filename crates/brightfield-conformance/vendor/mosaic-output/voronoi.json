@@ -1,0 +1,109 @@
+{
+  "example": "voronoi",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "voronoi",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "stroke": {"value":"white"},
+            "strokeWidth": {"value":1},
+            "strokeOpacity": {"value":0.5},
+            "fill": {"column":"species","expression":"\"species\""},
+            "fillOpacity": {"value":0.2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        },
+        {
+          "type": "hull",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "stroke": {"column":"species","expression":"\"species\""},
+            "strokeOpacity": {"value":0},
+            "strokeWidth": {"value":1.5}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        },
+        {
+          "type": "delaunayMesh",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "z": {"column":"species","expression":"\"species\""},
+            "stroke": {"column":"species","expression":"\"species\""},
+            "strokeOpacity": {"value":0},
+            "strokeWidth": {"value":1}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        },
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"bill_length","expression":"\"bill_length\""},
+            "y": {"column":"bill_depth","expression":"\"bill_depth\""},
+            "fill": {"column":"species","expression":"\"species\""},
+            "r": {"value":2}
+          },
+          "data": {
+            "rows": 342,
+            "summary": {
+              "bill_depth": {"type":"value","nulls":0,"min":13.1,"max":21.5,"sum":5865.7},
+              "bill_length": {"type":"value","nulls":0,"min":32.1,"max":59.6,"sum":15021.3},
+              "species": {"type":"value","nulls":0,"distinct":3,"common":{"Adelie":151,"Gentoo":123,"Chinstrap":68}}
+            }
+          }
+        },
+        {"type":"frame","class":"Mark","channels":{}}
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[32.1,59.6]},
+        "y": {"type":"linear","time":false,"domain":[13.1,21.5]},
+        "color": {"type":"ordinal","time":false,"domain":["Adelie","Chinstrap","Gentoo"]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"menu","as":"mesh","options":[0,0.5]},{"kind":"menu","as":"hull","options":[0,1]}],
+  "actions": [
+    {
+      "input": 0,
+      "action": "choose",
+      "selections": [{"name":"mesh","value":0.5}],
+      "changed": [{"plot":0,"mark":2,"channels":{"strokeOpacity":{"value":0.5}}}]
+    },
+    {
+      "input": 1,
+      "action": "choose",
+      "selections": [{"name":"hull","value":1}],
+      "changed": [{"plot":0,"mark":1,"channels":{"strokeOpacity":{"value":1}}}]
+    }
+  ]
+}
