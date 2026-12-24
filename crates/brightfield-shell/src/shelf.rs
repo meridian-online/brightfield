@@ -9,7 +9,7 @@
 //! `the_band_reads_the_same_over_the_map_and_over_the_dot_plot_it_becomes`
 //! holds both.
 //!
-//! **A label and a size have a cell only while the mark can use one**: a `text`
+//! **A label and a size have a cell while the mark can use one**: a `text`
 //! mark's band ends in a label cell and a `dot`'s in a size cell
 //! ([`ShelfChannels::cells`]), and their keys, `t` and `s`, answer while the
 //! cell is drawn. A preview of another mark leaves the cells as they are.

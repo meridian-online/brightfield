@@ -1,10 +1,10 @@
 //! The channel one kind of mark has to itself: what a `text` mark prints, and
 //! the column a `dot` is sized by.
 //!
-//! **A label has a value from the start.** A text mark with no `text:` draws
-//! nothing, so the edit that makes a mark a text writes the figure the mark
-//! stood at as its label ([`starting_label`]): over bars of each weather's
-//! average wind, each bar's average.
+//! **A label has a value from the start.** A text mark with no `text:` is
+//! blank, so the edit that makes a mark a text writes the figure the mark stood
+//! at as its label ([`starting_label`]): over bars of each weather's average
+//! wind, each bar's average.
 //!
 //! **A label keeps saying what the chart draws** ([`with_labels_off`]). A label
 //! that repeats an axis follows it when the axis changes column or summary, and
@@ -150,8 +150,8 @@ fn take_out(plot: &ComponentPath, mark_ordinal: usize, key: &str) -> ChartEdit {
 }
 
 /// The plot at `plot`, and the marks of `kind` the mark cell of `layer_index`
-/// stands for: none where the cell names another kind, which has no such
-/// channel.
+/// stands for. The list is empty where the cell names another kind, which has
+/// no such channel.
 fn marks_of_kind<'a>(
     spec: &'a Spec,
     plot: &ComponentPath,
@@ -352,7 +352,7 @@ pub(super) fn start_labels(
 }
 
 /// The offset that moves a label clear of the marks drawn under it, or `None`
-/// where the plot draws nothing but `ordinals` and a map's countries.
+/// where the plot's other marks are at most a map's countries.
 fn clear_of(plot: &PlotNode, ordinals: &[usize]) -> Option<(&'static str, i64)> {
     let marks = marks_of(plot);
     let mut under = marks
