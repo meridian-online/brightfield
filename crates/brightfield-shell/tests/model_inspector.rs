@@ -1630,3 +1630,113 @@ fn a_tab_picked_while_retype_asks_stands_when_it_ends() {
         );
     }
 }
+
+/// A pane over the model dovetail's sample pass writes for the retail extract, with no database
+/// behind it: it has role scores, combined tables and the pass it came from.
+fn written_dovetail() -> ModelPane {
+    let mut pane = written_retail();
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../brightfield-ossie/fixtures/dovetail/retail.sample.ossie.yaml"),
+    )
+    .unwrap();
+    std::fs::write(pane.protocol.dir.join("model.ossie.yaml"), text).unwrap();
+    let protocol = pane.protocol.clone();
+    pane = ModelPane::open(protocol, runner()).expect("dovetail's model reads");
+    pane
+}
+
+#[test]
+fn a_marginal_role_says_so_and_lists_its_scores() {
+    let mut pane = written_dovetail();
+    let ctx = egui::Context::default();
+    let mut lines = |name: &str| {
+        pane.focus.selected = Some(Selection::Dataset(name.into()));
+        draw(&ctx, &mut pane, Vec::new());
+        pane.drawn().inspector.clone().expect("the inspector").lines
+    };
+    let marginal = "Marginal: check this role before relying on it".to_string();
+    let categories = lines("categories");
+    assert!(categories.contains(&marginal), "{categories:?}");
+    assert!(
+        categories.contains(&"Role scores: reference 1.00, entity 0.80".to_string()),
+        "{categories:?}"
+    );
+    let stores = lines("stores");
+    assert!(!stores.contains(&marginal), "{stores:?}");
+    assert!(
+        stores.contains(&"Role scores: entity 1.00, reference 0.20".to_string()),
+        "{stores:?}"
+    );
+    let promo = lines("promo_codes");
+    assert!(
+        promo.contains(&"No role stood out: choose one if you know it".to_string()),
+        "{promo:?}"
+    );
+}
+
+#[test]
+fn a_combined_table_names_its_parts_and_offers_split() {
+    let mut pane = written_dovetail();
+    let ctx = egui::Context::default();
+    pane.focus.selected = Some(Selection::Dataset("suppliers".into()));
+    draw(&ctx, &mut pane, Vec::new());
+    let drawn = pane.drawn().inspector.clone().expect("the inspector");
+    assert!(
+        drawn.lines.contains(
+            &"Combined from suppliers_north, suppliers_south, each holding some of the rows. The \
+              region column says which table a row came from"
+                .to_string()
+        ),
+        "{:?}",
+        drawn.lines
+    );
+    assert!(drawn.actions.contains(&"Split suppliers".to_string()));
+    assert_eq!(
+        click_button(&ctx, &mut pane, "Split suppliers"),
+        vec![ModelAction::Split("suppliers".into())]
+    );
+
+    pane.focus.selected = Some(Selection::Dataset("suppliers_north".into()));
+    draw(&ctx, &mut pane, Vec::new());
+    let drawn = pane.drawn().inspector.clone().expect("the inspector");
+    assert!(drawn.lines.contains(&"Part of suppliers".to_string()));
+    assert!(!drawn.actions.iter().any(|a| a.starts_with("Split")));
+}
+
+#[test]
+fn the_header_and_the_list_say_what_the_model_came_from() {
+    let mut pane = written_dovetail();
+    pane.view = ModelView::List;
+    let ctx = egui::Context::default();
+    draw(&ctx, &mut pane, Vec::new());
+    assert_eq!(
+        pane.drawn().header.get(1).map(String::as_str),
+        Some(
+            "Found from a sample of up to 50,000 rows per table \u{b7} column types from the \
+             data packages"
+        )
+    );
+    let body = pane.drawn().body.clone();
+    assert!(
+        body.iter()
+            .any(|l| l.contains("suppliers \u{b7} combines suppliers_north, suppliers_south")),
+        "{body:?}"
+    );
+    assert!(
+        body.iter()
+            .any(|l| l.contains("suppliers_north \u{b7} part of suppliers")),
+        "{body:?}"
+    );
+    // The model written by hand records no pass, so nothing is said of one.
+    let mut pane = written_retail();
+    draw(&ctx, &mut pane, Vec::new());
+    let header = pane.drawn().header.clone();
+    assert!(!header.is_empty());
+    assert!(
+        !header
+            .iter()
+            .any(|l| l.starts_with("Found from") || l.starts_with("Joins checked")),
+        "{header:?}"
+    );
+}

@@ -86,6 +86,7 @@ mod dashboard_layout_bounds;
 mod dashboard_names_charts;
 mod data_file;
 mod declared_margins;
+mod destination_picker;
 mod discovery;
 mod door_tree;
 mod dot_number_fill_legend;
