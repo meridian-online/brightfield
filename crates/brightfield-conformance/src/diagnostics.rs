@@ -134,6 +134,7 @@ impl AdvisoryKind {
             ParseWarning::Unimplemented { .. }
             | ParseWarning::VersionMismatch { .. }
             | ParseWarning::ParamTypeMismatch { .. }
+            | ParseWarning::InteractorBindingMissing { .. }
             | ParseWarning::InteractorBindingNonSelection { .. }
             | ParseWarning::InteractorChannelMissing { .. }
             | ParseWarning::LegendBindingMissing { .. }
@@ -486,6 +487,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
             mark.clone()
         }
         ParseWarning::DeadParam { name }
+        | ParseWarning::InteractorBindingMissing { name }
         | ParseWarning::InteractorBindingNonSelection { name }
         | ParseWarning::LegendBindingMissing { name }
         | ParseWarning::LegendBindingNonSelection { name }
@@ -552,7 +554,8 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::MarkDrewNothing { .. }
         | ParseWarning::HighlightOnAggregate { .. }
         | ParseWarning::HighlightOnNonAdditiveAggregate { .. } => "mark",
-        ParseWarning::InteractorBindingNonSelection { .. }
+        ParseWarning::InteractorBindingMissing { .. }
+        | ParseWarning::InteractorBindingNonSelection { .. }
         | ParseWarning::InteractorChannelMissing { .. }
         | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
         | ParseWarning::BrushOnSplitPlot { .. }

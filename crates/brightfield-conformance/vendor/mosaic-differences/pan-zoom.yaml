@@ -1,0 +1,40 @@
+- layer: 3
+  at: plot 1, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (dot), clip
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 2, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 2, mark 2 (dot), clip
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 3, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 3, mark 2 (dot), clip
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 4, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 4, mark 2 (dot), clip
+  mosaic: 'true'
+  brightfield: not read
+  cause: mark-options

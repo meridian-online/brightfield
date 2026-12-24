@@ -6,14 +6,14 @@ Reference corpus vendored from upstream Mosaic for use by the
 ## Upstream
 
 - **Repo:** https://github.com/uwdata/mosaic
-- **Commit SHA:** `d4d41a3275dbd6bc7995e1d1a82b0be18769bbca`
-- **Date:** 2026-04-12
+- **Commit SHA:** `17bdd86f5b23ca4735dca4ca9f514b77e897db4e`
+- **Date:** 2026-12-22
 - **Path in upstream:** `docs/public/specs/yaml/`
 
 ## Contents
 
-- `yaml/*.yaml` — 54 YAML specifications covering the full breadth of the
-  Mosaic 0.24.x vocabulary (marks, interactors, inputs, legends, concats,
+- `yaml/*.yaml` — 57 YAML specifications covering the full breadth of the
+  Mosaic 0.36.0 vocabulary (marks, interactors, inputs, legends, concats,
   selections, parametrised queries, SQL expressions).
 
 ## Refresh procedure

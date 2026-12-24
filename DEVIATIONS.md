@@ -3,52 +3,6 @@
 Deliberate divergences from Mosaic-web rendering. Generated from
 `deviations.yaml` by `cargo run --bin generate-deviations`.
 
-## DEV-0001 — rendering
-
-**Mosaic behaviour.** Mosaic web renders plot/concat layouts, marks (dot, line, rectY, rule,
-frame, etc.), legends, and interactors (intervalX, intervalXY,
-highlight, toggle, nearest) against a live DuckDB session.
-
-
-**Brightfield behaviour.** The renderer and the interaction seam both ship. Marks, axes, scales,
-legends and interactors are drawn as a Vello 2D scene by the
-framework-free `brightfield-render` crate and presented both live
-(egui/wgpu shell) and headless (PNG); an interaction resolves to a
-pushed predicate and a re-query through the Interaction/Coordinator
-seam, which headless tests script today. The layered conformance runner
-GATES layers 1 (AST round-trip) and 2 (data-source SQL/DDL equivalence):
-layer 1 passes across all 10 curated specs, layer 2 across the 9 that
-declare data sources. Layers 3 (visual-encoding equivalence) and 4
-(interaction equivalence) are accounted for HERE — this record names all
-10 curated specs at both layers, so the runner reports those 20 cells as
-`LayerOutcome::Suppressed` against this id rather than leaving them to a
-pending string nobody has to keep true.
-
-
-**Rationale.** Conformance is only as strong as its oracle, and what is missing at
-layers 3 and 4 is the ORACLE, not the capability. Nothing yet diffs a
-rendered brightfield scene's mark/scale/channel structure against Mosaic
-web's, and nothing yet holds a scripted interaction's resulting
-selection state against Mosaic web's for the same events. Until
-something does, calling those cells green would be a lie and leaving
-them merely pending would make them invisible — so they are suppressed
-against this written record, which is the accounting surface. Retiring
-it on purpose is per-spec and MANUAL: wire the oracle, drop that
-filename from `affected_specs`, flip the layer in the spec's
-`.expected.yaml`, and the run judges the cell for real. Retiring it
-involuntarily is the runner's job — the check runs even for a
-suppressed pair, and a check that PASSES where this record claims a
-divergence fails the cell as a stale deviation. So a spec whose layer
-starts passing while still listed here does redden the run; what this
-record cannot tell you is the difference between a layer that is still
-broken and one nobody has built an oracle for, because both come back
-not-passing.
-
-
-**Affected specs:** crossfilter.yaml, facet-interval.yaml, flights-200k.yaml, legends.yaml, line.yaml, mark-types.yaml, overview-detail.yaml, seattle-temp.yaml, sorted-bars.yaml, table.yaml
-
-**Conformance layers suppressed:** 3, 4
-
 ## DEV-0002 — data source — DuckDB attach
 
 **Mosaic behaviour.** Mosaic web uses ATTACH without a read-only flag, allowing both

@@ -8,7 +8,3 @@
 ### Changed
 
 - A click chooses the bar, dot or shape under the pointer. A click on empty space beside a bar now clears the choice, where it used to choose the bar's row.
-
-### Fixed
-
-- A chart filtered by a selection its file never declares under `params` now follows it.

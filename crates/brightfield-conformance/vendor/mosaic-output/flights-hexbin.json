@@ -1,0 +1,147 @@
+{
+  "example": "flights-hexbin",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "rectY",
+          "class": "Mark",
+          "channels": {
+            "x1": {"column":"x1","expression":"floor(\"time\")"},
+            "x2": {"column":"x2","expression":"(1 + floor(\"time\"))"},
+            "y": {"column":"y","expression":"count(*)"},
+            "fill": {"value":"steelblue"},
+            "inset": {"value":0.5}
+          },
+          "data": {
+            "rows": 23,
+            "columns": {
+              "x1": {"type":"value","values":[0,1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23]},
+              "x2": {"type":"value","values":[1,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]},
+              "y": {"type":"value","values":[124,25,5,2,339,11648,16334,15919,14078,13816,14646,15079,13718,13947,14055,13995,16166,14958,13991,12769,10638,3939,892]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,24]},
+        "y": {"type":"linear","time":false,"domain":[0,16334]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "hexagon",
+          "class": "HexbinMark",
+          "channels": {
+            "r": {"value":5},
+            "clip": {"value":true},
+            "x": {"column":"time","expression":"\"time\""},
+            "y": {"column":"delay","expression":"\"delay\""},
+            "fill": {"column":"fill","expression":"count(*)"}
+          },
+          "data": {
+            "rows": 1986,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":-58.17623105,"max":180,"sum":128253.6989},
+              "fill": {"type":"value","nulls":0,"min":1,"max":2217,"sum":231083},
+              "time": {"type":"value","nulls":0,"min":-0.1645938386,"max":24.00347364,"sum":29792.97354}
+            }
+          }
+        },
+        {"type":"hexgrid","class":"Mark","channels":{"binWidth":{"value":10}}}
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0.01666666754,23.98333359]},
+        "y": {"type":"linear","time":false,"domain":[-58,180]},
+        "color": {"type":"log","time":false,"domain":[1,2217]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "rectX",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"x","expression":"count(*)"},
+            "y1": {"column":"y1","expression":"(-60 + (10 * floor(((\"delay\" - -60) / (10)::DOUBLE))))"},
+            "y2": {"column":"y2","expression":"(-60 + (10 * (1 + floor(((\"delay\" - -60) / (10)::DOUBLE)))))"},
+            "fill": {"value":"steelblue"},
+            "inset": {"value":0.5}
+          },
+          "data": {
+            "rows": 25,
+            "columns": {
+              "x": {"type":"value","values":[5,19,146,171,205,256,286,342,432,474,590,738,1074,1380,1871,1901,2621,3563,5314,8031,13248,15972,26015,65489,80940]},
+              "y1": {"type":"value","values":[-60,-50,170,160,150,-40,140,130,120,180,110,100,90,80,-30,70,60,50,40,30,20,-20,10,0,-10]},
+              "y2": {"type":"value","values":[-50,-40,180,170,160,-30,150,140,130,190,120,110,100,90,-20,80,70,60,50,40,30,-10,20,10,0]}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,80940]},
+        "y": {"type":"linear","time":false,"domain":[-60,180]}
+      }
+    }
+  ],
+  "inputs": [{"kind":"menu","as":"scale","options":["log","linear","sqrt"]}],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "query",
+          "value": [5.969747899,17.98991597],
+          "predicate": "(\"time\" BETWEEN 5.969747899159664 AND 17.989915966386555)",
+          "rows": 173401
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 1234,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":-58.17623105,"max":180,"sum":68972.68344},
+              "fill": {"type":"value","nulls":0,"min":1,"max":2217,"sum":173401},
+              "time": {"type":"value","nulls":0,"min":5.877423032,"max":18.16285734,"sum":15607.64095}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "plot": 2,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "query",
+          "value": [0.269058296,120.2690583],
+          "predicate": "(\"delay\" BETWEEN 0.2690582959641077 AND 120.26905829596413)",
+          "rows": 106989
+        }
+      ],
+      "changed": [
+        {
+          "plot": 1,
+          "mark": 0,
+          "data": {
+            "rows": 1189,
+            "summary": {
+              "delay": {"type":"value","nulls":0,"min":1.367826713,"max":120.4559422,"sum":69818.03303},
+              "fill": {"type":"value","nulls":0,"min":1,"max":851,"sum":106989},
+              "time": {"type":"value","nulls":0,"min":-0.1645938386,"max":24.00347364,"sum":17742.84461}
+            }
+          }
+        }
+      ]
+    },
+    {"input":0,"action":"choose","selections":[{"name":"scale","value":"linear"}],"changed":[]}
+  ]
+}

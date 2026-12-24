@@ -1,0 +1,40 @@
+- layer: 3
+  at: plot 1, mark 1 (errorbarX)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: errorbarX'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (text), frameAnchor
+  mosaic: right
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (text), text
+  mosaic: 28 values, 72 to 2196, sum 11208 (#210d79d7)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (text), y
+  mosaic: '28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  brightfield: '11538 values, 28 different: athletics x2363, aquatics x1445, football x611 (#0c2d70dc)'
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 1.5 to 2.1
+  brightfield: none
+  cause: common-marks
+- layer: 3
+  at: plot 1, y scale
+  mosaic: 'point, basketball first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  brightfield: 'band, athletics first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  cause: common-marks
+- layer: 3
+  at: plot 1, color scale
+  mosaic: ordinal female to male
+  brightfield: none
+  cause: common-marks
+- layer: 4
+  at: input 1 (slider), move to
+  mosaic: $query is [10, 1110]
+  brightfield: no control drawn
+  cause: inputs

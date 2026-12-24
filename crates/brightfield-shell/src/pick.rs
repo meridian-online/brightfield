@@ -82,6 +82,13 @@ impl Pick {
         self.tuple(mark, row)
     }
 
+    /// The values of each row its mark was drawn from: all this pick can give.
+    pub fn rows(&self) -> impl Iterator<Item = Tuple> + '_ {
+        self.mark
+            .iter()
+            .flat_map(|mark| (0..mark.rows.num_rows()).filter_map(|row| self.tuple(mark, row)))
+    }
+
     fn tuple(&self, mark: &DrawnMark, row: usize) -> Option<Tuple> {
         self.source
             .fields

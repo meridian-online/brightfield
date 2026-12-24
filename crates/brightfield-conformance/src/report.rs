@@ -8,33 +8,15 @@
 //!
 //! Two things settle a cell, in this order:
 //!
-//! 1. **The deviation registry.** Only an entry in `deviations.yaml` naming
-//!    this spec's filename in `affected_specs` AND this layer in
-//!    `conformance_layers_suppressed` can produce
-//!    [`LayerOutcome::Suppressed`]. Coverage is necessary: a pair the
-//!    registry does not cover can never come back Suppressed, so a
-//!    suppression is always traceable to a written-down, reviewed deviation
-//!    record rather than to a check's private judgement. Every check used to
-//!    bind the registry as `_registry`, which made `Suppressed` unreachable
-//!    and the registry decorative.
-//!
-//!    Coverage is **not sufficient**, and that is the second half of the
-//!    accounting. The check still runs for a covered pair, and its verdict is
-//!    held against the suppression: a check that PASSES where a deviation
-//!    says the behaviour diverges makes the cell a [`LayerOutcome::Fail`]
-//!    naming the stale record, because a suppression nothing can falsify is
-//!    a comment. Skipping the check for covered pairs — which is what this
-//!    used to do — made every covered cell structurally unable to change,
-//!    while the registry's own prose claimed the opposite.
+//! 1. **The check, held against the deviation registry.** At layers 1 and 2,
+//!    an entry in `deviations.yaml` naming this spec and this layer suppresses
+//!    a check that does not pass, and fails one that does, since the record is
+//!    then stale. At layers 3 and 4 the check's verdict stands: each difference
+//!    from Mosaic is recorded on its own line and cites its deviation there.
 //! 2. **The declared expectation.** Each curated entry ships a
 //!    `<name>.expected.yaml`. A cell whose settled outcome differs from what
-//!    that file declares is turned into a [`LayerOutcome::Fail`] naming both.
-//!    That is what makes the expectation an ASSERTION: a layer regressing
-//!    Pass → Pending reddens the run. Note what this step alone cannot do —
-//!    it compares the settled outcome against the declaration, so when the
-//!    declaration and the registry agree (both say `suppressed: DEV-0001`)
-//!    it can only ever match. Falsifying a suppression is step 1's job, not
-//!    this one's.
+//!    that file declares is turned into a [`LayerOutcome::Fail`] naming both,
+//!    so a layer regressing Pass to Pending reddens the run.
 //!
 //! Unknown layers (outside 1..=4) are filtered silently.
 
@@ -228,13 +210,25 @@ fn observed_label(outcome: &LayerOutcome) -> String {
     }
 }
 
-/// Drive the `LayerCheck` registry across `corpus` at `layers` using
-/// `registry` for suppression lookups. Unknown layers are filtered silently.
+/// [`run_conformance_with`] over this crate's own checks, which settle layers
+/// 1 and 2 and leave 3 and 4 pending.
 #[must_use]
 pub fn run_conformance(
     corpus: Corpus,
     layers: &[ConformanceLayer],
     registry: &DeviationRegistry,
+) -> ConformanceReport {
+    run_conformance_with(corpus, layers, registry, &default_layer_checks())
+}
+
+/// Drive `checks` across `corpus` at `layers` using `registry` for suppression
+/// lookups. A layer with no check is left out.
+#[must_use]
+pub fn run_conformance_with(
+    corpus: Corpus,
+    layers: &[ConformanceLayer],
+    registry: &DeviationRegistry,
+    checks: &[Box<dyn LayerCheck>],
 ) -> ConformanceReport {
     let entries = match corpus {
         Corpus::Curated => match curated_entries() {
@@ -258,7 +252,6 @@ pub fn run_conformance(
         },
         Corpus::Observed => observed_entries(),
     };
-    let checks = default_layer_checks();
     let mut records = Vec::new();
     let mut summary = ReportSummary::default();
     for entry in &entries {
@@ -328,30 +321,15 @@ pub fn run_conformance(
 /// Settle one `(spec, layer)` cell: run its check, then hold the verdict
 /// against whatever the deviation registry says about the pair.
 ///
-/// **Registry coverage is necessary for `Suppressed`, and not sufficient.**
-/// A pair the registry does not name reports its check's verdict verbatim, so
-/// no check can suppress itself. A pair the registry DOES name still has its
-/// check run, and the verdict decides which way the coverage lands:
+/// **Registry coverage is necessary for `Suppressed`, and not sufficient.** The
+/// check runs for a covered pair too. When it does not pass, the divergence the
+/// record describes is still there and the cell is suppressed against it. When
+/// it passes, the record is stale and the cell fails naming it.
 ///
-/// - the check does not pass → the divergence the record describes is still
-///   there, and the cell is [`LayerOutcome::Suppressed`] against that record;
-/// - the check **passes** → the record claims a divergence that is no longer
-///   real, and the cell is a [`LayerOutcome::Fail`] naming it. That is the
-///   only thing that can retire a deviation by force, and it is the whole
-///   reason the check runs for covered pairs at all.
-///
-/// This used to short-circuit — coverage settled the cell and the check never
-/// ran — which made every covered cell structurally unfalsifiable: its
-/// outcome was `Suppressed` by construction, and `against_expectation`
-/// compared that against a declaration that also said `suppressed`, so the
-/// two always matched. All 20 curated layer-3/4 cells were in that state
-/// while the registry's rationale claimed in writing that a spec which
-/// started passing would redden the run. It could not have.
-///
-/// Retiring a deviation on purpose is still manual and still per-spec: drop
-/// the filename from `affected_specs`, flip the `.expected.yaml`, and the run
-/// judges the cell for real. What this adds is the involuntary half — a
-/// deviation that goes stale cannot stay quiet about it.
+/// Layers 3 and 4 take their check's verdict as it stands. Their differences
+/// are recorded one by one, each citing its deviation, so a deviation that also
+/// covered the whole cell would hide a difference nobody recorded
+/// (`dfconf_a_deviation_does_not_hide_a_failure_at_layers_3_and_4`).
 fn settle_cell(
     check: &dyn LayerCheck,
     spec: &brightfield_spec::Spec,
@@ -361,6 +339,12 @@ fn settle_cell(
     layer: ConformanceLayer,
 ) -> LayerOutcome {
     let outcome = check.run(spec, fixture, registry);
+    if matches!(
+        layer,
+        ConformanceLayer::EncodingEquivalence | ConformanceLayer::InteractionEquivalence
+    ) {
+        return outcome;
+    }
     let Some(dev) = suppressing_deviation(registry, spec_file, layer) else {
         return outcome;
     };
@@ -384,7 +368,6 @@ fn settle_cell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deviations::load_deviations;
     use crate::expectations::LayerExpectations;
 
     #[test]
@@ -395,7 +378,7 @@ mod tests {
             details: "x".to_string(),
         });
         s.bump(&LayerOutcome::Suppressed {
-            deviation_id: "DEV-0001".to_string(),
+            deviation_id: "DEV-0009".to_string(),
         });
         s.bump(&LayerOutcome::Pending { reason: "pending" });
         assert_eq!(s.passed, 1);
@@ -496,46 +479,44 @@ mod tests {
         );
     }
 
-    /// The whole point of the fix: with a registry that covers a pair, that
-    /// pair reports `Suppressed` — and every pair it does not cover reports
-    /// something else. Before this, every check bound the registry as
-    /// `_registry` and `Suppressed` was unreachable in the shipped runner.
+    /// A deviation at layer 3 or 4 names why single differences are meant. It
+    /// does not turn a failing comparison green, for the spec it names or for
+    /// any other.
     #[test]
-    fn dfconf_suppressed_is_produced_for_covered_pairs_and_no_others() {
-        // The real registry covers all ten curated specs at layers 3 and 4.
-        let reg = load_deviations(
-            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deviations.yaml"),
-        )
-        .expect("load registry");
-        let report = run_conformance(Corpus::Curated, &ConformanceLayer::all(), &reg);
-        assert_eq!(report.summary.failed, 0, "records: {:?}", report.records);
-
-        for rec in &report.records {
-            let covered = matches!(
-                rec.layer,
-                ConformanceLayer::EncodingEquivalence | ConformanceLayer::InteractionEquivalence
-            );
-            let suppressed = matches!(rec.outcome, LayerOutcome::Suppressed { .. });
-            assert_eq!(
-                suppressed,
-                covered,
-                "{} at {} — suppression must track registry coverage exactly, got {:?}",
-                rec.spec_name,
-                rec.layer.display_name(),
-                rec.outcome
-            );
+    fn dfconf_a_deviation_does_not_hide_a_failure_at_layers_3_and_4() {
+        struct Differs(ConformanceLayer);
+        impl LayerCheck for Differs {
+            fn layer(&self) -> ConformanceLayer {
+                self.0
+            }
+            fn run(
+                &self,
+                _: &brightfield_spec::Spec,
+                _: &CorpusEntry,
+                _: &DeviationRegistry,
+            ) -> LayerOutcome {
+                LayerOutcome::Fail {
+                    details: "a difference nobody recorded".to_string(),
+                }
+            }
         }
-        assert_eq!(
-            report.summary.suppressed, 20,
-            "ten curated specs × the two layers the registry covers"
-        );
+        let layers = [
+            ConformanceLayer::EncodingEquivalence,
+            ConformanceLayer::InteractionEquivalence,
+        ];
+        let checks: Vec<Box<dyn LayerCheck>> =
+            vec![Box::new(Differs(layers[0])), Box::new(Differs(layers[1]))];
+        let reg = registry_with(&["facet-interval.yaml"], &layers);
+        let report = run_conformance_with(Corpus::Observed, &layers, &reg, &checks);
+        assert_eq!(report.summary.failed, report.summary.cells());
+        assert!(report
+            .records
+            .iter()
+            .any(|r| r.spec_name == "facet-interval"));
     }
 
     /// **A suppression the check disproves reddens the run.** The property the
-    /// registry's own rationale claims in writing, and the one that did not
-    /// hold: coverage used to settle the cell before the check ran, so a
-    /// covered cell was `Suppressed` by construction and could never be
-    /// observed to change. All 20 curated layer-3/4 cells were unfalsifiable.
+    /// registry claims: a covered cell can still be observed to change.
     ///
     /// Built by suppressing a pair whose check demonstrably passes — layer 1
     /// is green across the whole curated corpus, so a deviation naming
@@ -576,7 +557,7 @@ mod tests {
     /// rather than through a whole corpus.
     #[test]
     fn dfconf_coverage_is_necessary_for_suppression_and_not_sufficient() {
-        use crate::layer::{AstRoundTripCheck, EncodingEquivalenceCheck};
+        use crate::layer::{AstRoundTripCheck, SqlEquivalenceCheck};
 
         let src = "plot:\n  - mark: line\n    data: { from: d }\n";
         let spec = parse_spec(src, Format::Yaml).expect("parses").spec;
@@ -619,18 +600,15 @@ mod tests {
         );
 
         // Covered, and the check does not pass → the divergence is still
-        // there, so the record accepts it. This is the shape all 20 curated
-        // layer-3/4 cells are in: no oracle, so `Pending`, so suppressed.
+        // there, so the record accepts it. The spec declares no data, so layer
+        // 2 is `Pending`.
         let held = settle_cell(
-            &EncodingEquivalenceCheck,
+            &SqlEquivalenceCheck,
             &spec,
             &entry,
-            &registry_with(
-                &["synthetic.yaml"],
-                &[ConformanceLayer::EncodingEquivalence],
-            ),
+            &registry_with(&["synthetic.yaml"], &[ConformanceLayer::SqlEquivalence]),
             "synthetic.yaml",
-            ConformanceLayer::EncodingEquivalence,
+            ConformanceLayer::SqlEquivalence,
         );
         assert_eq!(
             held,
@@ -644,32 +622,19 @@ mod tests {
     // The declared expectation is an assertion.
     // -----------------------------------------------------------------------
 
-    /// The observed corpus ships no `.expected.yaml`, so it has nothing
-    /// declared to assert against — and several of its filenames are the same
-    /// upstream files the curated corpus copies, so the real registry covers
-    /// them. A full observed run against the real registry must still be
-    /// green rather than failing every covered spec against a default nobody
-    /// wrote.
+    /// The observed corpus ships no `.expected.yaml`, so a run over it is not
+    /// failed against a default nobody wrote.
     #[test]
     fn dfconf_the_observed_corpus_is_not_asserted_against_a_default() {
-        let reg = load_deviations(
-            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deviations.yaml"),
-        )
-        .expect("load registry");
-        let report = run_conformance(Corpus::Observed, &ConformanceLayer::all(), &reg);
-        assert_eq!(
-            report.summary.failed,
-            0,
-            "observed run must not fail: {:?}",
-            report
-                .records
-                .iter()
-                .filter(|r| matches!(r.outcome, LayerOutcome::Fail { .. }))
-                .collect::<Vec<_>>()
-        );
+        let layers = [
+            ConformanceLayer::AstRoundTrip,
+            ConformanceLayer::SqlEquivalence,
+        ];
+        let report = run_conformance(Corpus::Observed, &layers, &DeviationRegistry::default());
+        assert_eq!(report.summary.failed, 0, "records: {:?}", report.records);
         assert!(
-            report.summary.suppressed > 0,
-            "the registry still covers the observed copies of the curated files"
+            report.summary.pending > 0,
+            "no observed spec has DDL to match"
         );
     }
 
@@ -708,7 +673,7 @@ mod tests {
             expectations: LayerExpectations {
                 layer_1: Layer1Expectation::Pass,
                 layer_2: LayerNExpectation::Pending,
-                layer_3: LayerNExpectation::Suppressed("DEV-0001".to_string()),
+                layer_3: LayerNExpectation::Suppressed("DEV-0009".to_string()),
                 layer_4: LayerNExpectation::Pending,
             },
         };
@@ -719,13 +684,13 @@ mod tests {
         assert_eq!(
             against_expectation(
                 LayerOutcome::Suppressed {
-                    deviation_id: "DEV-0001".to_string()
+                    deviation_id: "DEV-0009".to_string()
                 },
                 ConformanceLayer::EncodingEquivalence,
                 &entry
             ),
             LayerOutcome::Suppressed {
-                deviation_id: "DEV-0001".to_string()
+                deviation_id: "DEV-0009".to_string()
             }
         );
     }
@@ -763,11 +728,11 @@ mod tests {
 
     #[test]
     fn dfconf_per_layer_counts_partition_the_run() {
-        let reg = load_deviations(
-            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deviations.yaml"),
-        )
-        .expect("load registry");
-        let report = run_conformance(Corpus::Curated, &ConformanceLayer::all(), &reg);
+        let report = run_conformance(
+            Corpus::Curated,
+            &ConformanceLayer::all(),
+            &DeviationRegistry::default(),
+        );
         let per_layer = report.per_layer();
         assert_eq!(per_layer.len(), 4, "all four layers were exercised");
         let total: usize = per_layer.iter().map(|c| c.summary.cells()).sum();

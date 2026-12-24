@@ -209,7 +209,7 @@ impl Session {
     /// Whether the selection `name` holds one clause at a time, so that one
     /// published replaces every other and a clear leaves none.
     fn is_single(&self, name: &str) -> bool {
-        brightfield_sql::emit::selection_named(&self.spec, name)
+        brightfield_sql::emit::selection_node(&self.spec, name)
             .is_some_and(|node| node.select == brightfield_spec::vocab::SelectionResolution::Single)
     }
 

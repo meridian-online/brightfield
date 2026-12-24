@@ -28,7 +28,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::selection_named;
+use brightfield_sql::emit::selection_node;
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -1709,9 +1709,8 @@ impl LiveDashboard {
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
-    /// [`selection_named`], as it does where a mark is filtered or
-    /// highlighted. Skipping those names would go silent on exactly the specs
-    /// whose selection is born from the gesture rather than declared ahead of
+    /// [`selection_node`], as the emit path does. Skipping those names would
+    /// go silent on exactly the specs whose selection is born from the gesture rather than declared ahead of
     /// it. A declared VALUE param of the same name is not a selection and is
     /// skipped, as it is at emit.
     #[must_use]
@@ -1766,7 +1765,7 @@ impl LiveDashboard {
             .current_selections()
             .iter()
             .filter_map(|(name, contributors)| {
-                let node = selection_named(&self.spec, name)?;
+                let node = selection_node(&self.spec, name)?;
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
                     .filter(|(path, _)| !skip.contains(&path.0.as_str()))
@@ -1803,7 +1802,7 @@ impl LiveDashboard {
     /// every other.
     #[must_use]
     pub fn standing_clause(&self, name: &str, contributor: &ComponentPath) -> Option<&Predicate> {
-        let single = selection_named(&self.spec, name).is_some_and(|node| {
+        let single = selection_node(&self.spec, name).is_some_and(|node| {
             node.select == brightfield_spec::vocab::SelectionResolution::Single
         });
         if !single {

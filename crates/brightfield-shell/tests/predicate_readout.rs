@@ -666,6 +666,48 @@ fn a_highlight_selection_is_shown_as_held_not_as_filtering() {
     );
 }
 
+/// **A brush filters through a selection the file never declares**, the shape
+/// of Mosaic's overview and detail example: `$brush` is named by the overview's
+/// `as:` and the detail's `filterBy:` alone. The detail draws the brushed rows,
+/// the overview keeps all of its own, and no note says the name is undeclared.
+#[test]
+fn an_undeclared_brush_filters_the_detail() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("overview-detail.yaml");
+    let rows: String = (0..40)
+        .map(|t| format!("    - {{ t: {t}, v: {} }}\n", t % 7))
+        .collect();
+    std::fs::write(
+        &path,
+        format!(
+            "data:\n  walk:\n{rows}vconcat:\n\
+             - plot:\n\
+             \x20 - mark: areaY\n    data: {{ from: walk }}\n    x: t\n    y: v\n\
+             \x20 - select: intervalX\n    as: $brush\n\
+             \x20 width: 680\n  height: 200\n\
+             - plot:\n\
+             \x20 - mark: areaY\n    data: {{ from: walk, filterBy: $brush }}\n    x: t\n    y: v\n\
+             \x20 width: 680\n  height: 200\n"
+        ),
+    )
+    .expect("write the spec");
+    let analysis = brightfield_spec::analysis::analyse_spec(&spec_of(&path)).expect("analyses");
+    assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+
+    let mut app = live_window(&path);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(app.chart_doc_mut(), 1), 40, "at rest");
+    brush_x(&mut app, &ctx, 0, 0.3, 0.65);
+
+    let clause = clause_of(&readout(app.chart_doc()).expect("the brush is held"));
+    let brushed = rows_selected_by(&path, &clause, "brush", 1);
+    assert!((1..40).contains(&brushed), "{clause} selects {brushed}");
+    assert_eq!(mark_rows(app.chart_doc_mut(), 1), brushed, "the detail");
+    assert_eq!(mark_rows(app.chart_doc_mut(), 0), 40, "the overview");
+}
+
 // ---------------------------------------------------------------------------
 // 4. The empty and multi-contributor states
 // ---------------------------------------------------------------------------

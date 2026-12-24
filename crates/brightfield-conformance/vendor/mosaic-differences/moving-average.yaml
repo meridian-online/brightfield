@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 1 (rectY), x2
+  mosaic: 64 values, 2 to 65, sum 2144 (#db318f7c)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (lineY), curve
+  mosaic: monotone-x
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (lineY), stroke
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 1, mark 2 (lineY), x
+  mosaic: 64 values, 1.5 to 64.5, sum 2112 (#eff645a3)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (lineY), y
+  mosaic: 64 values, 3 to 198.143, sum 5929.14 (#98260a72)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 1 to 65
+  brightfield: none
+  cause: channel-expressions
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $frame is [-3, 3]
+  brightfield: no control drawn
+  cause: inputs

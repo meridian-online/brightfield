@@ -1215,12 +1215,12 @@ pub fn plan_for_mark_keyed(
     }
 
     // Selection threading: if the mark has a filter_by reference and the
-    // referenced name is a SelectionNode in spec.params, compile the live
+    // referenced name is a selection (`selection_node`), compile the live
     // contributors into a predicate and thread it into the lowered plan.
     // The mark's own path goes with it, since a clause can spare a whole plot
     // or this one mark (`brightfield_spec::contributor`).
     if let Some(selection_name) = mark_filter_by_name(mark) {
-        if let Some(sel_node) = selection_named(spec, selection_name) {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1264,17 +1264,13 @@ pub fn plan_for_mark_keyed(
     // aggregating families outside that list (heatmaps, rasters, hexbins and
     // contours) have no bar to draw a part of.
     //
-    // Two departures from the filterBy path above:
-    //   FIX A — the `by:` selection may be created ONLY by an `as:` binding and
-    //     never declared in `params:` (weather's `$range`), so it is absent from
-    //     `spec.params`. A declared Selection uses its resolution; an as-bound-only
-    //     name synthesises a default-resolution node. A declared VALUE param is not
-    //     a selection → skipped (analysis warns HighlightBindingNonSelection).
-    //   FIX B — highlight NEVER self-excludes (`HIGHLIGHT_NO_SELF_EXCLUDE`): the
-    //     brushed plot must dim its OWN rows.
+    // One departure from the filterBy path above: a highlight does not
+    // self-exclude (`HIGHLIGHT_NO_SELF_EXCLUDE`), because the brushed plot must
+    // dim its OWN rows (`highlight_does_not_self_exclude`). A declared VALUE param is not a selection and is skipped (analysis
+    // warns HighlightBindingNonSelection).
     let mark_highlight_by = collect_mark_highlight_by(spec);
     if let Some(Some(selection_name)) = mark_highlight_by.get(mark_index) {
-        if let Some(sel_node) = selection_named(spec, selection_name) {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1619,7 +1615,7 @@ fn emit_rows_plan(
     selection_predicates: Option<&[SelectionPredicate]>,
 ) -> EmittedQuery {
     if let Some(selection_name) = filter_by {
-        if let Some(sel_node) = selection_named(spec, selection_name) {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1787,16 +1783,16 @@ fn plot_highlight_by_name(items: &[Component]) -> Option<String> {
 /// things that have to go on not colliding.
 const HIGHLIGHT_NO_SELF_EXCLUDE: &str = crate::lower::NO_SELF_EXCLUDE;
 
-/// The selection `name` stands for, or `None` when the file declares the name as
-/// a plain value.
+/// **How the selection `name` combines its clauses**: its `params:` declaration,
+/// or `intersect` where the file never declares it, which is what Mosaic makes
+/// of a name it first meets in an `as:` or a `filterBy:`. `None` for a declared
+/// value, which is not a selection.
 ///
-/// A file may use a selection it never declares: `highlight.yaml`'s `$range`
-/// exists only through `intervalXY as: $range`. Naming it creates it, and it
-/// resolves as `intersect`. Filtering, highlighting, pre-aggregation and the
-/// readout of what a selection holds all ask here, so they cannot give one name
-/// two resolutions.
+/// Every surface that resolves a selection asks here, so a chart's query, its
+/// rows, its highlight, its pre-aggregation and the readout of what a brush
+/// holds cannot disagree about an undeclared one.
 #[must_use]
-pub fn selection_named<'a>(spec: &'a Spec, name: &str) -> Option<Cow<'a, SelectionNode>> {
+pub fn selection_node<'a>(spec: &'a Spec, name: &str) -> Option<Cow<'a, SelectionNode>> {
     match spec.params.get(name) {
         Some(ParamNode::Selection(node)) => Some(Cow::Borrowed(node)),
         Some(ParamNode::Value(_)) => None,
@@ -2834,6 +2830,65 @@ plot:
             emitted.sql
         );
         assert!(emitted.sql.contains("a > 1"));
+    }
+
+    /// A selection named only by `as:` and `filterBy:` filters as the same file
+    /// does with it declared `intersect`: every contributor's clause applies,
+    /// the brushing plot's own included, to the chart and to its rows.
+    #[test]
+    fn an_undeclared_selection_filters_as_a_declared_intersect() {
+        let body = r#"
+vconcat:
+  - plot:
+      - mark: areaY
+        data: { from: walk, filterBy: $brush }
+        x: t
+        y: v
+      - select: intervalX
+        as: $brush
+  - plot:
+      - mark: dot
+        data: { from: walk, filterBy: $brush }
+        x: t
+        y: v
+"#;
+        let undeclared = parse_spec(body, Format::Yaml).unwrap().spec;
+        let declared = parse_spec(
+            &format!("params:\n  brush: {{ select: intersect }}\n{body}"),
+            Format::Yaml,
+        )
+        .unwrap()
+        .spec;
+        let selections = vec![(
+            "brush".to_string(),
+            vec![
+                (
+                    "root/vconcat[0]".to_string(),
+                    Predicate::Expr("t > 1".to_string()),
+                ),
+                (
+                    "root/vconcat[1]".to_string(),
+                    Predicate::Expr("v < 9".to_string()),
+                ),
+            ],
+        )];
+        for mark in 0..2 {
+            let chart = |spec: &Spec| {
+                emit_query(spec, mark, None, Some(&selections))
+                    .expect("emit")
+                    .sql
+            };
+            let rows = |spec: &Spec| {
+                emit_rows_query(spec, mark, None, Some(&selections), RowsAudience::Plot)
+                    .expect("emit rows")
+                    .sql
+            };
+            for sql in [chart(&undeclared), rows(&undeclared)] {
+                assert!(sql.contains("t > 1") && sql.contains("v < 9"), "{sql}");
+            }
+            assert_eq!(chart(&undeclared), chart(&declared));
+            assert_eq!(rows(&undeclared), rows(&declared));
+        }
     }
 
     /// FIX B: highlight does NOT self-exclude — a plot that BRUSHES and

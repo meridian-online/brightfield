@@ -2,7 +2,8 @@
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
-use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::analysis::{undeclared_filter_selections, ComponentPath};
+use brightfield_sql::emit::selection_node;
 use brightfield_workbench::Activity;
 
 use super::controls::readable_clause;
@@ -15,33 +16,25 @@ use crate::pipeline::{IntervalControl, LiveDashboard, MarkFault};
 /// brush: the clause filters every chart, and only the grid retracts it.
 pub const GRID_CONTRIBUTOR: &str = "grid";
 
-/// The names of the conjunctive selections in `spec`: those it declares `select:
-/// crossfilter` or `select: intersect`, and those a `filterBy` reads undeclared,
-/// which resolve as `intersect`. Both combine contributors with `AND`, so
-/// publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them and
-/// conjoins cleanly with any subsequent brush.
-///
-/// An undeclared one that only a highlight reads is left out: a condition
-/// published there would grey a chart instead of filtering it.
+/// The names of `spec`'s conjunctive selections: those it declares `select:
+/// crossfilter` or `select: intersect`, then the undeclared ones a chart
+/// filters by, which are `intersect` ([`selection_node`]). Both combine
+/// contributors with `AND`, so publishing [`GRID_CONTRIBUTOR`] into them
+/// narrows charts reading them and conjoins cleanly with any subsequent brush.
 pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
-    use brightfield_spec::ast::ParamNode;
     use brightfield_spec::vocab::SelectionResolution;
     spec.params
-        .iter()
-        .filter_map(|(name, node)| match node {
-            ParamNode::Selection(sel)
-                if matches!(
-                    sel.select,
+        .keys()
+        .cloned()
+        .chain(undeclared_filter_selections(spec))
+        .filter(|name| {
+            selection_node(spec, name).is_some_and(|node| {
+                matches!(
+                    node.select,
                     SelectionResolution::Crossfilter | SelectionResolution::Intersect
-                ) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
+                )
+            })
         })
-        .chain(brightfield_spec::analysis::undeclared_filter_selections(
-            spec,
-        ))
         .collect()
 }
 

@@ -39,7 +39,7 @@ use brightfield_spec::contributor::spares;
 use brightfield_sql::cube;
 use brightfield_sql::emit::{
     emit_query_keyed, interpolate_sql, lower_mark_plan_keyed, mark_selection_name,
-    plan_for_mark_keyed, selection_named,
+    plan_for_mark_keyed, selection_node,
 };
 use brightfield_sql::ir::{Predicate, SelectionPredicate, SelectionResolution};
 
@@ -213,11 +213,10 @@ impl Session {
         if cube::active_clauses(&active).is_none() {
             return;
         }
-        let Some(resolution) =
-            selection_named(&self.spec, name).map(|node| SelectionResolution::from(node.select))
-        else {
+        let Some(node) = selection_node(&self.spec, name) else {
             return;
         };
+        let resolution = SelectionResolution::from(node.select);
 
         for idx in target_marks {
             if let Some(serve) =

@@ -1,0 +1,40 @@
+- layer: 3
+  at: plot 1, mark 1 (raster), x cells
+  mosaic: 0.0349755 wide
+  brightfield: 0.0723993 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, color scale
+  mosaic: pow 0 to 27
+  brightfield: linear 0 to 40
+  cause: scale-options
+- layer: 3
+  at: plot 2, y scale
+  mosaic: pow 0 to 4401
+  brightfield: linear 0 to 4401
+  cause: scale-options
+- layer: 3
+  at: plot 3, y scale
+  mosaic: pow 0 to 9291
+  brightfield: linear 0 to 9291
+  cause: scale-options
+- layer: 3
+  at: plot 4, mark 1 (raster), x cells
+  mosaic: 0.0876819 wide
+  brightfield: 0.0894351 wide
+  cause: cell-size
+- layer: 3
+  at: plot 4, mark 1 (raster), y cells
+  mosaic: 0.0800982 wide
+  brightfield: 0.128155 wide
+  cause: cell-size
+- layer: 3
+  at: plot 4, y scale
+  mosaic: linear 21.0304 to 8.21465
+  brightfield: linear 8.21465 to 21.0304
+  cause: scale-options
+- layer: 3
+  at: plot 4, color scale
+  mosaic: pow 0 to 44
+  brightfield: linear 0 to 58
+  cause: scale-options

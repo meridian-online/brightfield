@@ -90,6 +90,14 @@ pub enum ParseWarning {
         widget_kind: String,
     },
 
+    /// An interactor's `as:` references a param name that is not declared
+    /// in `params:` and that nothing filters by or highlights on. Non-fatal
+    /// because the interactor makes the selection, as it does in Mosaic.
+    InteractorBindingMissing {
+        /// The undeclared param name.
+        name: String,
+    },
+
     /// An interactor's `as:` references a param that is declared as a
     /// `ParamNode::Value`, not a `ParamNode::Selection`.
     InteractorBindingNonSelection {
@@ -866,6 +874,11 @@ impl fmt::Display for ParseWarning {
                  {}, so the control may not work.",
                 param_type_words(expected)
             ),
+            Self::InteractorBindingMissing { name } => write!(
+                f,
+                "An interactive selection references `{name}`, which is not declared under \
+                 `params:`."
+            ),
             Self::InteractorBindingNonSelection { name } => write!(
                 f,
                 "An interactive selection references `{name}`, which `params:` declares as a \
@@ -1220,6 +1233,7 @@ mod tests {
                 expected: s("Selection"),
                 widget_kind: s("slider"),
             },
+            W::InteractorBindingMissing { name: s("brush") },
             W::InteractorBindingNonSelection { name: s("brush") },
             W::InteractorChannelMissing {
                 interactor: s("region"),
