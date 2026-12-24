@@ -27,25 +27,12 @@ pub fn mosaic_differences() -> PathBuf {
     vendor().join("mosaic-differences")
 }
 
-/// The published examples' names, in order.
-///
-/// # Errors
-///
-/// When the folder of examples cannot be read.
-pub fn examples() -> Result<Vec<String>, String> {
-    let dir = examples_dir();
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .filter_map(|f| {
-            f.file_name()
-                .to_str()?
-                .strip_suffix(".yaml")
-                .map(str::to_string)
-        })
-        .collect();
-    names.sort();
-    Ok(names)
+/// The extension an example's data is read with, which DuckDB downloads. An
+/// example says so itself, by the `type` of a data file.
+#[must_use]
+pub fn needs(source: &str) -> Option<&'static str> {
+    let read_with = |e: &str| source.lines().any(|l| l.trim() == format!("type: {e}"));
+    EXTENSIONS.into_iter().find(|e| read_with(e))
 }
 
 fn examples_dir() -> PathBuf {

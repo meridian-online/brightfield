@@ -15,7 +15,7 @@
   cause: category-order
 - layer: 4
   at: plot 1, interactor 1, brush
-  mosaic: $filter is [[1706380000000, 1706680000000], [6.06498, 857.718]]
+  mosaic: $filter is [[1706378158080, 1706680074240], [6.06498, 857.718]]
   brightfield: its plot is not drawn
   cause: failing-queries
 - layer: 4

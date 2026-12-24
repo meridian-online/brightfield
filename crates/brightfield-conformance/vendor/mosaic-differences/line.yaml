@@ -1,7 +1,7 @@
 - layer: 3
   at: plot 1, mark 1 (lineY), x
-  mosaic: 1260 values, 1368400000000 to 1526000000000, sum 1823450000000000
-  brightfield: 5040 values, 1368400000000 to 1526000000000, sum 7293790000000000 (#d7e3e8fb)
+  mosaic: 1260 values, 1368403200000 to 1525996800000, sum 1823446339200000
+  brightfield: 5040 values, 1368403200000 to 1525996800000, sum 7293785356800000 (#99e17962)
   cause: data-file-options
 - layer: 3
   at: plot 1, mark 1 (lineY), y

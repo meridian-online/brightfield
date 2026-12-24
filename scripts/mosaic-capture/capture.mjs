@@ -95,13 +95,18 @@ const order = (a, b) => {
   return typeof a === 'number' && typeof b === 'number' ? a - b : p < q ? -1 : p > q ? 1 : 0;
 };
 
+/** A sum of instants is past what a number adds up exactly, so it is added as integers. */
+const total = (held, type) => type === 'time'
+  ? Number(held.reduce((a, v) => a + BigInt(Math.round(v)), 0n))
+  : round(held.reduce((a, b) => a + b, 0));
+
 /** One column of a large result: enough to tell two of them apart. */
 function summary(values, type) {
   const held = values.filter(v => v !== null);
   const nulls = values.length - held.length;
   if (held.length && held.every(v => typeof v === 'number')) {
     const [min, max] = held.reduce(([a, b], v) => [Math.min(a, v), Math.max(b, v)], [Infinity, -Infinity]);
-    return { type, nulls, min, max, sum: round(held.reduce((a, b) => a + b, 0)) };
+    return { type, nulls, min, max, sum: total(held, type) };
   }
   const counts = new Map();
   for (const v of held) counts.set(String(v), (counts.get(String(v)) ?? 0) + 1);

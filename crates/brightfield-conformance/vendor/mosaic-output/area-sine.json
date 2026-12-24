@@ -15,7 +15,7 @@
             "rows": 50001,
             "summary": {
               "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317231000000}
             }
           }
         }
@@ -38,7 +38,7 @@
             "rows": 50001,
             "summary": {
               "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317231000000}
             }
           }
         }
@@ -61,7 +61,7 @@
             "rows": 50001,
             "summary": {
               "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":1.294906404e-10},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317230000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767236400000,"sum":88363317231000000}
             }
           }
         }
@@ -94,7 +94,7 @@
             "rows": 25001,
             "summary": {
               "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":-2.768274499e-11},
-              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542230000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542231000000}
             }
           }
         },
@@ -105,7 +105,7 @@
             "rows": 25001,
             "summary": {
               "power": {"type":"value","nulls":0,"min":-99.950583,"max":99.950583,"sum":-2.768274499e-11},
-              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542230000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767228300000,"max":1767233700000,"sum":44182542231000000}
             }
           }
         }

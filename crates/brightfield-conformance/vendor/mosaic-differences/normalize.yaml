@@ -30,6 +30,6 @@
   cause: channel-expressions
 - layer: 4
   at: plot 1, interactor 1, point at
-  mosaic: $point is 1368400000000
+  mosaic: $point is 1368403200000
   brightfield: no gesture on the plot
   cause: interactions

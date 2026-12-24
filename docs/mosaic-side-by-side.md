@@ -7,7 +7,8 @@ Mosaic publishes 57 example specs. The check runs each one in Brightfield and co
 - `cargo run --bin conformance -- --layers 3,4 --corpus observed` compares all 57. The gate's `conformance` step runs it, and the ten curated examples with it.
 - `--record` writes the differences found and leaves a new one's cause empty, so recording alone never turns the check green. Give each new line its cause, then run `cargo run --bin generate-mosaic-support`.
 - `--show NAME` prints what Brightfield encodes for one example, which is the quickest way to see why it differs.
-- `--require-all` fails when an example was not compared. The nightly's network step passes it.
+- `--with-extensions` compares the examples that need a DuckDB extension from the network as well. `--record` does so too.
+- `--require-all` does the same and fails when an example was not compared. The nightly's network step passes it.
 - `scripts/mosaic-capture/README.md` says how to capture Mosaic's side again, which is only needed when the examples or Mosaic's version change.
 
 ## Where each part is
@@ -29,13 +30,13 @@ The comparison is a crate of its own because it runs `brightfield-shell`, which 
 
 **Brightfield's side is the product's own path.** Each example opens through `LiveDashboard`, as the window opens it, with sampling off. The marks, scales and gesture bindings are read back from what it composed.
 
-**Marks.** Each mark is compared by its constants and by the column of values each channel reads. Rows are compared as sets: order is ignored, numbers match to one part in a million, and dates compare as instants. A row whose category a band scale leaves out is not compared, since Mosaic returns every bar of a chart sorted to its top ten and draws ten. Results of up to 300 rows are held whole. A longer one holds its row count and, for each column, its empty values, minimum, maximum and sum, or its commonest values when it is text.
+**Marks.** Each mark is compared by its constants and by the column of values each channel reads. Rows are compared as sets: order is ignored, numbers match to one part in a million, and dates and times match to the millisecond. A row whose category a band scale leaves out is not compared, since Mosaic returns every bar of a chart sorted to its top ten and draws ten. Results of up to 300 rows are held whole. A longer one holds its row count and, for each column, its empty values, minimum, maximum and sum, or its commonest values when it is text.
 
 **Values Brightfield does not report.** An option it says it does not read is a difference, "not read". One it reads but holds no value for is recorded as "read, value unknown", so nothing passes for want of a value. A `sort` it reads is compared by the order of the scale it sorts.
 
 **Marks that depend on pixels.** Rasters, heatmaps, contours, density grids and dense lines divide the plot's inner area into cells, so the two sides agree only when that area is the same size. When the cells are the same size they are compared. When they are not, the size is a difference of its own, and the total is still compared where the cells hold counts. A dense line's cells are shares of a line and a mark can keep the largest value in each cell, so neither has a total that means anything at another size. Mosaic thins a long line to the rows that change a pixel. The capture asks it for every row, except where the example sets thinning itself.
 
-**Interactions.** For each interactor, legend and input the capture takes one action: a brush over the middle half of an axis, a click on a value, a slider or menu moved to a fixed value. It records the values in data units, and Brightfield is given the same values, since its frames are not the same size in pixels. The rows the selection keeps are compared, and so is each mark: one Mosaic changed must hold the same new rows, and one it left alone must be as it opened. A pan or zoom keeps every row, so the axes in view are compared instead. An example with no interaction is reported as having none, not as a pass.
+**Interactions.** For each interactor, legend and input the capture takes one action: a brush over the middle half of an axis, a click on a value, a slider or menu moved to a fixed value. It records the values in data units, and Brightfield is given the same values, since its frames are not the same size in pixels. The rows the selection keeps are compared, and so is each mark: one Mosaic changed must hold the same new rows, and one it left alone must be as it opened. A raster, heatmap, contour or density mark is held to its cells when they are the same size and to its total when they are not. One that holds no count to total is a difference, "no count to compare". A pan or zoom keeps every row, so the axes in view are compared instead. An example with no interaction is reported as having none, not as a pass.
 
 **Plots.** A mark written outside a plot is a plot of its own, as in Mosaic. A plot split by `fx` or `fy` is compared by the values its panels stand for.
 
@@ -56,6 +57,6 @@ These files alone settle layers 3 and 4. A deviation's `conformance_layers_suppr
 
 ## Examples that need the network
 
-Some examples read their data with DuckDB's `spatial` or `datasketches` extension, which DuckDB downloads. The gate runs with an empty HOME, so where the download fails it reports those examples as not compared, naming the extension. The nightly fails in that case.
+Seven map examples read their data with DuckDB's `spatial` extension, which DuckDB downloads. A pull request's gate leaves them out and names them, whether or not it has a network, so its verdict never depends on a download. The nightly compares them: its `conformance` step passes `--with-extensions`, where a difference makes `nightly-gate` red, and its network step passes `--require-all`, where a failed download is an alarm on `nightly-network`.
 
 Five examples read large remote files (`flights-10m`, `gaia`, `linear-regression-10m`, `nyc-taxi-rides`, `observable-latency`), 225 MB together. Both sides read the same small extract of each file, about 1 MB in all, from `mosaic-data/remote/`. One action is left out: the menu in `linear-regression-10m` switches between tables Mosaic samples at random, so its result does not repeat.

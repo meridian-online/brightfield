@@ -12,9 +12,9 @@ use brightfield_sql::collect_marks;
 use brightfield_sql::ir::ScalarValue;
 use serde_json::Value;
 
-use crate::compare::{columns, Difference};
+use crate::compare::{cells, columns, pairs, Difference};
 use crate::encode::{self, Encoded};
-use crate::output::{number, same_value, text, Action, Mark, Output};
+use crate::output::{same_value, text, Action, Mark, Output};
 
 /// What Brightfield does for one action.
 enum Doing {
@@ -130,16 +130,21 @@ fn moved(at: &str, action: &Action, plot: Option<&PlotHandle>, out: &mut Vec<Dif
     let ends = action.selections.iter().filter_map(|s| numbers(&s.value));
     for (axis, ends) in ["x", "y"].into_iter().zip(ends) {
         let mine = ours.get(axis).map(|s| s.domain.clone()).unwrap_or_default();
-        let same = mine.len() == 2
-            && mine
-                .iter()
-                .zip(ends)
-                .all(|(a, b)| same_value(a, &Value::from(b)));
+        // A selection's value does not say whether it is an instant; the axis does.
+        let time = mine.iter().any(Value::is_i64);
+        let ends = ends.map(|v| {
+            if time {
+                Value::from(v.round() as i64)
+            } else {
+                Value::from(v)
+            }
+        });
+        let same = mine.len() == 2 && mine.iter().zip(&ends).all(|(a, b)| same_value(a, b));
         if !same {
             out.push(Difference::new(
                 4,
                 format!("{at}, {axis} in view"),
-                ends.map(number).join(" to "),
+                ends.iter().map(text).collect::<Vec<_>>().join(" to "),
                 mine.iter().map(text).collect::<Vec<_>>().join(" to "),
             ));
         }
@@ -176,12 +181,17 @@ fn changes(
                         channels: opening.channels.clone(),
                         ..opening.clone()
                     };
-                    let mut found: Vec<Difference> = c
-                        .data
-                        .iter()
-                        .filter(|_| opening.grid.is_none())
-                        .flat_map(|d| columns(4, &at, &now, d, is))
-                        .collect();
+                    let mut found = Vec::new();
+                    match (&c.grid, &c.data) {
+                        (Some(grid), Some(d)) => cells(4, &at, &now, grid, d, is, &mut found),
+                        (None, Some(d)) => {
+                            found = columns(4, &at, &now, d, is);
+                            if found.is_empty() {
+                                pairs(4, &at, &now, d, is, &mut found);
+                            }
+                        }
+                        (_, None) => {}
+                    }
                     for (name, value) in &c.channels {
                         let mine = is.constants.get(name);
                         if value.column.is_none()

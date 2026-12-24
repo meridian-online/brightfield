@@ -59,7 +59,7 @@
           "data": {
             "rows": 5040,
             "summary": {
-              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":7293785357000000},
+              "Date": {"type":"time","nulls":0,"min":1368403200000,"max":1525996800000,"sum":7293785356800000},
               "Symbol": {"type":"value","nulls":0,"distinct":4,"common":{"AAPL":1260,"AMZN":1260,"GOOG":1260,"IBM":1260}},
               "y": {"type":"value","nulls":0,"min":0.5820615272,"max":6.083247874,"sum":8331.145514}
             }

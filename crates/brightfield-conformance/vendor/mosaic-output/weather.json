@@ -20,7 +20,7 @@
               "precipitation": {"type":"value","nulls":0,"min":0,"max":55.9,"sum":4426},
               "temp_max": {"type":"value","nulls":0,"min":-1.6,"max":35.6,"sum":24017.5},
               "weather": {"type":"value","nulls":0,"distinct":5,"common":{"rain":641,"sun":640,"fog":101,"drizzle":53,"snow":26}},
-              "x": {"type":"time","nulls":0,"min":1325376000000,"max":1356912000000,"sum":1959443395000000}
+              "x": {"type":"time","nulls":0,"min":1325376000000,"max":1356912000000,"sum":1959443395200000}
             }
           }
         }

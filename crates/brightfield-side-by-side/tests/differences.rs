@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use brightfield_conformance::observed_entries;
 use brightfield_side_by_side::compare::Difference;
 use brightfield_side_by_side::output::{read, Output};
 use brightfield_side_by_side::record::{problems, Recorded};
@@ -73,6 +74,59 @@ fn a_moved_domain_is_a_difference() {
         o.plots[0].scales["y"].domain[0] = json!(-12345);
     });
     assert!(new.iter().any(|d| d.at == "plot 1, y scale"), "{new:?}");
+}
+
+#[test]
+fn a_time_axis_moved_by_ten_minutes_is_a_difference() {
+    let new = planted("area-sine", |o| {
+        let start = &mut o.plots[0].scales["x"].domain[0];
+        *start = json!(start.as_i64().expect("an instant") + 600_000);
+    });
+    assert!(new.iter().any(|d| d.at == "plot 1, x scale"), "{new:?}");
+}
+
+/// A raster's cells differ in size, so after a brush it is held to the total of
+/// the rows it counts.
+#[test]
+fn a_raster_that_counts_other_rows_after_a_brush_is_a_difference() {
+    let new = planted("gaia", |o| {
+        let changed = o.actions[0]
+            .changed
+            .iter_mut()
+            .find(|c| c.grid.is_some())
+            .expect("the brush changes a raster");
+        let data = changed.data.as_mut().expect("the raster has cells");
+        let value = data.summary.get_mut("value").expect("its counts");
+        value.sum = value.sum.map(|n| n * 2.0);
+    });
+    assert!(
+        new.iter()
+            .any(|d| d.layer == 4 && d.at.ends_with("(raster), total")),
+        "{new:?}"
+    );
+}
+
+/// The gate leaves these out and the nightly compares them, so an example that
+/// starts to need an extension has to be added here on purpose.
+#[test]
+fn the_examples_that_need_an_extension_are_the_seven_maps() {
+    let needing: Vec<String> = observed_entries()
+        .into_iter()
+        .map(|e| e.name)
+        .filter(|n| load::needs(&load::source(n).expect("the example reads")).is_some())
+        .collect();
+    assert_eq!(
+        needing,
+        [
+            "earthquakes-feed",
+            "earthquakes-globe",
+            "region-tests",
+            "unemployment",
+            "us-county-map",
+            "us-state-map",
+            "walmart-openings"
+        ]
+    );
 }
 
 #[test]

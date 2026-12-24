@@ -238,13 +238,13 @@ pub fn mark(
     }
     let Some(data) = &theirs.data else { return };
     if let Some(grid) = &theirs.grid {
-        cells(at, theirs, grid, data, ours, out);
+        cells(3, at, theirs, grid, data, ours, out);
         return;
     }
     let before = out.len();
     out.extend(columns(3, at, theirs, data, ours));
     if out.len() == before {
-        pairs(at, theirs, data, ours, out);
+        pairs(3, at, theirs, data, ours, out);
     }
 }
 
@@ -277,7 +277,14 @@ pub fn columns(layer: u8, at: &str, theirs: &Mark, data: &Data, ours: &Encoded) 
 
 /// Two marks can hold the same x values and the same y values and still pair
 /// them differently.
-fn pairs(at: &str, theirs: &Mark, data: &Data, ours: &Encoded, out: &mut Vec<Difference>) {
+pub(crate) fn pairs(
+    layer: u8,
+    at: &str,
+    theirs: &Mark,
+    data: &Data,
+    ours: &Encoded,
+    out: &mut Vec<Difference>,
+) {
     let both: Vec<(&[Value], &[Value])> = theirs
         .channels
         .iter()
@@ -290,7 +297,7 @@ fn pairs(at: &str, theirs: &Mark, data: &Data, ours: &Encoded, out: &mut Vec<Dif
         .collect();
     if !same_rows(&both) {
         out.push(Difference::new(
-            3,
+            layer,
             format!("{at}, rows"),
             "one pairing of its channels",
             "another pairing",
@@ -342,8 +349,11 @@ fn constant(
 
 /// A mark that counts its rows in a grid of cells. The cells are the same only
 /// when they are the same size, so a different size is one difference and the
-/// total still has to agree.
-fn cells(
+/// total still has to agree. After an interaction, layer 4, only the rows are
+/// compared: the size of a cell and a channel not read are already differences in
+/// what is drawn.
+pub(crate) fn cells(
+    layer: u8,
     at: &str,
     theirs: &Mark,
     grid: &Grid,
@@ -351,6 +361,7 @@ fn cells(
     ours: &Encoded,
     out: &mut Vec<Difference>,
 ) {
+    let drawn = layer == 3;
     let mut counts: Option<&Vec<Value>> = None;
     let mut sizes_differ = false;
     let mut places = Vec::new();
@@ -359,12 +370,14 @@ fn cells(
         ("y", "cell_y", grid.y, grid.bins[1]),
     ] {
         let Some(centres) = ours.columns.get(axis) else {
-            out.push(Difference::new(
-                3,
-                format!("{at}, {axis}"),
-                "read",
-                "not read",
-            ));
+            if drawn {
+                out.push(Difference::new(
+                    3,
+                    format!("{at}, {axis}"),
+                    "read",
+                    "not read",
+                ));
+            }
             continue;
         };
         let Some([lo, hi]) = extent else { continue };
@@ -372,12 +385,14 @@ fn cells(
         let Some(mine) = step(centres) else { continue };
         if (mine - width).abs() > 1e-6 * width.abs() {
             sizes_differ = true;
-            out.push(Difference::new(
-                3,
-                format!("{at}, {axis} cells"),
-                format!("{} wide", number(width)),
-                format!("{} wide", number(mine)),
-            ));
+            if drawn {
+                out.push(Difference::new(
+                    3,
+                    format!("{at}, {axis} cells"),
+                    format!("{} wide", number(width)),
+                    format!("{} wide", number(mine)),
+                ));
+            }
         } else if let Some(kept) = data.column(name) {
             let placed: Vec<Value> = centres
                 .iter()
@@ -393,7 +408,7 @@ fn cells(
     for (axis, kept, placed) in places {
         if !sizes_differ && !kept.holds(&placed) {
             out.push(Difference::new(
-                3,
+                layer,
                 format!("{at}, {axis} cells"),
                 kept.describe(),
                 describe(&placed),
@@ -411,16 +426,26 @@ fn cells(
     // in each cell returns no count.
     let ours_total = counts
         .filter(|_| ours.kind != "denseLine")
-        .and_then(|c| output::summary(c).sum);
-    if let (Some(a), Some(b)) = (theirs_total, ours_total) {
-        if (a - b).abs() > 1e-6 * a.abs().max(b.abs()) {
+        .and_then(|c| output::summary(c).sum.or(c.is_empty().then_some(0.0)));
+    let at_total = format!("{at}, total");
+    match (theirs_total, ours_total) {
+        (Some(a), Some(b)) if (a - b).abs() > 1e-6 * a.abs().max(b.abs()) => {
+            out.push(Difference::new(layer, at_total, number(a), number(b)));
+        }
+        // What is drawn already differs in its colours. That it changed is not
+        // enough to say it holds the rows selected.
+        (Some(a), None) if !drawn => {
             out.push(Difference::new(
-                3,
-                format!("{at}, total"),
+                layer,
+                at_total,
                 number(a),
-                number(b),
+                "no count to compare",
             ));
         }
+        _ => {}
+    }
+    if !drawn {
+        return;
     }
     for (channel, held) in &theirs.channels {
         let Some(kept) = held.column.as_ref().and_then(|c| data.column(c)) else {

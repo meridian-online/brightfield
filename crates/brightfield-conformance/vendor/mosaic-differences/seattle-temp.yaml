@@ -10,7 +10,7 @@
   cause: mark-options
 - layer: 3
   at: plot 1, mark 1 (areaY), x
-  mosaic: 12 values, 1325380000000 to 1354320000000, sum 16078000000000 (#c3586c93)
+  mosaic: 12 values, 1325376000000 to 1354320000000, sum 16078003200000 (#b8f033bb)
   brightfield: not read
   cause: channel-expressions
 - layer: 3
@@ -35,7 +35,7 @@
   cause: mark-options
 - layer: 3
   at: plot 1, mark 2 (areaY), x
-  mosaic: 12 values, 1325380000000 to 1354320000000, sum 16078000000000 (#c3586c93)
+  mosaic: 12 values, 1325376000000 to 1354320000000, sum 16078003200000 (#b8f033bb)
   brightfield: not read
   cause: channel-expressions
 - layer: 3
@@ -55,7 +55,7 @@
   cause: common-marks
 - layer: 3
   at: plot 1, x scale
-  mosaic: utc 1325380000000 to 1354320000000
+  mosaic: utc 1325376000000 to 1354320000000
   brightfield: none
   cause: channel-expressions
 - layer: 3

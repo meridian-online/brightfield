@@ -6,9 +6,12 @@
 //! Args:
 //!   --layers CSV   layer numbers in 1..=4; default 1,2,3,4
 //!   --corpus KIND  `curated` | `observed`; default `curated`
-//!   --require-all  fail when an example was not compared, as the nightly does
+//!   --with-extensions  compare the examples whose data needs a DuckDB extension
+//!                  from the network too, as the nightly does
+//!   --require-all  the same, and fail when an example was not compared
 //!   --show NAME    print what Brightfield encodes for one example, and stop
-//!   --record       write the differences found, leaving a new one's cause empty
+//!   --record       write the differences found, leaving a new one's cause empty;
+//!                  it fetches the extensions too
 //!
 //! Exit code: non-zero when a cell fails.
 
@@ -26,6 +29,7 @@ use brightfield_side_by_side::{compare_all, layer_checks, load, record, show, Co
 struct Args {
     layers: Vec<ConformanceLayer>,
     corpus: Corpus,
+    extensions: bool,
     require_all: bool,
     record: bool,
     show: Option<String>,
@@ -36,7 +40,7 @@ fn main() -> ExitCode {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("error: {msg}");
-            eprintln!("usage: conformance [--layers 1,2,3,4] [--corpus curated|observed] [--require-all] [--record] [--show NAME]");
+            eprintln!("usage: conformance [--layers 1,2,3,4] [--corpus curated|observed] [--with-extensions] [--require-all] [--record] [--show NAME]");
             return ExitCode::from(2);
         }
     };
@@ -69,7 +73,7 @@ fn run(args: &Args) -> Result<bool, String> {
     };
     let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
     let compared = if side_by_side {
-        compare_all(&names)
+        compare_all(&names, args.extensions || args.require_all || args.record)
     } else {
         Default::default()
     };
@@ -121,9 +125,11 @@ fn run(args: &Args) -> Result<bool, String> {
         s.suppressed,
         s.pending
     );
-    if args.require_all && !missed.is_empty() {
+    if !missed.is_empty() {
         println!("not compared: {missed:?}");
-        return Ok(false);
+        if args.require_all {
+            return Ok(false);
+        }
     }
     Ok(report.is_green())
 }
@@ -144,6 +150,7 @@ fn parse_args() -> Result<Args, String> {
     let mut out = Args {
         layers: Vec::new(),
         corpus: Corpus::Curated,
+        extensions: false,
         require_all: false,
         record: false,
         show: None,
@@ -159,6 +166,7 @@ fn parse_args() -> Result<Args, String> {
                     other => return Err(format!("--corpus: unknown kind {other}")),
                 };
             }
+            "--with-extensions" => out.extensions = true,
             "--require-all" => out.require_all = true,
             "--record" => out.record = true,
             "--show" => out.show = Some(it.next().ok_or("--show needs a name")?),

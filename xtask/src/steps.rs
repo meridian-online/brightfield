@@ -906,7 +906,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "conformance",
-        runs: "cargo run --locked --bin conformance -- --layers 1,2,3,4 --corpus curated, then --layers 1,3,4 --corpus observed",
+        runs: "cargo run --locked --bin conformance -- --layers 1,2,3,4 --corpus curated, then --layers 1,3,4 --corpus observed, with --with-extensions at night",
         only_in_ci: None,
         only_at_night: None,
         run: conformance,
@@ -1908,8 +1908,10 @@ fn conformance(ctx: &Ctx) -> Result<(), String> {
         return Ok(());
     }
     // Layer 2 compares with SQL fixtures only the curated examples have.
+    // A pull request's gate leaves out the examples that download a DuckDB
+    // extension, so its verdict is the same with a network and without.
     for (layers, corpus) in [("1,2,3,4", "curated"), ("1,3,4", "observed")] {
-        ctx.run_cargo(&[
+        let mut args = vec![
             "run",
             "--locked",
             "--bin",
@@ -1919,7 +1921,11 @@ fn conformance(ctx: &Ctx) -> Result<(), String> {
             layers,
             "--corpus",
             corpus,
-        ])?;
+        ];
+        if ctx.whole_suite && corpus == "observed" {
+            args.push("--with-extensions");
+        }
+        ctx.run_cargo(&args)?;
     }
     Ok(())
 }

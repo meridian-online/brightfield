@@ -400,10 +400,9 @@ fn scale(s: &Drawn) -> Scale {
             ..
         } => (
             "time",
-            ends(
-                *domain_min_us as f64 / 1000.0,
-                *domain_max_us as f64 / 1000.0,
-            ),
+            [domain_min_us, domain_max_us]
+                .map(|us| json!((*us as f64 / 1000.0).round() as i64))
+                .to_vec(),
         ),
         Drawn::Diverging {
             domain_min,

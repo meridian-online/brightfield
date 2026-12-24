@@ -40,7 +40,7 @@ pub struct Mark {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Channel {
     pub column: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "plain_numbers")]
     pub value: Value,
 }
 
@@ -62,14 +62,63 @@ pub struct Data {
     pub summary: IndexMap<String, Summary>,
 }
 
+/// A column's values. An instant is held as a whole number of milliseconds and
+/// any other number as a float, which is how the two are told apart.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "CapturedColumn")]
 pub struct Column {
     pub values: Vec<Value>,
+}
+
+/// What a captured column holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Holds {
+    #[default]
+    Value,
+    /// Instants, in milliseconds.
+    Time,
+}
+
+#[derive(Deserialize)]
+struct CapturedColumn {
+    #[serde(rename = "type", default)]
+    holds: Holds,
+    values: Vec<Value>,
+}
+
+impl From<CapturedColumn> for Column {
+    fn from(c: CapturedColumn) -> Self {
+        let time = c.holds == Holds::Time;
+        Self {
+            values: c.values.into_iter().map(|v| numbered(v, time)).collect(),
+        }
+    }
+}
+
+/// The value with its numbers as instants or as floats. JSON writes both the
+/// same way, so the capture's own type says which they are.
+fn numbered(v: Value, time: bool) -> Value {
+    match v {
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if time => Value::from(f.round() as i64),
+            Some(f) => Value::from(f),
+            None => Value::Number(n),
+        },
+        Value::Array(a) => a.into_iter().map(|v| numbered(v, time)).collect(),
+        other => other,
+    }
+}
+
+fn plain_numbers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    Value::deserialize(d).map(|v| numbered(v, false))
 }
 
 /// What a long column is compared by.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Summary {
+    #[serde(rename = "type", default)]
+    pub holds: Holds,
     pub nulls: usize,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -81,11 +130,29 @@ pub struct Summary {
 
 /// A scale's kind and domain. A projection has no domain.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "CapturedScale")]
 pub struct Scale {
-    #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
     pub domain: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct CapturedScale {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    time: bool,
+    #[serde(default)]
+    domain: Vec<Value>,
+}
+
+impl From<CapturedScale> for Scale {
+    fn from(s: CapturedScale) -> Self {
+        Self {
+            kind: s.kind,
+            domain: s.domain.into_iter().map(|v| numbered(v, s.time)).collect(),
+        }
+    }
 }
 
 /// An input widget and the name it writes to.
@@ -131,6 +198,7 @@ pub struct Changed {
     pub mark: usize,
     #[serde(default)]
     pub channels: IndexMap<String, Channel>,
+    pub grid: Option<Grid>,
     pub data: Option<Data>,
 }
 
@@ -153,22 +221,34 @@ fn near(a: f64, b: f64, scale: f64) -> bool {
     (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(scale) || a == b
 }
 
-/// Whether two values are the same: numbers nearly, everything else exactly.
+/// Whether two numbers are the same to the ten figures the capture keeps, for an
+/// instant one side holds as a plain number.
+fn exact(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+/// Whether two values are the same: instants to a millisecond, other numbers
+/// nearly, everything else exactly.
 #[must_use]
 pub fn same_value(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
-        (Some(a), Some(b)) => near(a, b, 0.0),
+        (Some(x), Some(y)) => match (a.is_i64(), b.is_i64()) {
+            (true, true) => (x - y).abs() <= 1.0,
+            (false, false) => near(x, y, 0.0),
+            _ => exact(x, y),
+        },
         (None, None) => a == b || text(a) == text(b),
         _ => false,
     }
 }
 
-/// A value as text, a number to six figures.
+/// A value as text: an instant in full, any other number to six figures.
 #[must_use]
 pub fn text(v: &Value) -> String {
     match v {
         Value::Null => "nothing".to_string(),
         Value::String(s) => s.clone(),
+        Value::Number(n) if n.is_i64() => n.to_string(),
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), number),
         Value::Array(a) => format!("[{}]", a.iter().map(text).collect::<Vec<_>>().join(", ")),
         other => other.to_string(),
@@ -217,11 +297,20 @@ pub fn summary(values: &[Value]) -> Summary {
     let nulls = values.len() - held.len();
     let numbers: Vec<f64> = held.iter().filter_map(|v| v.as_f64()).collect();
     if !held.is_empty() && numbers.len() == held.len() {
+        // A sum of instants is past what a float adds up exactly.
+        let instants: Vec<i64> = held.iter().filter_map(|v| v.as_i64()).collect();
+        let (holds, sum) = if instants.len() == held.len() {
+            let sum: i128 = instants.iter().map(|i| i128::from(*i)).sum();
+            (Holds::Time, sum as f64)
+        } else {
+            (Holds::Value, numbers.iter().sum())
+        };
         return Summary {
+            holds,
             nulls,
             min: numbers.iter().copied().reduce(f64::min),
             max: numbers.iter().copied().reduce(f64::max),
-            sum: Some(numbers.iter().sum()),
+            sum: Some(sum),
             ..Summary::default()
         };
     }
@@ -239,17 +328,21 @@ pub fn summary(values: &[Value]) -> Summary {
 }
 
 fn same_summary(a: &Summary, b: &Summary, rows: usize) -> bool {
-    let close = |x: Option<f64>, y: Option<f64>, scale: f64| match (x, y) {
-        (Some(x), Some(y)) => near(x, y, scale),
+    let instants = [a, b].map(|s| s.holds == Holds::Time);
+    // `of` is how many values a figure adds up: a millisecond for each.
+    let close = |x: Option<f64>, y: Option<f64>, scale: f64, of: usize| match (x, y) {
+        (Some(x), Some(y)) if instants == [true, true] => (x - y).abs() <= of as f64,
+        (Some(x), Some(y)) if instants == [false, false] => near(x, y, scale),
+        (Some(x), Some(y)) => exact(x, y),
         (None, None) => true,
         _ => false,
     };
     // A sum of large numbers that cancel is only as exact as those numbers.
     let size = a.min.unwrap_or(0.0).abs().max(a.max.unwrap_or(0.0).abs()) * (rows as f64).sqrt();
     a.nulls == b.nulls
-        && close(a.min, b.min, 0.0)
-        && close(a.max, b.max, 0.0)
-        && close(a.sum, b.sum, size)
+        && close(a.min, b.min, 0.0, 1)
+        && close(a.max, b.max, 0.0, 1)
+        && close(a.sum, b.sum, size, rows)
         && a.distinct == b.distinct
         && a.common == b.common
 }
@@ -319,12 +412,16 @@ fn describe_summary(s: &Summary, rows: usize) -> String {
     } else {
         String::new()
     };
+    let figure = |v: f64| match s.holds {
+        Holds::Time => format!("{v:.0}"),
+        Holds::Value => number(v),
+    };
     match (s.min, s.max, s.sum) {
         (Some(min), Some(max), Some(sum)) => format!(
             "{rows} values, {} to {}, sum {}{nulls}",
-            number(min),
-            number(max),
-            number(sum)
+            figure(min),
+            figure(max),
+            figure(sum)
         ),
         _ => {
             let common: Vec<String> = s
@@ -361,4 +458,44 @@ pub fn same_rows(columns: &[(&[Value], &[Value])]) -> bool {
         out
     };
     rows(|c, i| text(&c.0[i])) == rows(|c, i| text(&c.1[i]))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn instants_are_held_to_a_millisecond_and_numbers_to_a_millionth() {
+        let at = 1_767_225_600_000_i64;
+        assert!(same_value(&json!(at), &json!(at + 1)));
+        assert!(!same_value(&json!(at), &json!(at + 600_000)));
+        assert!(same_value(&json!(at as f64), &json!((at + 600_000) as f64)));
+        assert!(!same_value(&json!(at), &json!((at + 600_000) as f64)));
+    }
+
+    #[test]
+    fn a_long_column_of_instants_one_of_them_moved_is_another_column() {
+        let at = 1_767_225_600_000_i64;
+        let column = |last: i64| -> Vec<Value> {
+            (0..1000)
+                .map(|i| json!(at + i * 60_000))
+                .chain([json!(at + last)])
+                .collect()
+        };
+        let (kept, moved) = (summary(&column(30_000)), column(90_000));
+        assert!(Kept::Summed(&kept, 1001).holds(&column(30_000)));
+        assert!(!Kept::Summed(&kept, 1001).holds(&moved));
+    }
+
+    #[test]
+    fn the_captured_type_says_whether_a_number_is_an_instant() {
+        let read = |kind: &str| -> Column {
+            serde_json::from_value(json!({ "type": kind, "values": [1000, null] }))
+                .expect("a column reads")
+        };
+        assert!(read("time").values[0].is_i64());
+        assert!(!read("value").values[0].is_i64());
+    }
 }

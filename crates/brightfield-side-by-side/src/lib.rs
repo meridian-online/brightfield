@@ -36,18 +36,33 @@ const WORKERS: usize = 4;
 pub enum Compared {
     /// The two sides were compared, and differ in these ways.
     Found(Vec<Difference>),
-    /// The example needs a DuckDB extension that could not be fetched.
+    /// The example needs a DuckDB extension that was not asked for or could not
+    /// be fetched.
     NotCompared(&'static str),
     /// The comparison itself broke.
     Broken(String),
 }
 
-/// Run one example and compare it with Mosaic's output.
+/// Run one example and compare it with Mosaic's output. Without `extensions` an
+/// example that needs a downloaded one is left out even where the download would
+/// work, so the pull request gate says the same with a network and without.
 #[must_use]
-pub fn compare(name: &str) -> Compared {
+pub fn compare(name: &str, extensions: bool) -> Compared {
     let ran = catch_unwind(AssertUnwindSafe(|| {
         let mosaic = output::read(&load::mosaic_output().join(format!("{name}.json")))?;
-        against(&load::source(name)?, &mosaic)
+        let source = load::source(name)?;
+        if extensions {
+            return against(&source, &mosaic);
+        }
+        if let Some(e) = load::needs(&source) {
+            return Ok(Compared::NotCompared(e));
+        }
+        match against(&source, &mosaic)? {
+            Compared::NotCompared(e) => Err(format!(
+                "needs DuckDB's {e} extension, which no `type` in its data says"
+            )),
+            compared => Ok(compared),
+        }
     }));
     match ran {
         Ok(Ok(c)) => c,
@@ -159,14 +174,14 @@ pub fn show(name: &str) -> Result<String, String> {
 
 /// Run several examples, a few at a time.
 #[must_use]
-pub fn compare_all(names: &[String]) -> HashMap<String, Compared> {
+pub fn compare_all(names: &[String], extensions: bool) -> HashMap<String, Compared> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(HashMap::new());
     std::thread::scope(|s| {
         for _ in 0..WORKERS.min(names.len()) {
             s.spawn(|| {
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let compared = compare(name);
+                    let compared = compare(name, extensions);
                     if let Ok(mut done) = done.lock() {
                         done.insert(name.clone(), compared);
                     }
@@ -203,10 +218,10 @@ impl LayerCheck for SideBySide {
             None => fail("no published example has this name".to_string()),
             Some(Compared::Broken(e)) => fail(e.clone()),
             Some(Compared::NotCompared("spatial")) => LayerOutcome::Pending {
-                reason: "not compared: DuckDB's spatial extension is not here",
+                reason: "not compared: it needs DuckDB's spatial extension, which the nightly fetches",
             },
             Some(Compared::NotCompared(_)) => LayerOutcome::Pending {
-                reason: "not compared: DuckDB's datasketches extension is not here",
+                reason: "not compared: it needs DuckDB's datasketches extension, which the nightly fetches",
             },
             Some(Compared::Found(found))
                 if self.layer == ConformanceLayer::InteractionEquivalence

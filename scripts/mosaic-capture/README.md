@@ -2,6 +2,8 @@
 
 `capture.mjs` runs each of Mosaic's published examples in Mosaic itself and writes what Mosaic encoded to `crates/brightfield-conformance/vendor/mosaic-output/<example>.json`: every mark's channels and rows, the scales, and what each control changed when it was used. The side-by-side check compares Brightfield with those files. Neither the check nor the pull request gate runs this folder, so neither needs Node.
 
+Its packages are not shipped with Brightfield. `json-bignum` 0.0.3 shows no licence in the lock file because it declares it in an old form; it is MIT.
+
 It captures Mosaic 0.36.0, upstream commit `17bdd86f5b23ca4735dca4ca9f514b77e897db4e`.
 
 ## Running it

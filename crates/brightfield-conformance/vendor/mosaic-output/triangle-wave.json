@@ -17,7 +17,7 @@
             "rows": 17281,
             "summary": {
               "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172130000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
             }
           }
         }
@@ -43,7 +43,7 @@
             "rows": 17281,
             "summary": {
               "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172130000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
             }
           }
         }
@@ -69,7 +69,7 @@
             "rows": 17281,
             "summary": {
               "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":864000},
-              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172130000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767225600000,"max":1767312000000,"sum":30540172132800000}
             }
           }
         }
@@ -103,7 +103,7 @@
             "rows": 8641,
             "summary": {
               "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":432000},
-              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700800000}
             }
           }
         },
@@ -114,7 +114,7 @@
             "rows": 8641,
             "summary": {
               "power": {"type":"value","nulls":0,"min":0,"max":100,"sum":432000},
-              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700000000}
+              "time_stamp": {"type":"time","nulls":0,"min":1767247200000,"max":1767290400000,"sum":15270969700800000}
             }
           }
         }
