@@ -12,8 +12,8 @@ Tasks 3 to 12 each touch three files of their own plus one line in shared lists 
 
 | # | Task | Depends on |
 |---|---|---|
-| 1 | Bring `main` in; move the arc pin if it is short of `90531700`; add `unbuilt` slots, unbuilt key entries, the Control-Shift key arms and the Model stage for the ten | none |
-| 2 | The shared driver, `operation_ui/map_shapes.rs`, with its unit tests; reopening a step that sets `geometry_always_xy` | 1 |
+| 1 | Bring `main` in; move the arc pin if it is short of `90531700`; add `unbuilt` slots, unbuilt key entries, the Control-Shift key arms and the Model stage for the ten; adapt the registry's heading test | none |
+| 2 | The shared driver, `operation_ui/map_shapes.rs`, with its unit tests; previewing and reopening a step that sets `geometry_always_xy` | 1 |
 | 3 | `measure-geometry` | 2 |
 | 4 | `buffer-geometry` | 2 |
 | 5 | `transform-geometry` | 2 |
@@ -34,7 +34,8 @@ Tasks 3 to 12 each touch three files of their own plus one line in shared lists 
 - In `brightfield-keys/src/operations.rs`, add an entry per operation with `*_BUILT = false` and its Control-Shift chord from the spec, and list it in `all_operation_entries` and the order test.
 - Add the ten names to the Model arm of `operation_stage` and to the matching list in `tests/operation_registry.rs` (`each_built_operation_is_filed_under_its_stage`).
 - Extend `no_operation_key_is_taken_in_its_context` so a Global `cmd-` chord counts as its `ctrl-` chord and a Grid binding is checked against it. Write it first and see it fail on a Grid `ctrl-shift-h` entry, then pass on the spec's list.
-- In `window/keys.rs`, give `consume_token` `ctrl-shift-<letter>` arms that require Shift and refuse Alt and the Mac's Cmd, as its `ctrl-` arms do, and add a test that every Grid keystroke in the registry, built or not, is one `consume_token` answers.
+- In `window/keys.rs`, give `consume_token` `ctrl-shift-<letter>` arms that require Shift and refuse Alt and the Mac's Cmd, as its `ctrl-` arms do, and make the `cmd-o`, `cmd-j` and `cmd-n` arms refuse a held Shift, as `cmd-b`, `cmd-p` and `cmd-w` do. Tests first: every Grid keystroke in the registry, built or not, is one `consume_token` answers; each of the ten chords sent with Control, the command modifier and Shift set, the grid in front, starts its operation's verb and no global command (asserted on the unbuilt entries' verbs through the key reader, before any slot exists); and plain Cmd-O, Cmd-J and Cmd-N still do what they did.
+- Change `every_place_names_an_operation_by_its_title` in `tests/operation_registry.rs` so an operation that needs shapes is started over a fixture table holding two shape columns, with the heading still asserted, and so the refusal over a table with no shape is asserted to open with the operation's title. No operation is skipped.
 - Verify: `cargo xtask ci --step fmt`, `--step clippy`, `cargo nextest run -p brightfield-keys`, and `cargo nextest run -p brightfield-shell --test shell operation_registry::` plus the new key test. Expected: pass, with `every_operation_arc_holds_has_one_slot` green and no key collision.
 
 ### Task 2: the driver
@@ -42,8 +43,9 @@ Tasks 3 to 12 each touch three files of their own plus one line in shared lists 
 - Write `map_shapes.rs` as the spec's "The shared form" says: `Field`, `form`, `switch`, `shape_columns`, `shape_or_refuse`, and `named_like_a_shape` for a taken table's columns.
 - Unit tests in the file: a field is offered only under its condition; `switch` empties each field whose condition stopped holding and stores arc's default as empty; `shape_or_refuse` prefers the cursor's shape column, falls back to the first, refuses when storage is known and holds no shape, and opens on the cursor's column when storage is unknown.
 - A shape is told by its type's base (`chart_kinds::type_base`): a unit test lists a column stored as `GEOMETRY('EPSG:4326')` as a shape and a `VARCHAR` column as none.
+- In `brightfield-engine/src/preview.rs`, give the preview connection the axis order before `lock_preview_connection` when a step it runs opens with exactly `SET geometry_always_xy = true;` after its `LOAD` lines, and pass over that line when the model runs. `WarmPreview` records whether it was opened with the setting, and `DraftReads` opens it again when a draft's need changes either way, as it does for `has_extensions`. Engine tests first: a `PreviewOp::Model` opening with the line reads rows from `ST_Distance_Spheroid`; one opening with `SET threads = 1;` is refused; a planar model on a connection opened without the setting is unchanged.
 - In `generated.rs`, accept exactly `SET geometry_always_xy = true;` after the `LOAD` lines and keep refusing any other `SET`. Test first: record through arc a `measure-geometry` with `surface=earth` and a `geocode-address` with `mode=reverse` into a folder, and assert the folder opens, lays out and previews each; and that a model with another `SET` line is still refused.
-- Verify: `cargo nextest run -p brightfield-shell map_shapes:: generated`. Expected: pass.
+- Verify: `cargo nextest run -p brightfield-engine preview` and `cargo nextest run -p brightfield-shell map_shapes:: generated`. Expected: pass.
 
 ### Tasks 3 to 12: one operation each
 
@@ -55,7 +57,7 @@ For each, in this order within the task:
 
 Per-task particulars are the spec's table row for the operation. Beyond it:
 
-- **Task 3** also asserts the header-menu start and the key start give the palette's draft, for the one-table kind.
+- **Task 3** also asserts the header-menu start and the key start give the palette's draft, for the one-table kind, and that switching `surface` to `earth` still shows rows (in metres, against a known distance) and switching back does too.
 - **Task 8** adds a test to the `managed` suite (declared as `docs/shell-tests.md` says): in the managed edition, `grid-cell`'s preview says the edition cannot load `h3` and Enter keeps nothing. Verify with `cargo nextest run -p brightfield-shell --features managed-edition --test managed grid_cell::`.
 - **Task 7** unit-tests both storage cases: known storage with one shape refuses, and unknown storage opens on the cursor's column. Its end-to-end test opens the form over a kept `make-geometry` step's preview.
 - **Task 9** asserts that before `start` and `end` are typed the grid keeps the table's rows, nothing can be kept, and the status band names the missing value in arc's words; then the path's rows for a four-link network with a known cheapest route, and `reach` with `start` alone.
