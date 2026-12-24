@@ -123,6 +123,7 @@ because they walk the graph's edges, not pixel geometry.
 | `protocol-drill-in` | `enter` | 4 / 4 / 5 | enter = dive (miller-columns); pushes the drill stack |
 | `protocol-drill-out` | `escape` | 4 / 4 / 5 | esc = pop one level (Esc ladder); breadcrumb tracks the pop |
 | `open-steps-sheet` | `shift-s` | 3 / 5 / 4 | `S` = steps sheet (VisiData sheet family); answers "where is my step list" |
+| `fit-graph` | `f` | 3 / 5 / 4 | `f` = fit, and frame in 3D and node editors; left-hand home row, and the chart keeps `=`, `-` and `0` for its own zoom |
 | `yank-address` | `y` | 3 / 5 / 4 | `y` = yank (vim); a Data verb — logged by longname + dotted address |
 | `remove-step` | `d d` | 2 / 5 / 5 | `d d` = delete the line (vim); doubled so a stray `d` removes nothing; `d d` again puts the step back; the Protocol context keeps it apart from the chart's `remove-mark` on `d` |
 | `pick-step` | `s` | 3 / 5 / 3 | `s` = step (mnemonic); left-hand home row, Protocol-only so it does not collide with Grid `split-column` |

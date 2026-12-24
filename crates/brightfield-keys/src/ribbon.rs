@@ -197,6 +197,7 @@ const GRAPH: &[Group] = &[
     &[
         entry("toggle-fold", "fold"),
         entry("open-steps-sheet", "list"),
+        entry("fit-graph", "maximize"),
     ],
     &[entry("yank-address", "copy"), entry("remove-step", "trash")],
 ];

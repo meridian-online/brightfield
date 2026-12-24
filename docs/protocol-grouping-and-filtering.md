@@ -60,6 +60,24 @@ Colour in Brightfield means only what kind of column something is: stages are to
 - **Open cards.** Every open analytical card carries an explicit stage eyebrow in the shared neutral stage ink with a single `StepMark` beside the stage pill above the title, up to three automatic `KindBadge` pills (`Csv`, `Parquet`, `Json`, `Excel`, `Http`, `Dlt`, `Zip`, `Splink`, `Ml`, `FineType`, `Check`, `Python`, `Join`, `Sql`, `Shell`, `DuckDb`, `Chart`, `Dashboard`, `Report`) with a `+N` rollup badge when more than three apply, a trailing amber warning badge when warnings or quarantine rows exist, and a clickable plumbing-drawer footer strip on drawer anchors.
 - **Stacked tiles and pointer folding.** Collapsed `StageTile`, `GroupTile`, and `Family` tiles render with a stacked-card silhouette (`TILE_STACK_OFFSET`), summary counts, the shared neutral stage pill and kind pills (`Family` tiles use the same neutral stage border), and amber warning badges when issues exist. Clicking a tile's fold affordance or a card's drawer footer strip expands that fold in place (refolding is done with `za` on the drawer's anchor or member, or from the Spine's stage/group headers, drawer rows, or `Compact`); a double-click guard ensures double-clicking a table card to open its Grid never accidentally expands a neighbouring fold control.
 
+## Fitting the whole graph to its pane
+
+`f` (`fit-graph`, also in the Graph ribbon tab, the View menu and the palette) draws the whole graph inside its pane, and `f` again returns it to full size with the selection in view. The fit is a state, not a single jump: it holds through folds, `t` flow flips and window resizes, and it never draws the graph above full size. The scale is `ProtocolDoc::graph_scale`, worked out from the pane's box and the layout, so the raster, the hit test and the focus ring read one number.
+
+A card shrunk far enough is unreadable, so `GraphDetail::for_scale` in `crates/brightfield-render/src/asset_scene/detail.rs` picks one of three drawings:
+
+| Scale | Drawing | What a click does |
+| --- | --- | --- |
+| 0.6 and up | The full cards, smaller, with their view chips and drawer strips | As at full size |
+| 0.15 to 0.6 | Each node as its name, on a plane tinted by how its step ran | Selects or unfolds, as a card does |
+| Under 0.15 | One shape per stage band, and a plain shape for a node no stage holds | Returns to full size at that stage's first node |
+
+- **No type under 8 points in the two smaller drawings.** A name takes as many lines as its box holds, is then cut in the middle, since neighbouring names mostly start alike and differ at the end, and is left off rather than set smaller. Hovering a node or a stage says its whole name.
+- **Overlapping stages stay readable.** A stage's shape is the box round its nodes, so two can overlap: the smaller is drawn on top and takes the click, each name sits at the top of its box, and the ring goes round the selected node's whole stage.
+- **The tint is the run's state and nothing else.** Stages keep the one neutral ink. A tile takes the worst state folded into it, and a step that has not run is untinted.
+- **The key is `f` because the chart's zoom has `=`, `-` and `0`.** One gesture was asked for, not a zoom range, and `f` frames a view in several 3D tools.
+- **The window is still sized for the common states and clamped to the display.** Fitting scales what is in the pane; it does not bring a window's edge back on screen.
+
 ## Quick-chip filtering, lineage focus and keyboard flow
 
 `brightfield_protocol::filter::evaluate_filter` always evaluates active predicates against the full uncollapsed `AssetGraph` (including expanded CTE working graphs and nodeless steps) and projects matches back onto the visible `FoldedGraph`:

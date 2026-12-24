@@ -48,6 +48,8 @@ pub const ORGANISE_JOINS: &str = "organise-joins";
 
 /// The `pick-step` verb's longname: the registry's, spelled once here.
 pub const PICK_STEP: &str = "pick-step";
+/// The `fit-graph` verb's longname: the registry's, spelled once here.
+pub const FIT_GRAPH: &str = "fit-graph";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -101,6 +103,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::Escape => "escape",
         Key::S if mods.shift => "shift-s",
         Key::S if mods.is_none() => "s",
+        Key::F if mods.is_none() => "f",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -413,6 +416,7 @@ impl ProtocolModel {
         self.filter = FilterState::default();
         self.filter_search_focused = false;
         self.spine_filter_open = false;
+        self.fit_graph = false;
         self.reset_compact();
     }
 
@@ -793,6 +797,14 @@ impl ProtocolModel {
                         }
                     }
                 }
+                true
+            }
+            // The Steps sheet covers the graph, so there is nothing to fit.
+            FIT_GRAPH if self.show_sheet => false,
+            FIT_GRAPH => {
+                self.fit_graph = !self.fit_graph;
+                // Back at full size the canvas has to find the selection again.
+                self.request_frame();
                 true
             }
             PICK_STEP => self.pick_step(canvas_node),

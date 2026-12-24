@@ -1375,6 +1375,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "S = steps sheet (VisiData sheet family); answers 'where is my step list'" }),
         },
         VerbEntry {
+            longname: "fit-graph",
+            label: "Fit graph",
+            needs: NEEDS_GRAPH,
+            tier: CommandTier::View,
+            binding_specs: vec![proto("f")],
+            scope_applicability: vec![Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show the whole graph in the canvas, or go back to full size",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "f = fit, and frame in 3D and node editors; left-hand home row, and the chart keeps = - 0 for its own zoom" }),
+        },
+        VerbEntry {
             longname: "yank-address",
             label: "Copy address",
             needs: NEEDS_ASSET,
@@ -3127,6 +3140,7 @@ mod tests {
             "protocol-drill-in",
             "protocol-drill-out",
             "open-steps-sheet",
+            "fit-graph",
             "yank-address",
             "remove-step",
             "pick-step",
@@ -3290,6 +3304,7 @@ mod tests {
             "protocol-drill-out",
             "open-steps-sheet",
             "pick-step",
+            "fit-graph",
         ] {
             let v = reg.iter().find(|v| v.longname == name).unwrap();
             assert_eq!(
@@ -3348,6 +3363,7 @@ mod tests {
                 || v.longname == "toggle-fold"
                 || v.longname == "open-steps-sheet"
                 || v.longname == "pick-step"
+                || v.longname == "fit-graph"
                 || v.longname == "yank-address"
                 || v.longname == "organise-joins"
         }) {

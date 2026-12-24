@@ -110,6 +110,7 @@ mod generated_any_operation;
 mod generated_reopen;
 mod generated_steps;
 mod geo_quantile_baseline;
+mod graph_fit;
 mod grid_any_table;
 mod grid_column_shading;
 mod grid_cursor;

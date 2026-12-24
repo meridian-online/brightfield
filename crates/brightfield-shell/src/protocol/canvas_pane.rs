@@ -4,11 +4,13 @@
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::layout::{Flow, Layout, Rect};
+use brightfield_render::asset_scene::detail::{GraphDetail, StageHull};
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::spacing;
 
 use crate::starts;
 
+use super::nav::FIT_GRAPH;
 use super::spine::NodeView;
 use super::{CanvasChipDrawn, CanvasDrawerDrawn, ProtocolDoc, ProtocolModel, CANVAS, ICON_CANVAS};
 
@@ -63,7 +65,14 @@ impl Item<ProtocolDoc> for CanvasPane {
         // Recorded *before* the texture check and *outside* the scroll area, so
         // a headless document still reports the box the dock gave this pane.
         // See `ProtocolDoc::viewport`.
-        doc.viewport = Some(ui.max_rect());
+        let before = doc.viewport.replace(ui.max_rect());
+        // The raster was made for the box of the frame before. While the graph
+        // is fitted, a new box is a new scale, which the next frame rasters.
+        if doc.model.fits_graph() && before != doc.viewport {
+            cx.request_repaint();
+        }
+        let scale = doc.graph_scale();
+        let detail = GraphDetail::for_scale(scale);
         // No device behind this document draws no image, and that is the whole
         // of what a missing device costs: a headless document is a test
         // fixture, and its pane is blank rather than apologetic because a
@@ -74,11 +83,12 @@ impl Item<ProtocolDoc> for CanvasPane {
         let texture = doc.canvas.texture();
         let (w, h) = {
             let l = doc.model.layout();
-            (l.width as f32, l.height as f32)
+            (l.width as f32 * scale, l.height as f32 * scale)
         };
         let mut chips: Vec<CanvasChipDrawn> = Vec::new();
         let mut drawers: Vec<CanvasDrawerDrawn> = Vec::new();
         let mut hit: Option<CanvasHit> = None;
+        let mut stage: Option<StageHull> = None;
         let mut double_clicked = false;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
@@ -93,21 +103,25 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // Where the raster's chips landed on screen, recorded from the
                 // origin this frame gave the image — so a scrolled canvas
                 // reports where a chip is rather than where it would be at rest.
-                for (id, drawn) in &doc.model.layout().view_chips {
+                // A smaller drawing than the cards has neither chips nor drawers.
+                let cards = detail == GraphDetail::Cards;
+                for (id, drawn) in doc.model.layout().view_chips.iter().filter(|_| cards) {
                     for chip in drawn {
                         if let Some(view) = NodeView::from_label(&chip.label) {
                             chips.push(CanvasChipDrawn {
                                 node: id.clone(),
                                 view,
-                                rect: node_rect(rect.min, &chip.rect),
+                                rect: node_rect(rect.min, &chip.rect, scale),
                             });
                         }
                     }
                 }
-                for (anchor, drawer_rect) in &doc.model.layout().drawer_rects {
+                for (anchor, drawer_rect) in
+                    doc.model.layout().drawer_rects.iter().filter(|_| cards)
+                {
                     drawers.push(CanvasDrawerDrawn {
                         anchor: anchor.clone(),
-                        rect: node_rect(rect.min, drawer_rect),
+                        rect: node_rect(rect.min, drawer_rect, scale),
                     });
                 }
 
@@ -124,8 +138,13 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // Inspector still answer for while the canvas has no rectangle
                 // for it. The ring goes on the node or tile it folded into.
                 if let Some(sel) = doc.model.selection_site() {
-                    if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
-                        let r = node_rect(rect.min, &node);
+                    let stage = (detail == GraphDetail::Stages)
+                        .then(|| doc.model.stage_hulls())
+                        .and_then(|hulls| hulls.into_iter().find(|h| h.nodes.contains(&sel)));
+                    let node = doc.model.layout().positions.get(&sel).cloned();
+                    // A stage drawn as one shape is ringed whole.
+                    if let Some(node) = stage.map(|h| h.rect).or(node) {
+                        let r = node_rect(rect.min, &node, scale);
                         meridian_egui::widgets::focus_ring(ui, r, meridian_design::radius::CONTROL);
                         frame_selection(ui, doc, cx, r, None);
                     }
@@ -135,7 +154,7 @@ impl Item<ProtocolDoc> for CanvasPane {
                         .step_part_nodes(step)
                         .into_iter()
                         .filter_map(|id| doc.model.layout().positions.get(&id))
-                        .map(|nr| node_rect(rect.min, nr))
+                        .map(|nr| node_rect(rect.min, nr, scale))
                         .reduce(|acc, r| acc.union(r));
                     if let Some(r) = part_rect {
                         frame_selection(ui, doc, cx, r, Some(egui::Align::Center));
@@ -146,20 +165,32 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chip moves the canvas, a single click on a card moves the
                 // selection, and a double-click on a tabular card opens its
                 // Grid view directly.
+                let at = |p: egui::Pos2| {
+                    (
+                        f64::from((p.x - rect.min.x) / scale),
+                        f64::from((p.y - rect.min.y) / scale),
+                    )
+                };
+                if let Some(p) = resp.hover_pos().filter(|_| !cards) {
+                    let (lx, ly) = at(p);
+                    if let Some(name) = name_at(&doc.model, detail, lx, ly) {
+                        resp.clone().on_hover_text_at_pointer(name);
+                    }
+                }
                 let mut clicked_canvas = false;
                 if resp.double_clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
-                        let lx = f64::from(p.x - rect.min.x);
-                        let ly = f64::from(p.y - rect.min.y);
-                        hit = hit_test(doc.model.layout(), lx, ly);
+                        let (lx, ly) = at(p);
+                        stage = stage_at(&doc.model, detail, lx, ly);
+                        hit = hit_test(doc.model.layout(), detail, lx, ly);
                         double_clicked = true;
                         clicked_canvas = true;
                     }
                 } else if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
-                        let lx = f64::from(p.x - rect.min.x);
-                        let ly = f64::from(p.y - rect.min.y);
-                        hit = hit_test(doc.model.layout(), lx, ly);
+                        let (lx, ly) = at(p);
+                        stage = stage_at(&doc.model, detail, lx, ly);
+                        hit = hit_test(doc.model.layout(), detail, lx, ly);
                         clicked_canvas = true;
                     }
                 }
@@ -175,6 +206,17 @@ impl Item<ProtocolDoc> for CanvasPane {
             });
         doc.canvas_chips = chips;
         doc.canvas_drawers = drawers;
+        // A stage's shape has no node of its own to select, so a click on it
+        // goes in: full size, at the stage's first node.
+        if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {
+            doc.model.select_id(first);
+            doc.model.dispatch(FIT_GRAPH, None);
+            // The second click of a double click lands on the full-size graph,
+            // which it was not aimed at.
+            doc.fold_toggle_consumed_click = !double_clicked;
+            cx.request_repaint();
+            return;
+        }
         match hit {
             Some(CanvasHit::Drawer(anchor)) => {
                 doc.fold_toggle_consumed_click = !double_clicked;
@@ -264,11 +306,36 @@ fn frame_selection(
     ui.ctx().data_mut(|d| d.insert_temp(framed_id, frame_gen));
 }
 
-fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
+fn node_rect(origin: egui::Pos2, r: &Rect, scale: f32) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(origin.x + r.x as f32, origin.y + r.y as f32),
-        egui::vec2(r.width as f32, r.height as f32),
+        origin + egui::vec2(r.x as f32, r.y as f32) * scale,
+        egui::vec2(r.width as f32, r.height as f32) * scale,
     )
+}
+
+/// What the pointer over `(lx, ly)` is on, by its full name: the drawings below
+/// the cards cut names short or leave them off.
+fn name_at(model: &ProtocolModel, detail: GraphDetail, lx: f64, ly: f64) -> Option<String> {
+    if let Some(stage) = stage_at(model, detail, lx, ly) {
+        return Some(stage.label);
+    }
+    let CanvasHit::Node(id) = hit_test(model.layout(), detail, lx, ly)? else {
+        return None;
+    };
+    Some(model.displayed_graph().nodes.get(&id)?.label.clone())
+}
+
+/// The stage drawn at `(lx, ly)`, at the drawing that has stages: the smallest
+/// where two overlap, since the larger can be reached beside it.
+fn stage_at(model: &ProtocolModel, detail: GraphDetail, lx: f64, ly: f64) -> Option<StageHull> {
+    if detail != GraphDetail::Stages {
+        return None;
+    }
+    model
+        .stage_hulls()
+        .into_iter()
+        .filter(|hull| inside(&hull.rect, lx, ly))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
 }
 
 /// What a click on the DAG canvas landed on.
@@ -304,8 +371,17 @@ fn inside(r: &Rect, lx: f64, ly: f64) -> bool {
 ///
 /// Cards are id-descending, as they were, so the topmost of two overlapping
 /// cards wins.
-pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
-    for (id, chips) in &layout.view_chips {
+///
+/// Below [`GraphDetail::Cards`] neither chips nor footers are drawn, so neither
+/// answers.
+pub(super) fn hit_test(
+    layout: &Layout,
+    detail: GraphDetail,
+    lx: f64,
+    ly: f64,
+) -> Option<CanvasHit> {
+    let cards = detail == GraphDetail::Cards;
+    for (id, chips) in layout.view_chips.iter().filter(|_| cards) {
         for chip in chips {
             if inside(&chip.rect, lx, ly) {
                 if let Some(view) = NodeView::from_label(&chip.label) {
@@ -314,7 +390,7 @@ pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
             }
         }
     }
-    for (anchor, drawer_rect) in &layout.drawer_rects {
+    for (anchor, drawer_rect) in layout.drawer_rects.iter().filter(|_| cards) {
         if inside(drawer_rect, lx, ly) {
             return Some(CanvasHit::Drawer(anchor.clone()));
         }
@@ -339,10 +415,10 @@ pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     } else {
         match model.flow() {
             Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
+                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
             Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
+                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
         }
     }

@@ -149,6 +149,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 acts("show-model-file"),
                 Separator,
                 acts("open-steps-sheet"),
+                acts("fit-graph"),
                 Separator,
                 acts("toggle-ribbon"),
             ],
