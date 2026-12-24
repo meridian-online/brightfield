@@ -1,0 +1,62 @@
+{
+  "example": "seattle-temp",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"x","expression":"make_date(2012, month(\"date\"), 1)"},
+            "y1": {"column":"y1","expression":"max(\"temp_max\")"},
+            "y2": {"column":"y2","expression":"min(\"temp_min\")"},
+            "fill": {"value":"#ccc"},
+            "fillOpacity": {"value":0.25},
+            "curve": {"value":"monotone-x"}
+          },
+          "data": {
+            "rows": 12,
+            "columns": {
+              "x": {"type":"time","values":[1325376000000,1328054400000,1330560000000,1333238400000,1335830400000,1338508800000,1341100800000,1343779200000,1346457600000,1349049600000,1351728000000,1354320000000]},
+              "y1": {"type":"value","values":[17.2,16.7,20.6,27.8,30.6,33.9,35,35.6,33.9,25.6,17.8,18.9]},
+              "y2": {"type":"value","values":[-4.4,-6,-1.7,1.7,3.3,6.1,9.4,10,7.2,3.3,-4.9,-7.1]}
+            }
+          }
+        },
+        {
+          "type": "areaY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"x","expression":"make_date(2012, month(\"date\"), 1)"},
+            "y1": {"column":"y1","expression":"avg(\"temp_max\")"},
+            "y2": {"column":"y2","expression":"avg(\"temp_min\")"},
+            "fill": {"value":"steelblue"},
+            "fillOpacity": {"value":0.75},
+            "curve": {"value":"monotone-x"}
+          },
+          "data": {
+            "rows": 12,
+            "columns": {
+              "x": {"type":"time","values":[1325376000000,1328054400000,1330560000000,1333238400000,1335830400000,1338508800000,1341100800000,1343779200000,1346457600000,1349049600000,1351728000000,1354320000000]},
+              "y1": {"type":"value","values":[8.229032258,9.860176991,12.38709677,15.02,19.29596774,22.4,25.9983871,26.11209677,21.92416667,16.38951613,11.02333333,8.194354839]},
+              "y2": {"type":"value","values":[2.696774194,4.054867257,4.858870968,6.3625,9.614516129,12.24416667,14.19758065,14.76935484,12.35833333,9.350806452,4.701666667,3.325]}
+            }
+          }
+        },
+        {
+          "type": "ruleY",
+          "class": "Mark",
+          "channels": {"strokeOpacity":{"value":0.5},"strokeDasharray":{"value":"5 5"}},
+          "data": {"rows":1,"columns":{"value":{"type":"value","values":[15]}}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[1325376000000,1354320000000]},
+        "y": {"type":"linear","time":false,"domain":[-7.1,35.6]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}

@@ -245,6 +245,51 @@ pub(super) fn column_edit(
     Some(write(plot, mark_ordinal, channel, func, column))
 }
 
+/// Put `mark`, a new mark over `table`, on the x and y `primary` draws, matching
+/// each column by its name in any case. A summary goes with its column. `mark`
+/// is left as it was where `table` lacks either column, or holds no numbers for
+/// a summary of one, or where either axis is neither a column nor a summary
+/// `mark` can draw.
+pub(super) fn start_on(mark: &mut Mark, primary: &Mark, table: &[ColumnProfile]) {
+    let named = |name: &str| {
+        table
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.name.clone())
+    };
+    let held = |channel: &str| {
+        if let Some((func, column)) = aggregate_of(primary, channel) {
+            let column = match column {
+                Some(column) => Some(named(column)?),
+                None => None,
+            };
+            let summarised = func == AggregateFunc::Count
+                || column
+                    .as_deref()
+                    .is_some_and(|c| classify_column(c, table) == ColClass::Numeric);
+            return summarised.then_some(SpecValue::Aggregate { func, column });
+        }
+        column_of(primary, channel)
+            .and_then(named)
+            .map(SpecValue::String)
+    };
+    let (Some(x), Some(y)) = (held("x"), held("y")) else {
+        return;
+    };
+    let mut started = mark.clone();
+    for (channel, value) in [("x", x), ("y", y)] {
+        started
+            .options
+            .insert(channel.to_string(), ValueOrParamRef::Value(value));
+    }
+    let drawable = ["x", "y"].into_iter().all(|channel| {
+        aggregate_of(&started, channel).is_none() || mark_could_summarise(&started, channel)
+    });
+    if drawable {
+        *mark = started;
+    }
+}
+
 /// Whether `column` is known from `table` to hold no numbers, so that rows
 /// holding it can be counted and nothing else.
 pub(crate) fn holds_no_numbers(column: &str, table: &[ColumnProfile]) -> bool {

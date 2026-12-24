@@ -534,3 +534,36 @@ fn a_model_whose_labels_already_fit_is_laid_out_unchanged() {
     let model = retail();
     assert_eq!(lay_out(&model), layout(&model));
 }
+
+#[test]
+fn a_marginal_roles_marker_is_outlined_and_a_clear_ones_filled() {
+    let centre = |entity: f64, event: f64| {
+        let mut m = retail();
+        let d = m.datasets.iter_mut().find(|d| d.name == "stores").unwrap();
+        d.meta.role_scores = Some(brightfield_ossie::RoleScores {
+            entity,
+            event,
+            reference: 0.0,
+            bridge: 0.0,
+            snapshot: 0.0,
+            unclear: 0.0,
+            other: serde_json::Map::new(),
+        });
+        let l = layout(&m);
+        let pixels = render(&m, &l, &ModelFocus::default(), false);
+        let card = l.cards.iter().find(|c| c.dataset == "stores").unwrap();
+        // The marker is an 8 px square, 12 px in from the card's left and top.
+        const PAD: f64 = 12.0;
+        let (w, _) = size(&l);
+        let edge = card.x + PAD + 1.0;
+        (
+            pixel(&pixels, w, card.x + PAD + 4.0, card.y + 16.0),
+            pixel(&pixels, w, edge, card.y + 16.0),
+        )
+    };
+    let (clear, clear_edge) = centre(1.0, 0.0);
+    let (marginal, marginal_edge) = centre(1.0, 0.8);
+    assert_eq!(clear, clear_edge, "a clear role's marker is one colour");
+    assert_ne!(marginal, marginal_edge, "a marginal one is hollow");
+    assert_eq!(marginal_edge, clear_edge, "in the same role colour");
+}

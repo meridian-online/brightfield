@@ -1,0 +1,15 @@
+{
+  "name": "brightfield-mosaic-capture",
+  "private": true,
+  "description": "Runs Mosaic's published examples and writes what Mosaic encoded, for Brightfield's side-by-side check.",
+  "type": "module",
+  "scripts": { "capture": "node capture.mjs" },
+  "dependencies": {
+    "@uwdata/mosaic-core": "0.36.0",
+    "@uwdata/mosaic-duckdb": "0.36.0",
+    "@uwdata/mosaic-spec": "0.36.0",
+    "@uwdata/vgplot": "0.36.0",
+    "js-yaml": "4.1.0",
+    "jsdom": "26.1.0"
+  }
+}

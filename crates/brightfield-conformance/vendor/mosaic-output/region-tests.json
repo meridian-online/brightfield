@@ -1,0 +1,137 @@
+{
+  "example": "region-tests",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "ruleY",
+          "class": "Mark",
+          "channels": {},
+          "data": {"rows":1,"columns":{"value":{"type":"value","values":[0]}}}
+        },
+        {
+          "type": "lineY",
+          "class": "ConnectedMark",
+          "channels": {
+            "x": {"column":"date","expression":"\"date\""},
+            "y": {"column":"unemployment","expression":"\"unemployment\""},
+            "z": {"column":"division","expression":"\"division\""},
+            "stroke": {"value":"steelblue"},
+            "strokeOpacity": {"value":0.9},
+            "curve": {"value":"monotone-x"}
+          },
+          "data": {
+            "rows": 7470,
+            "summary": {
+              "date": {"type":"time","nulls":0,"min":946684800000,"max":1380585600000,"sum":8692222752000000},
+              "division": {"type":"value","nulls":0,"distinct":45,"common":{"Bethesda-Rockville-Frederick, MD Met Div":166,"Boston-Cambridge-Quincy, MA NECTA Div":166,"Boston-Cambridge-Quincy, MA-NH Met NECTA":166,"Brockton-Bridgewater-Easton, MA NECTA Div":166,"Camden, NJ Met Div":166}},
+              "unemployment": {"type":"value","nulls":0,"min":2.1,"max":17,"sum":46910.8}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"utc","time":true,"domain":[946684800000,1380585600000]},
+        "y": {"type":"linear","time":false,"domain":[0,17]}
+      }
+    },
+    {
+      "marks": [
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "fill": {"value":"currentColor"},
+            "fillOpacity": {"value":0.2},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 1,
+            "columns": {"geometry":{"type":"value","values":["box -180.0000 -85.6090 180.0000 83.6451"]}}
+          }
+        },
+        {"type":"sphere","class":"Mark","channels":{"strokeWidth":{"value":0.5}}},
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "id": {"column":"id","expression":"\"id\""},
+            "r": {"column":"r","expression":"POW(10, mag)"},
+            "stroke": {"value":"red"},
+            "fill": {"value":"red"},
+            "fillOpacity": {"value":0.2},
+            "title": {"column":"title","expression":"\"title\""},
+            "href": {"column":"url","expression":"\"url\""},
+            "target": {"value":"_blank"},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 352,
+            "summary": {
+              "geometry": {"type":"value","nulls":0,"distinct":352,"common":{"box -100.4285 17.2996 -100.4285 17.2996":1,"box -100.6440 32.7550 -100.6440 32.7550":1,"box -100.7894 -36.0424 -100.7894 -36.0424":1,"box -102.0139 32.4509 -102.0139 32.4509":1,"box -103.0716 31.3209 -103.0716 31.3209":1}},
+              "id": {"type":"value","nulls":0,"distinct":352,"common":{"ak02410h1tlw":1,"ak02410mid1x":1,"ak02410ovazu":1,"ak02410ovpsb":1,"ak02410p5dky":1}},
+              "r": {"type":"value","nulls":0,"min":281.8382931,"max":10000000,"sum":30534452.91},
+              "title": {"type":"value","nulls":0,"distinct":346,"common":{"M 2.8 - 7 km SW of Volcano, Hawaii":2,"M 4.2 - 121 km WNW of Aykol, China":2,"M 4.3 - 127 km WNW of Aykol, China":2,"M 4.4 - 118 km WNW of Aykol, China":2,"M 4.4 - 121 km WNW of Aykol, China":2}},
+              "url": {"type":"value","nulls":0,"distinct":352,"common":{"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410h1tlw":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410mid1x":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovazu":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovpsb":1,"https://earthquake.usgs.gov/earthquakes/eventpage/ak02410p5dky":1}}
+            }
+          }
+        }
+      ],
+      "scales": {"r":{"type":"pow","time":false,"domain":[0,10000000]},"projection":{"type":"equirectangular"}}
+    },
+    {
+      "marks": [
+        {
+          "type": "geo",
+          "class": "GeoMark",
+          "channels": {
+            "id": {"column":"id","expression":"\"id\""},
+            "stroke": {"value":"currentColor"},
+            "strokeWidth": {"value":0.25},
+            "geometry": {"column":"geometry","expression":"st_asgeojson(\"geom\")"}
+          },
+          "data": {
+            "rows": 3231,
+            "summary": {
+              "geometry": {"type":"value","nulls":0,"distinct":3231,"common":{"box -100.0034 35.8425 -99.3825 36.5933":1,"box -100.0034 36.5924 -99.2963 37.0013":1,"box -100.0501 33.7335 -99.4758 34.2420":1,"box -100.0644 29.6237 -99.6014 30.0825":1,"box -100.0680 47.3272 -99.2640 47.8470":1}},
+              "id": {"type":"value","nulls":0,"distinct":3231,"common":{"01001":1,"01003":1,"01005":1,"01007":1,"01009":1}}
+            }
+          }
+        }
+      ],
+      "scales": {"projection":{"type":"albers"}}
+    }
+  ],
+  "inputs": [],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "sweep over",
+      "selections": [
+        {
+          "name": "series",
+          "value": [["Bethesda-Rockville-Frederick, MD Met Div"]],
+          "predicate": "(\"division\" IN ('Bethesda-Rockville-Frederick, MD Met Div'))",
+          "rows": 166
+        }
+      ],
+      "changed": []
+    },
+    {
+      "plot": 1,
+      "interactor": 0,
+      "action": "sweep over",
+      "selections": [{"name":"quakes","value":[["ak02410h1tlw"]],"predicate":"(\"id\" IN ('ak02410h1tlw'))","rows":1}],
+      "changed": []
+    },
+    {
+      "plot": 2,
+      "interactor": 0,
+      "action": "sweep over",
+      "selections": [{"name":"counties_filter","value":[["01001"]],"predicate":"(\"id\" IN ('01001'))","rows":1}],
+      "changed": []
+    }
+  ]
+}
