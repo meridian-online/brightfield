@@ -227,7 +227,8 @@ impl Window {
             .join("; ")
     }
 
-    /// Open the YAML editor on the ledger rail, focus it, and click into its text.
+    /// Open the YAML editor on the ledger rail, focus it, and click into its text, leaving the
+    /// caret at the start of a line.
     fn click_into_the_editor(&mut self) {
         crate::support::harness::open_console_tab(
             self,
@@ -252,6 +253,11 @@ impl Window {
             self.ctx.memory(|m| m.focused()).is_some(),
             "the click gave the editor's text the keyboard"
         );
+        // To the start of the line the click landed on: a comment typed there stands on a
+        // line of its own, where one typed mid-line would cut a line of the chart in two and
+        // could leave text that is no chart, by where the editor happens to be drawn.
+        self.run(vec![press(egui::Key::Home, egui::Modifiers::NONE)]);
+        self.settle();
     }
 }
 
@@ -491,17 +497,22 @@ impl Window {
 
     /// Step back to the version the close kept, from the Versions panel.
     fn step_back_to_the_kept_version(&mut self) {
-        crate::support::harness::open_console_tab(
-            self,
-            crate::support::harness::ConsoleTab::Versions,
-            |w| &w.app,
-            |w, e| w.run(e),
-        );
+        crate::support::harness::open_console(self, |w| &w.app, |w, e| w.run(e));
+        let tab = self
+            .app
+            .rail_name_rect(LEDGER_RAIL, 2)
+            .expect("the ledger rail drew its Versions tab")
+            .center();
+        self.click(tab);
         self.settle();
         let listing = self.app.chart_doc().versions().listing().clone();
+        let cursor = self.app.chart_doc().versions().cursor().map(str::to_owned);
         assert!(
             self.app.chart_doc_mut().move_version_cursor(true),
-            "the panel lists the version the close kept: {listing:?}"
+            "the panel lists the version the close kept, with its cursor on {cursor:?}: \
+             {listing:?}; the chart says {:?}; the window says {}",
+            self.app.chart_doc().chart_fault(),
+            self.said()
         );
         assert!(
             self.app.chart_doc_mut().step_back_to_cursor(),
