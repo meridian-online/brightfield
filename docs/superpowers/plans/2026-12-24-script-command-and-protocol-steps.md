@@ -96,7 +96,7 @@ Verify (expect PASS):
 
 Depends on: 1 to 5.
 
-1. `docs/operation-forms.md`: the built operator slots, the slot `check` and `full_edition` parts, a "Running a command" section beside "Recording a check step", and the calls made on the owner's behalf.
+1. `docs/palette-search.md`: the sentence naming the built production slots under Shape. `docs/operation-forms.md`: the built operator slots, the slot `check` and `full_edition` parts, a "Running a command" section beside "Recording a check step", and the calls made on the owner's behalf.
 2. `docs/inspector.md` (the command line in the Step section), `docs/hand-written-protocols.md` (its line saying no command editing is built), `docs/app-sandbox.md` if Task 4 left anything, and `CLAUDE.md`'s lines for the docs whose scope grew.
 3. `changelog.d/` entries, as `changelog.d/README.md` says.
 4. Delete this plan and the spec.
