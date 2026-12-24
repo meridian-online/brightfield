@@ -571,25 +571,26 @@ fn cancel_download_button() -> meridian_egui::Button<'static> {
 }
 
 /// The room the band has for the progress readout: `beside_tabs` with the stage tabs whole, and
-/// `least` with only the name and Share kept.
+/// `least` with the name and Share kept and the tabs given up.
 #[derive(Clone, Copy, Debug)]
 struct ReadoutRoom {
     beside_tabs: f32,
     least: f32,
 }
 
-/// Draw the progress readout at the right end of `at`, where Run stands at rest: the loading
+/// Draw the progress readout at the right end of `at`: the loading
 /// cue, then for a run the step's name, when the stream gives one, and how many steps are done
 /// of how many; for a download its label, how much has arrived, and Cancel. `hover` is what a
 /// click on it does.
 ///
-/// It is laid out from `at`'s right edge, so its right end is where Run's is and its left edge
-/// moves as its words change. A download's words are given the width they take at 100%, so the
+/// It is laid out from `at`'s right edge, which is the band's right end where it stands in
+/// Run's place and Run's left edge where Run is drawn too, so its right end stays put and its
+/// left edge moves as its words change. A download's words are given the width they take at 100%, so the
 /// readout does not move as the download goes on.
 ///
 /// On a narrow window it gives way ([`readout_that_fits`]): first to the cue and the count or
-/// share, then to the cue, and where even that has no room it is not drawn, so it never covers
-/// the name or Share.
+/// share, then to the cue, and where even that has no room it is not drawn, which keeps it off
+/// the name and Share.
 fn title_progress_ui(
     ui: &mut egui::Ui,
     at: egui::Rect,

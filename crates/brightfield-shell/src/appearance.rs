@@ -229,7 +229,7 @@ const REDUCE_MOTION_KEPT: Duration = Duration::from_secs(1);
 /// A reading of a system setting, with when it was taken.
 type Reading = Mutex<Option<(Instant, bool)>>;
 
-/// The setting `kept` holds, read again with `read` when `kept` holds none or its reading is
+/// The setting `kept` holds, read again with `read` when `kept` is empty or its reading is
 /// `for_how_long` old at `now`. A setting the system cannot answer for (`read` gives `None`)
 /// is `false`, and that answer is kept as any other is.
 fn reading_kept(
