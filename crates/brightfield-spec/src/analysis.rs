@@ -1344,10 +1344,28 @@ pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
     warnings.retain(|warning| match warning {
         ParseWarning::InteractorBindingMissing { name } => {
             subscribers.get(name).is_none_or(Vec::is_empty)
+                && !spec
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| highlight_names(root, name))
         }
         _ => true,
     });
     warnings
+}
+
+/// Whether a plot's `highlight` names `selection`, even where none of its
+/// marks can dim for it. That case has a warning of its own.
+fn highlight_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Plot(p) => {
+            plot_highlight_by(&p.items).is_some_and(|by| by.0 == selection)
+                || p.items.iter().any(|c| highlight_names(c, selection))
+        }
+        Component::HConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        Component::VConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        _ => false,
+    }
 }
 
 fn validate_interactor_bindings_in(
@@ -3815,6 +3833,25 @@ plot:
             let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
             assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
         }
+    }
+
+    #[test]
+    fn an_undeclared_selection_a_heatmap_highlight_reads_is_not_missing() {
+        let yaml = "plot:\n  - mark: heatmap\n    data: { from: t }\n    x: delay\n    y: dist\n  - select: intervalX\n    as: $brush\n  - select: highlight\n    by: $brush\n";
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let warnings = analyse_spec(&out.spec).expect("analysis succeeds").warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorBindingMissing { .. })),
+            "{warnings:?}"
+        );
     }
 
     // interactor as: value param → warning
