@@ -4,10 +4,10 @@ Mosaic publishes 57 example specs. The check runs each one in Brightfield and co
 
 ## Running it
 
-- `cargo run --bin conformance -- --layers 3,4 --corpus observed` compares all 57. The gate's `conformance` step runs it, and the ten curated examples with it.
+- `cargo run --bin conformance -- --layers 3,4 --corpus observed` compares the 50 that need no downloaded DuckDB extension and names the seven it leaves out. The gate's `conformance` step runs it, and the ten curated examples with it.
 - `--record` writes the differences found and leaves a new one's cause empty, so recording alone never turns the check green. Give each new line its cause, then run `cargo run --bin generate-mosaic-support`.
 - `--show NAME` prints what Brightfield encodes for one example, which is the quickest way to see why it differs.
-- `--with-extensions` compares the examples that need a DuckDB extension from the network as well. `--record` does so too.
+- `--with-extensions` compares those seven as well, so all 57. `--record` does so too.
 - `--require-all` does the same and fails when an example was not compared. The nightly's network step passes it.
 - `scripts/mosaic-capture/README.md` says how to capture Mosaic's side again, which is only needed when the examples or Mosaic's version change.
 

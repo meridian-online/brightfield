@@ -152,7 +152,7 @@ This is a named CI step with its own pass/fail. Exit code is non-zero iff
 any `LayerOutcome::Fail` is present — including a cell whose outcome
 differs from the expectation its `.expected.yaml` declares.
 
-Per-layer cell counts come first, because the roll-up alone cannot say which layer is carrying the greens, then a machine-readable `SUMMARY:` line. The one layer-2 pending is `legends.yaml`, which declares no data sources. An example whose data needs a DuckDB extension this machine cannot fetch is `pending` at layers 3 and 4; `--require-all`, which the nightly passes, fails instead.
+Per-layer cell counts come first, because the roll-up alone cannot say which layer is carrying the greens, then a machine-readable `SUMMARY:` line. The one layer-2 pending is `legends.yaml`, which declares no data sources. An example whose data needs a downloaded DuckDB extension is `pending` at layers 3 and 4 unless `--with-extensions`, `--require-all` or `--record` is passed; `--require-all`, which the nightly passes, also fails when the download does.
 
 ### 3. Library API
 

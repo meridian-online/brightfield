@@ -43,9 +43,9 @@
 #
 #   the conformance binary, with --require-all
 #       - each published Mosaic example compared with what Mosaic made of it.
-#         A few read their data with DuckDB's spatial or datasketches
-#         extension, which a gate with no network leaves out; here a missing
-#         extension fails.
+#         Seven read their data with DuckDB's spatial extension, which a
+#         pull request's gate leaves out with a network or without; here a
+#         missing extension fails.
 #
 # PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
 # above did, so a network failure never hides them):
