@@ -372,7 +372,7 @@ fn model_view_cards_add_join_profile_and_materialise_to_first_class_spine_step()
     }
 
     // 2. Always-visible `+ Add join` in List view and Organise joins (on 0-join model).
-    win.key(egui::Key::Num2);
+    win.press("2");
     assert_eq!(win.app.model_pane().unwrap().view, ModelView::List);
     {
         let drawn = win.app.model_pane().unwrap().drawn();
@@ -406,7 +406,7 @@ fn model_view_cards_add_join_profile_and_materialise_to_first_class_spine_step()
 
     // 3. Switch back to Diagram and drag from `world_cities.country` port to
     //    `countries.name` column to create the exact join directly on the canvas.
-    win.key(egui::Key::Num1);
+    win.press("1");
     assert_eq!(win.app.model_pane().unwrap().view, ModelView::Diagram);
     let (from_mid, from_port, to_mid) = {
         let pane = win.app.model_pane().unwrap();

@@ -78,6 +78,25 @@ fn each_mark_goes_on_and_off_the_cursors_row_by_key_and_by_command() {
     );
 }
 
+/// A layout may type `&` with the key another types `1` with, and `1` with
+/// Shift held.
+#[test]
+fn a_digit_marks_by_what_is_typed_and_not_by_its_key() {
+    let mut win = grid();
+    let shift = egui::Modifiers::SHIFT;
+    let stroke = |win: &mut scenes::Window, modifiers, text: &str| {
+        let key = scenes::chord(modifiers, egui::Key::Num1);
+        win.frame(modifiers, vec![key, egui::Event::Text(text.to_owned())]);
+        win.settle();
+    };
+    stroke(&mut win, shift, "!");
+    assert!(drawn(&win).is_empty(), "a symbol marked the row");
+    stroke(&mut win, shift, "1");
+    assert_eq!(drawn(&win).len(), 1, "the digit typed did not mark the row");
+    stroke(&mut win, egui::Modifiers::NONE, "&");
+    assert_eq!(drawn(&win).len(), 1, "a symbol took the row's mark off");
+}
+
 #[test]
 fn every_row_a_filter_shows_is_marked_then_shown_alone() {
     let mut win = grid();

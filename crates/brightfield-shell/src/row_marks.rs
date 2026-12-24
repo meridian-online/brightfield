@@ -69,8 +69,10 @@ pub(crate) const KEY_COLUMN: &str = "__bf_row_key";
 
 /// A row's key, as an expression over its columns: 64 bits of the MD5 of its
 /// values written as text, without the columns that say where it was read from.
-/// The text is JSON, which writes a time with a zone in UTC; plain text writes it
-/// in the Mac's own zone, and the key would change with it.
+/// Plain text writes a time with a zone in the Mac's own zone, and the key would
+/// change with it. The JSON of an unnamed `row(...)` writes it in UTC, which a
+/// named struct's or a value's own JSON does not:
+/// `a_rows_key_is_the_same_in_another_time_zone` holds it.
 #[must_use]
 pub fn key_sql() -> String {
     format!(

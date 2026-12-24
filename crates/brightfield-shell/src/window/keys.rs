@@ -280,11 +280,12 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "x" => ctx.input_mut(|i| consume_unshifted(i, Key::X)),
         "u" => ctx.input_mut(|i| consume_unshifted(i, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
-        // The model pane's view keys.
+        // The model pane's view keys. A digit is read from the text it types, since a layout may
+        // put another symbol on its key and the digit on that key with Shift.
         "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
-        "1" => ctx.input_mut(|i| consume_unshifted(i, Key::Num1)),
-        "2" => ctx.input_mut(|i| consume_unshifted(i, Key::Num2)),
-        "3" => ctx.input_mut(|i| consume_unshifted(i, Key::Num3)),
+        "1" => consume_digit(ctx, "1", Key::Num1),
+        "2" => consume_digit(ctx, "2", Key::Num2),
+        "3" => consume_digit(ctx, "3", Key::Num3),
         // The model pane's reshape keys. Their bare letters refuse a held Shift
         // (`shift_z_unfolds_rather_than_folds` in `tests/model_reshape.rs`): egui's `consume_key`
         // lets a Shift the pattern does not name through, so a bare `z` would take the `shift-z`
@@ -338,9 +339,9 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "&" => consume_typed(ctx, "&"),
         "|" => consume_typed(ctx, "|"),
         "*" => consume_typed(ctx, "*"),
-        // Unshifted, since ⇧ and a digit types a symbol. ⌘, is Preferences.
-        "4" => ctx.input_mut(|i| consume_unshifted(i, Key::Num4)),
-        "5" => ctx.input_mut(|i| consume_unshifted(i, Key::Num5)),
+        "4" => consume_digit(ctx, "4", Key::Num4),
+        "5" => consume_digit(ctx, "5", Key::Num5),
+        // Unshifted. ⌘, is Preferences.
         "," => ctx.input_mut(|i| consume_unshifted(i, Key::Comma)),
         _ => false,
     }
@@ -354,6 +355,19 @@ fn consume_typed(ctx: &egui::Context, symbol: &str) -> bool {
             .retain(|e| !matches!(e, egui::Event::Text(t) if t == symbol));
         i.events.len() != before
     })
+}
+
+/// Consume `digit` typed, with the press of `key` that typed it, and answer whether it was.
+fn consume_digit(ctx: &egui::Context, digit: &str, key: egui::Key) -> bool {
+    let typed = consume_typed(ctx, digit);
+    if typed {
+        ctx.input_mut(|i| {
+            i.events.retain(
+                |e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key),
+            );
+        });
+    }
+    typed
 }
 
 /// Consume a press of `key` with no modifier held, Shift included, and answer whether there was

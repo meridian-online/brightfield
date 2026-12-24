@@ -272,10 +272,12 @@ impl PastedTable {
     #[must_use]
     pub fn csv(&self) -> String {
         let field = |value: &str| {
-            // Besides what CSV asks for, the characters DuckDB may take for the
-            // separator or the quote as it works out how the file is written.
-            let quoted = [',', '"', '\n', '\r', ';', '|', '\t', '\''];
-            if value.contains(quoted) || value.trim() != value {
+            // DuckDB works out how the file is written from its text, and may
+            // take a mark in a value for the separator, the quote or the start
+            // of a comment. So a value is bare only when it holds letters,
+            // digits and the marks of a number, a date or a time.
+            let bare = |c: char| c.is_alphanumeric() || " .-+/:_%".contains(c);
+            if !value.chars().all(bare) || value.trim() != value {
                 format!("\"{}\"", value.replace('"', "\"\""))
             } else {
                 value.to_owned()
@@ -436,6 +438,8 @@ mod tests {
             "note\nSmith; John\nDoe; Jane",
             "note\na|b\nc|d\nplain",
             "name\tn\n'x'\t1\n'z'\t2",
+            "x\ty\n#N/A\t5\n1\t6\n2\t7",
+            "path\tn\nC:\\a\\\t1\n{b}\t2\n~c^\t3",
         ] {
             let table = read(text);
             assert!(table.names_first(), "{text}");
