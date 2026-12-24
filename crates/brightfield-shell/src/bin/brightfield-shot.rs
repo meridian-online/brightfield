@@ -71,7 +71,7 @@
 //! sampled mark feeds a quantile colour scale, or when it has an opacity column
 //! or a radius column without both `rDomain` and `rRange`, and says which
 //! channel. The sampled render would draw a value differently from the complete
-//! one, under a notice that mentions only the dropped rows.
+//! one, under a notice that says only how many rows were drawn.
 //!
 //! # A degraded protocol render says so, on stderr
 //!

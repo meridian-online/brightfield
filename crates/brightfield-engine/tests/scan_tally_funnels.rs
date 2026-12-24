@@ -1,5 +1,5 @@
-//! Each funnel the `record_scan` rustdoc enumerates is driven here, and its
-//! contribution to the tally is read back.
+//! The ten funnels the `record_scan` rustdoc enumerates are driven here, and
+//! their contributions to the tally are read back.
 //!
 //! **The tally is only as complete as the set of places that call into it**,
 //! and a funnel that stopped counting would report a smaller number rather
@@ -23,6 +23,9 @@
 //! A funnel added after this file was written. The set below is the set named
 //! in the rustdoc, checked against it by hand, and a further place that
 //! handed a statement to the connection would go unnoticed here.
+//!
+//! The read of a split column's values for small multiples calls `record_scan`
+//! and is not driven here, as the rustdoc says beside its list.
 //!
 //! `FinetypeBundle` reads a column per label from inside the profile pass and
 //! is deliberately outside `record_scan` — that gap is stated on the rustdoc.

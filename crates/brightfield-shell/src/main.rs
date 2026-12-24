@@ -94,8 +94,7 @@ struct Args {
     /// opens when one of those could not be measured, when a sampled mark feeds
     /// a quantile colour scale, or when it has an opacity column or a radius
     /// column without both `rDomain` and `rRange`: the sampled render would
-    /// draw a value differently from the complete one. The notice on the
-    /// plot counts the dropped rows and says nothing of that.
+    /// draw a value differently from the complete one.
     force_sample: Option<brightfield_sql::ir::SampleRate>,
 }
 
