@@ -450,7 +450,7 @@ impl SoFar {
             .any(|token| is_word(token, "temp") || is_word(token, "temporary"));
         let at = past((kind + 1).min(tokens.len()), &["if", "not", "exists"]);
         let guarded = at > kind + 1;
-        let Some(name) = name_at(tokens, at) else {
+        let Some((name, end)) = name_and_end(tokens, at) else {
             return false;
         };
         if tokens
@@ -465,7 +465,7 @@ impl SoFar {
                     .and_then(|on| name_at(tokens, on + 1))
                     .is_some_and(|table| replaces || self.afresh.contains(&table));
         }
-        self.note_reads(text, &tokens[(at + 1).min(tokens.len())..]);
+        self.note_reads(text, &tokens[end..]);
         guarded
             || ((replaces || of_the_session || self.afresh.contains(&name))
                 && self.make_afresh(name))
@@ -486,25 +486,37 @@ impl SoFar {
     }
 
     /// Note the tables the statement `text` reads that this SQL has not made.
-    /// Of one that does not parse, each word of `rest` may be a table.
+    /// Of one that does not wholly parse, each word of `rest` may be a table.
     fn note_reads(&mut self, text: &str, rest: &[Token]) {
         let mut read = BTreeSet::new();
         for statement in extract_statement_assets(text) {
-            match statement {
+            let parsed = match statement {
                 StatementAssets::Parsed {
                     changed,
                     consumed_relations,
+                    ctes,
+                    main_reads,
+                    degraded,
                     ..
                 } => {
                     read.extend(changed);
                     read.extend(consumed_relations);
+                    // Read by scope, a CTE over a table of its own name reads the table.
+                    read.extend(main_reads.relations);
+                    for cte in ctes {
+                        if let CteBody::Parsed(reads) = cte.body {
+                            read.extend(reads.relations);
+                        }
+                    }
+                    degraded.is_none()
                 }
-                StatementAssets::Opaque { .. } => {
-                    read.extend(rest.iter().filter_map(|token| match token {
-                        Token::Word(w) => Some(w.value.to_lowercase()),
-                        _ => None,
-                    }));
-                }
+                StatementAssets::Opaque { .. } => false,
+            };
+            if !parsed {
+                read.extend(rest.iter().filter_map(|token| match token {
+                    Token::Word(w) => Some(w.value.to_lowercase()),
+                    _ => None,
+                }));
             }
         }
         let afresh = &self.afresh;
@@ -515,6 +527,11 @@ impl SoFar {
 
 /// The dotted name at `tokens[at]`, lowercased.
 fn name_at(tokens: &[Token], at: usize) -> Option<String> {
+    name_and_end(tokens, at).map(|(name, _)| name)
+}
+
+/// [`name_at`], with the position of the first token after the name.
+fn name_and_end(tokens: &[Token], at: usize) -> Option<(String, usize)> {
     let word = |at: usize| match tokens.get(at) {
         Some(Token::Word(w)) => Some(w.value.to_lowercase()),
         _ => None,
@@ -525,7 +542,7 @@ fn name_at(tokens: &[Token], at: usize) -> Option<String> {
         name = format!("{name}.{}", word(at + 1)?);
         at += 2;
     }
-    Some(name)
+    Some((name, at))
 }
 
 /// The string literals of `sql`, in order, comments left out. Empty when it
@@ -1230,6 +1247,29 @@ mod tests {
                 true,
             ),
             ("CREATE OR REPLACE TABLE clean.a AS FROM raw.a", true),
+            (
+                "CREATE TEMP TABLE m AS WITH a AS (SELECT n FROM a) SELECT n FROM a \
+                 UNION ALL SELECT n FROM b; CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE TEMP TABLE m AS WITH a AS (SELECT 1 AS n) SELECT n FROM a; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                true,
+            ),
+            (
+                "CREATE TEMP TABLE m AS WITH o AS (SELECT k.n FROM a k ASOF JOIN r USING (n, t)) \
+                 SELECT n FROM o UNION ALL SELECT n FROM b; CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE main.a AS PIVOT b ON n USING sum(m)",
+                true,
+            ),
+            (
+                "CREATE OR REPLACE TABLE main.a AS PIVOT a ON n USING sum(m)",
+                false,
+            ),
             ("UPDATE a SET n = n + 1", false),
             ("DELETE FROM a WHERE n = 1", false),
             ("COPY a FROM 'a.csv'", false),
