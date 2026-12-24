@@ -60,11 +60,12 @@ Two corpora are addressed:
 - **Curated** — 10 hand-picked specs under
   `crates/brightfield-conformance/vendor/curated/yaml/`. Each has a sibling
   `<name>.expected.yaml` declaring per-layer expectations. The curated set
-  is the cross-layer gate; it's where layers 2–4 will activate first when
-  their downstream infra lands.
+  is the cross-layer gate.
 - **Observed** — a path reference to `brightfield-spec`'s own vendored
   corpus (`crates/brightfield-spec/vendor/mosaic-specs/yaml/`). No sibling
-  expectation files; layer-1 only. Observed is the totality check —
+  expectation files. Layer 1 runs over it, and layers 3 and 4 compare it with
+  the recorded Mosaic output (`--layers 3,4 --corpus observed`;
+  `docs/mosaic-side-by-side.md`). Observed is also the totality check:
   "can we parse everything the upstream ships?"
 
 ### Growth rule
