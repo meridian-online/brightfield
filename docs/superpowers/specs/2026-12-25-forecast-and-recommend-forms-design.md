@@ -33,7 +33,7 @@ The label is arc's catalogue title for the operator, so the palette row, the rib
 
 ### Lists of numbers
 
-`statsforecast`'s `levels` is a list of integers. The shared form draws every list that is not a list of objects as rows of text and writes each row back as a string, so `90` would be written as `"90"`, which arc's check refuses, and editing a saved step would turn its integers into strings. The shared list widget therefore writes each row in the type the schema's `items` declares: an integer or a number is parsed as the single number field parses it, text that is not such a number is a fault under the field and stays as typed, and a list of strings is written as before.
+`statsforecast`'s `levels` is a list of integers. The shared form draws every list that is not a list of objects as rows of text and writes each row back as a string, so `90` would be written as `"90"`, which arc's check refuses, and editing a saved step would turn its integers into strings. The shared list widget therefore writes each row in the type the schema's `items` declares: a row that reads as an integer or a number is written as one, a row that does not (a blank one included) is a fault under the field and stays in the list as the text typed, and a list of strings is written as before.
 
 ### The arc pin
 
@@ -66,6 +66,6 @@ Each is reversible.
 2. **No default horizon.** arc gives none, and how far ahead to forecast is the analyst's question. The form opens with the field marked required and Enter keeps nothing until it is given.
 3. **A default output path under `build/`**, where arc's own examples write, so the form opens with one fewer required field blank.
 4. **The pin stops at the operators' merge**, since the next arc change is one Brightfield does not build against yet.
-5. **The real run belongs to the nightly.** It resolves statsforecast and Surprise from the network through `uv`. A pull request's gate downloads nothing. The test fails, naming `uv`, when `uv` is not installed, and the hosted `nightly-network` workflow installs it.
+5. **The real run belongs to the nightly.** It resolves statsforecast and Surprise from the network through `uv`. A pull request's gate downloads nothing. The test fails, naming `uv`, when `uv` is not installed, and the hosted `nightly-network` workflow installs it, with the pinned DuckDB CLI arc runs SQL steps through.
 6. **Operators arc added in the range get no slot here.** Each joins the window when its own reviewed slot is built.
 7. **The shared form writes a list of numbers as numbers.** Without it the forecast form's interval levels cannot be kept. It changes every operator's form, for the better: no other built slot has a list of numbers.
