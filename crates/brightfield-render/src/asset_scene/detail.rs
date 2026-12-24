@@ -22,8 +22,9 @@ use super::{
 };
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 
-/// The smallest scale the full cards are drawn at.
-pub const CARDS_FROM: f32 = 0.6;
+/// The smallest scale the full cards are drawn at: a card's name is then set at
+/// 8.25 points, and its stage and kind pills at a little over 7.
+pub const CARDS_FROM: f32 = 0.75;
 /// The smallest scale a node keeps a shape of its own at.
 pub const NAMES_FROM: f32 = 0.15;
 
@@ -441,8 +442,8 @@ mod tests {
     fn each_drawing_starts_at_its_own_scale() {
         for (scale, detail) in [
             (1.0, GraphDetail::Cards),
-            (0.6, GraphDetail::Cards),
-            (0.59, GraphDetail::Names),
+            (0.75, GraphDetail::Cards),
+            (0.749, GraphDetail::Names),
             (0.15, GraphDetail::Names),
             (0.149, GraphDetail::Stages),
         ] {

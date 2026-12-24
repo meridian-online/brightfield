@@ -1316,7 +1316,7 @@ mod tests {
     use super::super::load::{load_protocol_offline, load_protocol_str};
     use super::super::tests::{model, EDGAR};
     use super::super::ProtocolModel;
-    use super::{protocol_key_table, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
+    use super::{protocol_key_table, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
 
     /// A verb the model has no arm for is not one of its own, which `perform`
     /// tells from one of its own that left the model as it was.
@@ -2364,6 +2364,7 @@ steps:
         doc.model.set_filter_query("gleif".to_string());
         doc.model.spine_filter_open = true;
         doc.model.filter_search_focused = true;
+        assert!(doc.model.dispatch(FIT_GRAPH, None));
         assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
         assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
 
@@ -2399,6 +2400,7 @@ steps:
             doc.model.filter_search_focused,
             "same-dir reload leaves the keyboard in the filter search"
         );
+        assert!(doc.model.fits_graph(), "same-dir reload keeps the fit");
 
         // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
         let mut inputs_b = load_protocol_offline(EDGAR).expect("load other");
@@ -2416,6 +2418,7 @@ steps:
         assert!(doc.model.filter.query.is_empty());
         assert!(!doc.model.filter_matches.active);
         assert!(!doc.model.filter_search_focused);
+        assert!(!doc.model.fits_graph(), "another Protocol opens unfitted");
     }
 
     #[test]
