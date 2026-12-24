@@ -25,8 +25,9 @@ use meridian_egui::{key_chip, list_row, ListRow, MeridianUi as _, RowHeight};
 
 use crate::design::{to_color32, Mode};
 use crate::sources_browser::{
-    Browser, Disk, Effect, Entry, Kind, Listing, Pane, PreviewMode, ProposedJoin, ADD, CLOSE, FILL,
-    GO_IN_OR_ADD, GO_UP, MARK_OR_ACCEPT, MOVE_DOWN, MOVE_UP, NEXT_PANE, SWITCH_PREVIEW, TYPE_GLOB,
+    Browser, Disk, Effect, Entry, Kind, Listing, Order, Pane, PreviewMode, ProposedJoin, ADD,
+    CLOSE, FILL, GO_IN_OR_ADD, GO_UP, MARK_OR_ACCEPT, MOVE_DOWN, MOVE_UP, NEXT_PANE, SORT,
+    SWITCH_PREVIEW, TYPE_GLOB,
 };
 
 /// How many rows a file's preview reads: the first page.
@@ -403,6 +404,7 @@ pub(crate) fn token(key: egui::Key) -> Option<&'static str> {
         Key::L => "l",
         Key::A => "a",
         Key::G => "g",
+        Key::S => "s",
         Key::T => "t",
         Key::V => "v",
         Key::Space => "space",
@@ -507,7 +509,7 @@ fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn 
             egui::TextEdit::singleline(&mut sheet.glob_text)
                 .id(glob_id)
                 .font(crate::protocol::mono_font())
-                .hint_text("*.csv, or **/*.parquet for every folder below")
+                .hint_text("a name, *.csv, or **/*.parquet for every folder below")
                 .desired_width(ui.available_width() * 0.6),
         );
         if field.clicked() {
@@ -528,6 +530,12 @@ fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn 
             let files = if n == 1 { "file" } else { "files" };
             ui.label(
                 egui::RichText::new(format!("{n} {files}"))
+                    .small()
+                    .color(to_color32(sem.text.muted)),
+            );
+        } else if sheet.browser.active_find().is_some() {
+            ui.label(
+                egui::RichText::new(format!("{} found", sheet.browser.entries().len()))
                     .small()
                     .color(to_color32(sem.text.muted)),
             );
@@ -656,6 +664,8 @@ fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
     if entries.is_empty() {
         let said = if sheet.browser.active_glob().is_some() {
             "No data files below this folder match the glob."
+        } else if sheet.browser.active_find().is_some() {
+            "Nothing in this folder has that in its name."
         } else {
             "This folder is empty."
         };
@@ -1116,7 +1126,14 @@ fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
                 (GO_IN_OR_ADD, "open or add"),
                 (ADD, "add"),
                 (MARK_OR_ACCEPT, "mark"),
-                (TYPE_GLOB, "glob"),
+                (TYPE_GLOB, "find"),
+                (
+                    SORT,
+                    match sheet.browser.order() {
+                        Order::Name => "newest first",
+                        Order::Newest => "by name",
+                    },
+                ),
                 (NEXT_PANE, "next column"),
                 (FILL, "fill"),
             ];
@@ -1306,7 +1323,7 @@ pub fn propose_joins(
         crate::own_files::profile(&mut protocol)?;
         crate::own_files::write_packages(&protocol)?;
         let dovetail = crate::discovery::Dovetail::new(runner);
-        let model = crate::discovery::sample_pass(&dovetail, &protocol, None)?;
+        let model = crate::discovery::sample_pass(&dovetail, &protocol)?;
         Ok(model
             .relationships
             .iter()

@@ -291,7 +291,8 @@ fn rediscover_keeps_analyst_decisions() {
     proposed
         .relationships
         .retain(|r| r.name != "loyalty_visits_stores");
-    let done = pane.rediscover(Proposes(proposed));
+    pane.rediscover(Proposes(proposed));
+    let done = pane.finish_discovery().expect("the passes land");
     assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
 
     let file = written(&pane);
@@ -347,6 +348,8 @@ fn rediscover_is_a_durable_verb_of_the_model() {
     let done = pane
         .perform_reshape(REDISCOVER_MODEL)
         .expect("a model verb");
+    assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
+    let done = pane.finish_discovery().expect("the passes land");
     assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
     assert_ne!(pane.file_text(), text, "dovetail's proposal was written");
     // The generator is not checked: a fold keeps the held model's own, so only an open, which

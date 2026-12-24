@@ -38,9 +38,27 @@ pub struct Making {
     pub form_event: crate::operation_ui::FormEvent,
     /// Interactive grid-editing state while making `patch-rows`.
     pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// The destination the Destination modal last gave it, with the saved credential
+    /// set picked there. Its form may have changed the path since: ask
+    /// [`Making::credential_for`].
+    pub destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl Making {
+    /// The saved credential set picked for `path`, by its id in the vault, when `path`
+    /// is still in the store it was picked for.
+    #[must_use]
+    pub fn credential_for(&self, path: &str) -> Option<&str> {
+        use crate::destination_picker::RemoteService;
+        let chosen = self.destination.as_ref()?;
+        let store = RemoteService::of_address(path)?;
+        (RemoteService::of_address(&chosen.path) == Some(store))
+            .then_some(chosen.credential.as_deref())
+            .flatten()
+    }
+
     /// **The form the operation asks with now**, when it has one: always for an
     /// operation kept on Enter, and for one kept at once only while it corrects its
     /// kept step. The first draft of an operation kept at once asks for nothing, so
@@ -129,6 +147,20 @@ impl ChartDoc {
         changed
     }
 
+    /// Whether the window holds a Protocol to save, and whether Save can act
+    /// on it now; `None` with no Protocol.
+    #[must_use]
+    pub fn protocol_save(&self) -> Option<bool> {
+        self.protocol_save
+    }
+
+    /// Set what [`Self::protocol_save`] answers. Answers whether it changed.
+    pub(crate) fn set_protocol_save(&mut self, save: Option<bool>) -> bool {
+        let changed = self.protocol_save != save;
+        self.protocol_save = save;
+        changed
+    }
+
     /// The operation being made, while one is.
     #[must_use]
     pub fn making(&self) -> Option<&Making> {
@@ -211,6 +243,27 @@ impl ChartDoc {
     /// Close the open `op:` operator step form and return it.
     pub(crate) fn take_making_operator(&mut self) -> Option<crate::operator_form::MakingOperator> {
         self.making_operator.take()
+    }
+
+    /// The step settings form currently open, if any.
+    #[must_use]
+    pub const fn making_settings(&self) -> Option<&crate::step_settings::MakingSettings> {
+        self.making_settings.as_ref()
+    }
+
+    /// Mutable access to the open step settings form.
+    pub fn making_settings_mut(&mut self) -> Option<&mut crate::step_settings::MakingSettings> {
+        self.making_settings.as_mut()
+    }
+
+    /// Open a step settings form on the document.
+    pub(crate) fn set_making_settings(&mut self, making: crate::step_settings::MakingSettings) {
+        self.making_settings = Some(making);
+    }
+
+    /// Close the open step settings form and return it.
+    pub(crate) fn take_making_settings(&mut self) -> Option<crate::step_settings::MakingSettings> {
+        self.making_settings.take()
     }
 
     /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
@@ -347,6 +400,22 @@ impl ChartDoc {
     /// Consume the pending editor-saved notice flag.
     pub(crate) fn take_editor_saved(&mut self) -> bool {
         std::mem::take(&mut self.editor_saved_notice)
+    }
+
+    /// Record that the editor saved its text into the generated file this
+    /// document was composed from, which no file of the Protocol's holds yet.
+    /// The text came after any step back still held, so it is what a Save
+    /// writes in place of that version
+    /// (`text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes`).
+    pub(crate) fn note_generated_text_saved(&mut self) {
+        self.generated_text_saved = true;
+        self.stepped_back = None;
+    }
+
+    /// Whether text the editor saved is only in a generated file, for the close
+    /// question to name.
+    pub(crate) const fn generated_text_saved(&self) -> bool {
+        self.generated_text_saved
     }
 
     /// Record the YAML editor's unsaved buffer, or that it has none: the

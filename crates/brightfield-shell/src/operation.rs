@@ -43,10 +43,12 @@
 //! line, the statement as typed after it, and a final newline when it had
 //! none.
 //!
-//! **A typed statement is asked of arc too.** [`recognise`] runs
-//! `arc sql recognise <sql>` and reports whether arc reads the statement as a
-//! `filter-rows` (with its table and condition as typed) or as another
-//! kind of statement, so the window leaves the judging of SQL to arc.
+//! **A typed statement is asked of arc too, in this process.** [`recognise`]
+//! calls arc's library for the answer `arc sql recognise` prints, and reports
+//! whether arc reads the statement as a `filter-rows` (with its table and
+//! condition as typed) or as another kind of statement, so the window leaves
+//! the judging of SQL to arc. It is asked at each pause in the typing, and
+//! starting a process for each would cost more than the reading does.
 //!
 //! **A description is fetched once per operation for the session**, off the
 //! UI thread ([`Descriptions`]), because it cannot change while arc's pin is
@@ -68,7 +70,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::run::{arc_with_args, arc_with_args_unless_cancelled, arc_with_args_until, Runner};
+use crate::run::{arc_with_args, arc_with_args_unless_cancelled, Runner};
 
 /// What `arc operation describe` says an operation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -631,62 +633,59 @@ pub enum Recognised {
 }
 
 /// How long arc may take to say what a statement is. It parses the text and
-/// reads no data, so a call still running after this has hung.
+/// reads no data, so only a very long statement could take this long.
 pub const RECOGNISE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Ask arc whether `sql` is an operation it holds, waiting no longer than
 /// [`RECOGNISE_DEADLINE`].
 ///
-/// Run with the system temp directory as its working directory, since the call
-/// reads no Protocol.
+/// arc is asked through its library, in this process, and gives the answer
+/// `arc sql recognise` prints. It parses the text and runs none of it. A
+/// caller on the UI thread would hold up a frame, so ask from a worker.
 ///
 /// # Errors
 ///
-/// arc's refusal without its `error: ` prefix (text DuckDB cannot parse), why
-/// the runner could not be started or its answer read, that it did not answer
-/// in time, or that a `filter-rows` answer lacked its table or condition.
-pub fn recognise(runner: &Runner, sql: &str) -> Result<Recognised, String> {
-    recognise_until(runner, sql, RECOGNISE_DEADLINE, || false)
+/// arc's refusal (text DuckDB cannot parse, or more than one statement), that
+/// it did not answer in time, or that a `filter-rows` answer lacked its
+/// condition.
+pub fn recognise(sql: &str) -> Result<Recognised, String> {
+    recognise_until(sql, RECOGNISE_DEADLINE, || false)
 }
 
-/// [`recognise`], waiting no longer than `deadline`, and killing arc once
-/// `stopped` answers true.
+/// [`recognise`], waiting no longer than `deadline`, and ending the reading
+/// once `stopped` answers true. arc asks between one parse and the next.
 ///
 /// # Errors
 ///
 /// As [`recognise`], and when it was stopped.
 pub(crate) fn recognise_until(
-    runner: &Runner,
     sql: &str,
     deadline: Duration,
     stopped: impl Fn() -> bool,
 ) -> Result<Recognised, String> {
     let started = Instant::now();
-    let Some(out) = arc_with_args_until(runner, &neutral_dir(), &["sql", "recognise", sql], || {
-        stopped() || started.elapsed() >= deadline
-    }) else {
-        return Err("arc did not say what the statement is in time".to_string());
-    };
-    if !out.succeeded {
-        return Err(refusal(&out.stderr));
-    }
-    let value: serde_json::Value = serde_json::from_str(&out.stdout)
-        .map_err(|e| format!("arc's reading of the statement did not read as JSON: {e}"))?;
-    match value.get("operation").and_then(serde_json::Value::as_str) {
-        Some("filter-rows") => {
-            let on = value.get("on").and_then(serde_json::Value::as_str);
-            let condition = value
-                .pointer("/arguments/where")
-                .and_then(serde_json::Value::as_str);
-            match (on, condition) {
-                (Some(on), Some(condition)) => Ok(Recognised::FilterRows {
-                    on: on.to_string(),
+    let ended = || stopped() || started.elapsed() >= deadline;
+    let read = arc::spec::recognise_statement(sql, &ended).map_err(|e| {
+        if ended() {
+            "arc did not say what the statement is in time".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    match read {
+        Some(read) if read.long_name == "filter-rows" => {
+            match read
+                .arguments
+                .get("where")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(condition) => Ok(Recognised::FilterRows {
+                    on: read.on,
                     condition: condition.to_string(),
                 }),
-                _ => Err(
-                    "arc read the statement as filter-rows without its table or condition"
-                        .to_string(),
-                ),
+                None => {
+                    Err("arc read the statement as filter-rows without its condition".to_string())
+                }
             }
         }
         _ => Ok(Recognised::Other),
@@ -1116,7 +1115,7 @@ pub fn update_operator_with_history(
 /// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
 /// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
 /// deserialising as numbers.
-fn yaml_scalar(text: &str) -> String {
+pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
         lower.as_str(),
@@ -1140,7 +1139,7 @@ fn yaml_scalar(text: &str) -> String {
 
 /// Detect the leading spaces before `- ` on the first block-sequence item under
 /// top-level `steps:` in `manifest_text`, defaulting to two spaces.
-fn steps_sequence_indent(manifest_text: &str) -> String {
+pub(crate) fn steps_sequence_indent(manifest_text: &str) -> String {
     let mut in_steps = false;
     for line in manifest_text.lines() {
         let trimmed = line.trim();
@@ -2640,33 +2639,38 @@ mod step_values_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod recognise_deadline_tests {
     use super::*;
 
-    /// An arc that never answers is given up on at the deadline, so the read
-    /// that asked it goes on.
+    const FILTER: &str = "select * from t where a > 1";
+    const LATE: &str = "arc did not say what the statement is in time";
+
+    /// A reading past its deadline is given up on, so the read that asked for
+    /// it goes on.
     #[test]
-    fn a_hung_arc_is_given_up_on_at_the_deadline() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("bf-recognise-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a folder for the script");
-        let script = dir.join("arc.sh");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n").expect("the script writes");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("the script is executable");
-        let asked = Instant::now();
-        let answer = recognise_until(
-            &Runner::at(&script),
-            "select 1",
-            Duration::from_millis(200),
-            || false,
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_reading_past_its_deadline_is_given_up_on() {
         assert_eq!(
-            answer,
-            Err("arc did not say what the statement is in time".to_string())
+            recognise_until(FILTER, Duration::ZERO, || false),
+            Err(LATE.to_string())
         );
-        assert!(asked.elapsed() < Duration::from_secs(60));
+    }
+
+    /// A stop raised while arc is reading ends the reading there: it is asked
+    /// for between parses, and what was read so far is not taken as an answer.
+    #[test]
+    fn a_stop_raised_part_way_ends_the_reading() {
+        // Each `-` is a place the condition could end, so arc has many parses
+        // to make before the whole condition reads as the statement.
+        // They are inside a string, so the statement is long and not deeply nested.
+        let sql = format!("select * from t where note <> '{}'", "-".repeat(50));
+        assert!(matches!(recognise(&sql), Ok(Recognised::FilterRows { .. })));
+        let asked = std::cell::Cell::new(0);
+        let answer = recognise_until(&sql, RECOGNISE_DEADLINE, || {
+            asked.set(asked.get() + 1);
+            asked.get() > 5
+        });
+        assert_eq!(answer, Err(LATE.to_string()));
+        assert!(asked.get() < 20, "asked {} times", asked.get());
     }
 }

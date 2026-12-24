@@ -161,6 +161,9 @@ pub const RUN_PROTOCOL: &str = "run-protocol";
 /// dispatch, its key, and the editor, which raises it after saving its buffer.
 pub const SAVE_PROTOCOL: &str = "save-protocol";
 
+/// The `save-spec` verb's longname: the YAML editor's save of its own file.
+pub const SAVE_SPEC: &str = "save-spec";
+
 /// The `rename-protocol` verb's longname: the registry's, spelled once here for the window's key.
 pub const RENAME_PROTOCOL: &str = "rename-protocol";
 
@@ -668,6 +671,8 @@ pub struct MeridianApp {
     /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
     /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
     opening: Option<OpeningProtocol>,
+    /// Adds whose Protocol the window left before they landed: their workers still write it.
+    adds_left: Vec<OpeningProtocol>,
     /// Worker state for off-UI-thread panel tile opens ([`Self::open_panel_with_grid`]).
     panel_tile_opener: panel_tiles::PanelTileOpener,
     /// A worker's open that landed over unsaved work, waiting on the close question
@@ -749,6 +754,9 @@ pub struct MeridianApp {
     /// Last seen stat of the open Protocol's `arcform.yaml`, so external edits
     /// bump [`Self::step_values_revision`].
     step_values_manifest_mark: Option<ManifestMark>,
+    /// What the inspector reads from the open Protocol's manifest, read again
+    /// when the file changes ([`Self::sync_manifest_facts`]).
+    manifest_facts: Option<step_settings_host::ManifestFacts>,
     /// `(dir, step, revision)` already mirrored into
     /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
     /// clones once an answer has landed.
@@ -975,6 +983,8 @@ pub struct MeridianApp {
     /// What answers a grant ask in place of the panel: a test's stand-in. Without one the panel is
     /// raised, where dialogs are allowed.
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
+    /// What the Destination modal keeps while it is not on screen.
+    destination: Box<destination::DestinationHost>,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1772,6 +1782,7 @@ impl MeridianApp {
             door_help: None,
             fetching: None,
             opening: None,
+            adds_left: Vec::new(),
             panel_tile_opener: panel_tiles::PanelTileOpener::default(),
             landed: None,
             holding_opens: false,
@@ -1795,6 +1806,7 @@ impl MeridianApp {
             step_descriptions: None,
             step_values_revision: 0,
             step_values_manifest_mark: None,
+            manifest_facts: None,
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
@@ -1869,6 +1881,7 @@ impl MeridianApp {
             place_move: None,
             grant_ask: None,
             grant_asker: None,
+            destination: Box::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -2328,10 +2341,10 @@ impl MeridianApp {
 
     /// What the canvas opens on for `table` when no user choice is held:
     /// `NodeView::Grid` on a raw single-file drop (keeping the generated
-    /// auto-chart ready for Chart and Split), and the table's dashboard
-    /// otherwise.
+    /// auto-chart ready for Chart and Split) and on a table with no chart, and
+    /// the table's dashboard otherwise.
     pub(super) fn default_table_canvas(&self, table: AssetId) -> CanvasHolds {
-        if self.opens_as_raw_single_file() {
+        if self.opens_as_raw_single_file() || self.charts.doc.has_no_charts() {
             CanvasHolds::View {
                 node: table,
                 view: NodeView::Grid,
@@ -2432,6 +2445,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::AddToDashboard(_))) {
             self.overlay = None;
         }
+        self.drop_destination();
         self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
@@ -2457,6 +2471,7 @@ impl MeridianApp {
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
+        self.charts.doc.take_making_settings();
         self.operation.clear_operator_state();
         self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
@@ -3762,6 +3777,7 @@ mod closing;
 mod column_profiles;
 mod credentials_state;
 mod dashboard_add_sheet;
+mod destination;
 mod paste_sheet;
 mod protocol_versions;
 pub use credentials_state::load_production_credentials_vault;
@@ -3807,6 +3823,7 @@ mod sources;
 mod start;
 mod status;
 mod step_pane;
+mod step_settings_host;
 mod title_band;
 mod trust;
 mod typed;

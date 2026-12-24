@@ -11,6 +11,7 @@ pub mod coordinator;
 pub mod error;
 pub mod extensions;
 pub mod facts;
+pub mod file_pattern;
 pub mod join_profile;
 pub mod nearest;
 pub mod preagg;
@@ -85,8 +86,8 @@ pub use sql_ast::{
     SqlToken, SqlTokenKind,
 };
 pub use sql_gate::{
-    condition_statement_count, order_statement_count, plain_select, read_only_statement,
-    statement_reading, PlainSelect, StatementReading,
+    condition_has_star, condition_statement_count, order_statement_count, plain_select,
+    read_only_statement, statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
     local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
@@ -100,7 +101,7 @@ use crate::materialise::current_setting;
 pub(crate) use crate::profiler::Profiler;
 pub(crate) use crate::sql_gate::{
     collect_column_refs, gate_condition, gate_order, ordered_window_sql, probe_statement_count,
-    serialized_sql, unordered_window_sql,
+    serialized_sql, stored_order_window_sql, unordered_window_sql,
 };
 
 /// A named, loud failure assembling a query's Arrow chunks into the single
@@ -303,6 +304,10 @@ pub struct Session {
     /// path gets forgotten and a brush quietly restores the full picture under
     /// a notice that still says otherwise.
     sample: Option<SampleRate>,
+    /// For each stacked bar, the last statement that added up its rows and
+    /// what it counted, `None` where DuckDB refused it. See
+    /// `Session::bar_sum_marks`.
+    bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -363,6 +368,8 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// See [`Session::set_stored_row_order`].
+    stored_row_order: bool,
     /// Sources currently backed directly by their unreshaped
     /// `{name}__bf_materialised` base table (populated by
     /// [`Session::materialise_source`] and cleared by
@@ -600,6 +607,7 @@ impl Session {
         self.cache.clear();
         self.sql_cache.invalidate();
         self.facts_cache.clear();
+        self.bar_sums.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
     }
@@ -884,9 +892,9 @@ impl Session {
     ///
     /// **The funnels that hand a statement to the connection call it** — the
     /// mark execute, the cube serve, the unsampled facts, the colour category
-    /// read, the band order read, the cube build, `query_arrow_raw`, and the
-    /// copy [`Session::materialise_source`] makes. Each of those eight is
-    /// driven once, and its contribution to the tally asserted, by
+    /// read, the band order read, the count behind a summed bar, the cube
+    /// build, `query_arrow_raw`, and the copy [`Session::materialise_source`]
+    /// makes. Each of those nine is driven once, and its contribution to the tally asserted, by
     /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. Nobody is
     /// counting unless [`Session::profile_sources_counting_scans`] or
     /// [`Session::begin_scan_tally`] is the enclosing caller; when one of them

@@ -13,8 +13,8 @@ use crate::data_grid::DATA;
 use crate::protocol::NodeView;
 use crate::typed_card::TypedSaid;
 use crate::typed_sql::{
-    spawn_row_count_behind, typed_step_name, RowCount, TypedAnswer, TypedReads, TypedSource,
-    TypedStep,
+    spawn_row_count_behind, typed_step_name, PartView, RowCount, TypedAnswer, TypedReads,
+    TypedSource, TypedStep,
 };
 
 use super::{named_list, Ask, CanvasHolds, MeridianApp, Overlay};
@@ -234,7 +234,10 @@ impl MeridianApp {
     /// text as it stands was refused; otherwise, once it has been read, the
     /// filter it would be when arc reads it as a filter of the loaded table,
     /// the held step it would take the place of, and a step of its own when
-    /// neither. Nothing while it is being read.
+    /// neither. Nothing while it is being read. A refusal waits until the text
+    /// has rested for [`crate::typed_sql::REFUSAL_PAUSE`], unless Cmd+Enter
+    /// asked for the read (`a_refusal_is_said_once_the_text_rests_or_the_author_asks`
+    /// in `tests/typed_sql_reads.rs`).
     /// `replacing` is the held step the form opened over, when there is one;
     /// the form is out of the overlay slot while it is drawn, so it is handed
     /// in.
@@ -242,7 +245,10 @@ impl MeridianApp {
         use crate::operation::Recognised;
         let typed = self.typed.as_ref()?;
         if let Some(reason) = typed.refusal() {
-            return Some(TypedSaid::Refused(reason.to_owned()));
+            let left = typed.refusal_left(std::time::Instant::now());
+            return left
+                .is_none_or(|left| left.is_zero())
+                .then(|| TypedSaid::Refused(reason.to_owned()));
         }
         let answer = typed.current()?;
         Some(match &answer.recognised {
@@ -292,7 +298,10 @@ impl MeridianApp {
     /// the form is shut or before a read of it has found rows, when the grid
     /// shows what it would anyway, and when the rows are a filter the `where`
     /// field can take, which the loaded table's grid previews instead
-    /// ([`crate::app::ChartDoc::preview_typed_where`]).
+    /// ([`crate::app::ChartDoc::preview_typed_where`]), unless the part at the
+    /// caret cannot be read on its own: the whole statement's rows are then
+    /// shown here, under the line saying why. The rows of the part at the
+    /// caret are shown in place of any of these ([`Self::typed_part_in_grid`]).
     pub(super) fn typed_grid_step(&mut self) -> Option<String> {
         // An operation being made shows its rows the same way, and no statement form stands
         // while one is made.
@@ -302,10 +311,20 @@ impl MeridianApp {
         let Some(Overlay::Statement(_)) = &self.overlay else {
             return None;
         };
+        if let Some(step) = self.typed_part_in_grid() {
+            return Some(step);
+        }
         let answer = self.typed.as_ref()?.shown()?;
+        // A part at the caret that cannot be read on its own is said over the
+        // whole statement's rows, which a filter's own grid has no line for.
+        let part_refused = matches!(
+            self.typed.as_ref().and_then(TypedReads::part_view),
+            Some(PartView::Refused(..))
+        );
+        let faded = self.typed.as_ref()?.faded();
         // A filter the `where` field can take is previewed on the loaded
         // table's own grid, with the page and count the read found.
-        if let Some(condition) = self.typed_where(answer) {
+        if let Some(condition) = self.typed_where(answer).filter(|_| !part_refused) {
             if self.typed_where_in_grid.as_deref() != Some(answer.text.as_str()) {
                 let (text, condition, rows, profile) = (
                     answer.text.clone(),
@@ -342,6 +361,7 @@ impl MeridianApp {
                 self.charts.doc.set_typed_where_statistics(&profile);
                 self.typed_profile_in_grid = Some(profile);
             }
+            self.charts.doc.set_typed_faded(faded);
             return None;
         }
         self.typed_where_in_grid = None;
@@ -356,18 +376,32 @@ impl MeridianApp {
         let Some(Overlay::Statement(card)) = &self.overlay else {
             return None;
         };
-        let answer = self.typed.as_ref()?.shown()?;
+        let typed = self.typed.as_ref()?;
+        let answer = typed.shown()?;
         let step = self.kept_name(answer, card.replacing());
-        if self.typed_in_grid.as_deref() != Some(answer.text.as_str())
+        // A part at the caret that cannot be read on its own says why above
+        // the whole statement's rows.
+        let refused_line = match typed.part_view() {
+            Some(PartView::Refused(part, why)) => Some(part.refused_line(why)),
+            _ => None,
+        };
+        let shown_as = match &refused_line {
+            Some(line) => format!("{}\u{0}{line}", answer.text),
+            None => answer.text.clone(),
+        };
+        if self.typed_in_grid.as_deref() != Some(shown_as.as_str())
             || self.charts.doc.grid_preview().is_none()
         {
-            self.typed_in_grid = Some(answer.text.clone());
+            self.typed_in_grid = Some(shown_as);
             let profile = answer.profile.clone();
             let statistics =
                 crate::data_grid::PreviewStatistics::of(&profile, &self.charts.doc.column_facts());
-            let preview =
+            let mut preview =
                 crate::data_grid::GridPreview::of_typed(step.clone(), answer.page.clone())
                     .with_statistics(statistics);
+            if let Some(line) = refused_line {
+                preview = preview.with_part_line(line);
+            }
             self.charts.doc.show_typed_preview(preview);
             self.typed_profile_in_grid = Some(profile);
         } else if !self
@@ -381,6 +415,66 @@ impl MeridianApp {
             self.charts.doc.set_typed_preview_statistics(&profile);
             self.typed_profile_in_grid = Some(profile);
         }
+        self.charts.doc.set_typed_faded(faded);
+        Some(step)
+    }
+
+    /// **Hand the grid the rows of the part of the statement the caret is
+    /// in**, under the line naming that part, and name the step the statement
+    /// would be kept as, or the part when the statement has not been read.
+    /// `None` while the caret is in no part, before a part's rows are read,
+    /// and when the part at the caret cannot be read on its own, when the
+    /// grid shows the whole statement; but while the whole statement does not
+    /// read either, that part's own last rows stay. While the caret is in a part of a
+    /// filter the `where` field can take, the part's rows are shown in place
+    /// of the filter's.
+    fn typed_part_in_grid(&mut self) -> Option<String> {
+        let Some(Overlay::Statement(card)) = &self.overlay else {
+            return None;
+        };
+        let typed = self.typed.as_ref()?;
+        let Some(PartView::Rows(part)) = typed.part_view() else {
+            return None;
+        };
+        let step = match typed.shown().filter(|answer| answer.text == part.text) {
+            Some(answer) => self.kept_name(answer, card.replacing()),
+            None => part.part.called(),
+        };
+        // The step and the line are in the key, so a name that changes
+        // with the rows unchanged (the statement's answer landing after the
+        // part's, or a second part with the same query) is drawn.
+        let line = part.part.line();
+        let shown_as = format!(
+            "part\u{0}{}\u{0}{}\u{0}{step}\u{0}{line}",
+            part.text, part.part.sql
+        );
+        let profile = part.profile.clone();
+        self.typed_where_in_grid = None;
+        self.charts.doc.clear_typed_where();
+        if self.typed_in_grid.as_deref() != Some(shown_as.as_str())
+            || self.charts.doc.grid_preview().is_none()
+        {
+            let statistics =
+                crate::data_grid::PreviewStatistics::of(&profile, &self.charts.doc.column_facts());
+            let preview = crate::data_grid::GridPreview::of_typed(step.clone(), part.page.clone())
+                .with_statistics(statistics)
+                .with_part_line(line)
+                .of_a_part();
+            self.charts.doc.show_typed_preview(preview);
+            self.typed_in_grid = Some(shown_as);
+            self.typed_profile_in_grid = Some(profile);
+        } else if !self
+            .typed_profile_in_grid
+            .as_ref()
+            .is_some_and(|p| p.same(&profile))
+        {
+            // The part's profile landed after its rows: the band takes it, and
+            // the cursor stays where it is.
+            self.charts.doc.set_typed_preview_statistics(&profile);
+            self.typed_profile_in_grid = Some(profile);
+        }
+        let faded = self.typed.as_ref().is_some_and(TypedReads::part_faded);
+        self.charts.doc.set_typed_faded(faded);
         Some(step)
     }
 
@@ -937,6 +1031,63 @@ impl MeridianApp {
         }
     }
 
+    /// The names listed at the statement form's caret on the last frame, each
+    /// with where its row was drawn — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names(&self) -> Vec<(String, egui::Rect)> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Statement(card)) => card.names_listed(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The line above the grid naming the part of the statement its rows
+    /// are, while the statement form shows a part's rows or says why it
+    /// cannot — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_part_line(&self) -> Option<String> {
+        self.charts
+            .doc
+            .grid_preview()
+            .and_then(|p| p.part_line().map(str::to_owned))
+    }
+
+    /// The part of the statement the form's caret is in — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_part(&self) -> Option<crate::typed_sql::StatementPart> {
+        self.typed.as_ref()?.part().cloned()
+    }
+
+    /// Whether the part of the statement at the caret is being read — a
+    /// test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_part_pending(&self) -> bool {
+        self.typed.as_ref().is_some_and(TypedReads::reading_part)
+    }
+
+    /// The statement form's text marked on the last frame, with the query
+    /// washed and the expression boxed in it — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_marked(&self) -> Option<(String, crate::typed_sql::CaretFocus)> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Statement(card)) => card.marked().cloned(),
+            _ => None,
+        }
+    }
+
+    /// Whether what those names are worked out from is being read — a test
+    /// hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names_pending(&self) -> bool {
+        self.typed.as_ref().is_some_and(TypedReads::names_pending)
+    }
+
     /// How many reads of the statement form's text were stopped because the
     /// text moved past them, while the form is open — a test hook.
     #[doc(hidden)]
@@ -979,13 +1130,34 @@ impl MeridianApp {
         // landed too.
         let answered =
             |t: &TypedReads| (t.current().is_some() && !t.profiling()) || t.refusal().is_some();
-        if !answered(typed) {
-            typed.read_now();
-        }
+        typed.ask();
         let deadline = std::time::Instant::now() + patience;
         loop {
             typed.poll();
             if answered(typed) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Read the part of the statement at the form's caret now and wait, for
+    /// up to `patience`, until its rows and their profile have landed or it
+    /// was refused. True when the caret is in no part or it has answered — a
+    /// test hook.
+    #[doc(hidden)]
+    pub fn finish_typed_part_read(&mut self, patience: std::time::Duration) -> bool {
+        let Some(typed) = self.typed.as_mut() else {
+            return false;
+        };
+        typed.ask_part();
+        let deadline = std::time::Instant::now() + patience;
+        loop {
+            typed.poll();
+            if typed.part_answered() {
                 return true;
             }
             if std::time::Instant::now() >= deadline {

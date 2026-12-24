@@ -15,7 +15,9 @@ use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
-use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
+use brightfield_spec::analysis::{
+    analyse_spec, rows_page, ChannelField, ComponentPath, SpecAnalysis,
+};
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::layout::{
@@ -382,12 +384,20 @@ impl LiveDashboard {
     /// `dash`, with the text its source's casts keep beside each cast column
     /// hidden from the grid — see [`crate::flat_cast::raw_columns_declared`].
     fn raw_hidden(mut dash: Self) -> Self {
-        dash.hide_raw_columns();
+        dash.tell_session_of_rows();
         dash
     }
 
-    /// Hide from the grid the raw columns this dashboard's spec declares.
-    fn hide_raw_columns(&mut self) {
+    /// Tell the session what its spec says of the rows a grid reads: the raw
+    /// columns to hide, and whether they are read in the order a run stored
+    /// them ([`Self::rows_from_run`]). Each load and reload of a spec comes
+    /// through here, so a read made before the grid next draws, as `where` at
+    /// the cursor is, finds the same rows the grid will.
+    fn tell_session_of_rows(&mut self) {
+        let from_run = self.rows_from_run();
+        self.coordinator
+            .session_mut()
+            .set_stored_row_order(from_run);
         let raw = crate::flat_cast::raw_columns_declared(&self.spec);
         self.coordinator.session_mut().set_hidden_columns(raw);
     }
@@ -520,11 +530,69 @@ impl LiveDashboard {
     /// column explorer describe. `None` for a rows mark with inline data.
     #[must_use]
     pub fn rows_source(&self) -> Option<&str> {
-        let marks = collect_marks(&self.spec);
-        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
-            Some(MarkData::From { source, .. }) => Some(source.as_str()),
-            _ => None,
+        self.rows_read().map(|(source, _)| source)
+    }
+
+    /// The source the rows at [`Self::rows_mark`] are read from and the
+    /// selection they are filtered by: the mark's own, or, on a page with no
+    /// charts, the page's ([`rows_page`]).
+    fn rows_read(&self) -> Option<(&str, Option<&str>)> {
+        if let Some(page) = rows_page(&self.spec) {
+            return Some((page.source, page.filter_by));
         }
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark())?.data.as_ref()? {
+            MarkData::From {
+                source, filter_by, ..
+            } => Some((source, filter_by.as_ref().map(|by| by.0.as_str()))),
+            MarkData::Inline(_) => None,
+        }
+    }
+
+    /// **Whether the rows at [`Self::rows_mark`] are a table a run made**, read
+    /// from the copy Brightfield took of it, which the grid then shows in the
+    /// order the run stored them.
+    ///
+    /// Read off the path of the source's file ([`crate::node_rows::is_run_copy`])
+    /// rather than kept by the window, so the answer changes with the document
+    /// and does not depend on how a run's table was opened. A copy
+    /// opened with columns cast or derived is read under
+    /// [`crate::data_file::ROWS`], with [`crate::data_file::SOURCE`] a
+    /// projection of it that keeps its rows in place, and a chart with derived
+    /// columns reads the same projection over the table under the name
+    /// [`crate::chart_kinds::rebind_source`] gives it. A source that is any
+    /// other query answers `false`, because it may not.
+    fn rows_from_run(&self) -> bool {
+        use crate::data_file::{ROWS, SOURCE};
+        use brightfield_spec::ast::DataSourceKind::{File, Query, Shorthand};
+        let file = |name: &str| match &self.spec.data.get(name)?.kind {
+            File(path) => Some(path.as_str()),
+            _ => None,
+        };
+        // The name alone could be a query someone wrote, so its text is held
+        // to the shape Brightfield writes too.
+        let derived_over = |source: &str| {
+            let (Shorthand(sql) | Query(sql)) = &self.spec.data.get(source)?.kind else {
+                return None;
+            };
+            self.spec.data.keys().find_map(|table| {
+                let from = format!(" FROM \"{}\"", table.replace('"', "\"\""));
+                let projects = sql
+                    .trim()
+                    .strip_prefix("SELECT *, ")
+                    .is_some_and(|rest| rest.ends_with(&from));
+                (projects && crate::chart_kinds::is_derived_source_of(source, table))
+                    .then(|| file(table))
+                    .flatten()
+            })
+        };
+        self.rows_source()
+            .and_then(|source| {
+                file(source)
+                    .or_else(|| (source == SOURCE).then(|| file(ROWS)).flatten())
+                    .or_else(|| derived_over(source))
+            })
+            .is_some_and(|path| crate::node_rows::is_run_copy(std::path::Path::new(path)))
     }
 
     /// The serial of the session behind this dashboard: another session is
@@ -846,7 +914,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         self.invalidate_mark_cache();
     }
 
@@ -1121,7 +1189,7 @@ impl LiveDashboard {
         self.spec = spec;
         self.plot_placements = None;
         self.unmatched.clear();
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
@@ -1590,19 +1658,14 @@ impl LiveDashboard {
     /// so it is not a narrowing however much it holds.
     #[must_use]
     pub fn rows_narrowed(&self) -> bool {
-        let marks = collect_marks(&self.spec);
-        let Some(MarkData::From {
-            filter_by: Some(by),
-            ..
-        }) = marks.get(self.rows_mark()).and_then(|m| m.data.as_ref())
-        else {
+        let Some((_, Some(by))) = self.rows_read() else {
             return false;
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
         self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
             .iter()
-            .any(|(name, _)| *name == by.0)
+            .any(|(name, _)| name == by)
     }
 
     /// **What each live selection currently HOLDS**, as `(name, clause)` pairs
@@ -1680,14 +1743,7 @@ impl LiveDashboard {
     /// when that mark names one.
     #[must_use]
     pub fn rows_selection(&self) -> Option<String> {
-        let marks = collect_marks(&self.spec);
-        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
-            Some(MarkData::From {
-                filter_by: Some(by),
-                ..
-            }) => Some(by.0.clone()),
-            _ => None,
-        }
+        self.rows_read()?.1.map(str::to_string)
     }
 
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
@@ -1943,6 +1999,92 @@ fn bound_position(value: &ScalarValue) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a run's table is known by the folder it is in, read whole or
+    /// through casts; a data file, and a query that groups a copy's rows, are
+    /// not one.
+    #[test]
+    fn rows_from_run_follows_the_file_the_rows_are_read_from() {
+        use crate::data_file::{ROWS, SOURCE};
+        let stored = |dash: &LiveDashboard| dash.coordinator.session().stored_row_order();
+        let root = tempfile::tempdir().expect("a scratch folder");
+        let from_run = |folder: &str, over: Option<&str>| {
+            let dir = root.path().join(folder);
+            std::fs::create_dir_all(&dir).expect("the copy's folder");
+            let file = dir.join("t.csv");
+            std::fs::write(&file, "a,b\n2,x\n1,y\n").expect("the rows");
+            let data = match over {
+                Some(sql) => format!(
+                    "  {ROWS}: {{ file: \"{}\" }}\n  {SOURCE}: {sql}\n",
+                    file.display()
+                ),
+                None => format!("  {SOURCE}: {{ file: \"{}\" }}\n", file.display()),
+            };
+            let spec = format!(
+                "data:\n{data}plot:\n  - {{ mark: dot, data: {{ from: {SOURCE} }}, x: a, y: a }}\n"
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        for folder in [
+            ".grid",
+            ".grid/chart-rows",
+            "brightfield-run-table-1-0",
+            "brightfield-table-sessions-1-1/00ff/gen-1",
+            "brightfield-protocol-tables-ab12",
+        ] {
+            assert!(from_run(folder, None), "{folder}");
+        }
+        let cast = format!("SELECT * REPLACE (CAST(a AS DOUBLE) AS a) FROM {ROWS}");
+        assert!(from_run(".grid", Some(&cast)), "a cast copy");
+        assert!(!from_run("data", None), "a data file");
+        assert!(!from_run("data", Some(&cast)), "a cast data file");
+
+        let copy = root.path().join(".grid/t.csv");
+        let grouped = format!(
+            "data:\n  {ROWS}: {{ file: \"{}\" }}\n  \
+             q: SELECT b, count(*) AS a FROM {ROWS} GROUP BY b\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        let mut dash = LiveDashboard::load_str(&grouped, None).expect("the spec loads");
+        assert!(!stored(&dash), "a query that groups the copy's rows");
+
+        // A chart that derives a column over the copy, as Brightfield writes
+        // one, and queries that only borrow its name.
+        let named = |folder: &str, sql: &str| {
+            let file = root.path().join(folder).join("t.csv");
+            let spec = format!(
+                "data:\n  t: {{ file: \"{}\" }}\n  t_derived: '{sql}'\n\
+                 plot:\n  - {{ mark: dot, data: {{ from: t_derived }}, x: a, y: a }}\n",
+                file.display()
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        let derived = crate::data_file::source_spec_deriving(&copy, &["a + 1 AS more".to_string()]);
+        let rebound = crate::chart_kinds::rebind_source(&derived, "t").expect("the rewrite");
+        let rebound: serde_yaml::Value = serde_yaml::from_str(&rebound).expect("YAML");
+        let sql = rebound["data"]["t_derived"].as_str().expect("a query");
+        assert!(named(".grid", sql), "derived over a copy: {sql}");
+        assert!(!named("data", sql), "derived over a data file");
+        for sql in [
+            r#"SELECT b, count(*) AS a FROM "t" GROUP BY b"#,
+            r#"SELECT DISTINCT a, b FROM "t""#,
+            r#"SELECT *, a + 1 AS more FROM "t" ORDER BY a"#,
+        ] {
+            assert!(!named(".grid", sql), "{sql}");
+        }
+
+        // A reload in place says it again for the new spec.
+        let whole = format!(
+            "data:\n  q: {{ file: \"{}\" }}\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        dash.reload_str(&whole).expect("the spec reloads");
+        assert!(stored(&dash), "reloaded over the copy");
+        dash.reload_str(&grouped).expect("the spec reloads");
+        assert!(!stored(&dash), "reloaded over the query");
+    }
 
     #[test]
     fn set_page_widths_leaves_authored_two_column_dashboards_unchanged() {

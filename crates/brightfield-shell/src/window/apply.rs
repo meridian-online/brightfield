@@ -17,8 +17,8 @@ use super::{
     CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
     KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
     OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
-    RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SHARE_PROTOCOL,
-    SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SAVE_SPEC,
+    SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -387,6 +387,13 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == SAVE_PROTOCOL => {
                     self.save_everything(ctx);
                 }
+                // save-spec is the YAML editor's save, reached here when it is chosen away from
+                // the editor's text: a palette, or the Inspector's button. It writes the
+                // editor's file and nothing of the Protocol.
+                Request::Verb(verb) if verb.as_str() == SAVE_SPEC => {
+                    taken = self.editor_unsaved() && self.save_editor_buffer();
+                    ctx.request_repaint();
+                }
                 // rename-protocol is the window's as F2 is: chosen from a palette, it opens the
                 // title band's name field over the Protocol the window holds.
                 // new-protocol is the window's as Cmd+N is: chosen from a palette, it asks where.
@@ -519,22 +526,11 @@ impl MeridianApp {
                     }
                 }
                 Request::Verb(verb) => {
-                    taken = matches!(verb.as_str(), CLEAR_SELECTION | "save-spec")
+                    taken = verb.as_str() == CLEAR_SELECTION
                         || self.nav_bindings.iter().any(|(_, v)| *v == verb.as_str());
                     if verb.as_str() == CLEAR_SELECTION {
                         self.charts.doc.clear_selection();
                         ctx.request_repaint();
-                    } else if verb.as_str() == "save-spec" {
-                        // The window's Save, not the editor's. The editor
-                        // consumes cmd-S itself while its text edit holds the
-                        // keyboard (`EditorPane::ui`), so that gesture never
-                        // becomes a request and this arm cannot take it; what
-                        // reaches here is the verb raised from a toolbar or
-                        // dispatched by a test, over a window whose document
-                        // came from a data file. A window with no Protocol
-                        // behind it answers `None` and nothing happens, which
-                        // is what the verb did here before.
-                        self.save_protocol(ctx);
                     } else if navigation_verb(&mut self.charts.doc, verb.as_str()) {
                         ctx.request_repaint();
                     }
@@ -734,7 +730,15 @@ impl MeridianApp {
             .set_removing(self.charts.doc.removing_steps());
         // The Editor is told the SQL of the step in front, which it shows read-only.
         let sql = self.step_sql_in_front();
-        if self.charts.doc.set_step_sql(sql) {
+        let sql_changed = self.charts.doc.set_step_sql(sql);
+        // …and whether there is a Protocol to save, which it offers beside its own save.
+        let save = self.has_protocol_to_save().then(|| {
+            matches!(
+                self.availability_of(SAVE_PROTOCOL),
+                Some(brightfield_keys::Availability::Available)
+            )
+        });
+        if self.charts.doc.set_protocol_save(save) || sql_changed {
             ctx.request_repaint();
         }
     }

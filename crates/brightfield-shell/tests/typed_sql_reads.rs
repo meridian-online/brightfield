@@ -14,7 +14,7 @@ use brightfield_shell::generated::{GeneratedStep, KnownOperation, StepEffect};
 use brightfield_shell::operation::Recognised;
 use brightfield_shell::run::Runner;
 use brightfield_shell::typed_sql::{
-    spawn_row_count, TypedAnswer, TypedProfile, TypedReads, TypedSource, TYPED_PAUSE,
+    spawn_row_count, TypedAnswer, TypedProfile, TypedReads, TypedSource, REFUSAL_PAUSE, TYPED_PAUSE,
 };
 
 const FILTER: &str = "select * from california_housing where house_age > 28";
@@ -91,7 +91,7 @@ fn a_read_starts_only_after_the_pause() {
     let _beside = beside_the_others();
     let (mut r, t0) = (reads(TYPED_PAUSE), Instant::now());
     r.edit(FILTER, t0);
-    r.tick(t0 + Duration::from_millis(299));
+    r.tick(t0 + TYPED_PAUSE - Duration::from_millis(1));
     assert_eq!(r.started(), 0);
     r.tick(t0 + TYPED_PAUSE);
     assert_eq!(r.started(), 1);
@@ -105,8 +105,8 @@ fn the_time_left_in_the_pause_is_what_a_frame_waits_for() {
     assert_eq!(r.pause_left(t0), None, "nothing typed, nothing to wait for");
     r.edit(FILTER, t0);
     assert_eq!(
-        r.pause_left(t0 + Duration::from_millis(100)),
-        Some(Duration::from_millis(200))
+        r.pause_left(t0 + TYPED_PAUSE / 4),
+        Some(TYPED_PAUSE * 3 / 4)
     );
     assert_eq!(r.pause_left(t0 + TYPED_PAUSE * 2), Some(Duration::ZERO));
     r.tick(t0 + TYPED_PAUSE);
@@ -215,6 +215,29 @@ fn a_refused_text_keeps_the_last_good_rows_and_says_why() {
     assert_eq!(r.shown().unwrap().text, FILTER);
     assert!(r.current().is_none());
     assert!(r.refusal().unwrap().contains("nowhere"));
+}
+
+/// The rows fade with the reason and not ahead of it: a refusal that has not
+/// been said fades nothing, a further edit leaves faded rows faded, and an
+/// answer draws its rows whole.
+#[test]
+fn the_rows_fade_when_the_refusal_is_said_and_not_before() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    answer(&mut r, FILTER);
+    let t0 = Instant::now();
+    r.edit("select * from nowhere", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert!(!r.fade_once_said(t0 + REFUSAL_PAUSE - Duration::from_millis(1)));
+    assert!(!r.faded(), "faded before the reason was said");
+    assert!(r.fade_once_said(t0 + REFUSAL_PAUSE));
+    assert!(r.faded());
+    r.edit("select * from nowhere at", Instant::now());
+    assert!(r.faded(), "an edit of refused text drew the rows whole");
+    answer(&mut r, "select 1 as one");
+    assert!(r.current().is_some(), "{:?}", r.refusal());
+    assert!(!r.faded(), "an answer's own rows are faded");
 }
 
 /// A refusal is not kept once other text has answered, so a refusal that
@@ -546,22 +569,20 @@ fn a_filter_whose_page_is_refused_says_why() {
     assert_eq!(answered(FILTER).filter_refused, None);
 }
 
-/// An arc that never answers is killed when the text moves on, so it neither
-/// outlives the read nor holds up the next one.
+/// What a statement is read as is asked of arc's library, with no process
+/// started for it: a runner that would never answer holds up nothing, and the
+/// filter is still read as one.
 #[cfg(unix)]
 #[test]
-fn an_edit_kills_an_arc_that_does_not_answer() {
+fn a_filter_is_recognised_without_starting_the_runner() {
     use std::os::unix::fs::PermissionsExt;
     let _beside = beside_the_others();
-    let dir = std::env::temp_dir().join(format!("bf-hung-arc-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("bf-unasked-arc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder for the script");
-    let (script, pid) = (dir.join("arc.sh"), dir.join("pid"));
+    let (script, started) = (dir.join("arc.sh"), dir.join("started"));
     std::fs::write(
         &script,
-        format!(
-            "#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 600\n",
-            pid.display()
-        ),
+        format!("#!/bin/sh\ntouch '{}'\nexec sleep 600\n", started.display()),
     )
     .expect("the script writes");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
@@ -569,33 +590,186 @@ fn an_edit_kills_an_arc_that_does_not_answer() {
     let mut source = housing_source();
     source.runner = Some(Runner::at(&script));
     let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
-    r.edit(FILTER, Instant::now());
-    r.read_now();
-    let until = Instant::now() + Duration::from_secs(60);
-    while !pid.is_file() {
-        assert!(Instant::now() < until, "arc was never asked");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let id = std::fs::read_to_string(&pid).expect("the script's process id");
-    let runs = || {
-        std::process::Command::new("kill")
-            .args(["-0", id.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("kill runs")
-            .success()
-    };
-    assert!(runs(), "arc is under way before the edit");
-    r.edit("select 1", Instant::now());
-    // Well inside the deadline that would end it with no edit.
-    let until = Instant::now() + Duration::from_secs(5);
-    while runs() {
-        assert!(
-            Instant::now() < until,
-            "arc outlived the read it was asked for"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    answer(&mut r, FILTER);
+    let a = r.current().expect("the filter was answered");
+    assert!(
+        matches!(&a.recognised, Recognised::FilterRows { condition, .. } if condition == "house_age > 28"),
+        "{:?}",
+        a.recognised
+    );
+    assert!(!started.exists(), "the runner was started");
     drop(r);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Over a copy of a table a run made, the filter's preview page is in the order
+/// the run stored the rows, as the applied view of that table is.
+#[test]
+fn an_unordered_filter_of_a_runs_table_previews_its_stored_order() {
+    let _beside = beside_the_others();
+    use_own_preview_gate_on_this_thread();
+    let dir = std::env::temp_dir().join(format!("bf_stored_filter_{}", std::process::id()));
+    let grid = dir.join(".grid");
+    std::fs::create_dir_all(&grid).expect("a scratch directory");
+    let data = grid.join("tally.csv");
+    let body: String = (1..=1000).rev().map(|n| format!("{n}\n")).collect();
+    std::fs::write(&data, format!("v\n{body}")).expect("the file");
+    let source = TypedSource {
+        data,
+        reader: FileReader::Csv,
+        root_table: "tally".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
+    };
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, "select * from tally where v <= 900");
+    let a = r.current().expect("the filter was answered").clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(a.filter_rows, Some(900));
+    let page = a.filter_page.as_ref().expect("a page for the filter");
+    assert_eq!(
+        page.columns.len(),
+        1,
+        "the page shows only the table's columns"
+    );
+    let got: Vec<&str> = page.rows.iter().map(|row| row[0].full()).collect();
+    let want: Vec<String> = (1..=900)
+        .rev()
+        .take(got.len())
+        .map(|n: u32| n.to_string())
+        .collect();
+    assert!(got.len() > 10);
+    assert_eq!(got, want);
+}
+
+/// A statement over a step keeps that step loaded while the text passes
+/// through words that do not parse: the file, changed since, is not read again.
+#[test]
+fn text_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
+    let _beside = beside_the_others();
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let data = dir.path().join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let mut source = housing_source();
+    source.data = data.clone();
+    source.reader = FileReader::Csv;
+    source.root_table = "tally".into();
+    source.runner = None;
+    source.steps = vec![sql_step(
+        "doubled",
+        "select v * 2 as w from tally",
+        &["tally"],
+    )];
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, "select * from doubled");
+    assert_eq!(r.current().expect("answered").page.rows.len(), 3);
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    answer(&mut r, "select * from doubled where");
+    let why = r.refusal().expect("refused").to_owned();
+    assert!(why.contains("syntax error"), "DuckDB's own words: {why}");
+    answer(&mut r, "select * from doubled where w > 0");
+    assert_eq!(
+        r.current().expect("answered").page.rows.len(),
+        3,
+        "the rows loaded before the text stopped parsing"
+    );
+}
+
+/// The part of the statement at the cursor, the caret after `marker`, read
+/// to its profile or refused.
+fn part(r: &mut TypedReads, text: &str, marker: &str) {
+    let caret = text.find(marker).expect("the marker") + marker.len();
+    r.edit(text, Instant::now());
+    let until = Instant::now() + Duration::from_secs(60);
+    // The part found for earlier text is not the part of this text.
+    while r.part().is_none() {
+        assert!(Instant::now() < until, "no part found");
+        r.caret_at(text, caret);
+        r.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.ask_part();
+    poll_until(r, TypedReads::part_answered, Duration::from_secs(60));
+}
+
+/// A part over a step keeps that step loaded while its text passes through
+/// words that do not parse, as the statement's own read does.
+#[test]
+fn a_part_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
+    use brightfield_shell::typed_sql::PartView;
+    let _beside = beside_the_others();
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let data = dir.path().join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let mut source = housing_source();
+    source.data = data.clone();
+    source.reader = FileReader::Csv;
+    source.root_table = "tally".into();
+    source.runner = None;
+    source.steps = vec![sql_step(
+        "doubled",
+        "select v * 2 as w from tally",
+        &["tally"],
+    )];
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    let rows = |r: &TypedReads| match r.part_view() {
+        Some(PartView::Rows(part)) => part.page.rows.len(),
+        _ => panic!("the part's rows are shown"),
+    };
+    part(
+        &mut r,
+        "with a as (select * from doubled) select * from a",
+        "doubled",
+    );
+    assert_eq!(rows(&r), 3);
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    part(
+        &mut r,
+        "with a as (select * from doubled where) select * from a",
+        "where",
+    );
+    part(
+        &mut r,
+        "with a as (select * from doubled where w > 0) select * from a",
+        "w > 0",
+    );
+    assert_eq!(
+        rows(&r),
+        3,
+        "the rows loaded before the text stopped parsing"
+    );
+}
+
+/// A refusal is read as soon as the text is, and said once the text has
+/// rested, unless the author asked for the read.
+#[test]
+fn a_refusal_is_said_once_the_text_rests_or_the_author_asks() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    answer(&mut r, FILTER);
+    assert_eq!(r.refusal_left(Instant::now()), None, "nothing was refused");
+    let t0 = Instant::now();
+    r.edit("select * from", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert_eq!(r.refusal_left(t0), Some(REFUSAL_PAUSE));
+    assert_eq!(r.refusal_left(t0 + REFUSAL_PAUSE), Some(Duration::ZERO));
+    r.ask();
+    assert_eq!(r.refusal_left(t0), Some(Duration::ZERO), "asked for");
+    r.edit("select * from no", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert_eq!(
+        r.refusal_left(t0),
+        Some(REFUSAL_PAUSE),
+        "an edit after asking waits again"
+    );
 }

@@ -116,7 +116,8 @@ impl MeridianApp {
 
     /// **Save the YAML editor's buffer when it holds edits its file does not,
     /// whether or not the editor has the keyboard**: the first half of Cmd+S,
-    /// answering whether the save may go on to the Protocol.
+    /// answering whether the save may go on to the Protocol, and the whole of
+    /// `save-spec` chosen from a palette or the Inspector.
     ///
     /// The save is the window's, made away from the editor, so it never
     /// confirms an overwrite of a change made to the file on disk: only the
@@ -131,7 +132,7 @@ impl MeridianApp {
         }
         let name = self.editor_unsaved_name().unwrap_or_default();
         self.charts.doc.ask_editor_save();
-        self.perform_on_editor("save-spec");
+        self.perform_on_editor(super::SAVE_SPEC);
         let why = match self.charts.doc.take_editor_save_report() {
             None
             | Some(
@@ -159,11 +160,36 @@ impl MeridianApp {
         false
     }
 
+    /// Refuse a Save while sources are being added, whose worker is rewriting the files a Save
+    /// writes, and say so. Answers why, when it refused.
+    pub(super) fn refuse_save_while_adding(&mut self, ctx: &egui::Context) -> Option<String> {
+        if !self
+            .open_protocol_dir()
+            .is_some_and(|dir| self.adding_to(&dir))
+        {
+            return None;
+        }
+        let why = "Sources are still being added to this Protocol. Save again once they are in.";
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new("save-protocol"),
+                Severity::Error,
+                "Could not save yet",
+            )
+            .body(why),
+        );
+        ctx.request_repaint();
+        Some(why.to_string())
+    }
+
     /// **Save what the window holds that no file does**: the YAML editor's buffer when it is
     /// edited, whether or not the editor has the keyboard, then the Protocol while work is left
     /// to write ([`Self::anything_to_save`]). With no work pending it writes no file
     /// (`cmd_s_with_nothing_pending_writes_nothing`).
     pub(super) fn save_everything(&mut self, ctx: &egui::Context) {
+        if self.refuse_save_while_adding(ctx).is_some() {
+            return;
+        }
         // An operation or check form being made is kept first, when Enter / Cmd+Enter would
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
@@ -204,10 +230,10 @@ impl MeridianApp {
         {
             self.keep_operator_draft(ctx);
         }
-        // A saved operator step open for editing is written in place by arc,
+        // A saved step open for editing, or its settings, is written in place by arc,
         // apart from the work recorded below. One that cannot be saved stays
         // open, saying why, and nothing else is written by this press.
-        if !self.save_operator_edit(ctx) {
+        if !self.save_operator_edit(ctx) || !self.save_step_settings(ctx) {
             return;
         }
         if !self.save_dirty_step_sql_buffers(ctx) {
@@ -313,6 +339,9 @@ impl MeridianApp {
         ctx: &egui::Context,
         reopen_promoted: PromoteReopen,
     ) -> Option<Result<PathBuf, String>> {
+        if let Some(why) = self.refuse_save_while_adding(ctx) {
+            return Some(Err(why));
+        }
         // A folder deleted or moved in the Finder is not made again by a Save.
         if self.refuse_if_the_folder_is_gone(ctx) {
             return Some(Err(FOLDER_GONE_TITLE.to_string()));

@@ -175,7 +175,8 @@ impl MeridianApp {
     }
 
     /// **Write `table` into the open Protocol's folder as `name`'s CSV file and
-    /// add it as a source.** The file goes again when the add does not.
+    /// add it as a source.** The file goes again when the add is refused, here or on
+    /// the worker that runs it ([`Self::add_sources_writing`]).
     pub(super) fn add_pasted(
         &mut self,
         ctx: &egui::Context,
@@ -200,7 +201,7 @@ impl MeridianApp {
                 return;
             }
         };
-        if !self.add_sources(ctx, std::slice::from_ref(&file), None, how) {
+        if !self.add_sources_writing(ctx, std::slice::from_ref(&file), None, how, true) {
             let _ = std::fs::remove_file(&file);
         }
     }

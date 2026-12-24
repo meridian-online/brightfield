@@ -210,13 +210,13 @@ fn a_layers_ghost_and_highlight_take_the_value_and_another_layer_does_not() {
 fn a_binding_on_a_mark_the_row_does_not_read_is_never_overwritten() {
     let mut spec = one_mark(
         "dot",
-        "    r: 3\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: a\n    r: a\n",
+        "    r: a\n  - mark: dot\n    data: { from: t, filterBy: $sel }\n    x: a\n    y: a\n    r: 3\n",
     );
     assert_eq!(row(&spec, SIZE_ROW).value, "3");
     let root = ComponentPath("root".to_string());
     let four = number_value(DOT_RADIUS);
     let bound = Some(SpecValue::String("a".to_string()));
-    for (write, first) in [
+    for (write, highlighted) in [
         (
             SettingWrite::Value(SpecValue::Integer(6)),
             Some(SpecValue::Integer(6)),
@@ -225,7 +225,7 @@ fn a_binding_on_a_mark_the_row_does_not_read_is_never_overwritten() {
     ] {
         let edits = put_mark_setting(&mut spec, &root, 0, "r", &four, &write).expect("written");
         assert_eq!(edits.len(), 1);
-        assert_eq!(options(&spec, "root", "r"), [first, bound.clone()]);
+        assert_eq!(options(&spec, "root", "r"), [bound.clone(), highlighted]);
     }
 }
 
@@ -389,8 +389,9 @@ impl Window {
         self.press(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.text("save-spec");
+        self.text("save-protocol");
         self.press(egui::Key::Enter);
+        assert_eq!(self.app.open_overlay(), None, "the palette ran the save");
         self.settle();
     }
 

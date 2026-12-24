@@ -59,6 +59,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
 | `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
+| `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
@@ -99,6 +100,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
 | `status.rs` | The status band: its leading line, its entries, the command it teaches after a pointer use, and its trailing count. |
 | `step_pane.rs` | `StepPane` (`CanvasHolds::Step`): vertical split SQL editor and live DuckDB preview worker coordinated via `ProtocolDbGate`, CTE cursor/chip switching, multi-output tabs, `op:` values view, `check:`/`measure:` views, two-writer `⌘S` rewrite/record, disk reload, and dirty-buffer retention across in-place reloads. |
+| `step_settings_host.rs` | What the inspector reads from the manifest beside the steps' work: a saved step's settings form, its opening, save and drop, and the parameters a run is given. |
 | `title_band.rs` | The title band: the mark that goes home and opens the menus, the ribbon's tabs, the activity area, Run and Share. |
 | `trust.rs` | Restricted and untrusted Protocols: opening one restricted, the band over its canvas, trusting it or a folder above it, and taking trust away. |
 | `typed.rs` | Statements typed on the chart palette's statement form: what a statement is read against, its rows in the grid, and keeping it as a step. |
@@ -168,13 +170,15 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 | `reactive.rs` | Reactive parameter and crossfilter selection state, `propagate_param`, `update_param`, `propagate_selection`, `clear_selection`, and contributor predicates. |
 | `rows.rs` | `DistinctValues`, `Unmatched`, `UNMATCHED_BLANK`, `RegionReader`, `RowsView`, `CellLiteral`, step row queries and windowed grid reads, `cell_literal`, `nearest_row`, `bin_at`, `unmatched`, and `distinct_values`. |
 | `sql_gate.rs` | `condition_statement_count`, `order_statement_count`, `read_only_statement`, `PlainSelect`, `plain_select`, `StatementReading`, `statement_reading`, AST inspection helpers, and windowed SQL builders. |
-| `step_preview.rs` | `ProtocolDbGate`, `ProtocolRunGuard`, `ProtocolPreviewOpen`, `PrefixStatement`, `StepPreviewResult`, `WarmSchema`, `WarmPreview::open_from_protocol_db`, `WarmPreview::preview_step_script`, `WarmPreview::introspect_schema`, `WarmPreview::snapshot_revision`, `WarmPreview::loaded_tables`, `WarmPreview::attached_databases`, pre-lock local file pre-loading, `ARC_PARAM_*` substitution, prefix replay caching with base-table shadowing, and in-place mutation checks. |
+| `step_preview.rs` | `ProtocolDbGate`, `ProtocolRunGuard`, `ProtocolPreviewOpen`, `PrefixStatement`, `StepPreviewResult`, `WarmSchema`, `WarmPreview::open_from_protocol_db`, `WarmPreview::preview_step_script`, `WarmPreview::introspect_schema`, `WarmPreview::snapshot_revision`, `WarmPreview::loaded_tables`, `WarmPreview::attached_databases`, pre-lock local file pre-loading (with `excel` loaded first when the step reads a workbook), the leading statements a preview runs, passes over or refuses, `ARC_PARAM_*` substitution, prefix replay caching with base-table shadowing, and in-place mutation checks. |
 
 In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.
 
-Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor`, and scoped completion context for live step preview.
+Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor` (which previews the next statement when the cursor's own only prepares the session, as a load step's first does), and scoped completion context for live step preview.
 
-Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups.
+`crates/brightfield-engine/src/file_pattern.rs` writes a file's path so that DuckDB's file readers read that file alone, and reads such a path back. `sources.rs` (load steps), `step_preview.rs`, and the shell's `share_protocol.rs` and `rename.rs`, use it.
+
+Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups. `crates/brightfield-shell/src/typed_sql/names.rs`, a child of `typed_sql.rs`, works out the names offered on the palette's statement form from the same `analyse_cursor` reading: tables and columns only, scoped to the tables the statement reads, with a step's columns read on the form's shared preview connection. `typed_card.rs` lists them at the caret.
 
 ## The spec crate's layout and parse modules
 

@@ -754,7 +754,7 @@ impl MeridianApp {
         if self.work_outstanding() {
             // An open's worker wakes the window before its thread reads as finished, so the frame
             // it wakes can still find it running: the window looks again until it has finished.
-            if self.open_writers.iter().any(|w| !w.is_finished()) {
+            if self.open_writing() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             return;
@@ -821,6 +821,15 @@ impl MeridianApp {
         };
         edits.extend(
             self.editor_unsaved_name()
+                .or_else(|| {
+                    // Saved from the editor, but only into the generated file. A step back since
+                    // is what a Save writes in place of that text, so it is not listed
+                    // (`the_close_question_leaves_out_editor_text_a_step_back_replaced`).
+                    let name = target.as_deref()?.file_name()?.to_string_lossy();
+                    let doc = &self.charts.doc;
+                    (doc.generated_text_saved() && doc.stepped_back_to().is_none())
+                        .then(|| name.into_owned())
+                })
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
         );
         let chart_edits = edits.len();
@@ -1230,15 +1239,20 @@ impl MeridianApp {
     ///
     /// [`Self::save_protocol`] raises its own banner for a Protocol or a chart
     /// it could not write, so those two say why already. It answers `None` for
-    /// a window with no Protocol behind it — a chart spec, a shipped start —
-    /// where the Save verb writes no file and this cannot write one either;
-    /// that window says so in the chart banner rather than closing over an
-    /// edit it did not keep.
+    /// a window with no Protocol behind it (a chart spec, a shipped start) and
+    /// for a Protocol it may not write to, where the Save verb writes no file
+    /// and this cannot write one either; that window says so in a banner, with
+    /// the greyed Save's own sentence, rather than closing over an edit it did
+    /// not keep.
     fn save_for_close_with_reopen(
         &mut self,
         ctx: &egui::Context,
         reopen_promoted: PromoteReopen,
     ) -> bool {
+        // An add's worker is rewriting the files each of these writes.
+        if self.refuse_save_while_adding(ctx).is_some() {
+            return false;
+        }
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
         // only unsaved work was the buffer has nothing left to write. The model pane's draft and
         // dirty step SQL buffers are settled with it.
@@ -1255,13 +1269,20 @@ impl MeridianApp {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {
+                // A held Protocol's failure goes up under the banner its next
+                // good Save takes down.
+                let (banner, title) = if self.held_protocol_dir().is_some() {
+                    ("save-protocol", "Could not save changes")
+                } else {
+                    ("save-chart", "Could not save this chart")
+                };
+                let why = match self.availability_of(super::SAVE_PROTOCOL) {
+                    Some(brightfield_keys::Availability::Missing(why)) => why,
+                    _ => super::situation::NO_PROTOCOL_TO_SAVE_INTO.to_string(),
+                };
                 self.notifications.raise(
-                    Notification::new(
-                        NotificationId::new("save-chart"),
-                        Severity::Error,
-                        "Could not save this chart",
-                    )
-                    .body("Open or create a Protocol before saving this chart."),
+                    Notification::new(NotificationId::new(banner), Severity::Error, title)
+                        .body(why),
                 );
                 false
             }

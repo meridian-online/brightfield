@@ -95,7 +95,8 @@ impl RunTableCopy {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "brightfield-run-table-{}-{}",
+            "{}{}-{}",
+            crate::node_rows::RUN_TABLE_FOLDER,
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -529,6 +530,17 @@ impl MeridianApp {
             .doc
             .model
             .set_panel_tiles(self.tiles.is_some());
+        // A move reads the node's rows from the database an add of sources is
+        // writing, so it waits for the add to land.
+        if self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| self.adding_to(&source.dir))
+        {
+            return;
+        }
         match self.node_the_canvas_wants() {
             Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));

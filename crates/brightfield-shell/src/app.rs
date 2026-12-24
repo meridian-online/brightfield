@@ -315,6 +315,7 @@ pub(crate) struct ChartStash {
     authored: Option<Authored>,
     stacked_tiles: Option<usize>,
     unread_chart: Option<std::path::PathBuf>,
+    generated_text_saved: bool,
     protocol_tables: Vec<String>,
     layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
@@ -526,6 +527,11 @@ pub struct ChartDoc {
     /// step is in front is the window's to know and the editor holds no handle
     /// on the window ([`Self::step_sql`]).
     step_sql: Option<(String, String)>,
+    /// **Whether the window holds a Protocol to save, and whether Save can act
+    /// on it now**: `None` with no Protocol. The window sets it each frame, as
+    /// it does [`Self::step_sql`], for the editor to offer the Protocol's save
+    /// beside its own ([`Self::protocol_save`]).
+    protocol_save: Option<bool>,
     /// What the Editor drew on its last frame, left here by the pane for a
     /// reader that cannot reach pane state ([`Self::editor_drawn`]).
     editor_drawn: Option<EditorDrawn>,
@@ -544,6 +550,9 @@ pub struct ChartDoc {
     /// The `op:` operator step form currently open in the inspector's
     /// Operation section ([`Self::making_operator`]).
     making_operator: Option<crate::operator_form::MakingOperator>,
+    /// The step settings form currently open in the inspector's Operation
+    /// section ([`Self::making_settings`]).
+    making_settings: Option<crate::step_settings::MakingSettings>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -564,6 +573,12 @@ pub struct ChartDoc {
     /// keeps the unread text as the version it replaces; nothing is placed into the unread text.
     /// Cleared by the Save that replaces it, and whenever the document is replaced.
     unread_chart: Option<std::path::PathBuf>,
+    /// Whether the YAML editor saved its text into the generated file
+    /// [`Self::spec_path`] names ([`Self::note_generated_text_saved`]). That
+    /// file is a temporary one, so the text is unsaved work until a Save writes
+    /// it to a chart file of the Protocol's. Cleared by that Save, and whenever
+    /// the document is replaced.
+    generated_text_saved: bool,
     /// The next order stamp: one counter for kept statements and applied grid
     /// views, so what was made first can be recorded first.
     next_stamp: u64,
@@ -964,17 +979,20 @@ impl ChartDoc {
             exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
+            protocol_save: None,
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
             making_check: None,
             making_by_example: None,
             making_operator: None,
+            making_settings: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
             views_are_steps: true,
             unread_chart: None,
+            generated_text_saved: false,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -1079,17 +1097,20 @@ impl ChartDoc {
             exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
+            protocol_save: None,
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
             making_check: None,
             making_by_example: None,
             making_operator: None,
+            making_settings: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
             views_are_steps: true,
             unread_chart: None,
+            generated_text_saved: false,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -1261,6 +1282,8 @@ impl ChartDoc {
         self.row_marks.clear();
         self.views_are_steps = true;
         self.unread_chart = None;
+        self.generated_text_saved = false;
+        self.protocol_save = None;
         self.pending_settled = false;
         self.typed.clear();
         self.typed_stamps.clear();
@@ -1370,6 +1393,7 @@ impl ChartDoc {
             authored: self.authored.take(),
             stacked_tiles: self.stacked_tiles.take(),
             unread_chart: self.unread_chart.take(),
+            generated_text_saved: std::mem::take(&mut self.generated_text_saved),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             layer_profiles: std::mem::take(&mut self.layer_profiles),
             drawn_over: self.drawn_over.take(),
@@ -1403,6 +1427,7 @@ impl ChartDoc {
         self.authored = stash.authored;
         self.stacked_tiles = stash.stacked_tiles;
         self.unread_chart = stash.unread_chart;
+        self.generated_text_saved = stash.generated_text_saved;
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
         self.drawn_over = stash.drawn_over;
@@ -1525,12 +1550,15 @@ impl ChartDoc {
     /// previewing and has not kept ([`Self::preview_shelf_column`]), nor a
     /// version the Versions panel's cursor is drawing
     /// ([`Self::move_version_cursor`]). A column kept while its page loads on a
-    /// worker is one from the keep. A Save that wrote the edits clears it
-    /// ([`Self::save_chart_at`]); one that could not leaves it.
+    /// worker is one from the keep. Text the YAML editor saved into a generated
+    /// file is one too, since no file of the Protocol's holds it. A Save that
+    /// wrote the edits clears it ([`Self::save_chart_at`]); one that could not
+    /// leaves it.
     #[must_use]
     pub fn has_unsaved_edit(&self) -> bool {
         !self.pending_edits.is_empty()
             || self.stepped_back.is_some()
+            || self.generated_text_saved
             || self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
     }
 
@@ -2101,11 +2129,23 @@ impl ChartDoc {
     /// Whether there is a dashboard to draw.
     ///
     /// A composed dashboard's size is the union of its placed plots' rects, and
-    /// [`crate::pipeline::compose_spec`] fails outright rather than returning a
-    /// dashboard with none, so zero area means zero plots.
+    /// [`crate::pipeline::compose_spec`] fails outright when it lays plots out
+    /// and draws no mark. A table with no chart composes to a blank page of one
+    /// pixel ([`Self::has_no_charts`]), so zero area means no dashboard is
+    /// loaded here, as while a Protocol is open without a chart.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.composed.width == 0 || self.composed.height == 0
+    }
+
+    /// Whether the page is a table's with no chart on it: the table has no
+    /// column to chart, and its rows are in the grid. Not [`Self::is_empty`],
+    /// which is no dashboard loaded here.
+    #[must_use]
+    pub fn has_no_charts(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| crate::pipeline::page_has_no_charts(live.spec()))
     }
 
     /// The dashboard's title, or the product's if the spec named none.

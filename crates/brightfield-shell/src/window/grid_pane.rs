@@ -1365,7 +1365,7 @@ impl MeridianApp {
                     &source.dir,
                     &relation,
                     confined,
-                    self.run_in_progress(),
+                    self.run_in_progress() || self.runs_folder(&source.dir),
                     keep,
                 ) {
                     return None;

@@ -17,10 +17,11 @@
 //! its pill and its inspector show. Rediscover ([`REDISCOVER_MODEL`]) runs discovery again and
 //! folds what it proposes around what the analyst decided.
 //!
-//! Discovery's full pass runs on a worker, after the open and after each Rediscover, while the
-//! pane shows the sample pass's model and the analyst works on it. The window polls it each frame
-//! ([`ModelPane::poll_discovery`]); when it lands, it is folded into the model as it stands then,
-//! once any hand edit waiting in the file view has been read, and saved when that changes it.
+//! Discovery's passes run on a worker while the analyst works on the model the pane shows: the
+//! full pass after the open, and the sample pass then the full pass after each Rediscover. The
+//! window polls the running pass each frame ([`ModelPane::poll_discovery`]); when it lands, it is
+//! folded into the model as it stands then, once any hand edit waiting in the file view has been
+//! read, and saved when that changes it.
 //!
 //! What is selected belongs to the pane, not to a view: a click on a card or a join on the
 //! diagram, or on a row of the list, selects it, and in either view what is not connected to the
@@ -68,7 +69,9 @@ use meridian_design::{semantic, spacing};
 
 use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
-use crate::discovery::{sample_pass, write_model_file, Discovery, Dovetail, FullPass, MODEL_FILE};
+use crate::discovery::{
+    write_model_file, Answer, Discovery, Dovetail, Pass, RunningPass, MODEL_FILE,
+};
 use crate::editor::Access;
 use crate::model_file::{self, Kept};
 use crate::model_inspector::{self, Inspected, InspectorDrawn, ModelAction, ModelPicker};
@@ -96,10 +99,9 @@ const SHOW_VIEW: [(&str, ModelView); 3] = [
     ("show-model-file", ModelView::File),
 ];
 
-/// How long the file view's text must rest after an edit before it is read, in milliseconds: the
-/// shell's typing pause, [`crate::typed_sql::TYPED_PAUSE`].
-#[allow(clippy::cast_possible_truncation)] // 300 ms fits a u64
-pub const FILE_PAUSE_MS: u64 = crate::typed_sql::TYPED_PAUSE.as_millis() as u64;
+/// How long the file view's text must rest after an edit before it is read, in milliseconds.
+/// Longer than [`crate::typed_sql::TYPED_PAUSE`], whose reads run on data already loaded.
+pub const FILE_PAUSE_MS: u64 = 300;
 
 /// The width of the Discard edit control at the end of a refused edit's error line.
 const DISCARD_WIDTH: f32 = 96.0;
@@ -152,7 +154,7 @@ pub fn model_palette_verbs() -> Vec<&'static str> {
 }
 
 /// The verbs that change the model, each acting on the selection.
-pub const RESHAPE_VERBS: [&str; 10] = [
+pub const RESHAPE_VERBS: [&str; 11] = [
     "keep-join",
     "drop-join",
     "add-join",
@@ -160,6 +162,7 @@ pub const RESHAPE_VERBS: [&str; 10] = [
     "set-role",
     "fold-table",
     "unfold-table",
+    "split-combined-table",
     "leave-out-table",
     "include-table",
     "retype-column",
@@ -168,7 +171,7 @@ pub const RESHAPE_VERBS: [&str; 10] = [
 /// The verb that runs discovery again and folds what it proposes around the analyst's decisions.
 pub const REDISCOVER_MODEL: &str = "rediscover-model";
 
-/// How long a full pass held for an edit whose file could not be written waits before it tries
+/// How long a discovery pass held for an edit whose file could not be written waits before it tries
 /// the write again, in milliseconds.
 pub const WRITE_RETRY_MS: u64 = 2_000;
 
@@ -221,7 +224,8 @@ pub struct ListRowActionsDrawn {
 pub struct ModelDrawn {
     /// The view the body was drawn as.
     pub view: Option<ModelView>,
-    /// The summary line and, when files were passed over, the line naming them.
+    /// The summary line; what the model was found from, when discovery recorded it; when files
+    /// were passed over, the line naming them; and what came of the last action.
     pub header: Vec<String>,
     /// The header action buttons beside the view switch (`+ Add join`, `Rediscover`).
     pub header_buttons: Vec<HeaderButtonDrawn>,
@@ -337,17 +341,17 @@ pub struct ModelPane {
     drag_from_port: bool,
     /// Relationship whose edge pill was right-clicked on the diagram, while its context menu lasts.
     context_edge: Option<String>,
-    /// Discovery's full pass, while it runs on its worker.
-    full_pass: Option<FullPass>,
-    /// The full pass's answer once it has landed, while it waits for the file view's edit to be
-    /// settled before it is folded in.
-    landed: Option<Result<Model, String>>,
-    /// When a held full pass next tries the write of an edit whose file could not be written, on
+    /// Discovery's pass, while it runs on its worker.
+    running_pass: Option<RunningPass>,
+    /// A pass's answer once it has landed, while it waits for the file view's edit to be settled
+    /// before it is folded in.
+    landed: Option<(Pass, Answer)>,
+    /// When a held pass next tries the write of an edit whose file could not be written, on
     /// the frame clock, so a folder that refuses it is not written to on every poll.
     write_retry_due: Option<u64>,
     /// Optional pre-run drain handle invoked before any `arc` subprocess opens
-    /// the Protocol database for writing (including editor pause and full-pass
-    /// discovery runs).
+    /// the Protocol database for writing (including the runs after an editor pause
+    /// and after a discovery pass lands).
     before_run: Option<crate::join_profile_worker::JoinProfileDrainHandle>,
 }
 
@@ -438,7 +442,7 @@ impl ModelPane {
             drag_wire: None,
             drag_from_port: false,
             context_edge: None,
-            full_pass: None,
+            running_pass: None,
             landed: None,
             write_retry_due: None,
             before_run: None,
@@ -693,7 +697,7 @@ impl ModelPane {
 
     /// Settle the file view's edit before anything writes the model, runs it or folds discovery
     /// into it, so none of them works from the model before the edit or puts the file's text over
-    /// it: Save, a reshape or an inspector action, Rediscover, Run, and a full pass landing all
+    /// it: Save, a reshape or an inspector action, Rediscover, Run, and a discovery pass landing all
     /// come through here. An edit still waiting out its pause is read, and so is one read before
     /// that was refused or whose file could not be written, which may read or write now.
     ///
@@ -717,7 +721,7 @@ impl ModelPane {
         }
     }
 
-    /// Let the selection go when the model no longer holds it.
+    /// Let the selection and the open picker go when the model no longer holds their subject.
     fn let_go_of_what_is_gone(&mut self) {
         let held = match &self.focus.selected {
             Some(Selection::Dataset(name)) => self.model.datasets.iter().any(|d| d.name == *name),
@@ -728,6 +732,16 @@ impl ModelPane {
         };
         if !held {
             self.focus.selected = None;
+        }
+        // A picker asks about a table or join, which may have gone while it was open.
+        let asks_of_what_is_gone = self.picker.as_ref().is_some_and(|p| match p.subject() {
+            Selection::Dataset(name) => !self.model.datasets.iter().any(|d| d.name == name),
+            Selection::Relationship(name) => {
+                !self.model.relationships.iter().any(|r| r.name == name)
+            }
+        });
+        if asks_of_what_is_gone {
+            self.picker = None;
         }
     }
 
@@ -815,6 +829,18 @@ impl ModelPane {
                     Ok(ModelAction::Unfold(name))
                 } else {
                     Err(format!("{name} is not folded into another table"))
+                }
+            }),
+            "split-combined-table" => table().and_then(|name| {
+                let combined = self
+                    .model
+                    .datasets
+                    .iter()
+                    .any(|d| d.name == name && d.meta.combination.is_some());
+                if combined {
+                    Ok(ModelAction::Split(name))
+                } else {
+                    Err(format!("{name} is not combined from other tables"))
                 }
             }),
             // Each of these two refuses a table already as it would leave it, so a stray key
@@ -1074,6 +1100,7 @@ impl ModelPane {
             ModelAction::Drop(relationship) => Edit::DropJoin { relationship },
             ModelAction::ChangeRole { dataset, role } => Edit::SetRole { dataset, role },
             ModelAction::Unfold(dataset) => Edit::Unfold { dataset },
+            ModelAction::Split(dataset) => Edit::Split { dataset },
             ModelAction::LeaveOut(dataset) => Edit::Exclude { dataset },
             ModelAction::Include(dataset) => Edit::Include { dataset },
             ModelAction::Edit(edit) => edit,
@@ -1189,12 +1216,8 @@ impl ModelPane {
                 self.focus.selected = Some(Selection::Relationship(rel_name));
             }
         }
-        // A dropped join is gone from the model, and so is anything selected on it.
-        if let Some(Selection::Relationship(name)) = &self.focus.selected {
-            if !self.model.relationships.iter().any(|r| r.name == *name) {
-                self.focus.selected = None;
-            }
-        }
+        // A dropped join or a split table is gone from the model, and so is its selection.
+        self.let_go_of_what_is_gone();
         match saved {
             Ok(()) => {
                 if let Some(step) = drop_plan
@@ -1212,12 +1235,10 @@ impl ModelPane {
 
     /// Run `discovery` over the Protocol again and fold what it proposes into the model: what the
     /// analyst decided stays as it is, and what Dovetail decided takes the fresh pass. The sample
-    /// pass is folded in and saved, as an action's model is, before this answers, so the window
-    /// waits for the sample pass's child to finish; the full pass
-    /// then runs on a worker, in place of any still running, which is told to stop, and lands
-    /// through [`Self::poll_discovery`]. The full pass starts only once the sample's save is
-    /// written, so it reads the folder as the save left it. What came of it stands in the status
-    /// line.
+    /// pass runs on a worker, in place of any pass still running, which is told to stop, and this
+    /// answers at once. It lands through [`Self::poll_discovery`], which folds it in, saves it as
+    /// an action's model is, and then starts the full pass, so the full pass reads the folder as
+    /// the save left it. What came of the sample stands in the status line.
     pub fn rediscover(&mut self, discovery: impl Discovery + Send + 'static) -> Dispatched {
         let dispatched = self.rediscovered(Box::new(discovery));
         self.say(&dispatched);
@@ -1228,51 +1249,41 @@ impl ModelPane {
         if let Err(e) = self.settle_file_edit() {
             return Dispatched::Failed(e);
         }
-        // A pass still running, or landed and waiting, answers for a model this one replaces.
-        self.full_pass = None;
-        self.landed = None;
-        self.write_retry_due = None;
-        let model = match sample_pass(&*discovery, &self.protocol, Some(&self.model)) {
-            Ok(model) => model,
-            Err(e) => return Dispatched::Failed(format!("Discovery failed: {e}")),
-        };
-        let dispatched = if model == self.model {
-            Dispatched::Done("The sample pass found nothing to change".to_string())
-        } else {
-            self.picker = None;
-            let saved = self.save_model(model);
-            self.let_go_of_what_is_gone();
-            match saved {
-                Ok(()) => Dispatched::Done(
-                    "Discovered the model again from a sample, around what you decided".to_string(),
-                ),
-                // The full pass still runs: it folds into the model as the failed save left it.
-                Err(e) => Dispatched::Failed(e),
-            }
-        };
-        self.full_pass = Some(FullPass::start(discovery, &self.protocol));
-        dispatched
+        // It takes the place of a pass still running, or landed and waiting, which answers for a
+        // model this one replaces.
+        self.start_pass(discovery, Pass::Sample);
+        Dispatched::Done("Discovering the model again from a sample".to_string())
     }
 
     /// Run `discovery`'s full pass over the Protocol on a worker, in place of any still running,
-    /// which is told to stop, to land through [`Self::poll_discovery`]. The window starts one when the pane opens, whose
-    /// model is the sample pass's.
+    /// which is told to stop, to land through [`Self::poll_discovery`]. The window starts one when
+    /// the pane opens, whose model is the sample pass's.
     pub fn start_full_pass(&mut self, discovery: impl Discovery + Send + 'static) {
+        self.start_pass(Box::new(discovery), Pass::Full);
+    }
+
+    fn start_pass(&mut self, discovery: Box<dyn Discovery + Send>, pass: Pass) {
         self.landed = None;
         self.write_retry_due = None;
-        self.full_pass = Some(FullPass::start(Box::new(discovery), &self.protocol));
+        // The old pass is told to stop before the new one starts, so one whose worker is slow to
+        // begin never takes itself for the newer.
+        self.running_pass = None;
+        self.running_pass = Some(RunningPass::start(discovery, &self.protocol, pass));
     }
 
-    /// Whether discovery's full pass is still to land, or has landed and waits for the file
-    /// view's edit to be settled, so the window keeps polling.
+    /// Whether a discovery pass is still to land, or has landed and waits for the file view's
+    /// edit to be settled, so the window keeps polling.
     #[must_use]
     pub fn discovering(&self) -> bool {
-        self.full_pass.is_some() || self.landed.is_some()
+        self.running_pass.is_some() || self.landed.is_some()
     }
 
-    /// Fold discovery's full pass into the model once it has landed, and answer what came of it;
-    /// `None` while it runs, while a hand edit in the file view waits out its pause, or while
-    /// the edit does not settle (`settle_file_edit`): one that does not read, or whose
+    /// Fold discovery's running pass into the model once it has landed, and answer what came of
+    /// it; a sample pass that lands is followed by the full pass, started once the sample's save
+    /// is written.
+    ///
+    /// Answers `None` while the pass runs, while a hand edit in the file view waits out its
+    /// pause, or while the edit does not settle (`settle_file_edit`): one that does not read, or whose
     /// file cannot be written. The fold then sees the model the edit made. A fold that changes the
     /// model saves it, as an action's model is, and says so in the status line, as a failed pass
     /// does; what the analyst decided stays as it is.
@@ -1286,9 +1297,10 @@ impl ModelPane {
             return None;
         }
         if self.landed.is_none() {
-            let answer = self.full_pass.as_ref()?.try_take()?;
-            self.full_pass = None;
-            self.landed = Some(answer);
+            let running = self.running_pass.as_ref()?;
+            let landed = (running.pass(), running.try_take()?);
+            self.running_pass = None;
+            self.landed = Some(landed);
         }
         if self.draft_unwritten && self.write_retry_due.is_some_and(|due| now_ms < due) {
             return None;
@@ -1300,47 +1312,72 @@ impl ModelPane {
             return None;
         }
         self.write_retry_due = None;
-        let answer = self.landed.take()?;
-        Some(self.fold_full_pass(answer))
+        let (pass, answer) = self.landed.take()?;
+        Some(self.fold_pass(pass, answer))
     }
 
-    /// [`Self::poll_discovery`], waiting for the full pass to land, and reading an edit still
-    /// waiting out its pause rather than waiting for it: `None` when no pass is out, or the edit
-    /// does not settle.
+    /// [`Self::poll_discovery`], waiting for the running pass to land, and for the full pass when
+    /// that was a sample pass, and reading an edit still waiting out its pause rather than waiting for it.
+    /// Answers what came of the last pass folded in: `None` when no pass is out, or the edit does
+    /// not settle.
     pub fn finish_discovery(&mut self) -> Option<Dispatched> {
-        if self.full_pass.is_none() && self.landed.is_none() {
-            return None;
+        let mut last = None;
+        while self.discovering() && self.settle_file_edit().is_ok() {
+            let (pass, answer) = match self.landed.take() {
+                Some(landed) => landed,
+                None => {
+                    let running = self.running_pass.take()?;
+                    (running.pass(), running.wait())
+                }
+            };
+            last = Some(self.fold_pass(pass, answer));
         }
-        self.settle_file_edit().ok()?;
-        let answer = match self.landed.take() {
-            Some(answer) => answer,
-            None => self.full_pass.take()?.wait(),
-        };
-        Some(self.fold_full_pass(answer))
+        last
     }
 
-    /// Fold the full pass's `answer` into the model as it stands.
-    fn fold_full_pass(&mut self, answer: Result<Model, String>) -> Dispatched {
-        let full = match answer {
-            Ok(full) => full,
+    /// Fold what `pass` answered into the model as it stands, and start the full pass after a
+    /// sample pass that answered.
+    fn fold_pass(&mut self, pass: Pass, answer: Answer) -> Dispatched {
+        let (proposed, discovery) = match answer {
+            Ok(answered) => answered,
             Err(e) => {
-                let failed = Dispatched::Failed(format!("The full discovery pass failed: {e}"));
+                let failed = Dispatched::Failed(match pass {
+                    Pass::Sample => format!("Discovery failed: {e}"),
+                    Pass::Full => format!("The full discovery pass failed: {e}"),
+                });
                 self.say(&failed);
                 return failed;
             }
         };
-        let model = merge_discovery(&self.model, &full);
-        if model == self.model {
-            // The status line keeps what the analyst last did.
-            return Dispatched::Done("The full pass found nothing to change".to_string());
-        }
-        let saved = self.save_model(model);
-        self.let_go_of_what_is_gone();
-        let dispatched = match saved {
-            Ok(()) => Dispatched::Done("Folded in the full pass, around what you decided".into()),
-            Err(e) => Dispatched::Failed(e),
+        let model = merge_discovery(&self.model, &proposed);
+        let changed = model != self.model;
+        let dispatched = if changed {
+            let saved = self.save_model(model);
+            self.let_go_of_what_is_gone();
+            match (saved, pass) {
+                (Ok(()), Pass::Sample) => Dispatched::Done(
+                    "Discovered the model again from a sample, around what you decided".into(),
+                ),
+                (Ok(()), Pass::Full) => {
+                    Dispatched::Done("Folded in the full pass, around what you decided".into())
+                }
+                (Err(e), _) => Dispatched::Failed(e),
+            }
+        } else {
+            Dispatched::Done(match pass {
+                Pass::Sample => "The sample pass found nothing to change".to_string(),
+                Pass::Full => "The full pass found nothing to change".to_string(),
+            })
         };
-        self.say(&dispatched);
+        // A full pass that changes nothing leaves the status line with what the analyst last did.
+        if changed || pass == Pass::Sample {
+            self.say(&dispatched);
+        }
+        if pass == Pass::Sample {
+            // Started after the save, so it reads the folder as the save left it, and after a
+            // failed save too: it folds into the model as that left it.
+            self.start_pass(discovery, Pass::Full);
+        }
         dispatched
     }
 
@@ -1778,6 +1815,10 @@ impl ModelPane {
         let summary = self.summary_line();
         ui.label(egui::RichText::new(&summary).color(primary));
         drawn.header.push(summary);
+        if let Some(provenance) = model_inspector::provenance_line(&self.model) {
+            ui.label(egui::RichText::new(&provenance).color(secondary));
+            drawn.header.push(provenance);
+        }
         if let Some(skipped) = self.skipped_line() {
             ui.label(egui::RichText::new(&skipped).color(secondary));
             drawn.header.push(skipped);
@@ -2913,14 +2954,27 @@ fn list_line(row: &ListRow) -> String {
         } => format!("Possible join {relationship}: {edge_text}"),
         ListRow::Table {
             role,
+            marginal,
             name,
+            parts,
+            combined_into,
             rows,
             key,
             fields,
             folded,
             joins,
         } => {
-            let mut text = format!("{} · {name}", model_inspector::role_label(*role));
+            let mut text = format!(
+                "{}{} · {name}",
+                model_inspector::role_label(*role),
+                if *marginal { " (marginal)" } else { "" }
+            );
+            if let Some(combined) = combined_into {
+                text.push_str(&format!(" · part of {combined}"));
+            }
+            if !parts.is_empty() {
+                text.push_str(&format!(" · combines {}", parts.join(", ")));
+            }
             if let Some(rows) = rows {
                 text.push_str(&format!(
                     " · {} rows",
@@ -3021,6 +3075,7 @@ fn edit_said(edit: &Edit) -> String {
             format!("{dataset} is now {}", model_inspector::role_label(*role))
         }
         Edit::Unfold { dataset } => format!("Unfolded {dataset}"),
+        Edit::Split { dataset } => format!("Split {dataset} into its tables"),
         Edit::Exclude { dataset } => format!("Left {dataset} out of the model"),
         Edit::Include { dataset } => format!("Brought {dataset} back into the model"),
         Edit::AddJoin {

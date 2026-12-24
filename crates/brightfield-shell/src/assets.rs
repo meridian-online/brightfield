@@ -452,11 +452,10 @@ impl PreflightJob {
         let worker_dir = dir.to_path_buf();
         std::thread::spawn(move || {
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
-            let out = arc_with_args(
-                &runner,
-                &worker_dir,
-                &["run", "--preflight-assets", "--json"],
-            );
+            let params = crate::run_params::args(&worker_dir);
+            let mut args = vec!["run", "--preflight-assets", "--json"];
+            args.extend(params.iter().map(String::as_str));
+            let out = arc_with_args(&runner, &worker_dir, &args);
             let result = if out.succeeded {
                 serde_json::from_str::<PreflightReport>(&out.stdout)
                     .map_err(|e| format!("arc preflight output did not read as JSON: {e}"))
@@ -558,9 +557,17 @@ impl AssetsListJob {
                         succeeded: out.status.success(),
                     };
                     if parsed_out.succeeded {
-                        serde_json::from_str::<StorageSummary>(&parsed_out.stdout).map_err(|e| {
-                            format!("arc assets list output did not read as JSON: {e}")
-                        })
+                        serde_json::from_str::<StorageSummary>(&parsed_out.stdout)
+                            .map(|mut summary| {
+                                crate::earlier_examples::add_row(
+                                    &mut summary,
+                                    protocol_dir.as_deref(),
+                                );
+                                summary
+                            })
+                            .map_err(|e| {
+                                format!("arc assets list output did not read as JSON: {e}")
+                            })
                     } else {
                         Err(refusal_from_output(
                             &parsed_out,
@@ -682,6 +689,26 @@ pub fn run_asset_action(
                 "arc assets command exited without reporting a reason",
             ))
         };
+        tx.send(result).ok();
+        wake();
+    });
+    AssetActionJob {
+        outcome,
+        done: false,
+    }
+}
+
+/// Clear the unchanged earlier versions of the examples on a worker, keeping
+/// the Protocol in `open` ([`crate::earlier_examples::clear`]). arc is not
+/// asked: the examples' folders are Brightfield's own.
+#[must_use]
+pub fn clear_earlier_examples(
+    open: Option<PathBuf>,
+    wake: impl Fn() + Send + 'static,
+) -> AssetActionJob {
+    let (tx, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = crate::earlier_examples::clear(open.as_deref()).map(|()| String::new());
         tx.send(result).ok();
         wake();
     });

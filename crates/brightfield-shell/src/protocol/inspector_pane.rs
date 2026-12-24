@@ -117,6 +117,14 @@ impl Item<ProtocolDoc> for InspectorPane {
                 cx.request_repaint();
             }
         }
+        if let Some(view) = &doc.step_settings {
+            let refusal = doc.edit_step_refusal.as_deref();
+            if crate::step_settings::draw_view(ui, view, refusal, mode) {
+                let step = view.step.clone();
+                doc.ask_step_settings(&step);
+                cx.request_repaint();
+            }
+        }
         if asset_facts_present {
             let facts = doc.model.inspector(doc.canvas_holds.node());
             let checks = doc.model.checks_on(&facts.address);

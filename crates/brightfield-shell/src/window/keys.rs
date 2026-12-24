@@ -687,6 +687,7 @@ impl MeridianApp {
                 && self.charts.doc.making_check().is_none()
                 && self.charts.doc.making_by_example().is_none()
                 && self.charts.doc.making_operator().is_none()
+                && self.charts.doc.making_settings().is_none()
                 && self.refuse_key(ctx, SAVE_PROTOCOL)
             {
                 return;

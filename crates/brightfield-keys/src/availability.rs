@@ -92,9 +92,8 @@ pub enum Condition {
     /// or a folder, one whose panels it holds as tiles, or the one the model
     /// pane is over. A chart spec and a shipped start are neither.
     ProtocolToRun,
-    /// The window holds something Save the spec writes: a Protocol made from a
-    /// data file or a folder, or a panel open from its tile.
-    ProtocolToSave,
+    /// The YAML editor holds changes its file does not.
+    EditorChanges,
     /// The Protocol is a folder on disk, as one opened or made is. A chart
     /// spec, and a start that ships as a graph alone, have no folder.
     ProtocolFolder,
@@ -263,8 +262,8 @@ impl Need {
             Need::Condition(Condition::ProtocolToRun) => {
                 "{command} needs a Protocol. Open one, or open a data file or a folder."
             }
-            Need::Condition(Condition::ProtocolToSave) => {
-                "{command} needs a Protocol to save. Open a data file or a folder, or open a chart from the Protocol gallery."
+            Need::Condition(Condition::EditorChanges) => {
+                "Nothing to save in the editor: its text matches the file."
             }
             Need::Condition(Condition::ProtocolFolder) => {
                 "{command} needs a Protocol kept in a folder. Open a Protocol folder first."
@@ -616,8 +615,8 @@ mod tests {
             Condition::SelectionHeld => Some(Condition::EditToTakeBack),
             Condition::EditToTakeBack => Some(Condition::UnsavedWork),
             Condition::UnsavedWork => Some(Condition::ProtocolToRun),
-            Condition::ProtocolToRun => Some(Condition::ProtocolToSave),
-            Condition::ProtocolToSave => Some(Condition::ProtocolFolder),
+            Condition::ProtocolToRun => Some(Condition::EditorChanges),
+            Condition::EditorChanges => Some(Condition::ProtocolFolder),
             Condition::ProtocolFolder => Some(Condition::Trusted),
             Condition::Trusted => Some(Condition::TakesSources),
             Condition::TakesSources => Some(Condition::FileToReload),
@@ -721,39 +720,33 @@ mod tests {
         assert!(availability(&verb("open"), &Situation::default()).is_available());
     }
 
-    /// Run acts on a Protocol held as tiles or under the model pane, where
-    /// Save the spec has nothing to write.
+    /// The editor's save and the Protocol's wait on different work: changes in
+    /// the editor's text, and any change the window holds unsaved.
     #[test]
-    fn save_waits_on_something_to_write_where_run_can_act() {
+    fn the_editors_save_waits_on_the_editor_and_the_protocols_on_unsaved_work() {
         let s = Situation {
-            conditions: vec![
-                Condition::ProtocolToRun,
-                Condition::Trusted,
-                Condition::NotRunning,
-                Condition::SecretsSupplied,
-            ],
+            conditions: vec![Condition::UnsavedWork, Condition::Trusted],
             ..Situation::default()
         };
         assert_eq!(
-            availability(&verb("run-protocol"), &s),
+            availability(&verb("save-protocol"), &s),
             Availability::Available
         );
         assert_eq!(
             availability(&verb("save-spec"), &s),
             Availability::Missing(
-                "Save the spec needs a Protocol to save. Open a data file or a folder, or open \
-                 a chart from the Protocol gallery."
-                    .into()
+                "Nothing to save in the editor: its text matches the file.".into()
             )
         );
         let s = Situation {
-            conditions: vec![Condition::ProtocolToSave],
+            conditions: vec![Condition::EditorChanges],
             ..Situation::default()
         };
         assert_eq!(
             availability(&verb("save-spec"), &s),
             Availability::Available
         );
+        assert!(!availability(&verb("save-protocol"), &s).is_available());
     }
 
     #[test]

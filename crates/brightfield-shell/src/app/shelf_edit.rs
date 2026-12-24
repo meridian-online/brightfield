@@ -672,6 +672,15 @@ impl ChartDoc {
         true
     }
 
+    /// Say that `column` went nowhere, because no layer of the chart reads the
+    /// table it is in.
+    pub(crate) fn refuse_column_of_no_layer(&mut self, column: &str) {
+        self.interaction_fault = Some(ChartFault::new(
+            SHELF_REFUSED,
+            format!("No layer of this chart reads the table that holds {column}."),
+        ));
+    }
+
     /// Whether the kept page's plot at `plot` comes from a `chart:` entry,
     /// checked against the true kept ("now") page without disturbing any
     /// in-flight worker load. Raises [`NAMED_CHARTS_REFUSAL`] on refusal.
@@ -1476,10 +1485,13 @@ impl ChartDoc {
         self.keep_standing_preview(plot, layer, ShelfChannel::Mark, wire)
     }
 
-    /// **Append a mark layer reading `table_name` (backed by `data_path`) onto
-    /// `plot`**, rebuild the live session with `table_name` loaded, record the
-    /// edit for Save and `u` undo, and return the new layer's index in
-    /// [`crate::shelf_edit::shelf_layers`].
+    /// **Append a mark layer reading `table_name` onto `plot`**, rebuild the live
+    /// session, record the edit for Save and `u` undo under `label`, and return
+    /// the new layer's index in [`crate::shelf_edit::shelf_layers`].
+    ///
+    /// `data_path` is the file `table_name`'s rows are loaded from, and `None`
+    /// for a table the plot reads already, whose rows the session holds under
+    /// `table_name`.
     ///
     /// # Errors
     ///
@@ -1489,7 +1501,8 @@ impl ChartDoc {
         &mut self,
         plot: usize,
         table_name: &str,
-        data_path: &std::path::Path,
+        label: &str,
+        data_path: Option<&std::path::Path>,
         table_profiles: &[ColumnProfile],
     ) -> Result<usize, String> {
         self.settle_shelf_keep();
@@ -1509,7 +1522,7 @@ impl ChartDoc {
         let before_named_chart_paths = live.named_chart_paths().to_vec();
         let mut spec = before.clone();
         let already_in_data = spec.data.keys().any(|k| k.eq_ignore_ascii_case(table_name));
-        if !already_in_data {
+        if let Some(data_path) = data_path.filter(|_| !already_in_data) {
             spec.data.insert(
                 table_name.to_string(),
                 brightfield_spec::ast::DataSource {
@@ -1530,27 +1543,10 @@ impl ChartDoc {
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
-                self.layer_profiles
-                    .insert(table_name.to_lowercase(), table_profiles.to_vec());
-                if !self
-                    .protocol_tables
-                    .iter()
-                    .any(|t| t.eq_ignore_ascii_case(table_name))
-                {
-                    self.protocol_tables.push(table_name.to_string());
+                if let Some(data_path) = data_path {
+                    self.hold_layer_table(table_name, data_path, table_profiles);
                 }
-                if let Some(drawn) = self.drawn_over.as_mut() {
-                    if !drawn
-                        .rows
-                        .iter()
-                        .any(|(t, _)| t.eq_ignore_ascii_case(table_name))
-                    {
-                        drawn
-                            .rows
-                            .push((table_name.to_string(), data_path.to_path_buf()));
-                    }
-                }
-                let words = format!("add layer: {table_name}");
+                let words = format!("add layer: {label}");
                 self.shelf_undo.push(
                     before,
                     KeptShelfEdit {
@@ -1573,9 +1569,41 @@ impl ChartDoc {
         }
     }
 
+    /// Keep what a layer over a table new to the page brought with it: its
+    /// columns, its name for Save to write in place of its file, and its rows'
+    /// file.
+    fn hold_layer_table(
+        &mut self,
+        table_name: &str,
+        data_path: &std::path::Path,
+        table_profiles: &[ColumnProfile],
+    ) {
+        self.layer_profiles
+            .insert(table_name.to_lowercase(), table_profiles.to_vec());
+        if !self
+            .protocol_tables
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(table_name))
+        {
+            self.protocol_tables.push(table_name.to_string());
+        }
+        if let Some(drawn) = self.drawn_over.as_mut() {
+            if !drawn
+                .rows
+                .iter()
+                .any(|(t, _)| t.eq_ignore_ascii_case(table_name))
+            {
+                drawn
+                    .rows
+                    .push((table_name.to_string(), data_path.to_path_buf()));
+            }
+        }
+    }
+
     /// **Remove `layer` from `plot`**, rebuild the live session, and record
-    /// the edit for Save and `u` undo. Returns whether a layer was removed.
-    pub fn remove_shelf_layer(&mut self, plot: usize, layer: usize) -> bool {
+    /// the edit for Save and `u` undo under `label`. Returns whether a layer was
+    /// removed.
+    pub fn remove_shelf_layer(&mut self, plot: usize, layer: usize, label: &str) -> bool {
         self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
@@ -1591,10 +1619,6 @@ impl ChartDoc {
         };
         let before = live.spec().clone();
         let before_named_chart_paths = live.named_chart_paths().to_vec();
-        let label = edit::plot_at_path(&before, &path.0)
-            .and_then(|p| crate::shelf_edit::shelf_layers(p).into_iter().nth(layer))
-            .and_then(|l| l.table)
-            .unwrap_or_else(|| format!("layer {}", layer + 1));
         let mut spec = before.clone();
         let edits = match crate::shelf_edit::remove_layer(&mut spec, &path, layer) {
             Ok(edits) => edits,
@@ -1942,24 +1966,27 @@ impl ChartDoc {
         let was = self.setting_text(plot, layer, &before, path, edit.channel, edit.row);
         let now = self.setting_text(plot, layer, &spec, &current_path, edit.channel, edit.row);
         // Only an axis has a range, which a scale or a summary changed there
-        // takes out; colour's domain is no range.
+        // puts back to auto; colour's domain is no range. The row is read before
+        // and after, since a range from `plotDefaults:` goes by a null written on
+        // the plot and not by a key taken out.
         let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
-        let takes_range_out = applied.iter().any(|e| {
-            matches!(
-                e,
-                ChartEdit::RemovePlotAttribute { key, .. } if key.ends_with("Domain")
-            )
-        });
-        let range_note = if axis && edit.row != crate::shelf::RANGE_ROW && takes_range_out {
-            let ends = self.setting_text(
+        let range = |spec, path| {
+            self.setting_text(
                 plot,
                 layer,
-                &before,
+                spec,
                 path,
                 edit.channel,
                 crate::shelf::RANGE_ROW,
-            );
-            format!(", and its range {ends} \u{2192} auto")
+            )
+        };
+        let range_note = if axis && edit.row != crate::shelf::RANGE_ROW {
+            let ends = range(&before, path);
+            if !ends.is_empty() && range(&spec, &current_path).is_empty() {
+                format!(", and its range {ends} \u{2192} auto")
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -2415,8 +2442,8 @@ impl ChartDoc {
 
     /// The words that add a range put back to auto to an edit's, from the spec
     /// `before` it: empty where `edits` take no range out. The range is the
-    /// edited axis's own, or the other's where the edit changed whether or how
-    /// that axis is summarised, which the words then name.
+    /// edited axis's own, or one named by its axis where the edit, of the other
+    /// axis or of the mark, changed whether or how that axis is summarised.
     fn range_note(
         &self,
         plot: usize,
@@ -2429,11 +2456,13 @@ impl ChartDoc {
             return String::new();
         };
         // Only an axis has a range: a column put on colour takes the old
-        // column's domain out, which is no range.
-        let (other, other_name) = match channel {
-            ShelfChannel::X => (ShelfChannel::Y, "y"),
-            ShelfChannel::Y => (ShelfChannel::X, "x"),
-            ShelfChannel::Mark | ShelfChannel::Colour => return String::new(),
+        // column's domain out, which is no range. A mark has neither axis of its
+        // own, so its words name whichever range went.
+        let axes = match channel {
+            ShelfChannel::X => [(ShelfChannel::X, "its"), (ShelfChannel::Y, "the y")],
+            ShelfChannel::Y => [(ShelfChannel::Y, "its"), (ShelfChannel::X, "the x")],
+            ShelfChannel::Mark => [(ShelfChannel::X, "the x"), (ShelfChannel::Y, "the y")],
+            ShelfChannel::Colour => return String::new(),
         };
         let path = ComponentPath(handle.path.clone());
         let mut after = before.clone();
@@ -2443,14 +2472,13 @@ impl ChartDoc {
             }
         }
         let mut note = String::new();
-        for (axis, whose) in [(channel, "its"), (other, other_name)] {
+        for (axis, whose) in axes {
             let range =
                 |spec| self.setting_text(plot, 0, spec, &path, axis, crate::shelf::RANGE_ROW);
             // Read with no scales drawn, a range that is not set has no words.
             let ends = range(before);
             if !ends.is_empty() && range(&after).is_empty() {
-                let the = if axis == channel { "" } else { "the " };
-                note.push_str(&format!(", and {the}{whose} range {ends} \u{2192} auto"));
+                note.push_str(&format!(", and {whose} range {ends} \u{2192} auto"));
             }
         }
         note

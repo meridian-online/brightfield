@@ -677,6 +677,37 @@ fn a_column_put_from_its_row_leaves_the_spec_the_bands_route_leaves() {
     }
 }
 
+/// With a second layer over the same table on the shelf, a column put from its
+/// row goes on that layer, whose cells the shelf shows, and the first layer
+/// keeps its own.
+#[test]
+fn a_column_put_from_its_row_goes_on_the_layer_the_shelf_is_on() {
+    let mut win = Window::fixture();
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    let held = win.app.protocol_model().table().cloned().expect("a table");
+    let ctx = win.ctx.clone();
+    assert!(win.app.add_layer_from_table(&ctx, &held));
+    win.settle();
+    assert_eq!(win.app.shelf_active_layer(), 1);
+    let y = |win: &Window| win.app.shelf_band().expect("a band").channels().y.clone();
+    win.app.select_shelf_layer(0);
+    win.settle();
+    let first = y(&win);
+    win.app.select_shelf_layer(1);
+    win.settle();
+
+    win.select_in_outline(INCOME);
+    win.chord(egui::Key::Y, "y");
+    assert_eq!(
+        y(&win),
+        brightfield_shell::shelf::Binding::Column(INCOME.to_string())
+    );
+    win.app.select_shelf_layer(0);
+    win.settle();
+    assert_eq!(y(&win), first, "the first layer moved");
+}
+
 /// The Protocol palette opens over the graph, where a split has no chart and
 /// rows to pair, so it greys Split with its sentence; choosing the row keeps
 /// the palette open and leaves the canvas as it was.

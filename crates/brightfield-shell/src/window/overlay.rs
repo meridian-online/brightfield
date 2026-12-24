@@ -86,6 +86,9 @@ pub(super) enum Overlay {
     PasteTable(Box<paste_sheet::PasteTableSheet>),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
+    /// Sources being added to the open Protocol on a worker, by name. It has no answer and stands
+    /// until the add lands, so nothing edits the Protocol's files while the add rewrites them.
+    Adding(String),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
     /// untick the ones to drop.
     OrganiseJoins(Box<crate::organise_joins::Organise>),
@@ -101,6 +104,9 @@ pub(super) enum Overlay {
     /// A menu rather than a modal, so it draws no scrim, but it holds the
     /// modal slot so no bare key reaches the grammar under it.
     ShareMenu(crate::share_menu::ShareMenu),
+    /// Where a step writes, asked before the form of an operation that writes a file and
+    /// from its destination field ([`crate::destination_picker`]).
+    Destination(Box<super::destination::DestinationSheet>),
     /// The Download confirmation sheet a Run raises when its Protocol needs a large downloaded
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
@@ -118,6 +124,9 @@ pub(super) enum Overlay {
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
 }
+
+/// What the sheet over an add says.
+const ADDING_BODY: &str = "Reading the data and checking its columns.";
 
 const EXPORT_REPORT_CONFIRM_TITLE: &str = "Export report with failed premise checks?";
 const EXPORT_REPORT_CONFIRM_ACTION: &str = "Export flagged PDF";
@@ -628,6 +637,7 @@ impl MeridianApp {
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
         let mut secrets_run_answer = None;
+        let mut destination_effect = crate::destination_picker::DestinationEffect::None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -691,14 +701,26 @@ impl MeridianApp {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
                 let before = card.text().to_owned();
-                let event = card.show(ctx, place, said.as_ref());
+                let event = card.show(ctx, place, said.as_ref(), &mut self.typed);
                 if let Some(typed) = self.typed.as_mut() {
                     let now = std::time::Instant::now();
                     if card.text() != before {
                         typed.edit(card.text(), now);
+                        // The grid drew before the edit, which may have
+                        // brought back the statement its rows are of.
+                        ctx.request_repaint();
+                    }
+                    // The grid previews the part of the statement the caret
+                    // is in, when it is in one.
+                    if let Some(caret) = card.caret() {
+                        typed.caret_at(card.text(), caret);
                     }
                     typed.tick(now);
                     if typed.poll() {
+                        ctx.request_repaint();
+                    }
+                    // The grid has drawn this frame, so it fades on the next.
+                    if typed.fade_once_said(now) {
                         ctx.request_repaint();
                     }
                     // Asked again each frame, because a frame drawn for any
@@ -706,6 +728,14 @@ impl MeridianApp {
                     // for.
                     if let Some(left) = typed.pause_left(now) {
                         ctx.request_repaint_after(left);
+                    }
+                    // Asked while the row this frame drew does not say the
+                    // refusal, though its wait may have ended since the row
+                    // was decided.
+                    if said.is_none() {
+                        if let Some(left) = typed.refusal_left(now) {
+                            ctx.request_repaint_after(left);
+                        }
                     }
                 }
                 close = false;
@@ -738,7 +768,8 @@ impl MeridianApp {
                             }
                             None => {
                                 if let Some(typed) = self.typed.as_mut() {
-                                    typed.read_now();
+                                    typed.ask();
+                                    ctx.request_repaint();
                                 }
                             }
                         }
@@ -905,6 +936,21 @@ impl MeridianApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
+            Overlay::Adding(what) => {
+                let title = format!("Adding {what}");
+                let chrome = ModalChrome::new().title(&title).without_esc_hint().narrow();
+                ModalLayer::show(ctx, "bf-overlay-adding", &chrome, |ui| {
+                    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(ADDING_BODY)
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    });
+                });
+                close = false;
+            }
             Overlay::OrganiseJoins(sheet) => {
                 // A modal card of the default width: its keys, Esc among them, are the sheet's,
                 // and a click on the backdrop closes it, changing nothing.
@@ -1041,6 +1087,13 @@ impl MeridianApp {
                 credentials_action = act;
                 close = dismissed;
             }
+            Overlay::Destination(sheet) => {
+                (destination_effect, close) = super::destination::draw_destination_overlay(
+                    ctx,
+                    sheet,
+                    &self.credentials_vault,
+                );
+            }
             Overlay::DefaultApp => {
                 // Enter is Make Brightfield the default and Esc is Not now, both read before the
                 // card draws so no button takes Enter and Esc dismisses immediately even on the
@@ -1174,7 +1227,7 @@ impl MeridianApp {
                 self.browser_adds(ctx, paths, joins, made_of);
             }
             Some((crate::sources_browser::Effect::GrantFolder, _)) => {
-                let home = std::env::home_dir().unwrap_or_default();
+                let home = crate::sources_browser::home();
                 // An ask already standing is answered first, and this one says it waits. With
                 // none standing, the panel is asked for as the analyst asked, with no banner,
                 // since nothing was held back.
@@ -1225,7 +1278,9 @@ impl MeridianApp {
             self.answer_which_chart(ctx, answer);
         }
         if let Some(table) = add_layer_table {
-            self.add_layer_from_table(ctx, &table);
+            if self.add_layer_from_table(ctx, &table) {
+                self.shelf_take_keys();
+            }
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
@@ -1254,6 +1309,7 @@ impl MeridianApp {
         if let Some(action) = credentials_action {
             self.perform_credentials_action(ctx, action);
         }
+        self.perform_destination_effect(ctx, destination_effect);
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
         }
@@ -1319,6 +1375,7 @@ impl MeridianApp {
             Overlay::PasteTable(_) => "paste-table",
             Overlay::Marks(_) => "marks",
             Overlay::SourcesBrowser(_) => "sources-browser",
+            Overlay::Adding(_) => "adding-sources",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
             Overlay::ShareProtocol(_) => "share-protocol",
@@ -1326,6 +1383,7 @@ impl MeridianApp {
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
+            Overlay::Destination(_) => "destination",
             Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
@@ -1337,7 +1395,7 @@ impl MeridianApp {
     /// Read off the delegate this window is holding rather than rebuilt from
     /// an allow table, because the allow table is the thing a test of this
     /// needs to be independent of: what a window offers is a property of that
-    /// window's state (`Self::has_protocol_to_save`), and a test that
+    /// window's state (`Self::availability_of`), and a test that
     /// re-derived the list from the same table could not see the two coming
     /// apart.
     #[must_use]

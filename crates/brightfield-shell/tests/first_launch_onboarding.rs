@@ -1816,3 +1816,67 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
     }
     std::env::remove_var(protocols_dir::PROTOCOLS_DIR_VAR);
 }
+
+/// Leaving a staged Protocol while sources are added to it removes its folder once the add ends,
+/// and says nothing of the add.
+#[test]
+fn discarding_a_staged_protocol_during_an_add_removes_it_once_the_add_ends() {
+    let _clean = clean_first_launch();
+    let panel = LateProtocolsPanel::default();
+    let csv = make_csv("staged-add-leave", "events.csv");
+    let second = make_csv("staged-add-leave-second", "visits.csv");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "cold launch");
+    harness.state().open_queue().push(OpenRequest::Path(csv));
+    step_checked(&mut harness, Some(&panel), 4, "after opening CSV");
+    if !managed() {
+        return;
+    }
+    let staged = harness
+        .state()
+        .staged_protocol_dir()
+        .expect("managed edition stages raw file");
+
+    harness.state_mut().set_opening_protocols_on_a_worker(true);
+    harness.state_mut().hold_worker_opens(true);
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::AddSource(second));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !harness.state().worker_open_read() {
+        assert!(std::time::Instant::now() < deadline, "the add was not read");
+        step_checked(&mut harness, Some(&panel), 1, "waiting for the add");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let ctx = harness.ctx.clone();
+    harness.state_mut().leave(&ctx, Leaving::Home);
+    step_checked(&mut harness, Some(&panel), 2, "Home during the add");
+    if harness.state().open_overlay() == Some("close-question") {
+        harness
+            .state_mut()
+            .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+        step_checked(&mut harness, Some(&panel), 2, "discarded during the add");
+    }
+    assert!(harness.state().front_door_is_live());
+    assert!(staged.is_dir(), "the folder stays while the add has it");
+
+    harness.state_mut().hold_worker_opens(false);
+    step_checked(&mut harness, Some(&panel), 3, "the add has ended");
+    assert!(!staged.exists(), "the discarded folder is gone");
+    let said: Vec<String> = harness
+        .state()
+        .notifications()
+        .iter()
+        .map(|n| format!("{}: {}", n.title, n.body.clone().unwrap_or_default()))
+        .collect();
+    assert!(
+        !said.iter().any(|n| n.contains("visits")),
+        "nothing is said of the add: {said:?}"
+    );
+}

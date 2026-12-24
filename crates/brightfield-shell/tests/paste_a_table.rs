@@ -106,3 +106,34 @@ fn a_second_paste_of_one_name_keeps_the_first_file() {
     assert_eq!(std::fs::read(dir.join("pasted.csv")).unwrap(), first);
     assert!(dir.join("pasted_2.csv").is_file());
 }
+
+/// The app adds on a worker: the file it wrote for the paste is deleted there
+/// when the add fails, and kept when it lands.
+#[test]
+fn a_paste_added_on_a_worker_leaves_no_file_when_it_fails() {
+    let mut win = scenes::data_file();
+    let (dir, before) = (folder(&win), sources(&win));
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app
+        .set_runner(Some(brightfield_shell::run::Runner::at("/usr/bin/false")));
+    paste(&mut win, TABLE);
+    win.key(egui::Key::Enter);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.open_overlay().is_some() {
+        assert!(std::time::Instant::now() < until, "the add did not end");
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(win.said().contains("pasted"), "no refusal: {}", win.said());
+    assert_eq!(sources(&win), before);
+    assert!(!dir.join("pasted.csv").exists(), "{}", win.said());
+
+    win.app
+        .set_runner(Some(brightfield_shell::run::Runner::at(env!(
+            "CARGO_BIN_EXE_brightfield-shell"
+        ))));
+    paste(&mut win, TABLE);
+    win.key(egui::Key::Enter);
+    landed(&mut win, before);
+    assert!(dir.join("pasted.csv").is_file(), "{}", win.said());
+}

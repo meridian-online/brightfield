@@ -6,8 +6,9 @@
 //! ([`mark_could_summarise`]), so the shelf writes no summary the saved file
 //! would not read back as one.
 //!
-//! **A bar starts on the average.** A bar over raw rows draws a group's rows
-//! in one place, so the edit that first gives a bar a column on each axis writes `avg`
+//! **A bar starts on the average.** A bar over raw rows stacks them to a
+//! total, which for a figure such as wind says mostly how many rows the group
+//! has, so the edit that first gives a bar a column on each axis writes `avg`
 //! beside it ([`settle`]). A bar whose summary was taken out keeps its rows
 //! when another column is put on it. Any other mark draws its rows until a
 //! summary is chosen, and keeps the one it has when its kind changes.
@@ -244,6 +245,51 @@ pub(super) fn column_edit(
     Some(write(plot, mark_ordinal, channel, func, column))
 }
 
+/// Put `mark`, a new mark over `table`, on the x and y `primary` draws, matching
+/// each column by its name in any case. A summary goes with its column. `mark`
+/// is left as it was where `table` lacks either column, or holds no numbers for
+/// a summary of one, or where either axis is neither a column nor a summary
+/// `mark` can draw.
+pub(super) fn start_on(mark: &mut Mark, primary: &Mark, table: &[ColumnProfile]) {
+    let named = |name: &str| {
+        table
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.name.clone())
+    };
+    let held = |channel: &str| {
+        if let Some((func, column)) = aggregate_of(primary, channel) {
+            let column = match column {
+                Some(column) => Some(named(column)?),
+                None => None,
+            };
+            let summarised = func == AggregateFunc::Count
+                || column
+                    .as_deref()
+                    .is_some_and(|c| classify_column(c, table) == ColClass::Numeric);
+            return summarised.then_some(SpecValue::Aggregate { func, column });
+        }
+        column_of(primary, channel)
+            .and_then(named)
+            .map(SpecValue::String)
+    };
+    let (Some(x), Some(y)) = (held("x"), held("y")) else {
+        return;
+    };
+    let mut started = mark.clone();
+    for (channel, value) in [("x", x), ("y", y)] {
+        started
+            .options
+            .insert(channel.to_string(), ValueOrParamRef::Value(value));
+    }
+    let drawable = ["x", "y"].into_iter().all(|channel| {
+        aggregate_of(&started, channel).is_none() || mark_could_summarise(&started, channel)
+    });
+    if drawable {
+        *mark = started;
+    }
+}
+
 /// Whether `column` is known from `table` to hold no numbers, so that rows
 /// holding it can be counted and nothing else.
 pub(crate) fn holds_no_numbers(column: &str, table: &[ColumnProfile]) -> bool {
@@ -287,12 +333,12 @@ pub(super) fn colour_follows(
         .map(|&(i, _)| i)
         .collect();
     // The plot has one colour scale. While another mark still paints by a column
-    // of its own, the scale's domain and kind are that column's and stay.
+    // of its own, the scale's domain and kind are that column's and stay, even
+    // where that column is the one the groups now are.
     let shared = before.iter().enumerate().any(|(i, mark)| {
         [super::COLOUR_KEY, "stroke"].into_iter().any(|key| {
-            column_of(mark, key).is_some_and(|held| {
-                held != column && !is_colour_literal(held) && !named.contains(&(i, held))
-            })
+            column_of(mark, key)
+                .is_some_and(|held| !is_colour_literal(held) && !named.contains(&(i, held)))
         })
     });
     let mut edits = Vec::new();
@@ -305,6 +351,16 @@ pub(super) fn colour_follows(
         );
     } else if !filled.is_empty() {
         edits.extend(super::paint_marks(spec, plot, &filled, column, table)?);
+    } else if named
+        .iter()
+        .any(|&(i, group)| column_of(&before[i], "stroke") == Some(group))
+    {
+        // The plot's colour keys set a stroke's scale as they set a fill's.
+        let target =
+            plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+        rest.extend(super::scale_leaves_column(
+            spec, plot, target, column, table,
+        ));
     }
     for (i, group) in named {
         for key in ["stroke", "z"] {

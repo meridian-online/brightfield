@@ -282,8 +282,8 @@ const NEEDS_UNSAVED_WORK: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::UnsavedWork)),
     Requirement::of(Need::Condition(Condition::Trusted)),
 ];
-const NEEDS_PROTOCOL_TO_SAVE: &[Requirement] =
-    &[Requirement::of(Need::Condition(Condition::ProtocolToSave))];
+const NEEDS_EDITOR_CHANGES: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::EditorChanges))];
 const NEEDS_RUN: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::ProtocolToRun)),
     Requirement::of(Need::Condition(Condition::Trusted)),
@@ -941,17 +941,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Toggle presentation mode (hide authoring chrome)",
             scores: None,
         },
+        // The YAML editor's save: its text to its file, and nothing else, from wherever it is
+        // chosen. The Protocol's save is save-protocol, below.
         VerbEntry {
             longname: "save-spec",
-            label: "Save the spec",
-            needs: NEEDS_PROTOCOL_TO_SAVE,
+            label: "Save editor changes",
+            needs: NEEDS_EDITOR_CHANGES,
             tier: CommandTier::View,
             binding_specs: vec![editor("cmd-s")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
             drives: D::RuntimeDispatch,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Save the Protocol, or the panel open from its tile",
+            help: "Save the YAML editor's text to its file",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "cmd-s = save (universal; shipped, editor-scoped)" }),
         },
         // The window's Save, on the same chord everywhere else. The editor's `save-spec` layers
@@ -1008,9 +1010,9 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 1, mnemonic: 3, convention: 2, motor_note: "cmd-shift-u = untrust; no convention to follow, so a three-key chord nobody presses by accident" }),
         },
         // The run: the verb behind the ledger strip's Run control. It writes
-        // the spec as save-spec does and asks `arc` to run it, and what it
+        // the Protocol as save-protocol does and asks `arc` to run it, and what it
         // leaves is `arc`'s run record rather than a change to the document —
-        // so View, beside save-spec, not Data. Global, so it reaches from the
+        // so View, beside save-protocol, not Data. Global, so it reaches from the
         // canvas as well as from the strip.
         VerbEntry {
             longname: "run-protocol",
@@ -1591,6 +1593,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Go to the shelf's colour cell, keeping the list's tab",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "c = colour, printed on the cell; the Shelf context keeps it apart from the Workspace's cycle-colour-scheme" }),
+        },
+        VerbEntry {
+            longname: "add-shelf-layer",
+            label: "Add layer",
+            needs: &[],
+            tier: CommandTier::Data,
+            binding_specs: vec![shelf("a")],
+            scope_applicability: vec![View],
+            drives: D::SpecEdit,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Draw another mark over the chart, from its own table or another",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "a = add, as the button's own word; the Shelf context keeps it apart from the other contexts' a" }),
         },
         VerbEntry {
             longname: "move-shelf-next-row",
@@ -2644,6 +2659,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 2, mnemonic: 3, convention: 3, motor_note: "shift-z = the undoing sibling of z, one shift away from the fold it reverses" }),
         },
         VerbEntry {
+            longname: "split-combined-table",
+            label: "Split combined table",
+            needs: NEEDS_MODEL_TABLE,
+            tier: CommandTier::Data,
+            binding_specs: vec![ws("shift-s")],
+            scope_applicability: vec![Model],
+            drives: D::SpecEdit,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Split the selected combined table back into the tables it was made from",
+            scores: Some(Scores { frequency: 1, mnemonic: 4, convention: 2, motor_note: "shift-s = split; the shift makes taking a table apart deliberate, as it does for leave out" }),
+        },
+        VerbEntry {
             longname: "leave-out-table",
             label: "Leave table out",
             needs: NEEDS_MODEL_TABLE,
@@ -2801,7 +2829,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "type-glob",
-            label: "Type a glob",
+            label: "Find in the folder",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![browser("/")],
@@ -2809,8 +2837,21 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Type a glob, such as *.csv, to list the files under this folder it matches",
+            help: "Find a name in this folder, or type a glob, such as *.csv, to list the files under it that match",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "/ = search and filter (vim, less, yazi's filter)" }),
+        },
+        VerbEntry {
+            longname: "sort-browser-list",
+            label: "Sort the list",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: vec![browser("s")],
+            scope_applicability: vec![Browser],
+            drives: D::Presentation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Sort the folder's list with the newest first, or by name again",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "s = sort, as the grid's sort is named; ranger and lf also lead their sort keys with s" }),
         },
         VerbEntry {
             longname: "fill-browser-with-preview",
@@ -3288,6 +3329,7 @@ mod tests {
             "go-to-x-cell",
             "go-to-y-cell",
             "go-to-colour-cell",
+            "add-shelf-layer",
             "move-shelf-next-row",
             "move-shelf-prev-row",
             "move-shelf-left",
@@ -3361,6 +3403,7 @@ mod tests {
             "set-role",
             "fold-table",
             "unfold-table",
+            "split-combined-table",
             "leave-out-table",
             "include-table",
             "retype-column",
@@ -3373,6 +3416,7 @@ mod tests {
             "mark-or-accept",
             "next-browser-pane",
             "type-glob",
+            "sort-browser-list",
             "fill-browser-with-preview",
             "switch-folder-preview",
             "close-sources-browser",
@@ -3394,7 +3438,7 @@ mod tests {
             .map(|v| v.longname)
             .collect();
         // The Data-tier set is exactly the addressed spec-edit verbs plus undo,
-        // the put-a-column-on-a-channel verbs, the shelf's keep, the
+        // the put-a-column-on-a-channel verbs, the shelf's keep and added layer, the
         // Versions panel's step back and the spine's step removal, which Save
         // writes, the model pane's reshape verbs, which write the Ossie file,
         // and the sources browser's two adds, which write the source into the
@@ -3415,6 +3459,7 @@ mod tests {
             "put-column-on-x",
             "put-column-on-y",
             "put-column-on-colour",
+            "add-shelf-layer",
             "keep-shelf-choice",
             "set-shelf-setting-to-auto",
             "step-back-to-version",
@@ -3426,6 +3471,7 @@ mod tests {
             "set-role",
             "fold-table",
             "unfold-table",
+            "split-combined-table",
             "leave-out-table",
             "include-table",
             "retype-column",
@@ -3570,6 +3616,8 @@ mod tests {
             ("x", "go-to-x-cell"),
             ("y", "go-to-y-cell"),
             ("c", "go-to-colour-cell"),
+            // Another mark over the chart.
+            ("a", "add-shelf-layer"),
             // The next and previous row.
             ("j", "move-shelf-next-row"),
             ("down", "move-shelf-next-row"),
@@ -3806,6 +3854,7 @@ mod tests {
             ("space", "mark-or-accept"),
             ("tab", "next-browser-pane"),
             ("/", "type-glob"),
+            ("s", "sort-browser-list"),
             ("g t", "fill-browser-with-preview"),
             ("v", "switch-folder-preview"),
             ("escape", "close-sources-browser"),
@@ -3957,6 +4006,7 @@ mod tests {
             "set-role",
             "fold-table",
             "unfold-table",
+            "split-combined-table",
             "leave-out-table",
             "include-table",
             "retype-column",

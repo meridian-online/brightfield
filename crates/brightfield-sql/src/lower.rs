@@ -7,6 +7,7 @@
 
 use indexmap::IndexMap;
 
+use brightfield_spec::analysis::{stacked_bar, StackedBar};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
@@ -1616,9 +1617,10 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// warning about, and there is no spec that parses as aggregating and lowers
 /// as `SELECT *`.
 ///
-/// A bar whose value channel is a plain column is pre-aggregated and
-/// delegates to [`SimpleLowerer`] unchanged, which is why `examples/bars.yaml`
-/// and `examples/bars-x.yaml` emit the same bytes as before.
+/// A bar whose value channel is a plain column delegates to [`SimpleLowerer`],
+/// and the renderer stacks the rows that share a category. With a lifted
+/// `sort:` its categories are ranked by the total of their rows, each kept
+/// whole ([`QueryPlan::RankBands`]).
 ///
 /// The aggregate is aliased to its source column (`count` to the reserved
 /// `__bf_count`) by the private `hex_aggregate_expr` — the convention hexbin
@@ -1630,7 +1632,8 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// unspecified in DuckDB and the renderer draws in row order, so an unordered
 /// aggregation is a chart whose bars can move between runs.
 ///
-/// A lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
+/// On an aggregating bar, and on one over plain rows that writes its own ends,
+/// a lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
 /// the VALUE — the ranked part of a ranked category bar — and its `limit:`
 /// becomes a [`QueryPlan::Limit`] above it, so the truncation happens after
 /// the ranking rather than to the rows feeding it. The band ordering stays as
@@ -1649,12 +1652,44 @@ impl MarkLower for BarLowerer {
         };
         let sort = opt_sort(&mark.options);
         let Some(agg) = opt_aggregate(&mark.options, value_key) else {
-            // Pre-aggregated bar — the rows pass through as before, ordered by
-            // the value column itself when the spec asked for an order.
+            // A bar over plain rows: they pass through, ordered when the spec
+            // asked for an order.
             let plan = SimpleLowerer.lower(mark, ctx)?;
             let Some((sort, value_col)) = sort.zip(opt_string(&mark.options, value_key)) else {
                 return Ok(plan);
             };
+            // A bar that stacks its rows is ranked by the stacks it draws.
+            if let Some(StackedBar { band, value }) = stacked_bar(mark) {
+                let (descending, limit) = sort;
+                let band = quoted_name(&band);
+                // Rows with no category draw no bar, so they take no place
+                // among the ones a limit keeps.
+                let named = QueryPlan::Filter {
+                    input: Box::new(plan),
+                    predicate: Predicate::Expr(format!("{band} IS NOT NULL")),
+                };
+                let facets = ctx.facet_keys(&[]);
+                if !facets.is_empty() {
+                    return Ok(rank_split_stacks(
+                        named,
+                        &band,
+                        &quoted_name(&value),
+                        sort,
+                        &facets,
+                    ));
+                }
+                return Ok(QueryPlan::RankBands {
+                    input: Box::new(named),
+                    band,
+                    value: quoted_name(&value),
+                    dir: if descending {
+                        SortDir::Desc
+                    } else {
+                        SortDir::Asc
+                    },
+                    limit: limit.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                });
+            }
             let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
             return Ok(apply_split_sort(
                 plan,
@@ -1808,19 +1843,65 @@ fn apply_split_sort(
     }
 }
 
+/// [`apply_split_sort`] for a bar that stacks its rows: a band's value in a
+/// panel is the total of its rows there. The rows of a stack keep the order
+/// `plan` returns them in, and come back without the columns that rank them, so
+/// that a sample picks rows by what they hold and not by where they rank.
+fn rank_split_stacks(
+    plan: QueryPlan,
+    band: &str,
+    value: &str,
+    sort: (bool, Option<u64>),
+    facets: &[String],
+) -> QueryPlan {
+    let number = format!("TRY_CAST({value} AS DOUBLE)");
+    let totalled = QueryPlan::Projection {
+        input: Box::new(plan),
+        columns: vec![
+            "*".to_string(),
+            format!(
+                "SUM({number}) FILTER (WHERE isfinite({number})) \
+                 OVER (PARTITION BY {band}, {}) AS {BAND_STACK_COL}",
+                facets.join(", ")
+            ),
+            format!("row_number() OVER () AS {BAND_ROW_COL}"),
+        ],
+    };
+    let mut ranked = apply_split_sort(totalled, BAND_STACK_COL, Some(band), sort, facets);
+    if let QueryPlan::Order { keys, .. } = &mut ranked {
+        keys.push((BAND_ROW_COL.to_string(), SortDir::Asc));
+    }
+    QueryPlan::Projection {
+        input: Box::new(ranked),
+        columns: vec![without_ranking_columns()],
+    }
+}
+
+/// The projection that drops the columns [`rank_split_stacks`] adds.
+fn without_ranking_columns() -> String {
+    format!("* EXCLUDE ({BAND_STACK_COL}, {BAND_ROW_COL}, {BAND_TOP_COL}, {BAND_RANK_COL})")
+}
+
+/// The total of a band's rows in one panel, and a row's place in the order the
+/// rows came in ([`rank_split_stacks`]).
+const BAND_STACK_COL: &str = "__bf_band_stack";
+/// See [`BAND_STACK_COL`].
+const BAND_ROW_COL: &str = "__bf_band_row";
+
 /// A band's largest or smallest value over a split plot's panels, and its
 /// place in the order that gives ([`apply_split_sort`]).
 const BAND_TOP_COL: &str = "__bf_band_top";
 /// See [`BAND_TOP_COL`].
 const BAND_RANK_COL: &str = "__bf_band_rank";
 
-/// Whether `columns` are those of one of the two projections
-/// [`apply_split_sort`] ranks a split bar's bands with.
+/// Whether `columns` are those of one of the projections [`apply_split_sort`]
+/// and [`rank_split_stacks`] rank a split bar's bands with.
 pub(crate) fn ranks_bands(columns: &[String]) -> bool {
     columns.iter().any(|column| {
-        [BAND_TOP_COL, BAND_RANK_COL]
-            .iter()
-            .any(|name| column.ends_with(&format!(" AS {name}")))
+        *column == without_ranking_columns()
+            || [BAND_STACK_COL, BAND_TOP_COL, BAND_RANK_COL]
+                .iter()
+                .any(|name| column.ends_with(&format!(" AS {name}")))
     })
 }
 
