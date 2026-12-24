@@ -19,8 +19,6 @@
   missing: A channel whose column is named by a parameter is not read.
 - id: data-file-options
   missing: A data file's `where` and `select` are not read, so every row and column loads.
-- id: undeclared-selections
-  missing: A selection the spec uses without declaring it under `params` filters nothing.
 - id: inputs
   missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
 - id: interactions

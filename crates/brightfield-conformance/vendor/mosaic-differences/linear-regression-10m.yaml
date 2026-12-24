@@ -23,8 +23,3 @@
   mosaic: symlog 0 to 42
   brightfield: linear 0 to 50
   cause: grid-colours
-- layer: 4
-  at: plot 1, interactor 1, brush, plot 1 mark 3 (regressionY)
-  mosaic: changed
-  brightfield: as it opened
-  cause: undeclared-selections
