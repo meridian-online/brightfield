@@ -261,6 +261,8 @@ impl Without {
         let mut files = Vec::new();
         // The steps that write a file and also do more.
         let mut cut = BTreeSet::new();
+        // Those whose whole SQL, writing and all, a repeat may harm.
+        let mut cut_once = BTreeSet::new();
         // Where the statements left out write, when that is known.
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
@@ -333,6 +335,12 @@ impl Without {
                 if strip(&mut step)? {
                     if step.get("sql") != sql.as_ref() {
                         cut.insert(name_of(&step).to_string());
+                        let whole = sql.as_ref().and_then(Value::as_str);
+                        let whole =
+                            whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+                        if !whole.is_some_and(|sql| rebuilds(&sql)) {
+                            cut_once.insert(name_of(&step).to_string());
+                        }
                     }
                     kept.push(step);
                 } else {
@@ -387,7 +395,11 @@ impl Without {
             // each step runs this once.
             let once: BTreeSet<String> = steps
                 .iter()
-                .filter(|step| !a_copy && step.get("sql").is_some() && !rebuilds(&sql_of(step)))
+                .filter(|step| !a_copy && step.get("sql").is_some())
+                .filter(|step| {
+                    // One without its writing no longer says what the writing read.
+                    cut_once.contains(name_of(step)) || !rebuilds(&sql_of(step))
+                })
                 .map(|step| name_of(step).to_string())
                 .collect();
             if once.is_empty() {
@@ -773,15 +785,21 @@ mod tests {
 
     #[test]
     fn a_step_a_repeat_would_harm_is_left_out() {
-        let a = "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';";
+        let a = "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\nCOPY a TO '/nowhere/a.csv';";
         for (a, b, out) in [
             (a, "CREATE OR REPLACE TABLE b AS FROM a;", vec![]),
             (a, "CREATE TABLE b AS FROM a;", vec!["b"]),
             (a, "CREATE TABLE b AS SELECT 1 AS n;", vec![]),
             (
-                "CREATE TABLE a AS SELECT 1 AS n;\nCOPY a TO 'a.csv';",
+                "CREATE TABLE a AS SELECT 1 AS n;\nCOPY a TO '/nowhere/a.csv';",
                 "CREATE OR REPLACE TABLE b AS FROM a;",
                 vec!["a", "b"],
+            ),
+            // The next Run would export the table the preview had replaced.
+            (
+                "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;",
+                "COPY a TO '/nowhere/a.csv';\nCREATE OR REPLACE TABLE a AS SELECT 2 AS n;",
+                vec!["b"],
             ),
         ] {
             let dir = protocol(TWO, &[("a.sql", a), ("b.sql", b)]);
@@ -792,7 +810,9 @@ mod tests {
                 expected,
                 "{a} {b}"
             );
-            assert!(without(true).is_none(), "a copy runs each step once");
+            // A copy runs each step once.
+            let copy = without(true).expect("it writes outside the copy");
+            assert_eq!(copy.left_out, BTreeSet::new(), "{a} {b}");
         }
     }
 
