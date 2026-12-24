@@ -134,6 +134,74 @@ pub type ProtocolsAsker = dyn FnMut(&Path, &str) -> Option<PathBuf>;
 /// land. A window is given one in a test to keep the panel active across frames.
 pub type ProtocolsPanelAsker = dyn FnMut(&Path, &str) -> PanelAnswer;
 
+/// What stands in for the panel a destination is picked in: called with the folder it opens on,
+/// the name it proposes and whether a folder is picked, it answers the path chosen, or `None`
+/// for a cancel. A window is given one in a test.
+pub type DestinationAsker = dyn FnMut(&Path, &str, bool) -> Option<PathBuf>;
+
+/// **Ask where a step writes**: a save panel opened on `on` with `proposed` filled in, or for a
+/// step that writes a folder, a panel that picks or makes one. Answers as [`begin_ask_for`] does.
+/// Nothing is written: the path chosen is what the step records.
+pub fn begin_ask_for_destination(
+    on: &Path,
+    proposed: &str,
+    directory: bool,
+    wake: impl Fn() + 'static,
+) -> Asked {
+    let near = nearest_folder(on);
+    let why = if directory {
+        WHY_DESTINATION_FOLDER
+    } else {
+        WHY_DESTINATION_FILE
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let panel = if directory {
+            crate::mac_open::Panel::Folder {
+                on: &near,
+                create: true,
+            }
+        } else {
+            crate::mac_open::Panel::Save {
+                on: &near,
+                name: proposed,
+            }
+        };
+        raised(why, panel, wake)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = wake;
+        let dialog = rfd::FileDialog::new()
+            .set_title(why)
+            .set_directory(near)
+            .set_can_create_directories(true);
+        Asked::Now(if directory {
+            dialog.pick_folder()
+        } else {
+            dialog.set_file_name(proposed).save_file()
+        })
+    }
+}
+
+/// The sentence the panel shows for a file a step writes.
+pub const WHY_DESTINATION_FILE: &str =
+    "Choose the file this step writes. It is written when you run the Protocol.";
+
+/// The sentence the panel shows for a folder a step writes.
+pub const WHY_DESTINATION_FOLDER: &str =
+    "Choose the folder this step writes. It is written when you run the Protocol.";
+
+/// The sentence the panel shows when a step writes into `folder`.
+#[must_use]
+pub fn why_destination(folder: &Path) -> String {
+    format!(
+        "Brightfield needs permission to write this step's file in {}. Click Open to allow \
+         access.",
+        display(folder)
+    )
+}
+
 /// The sentence the first launch's panel shows.
 pub const WHY_PROTOCOLS: &str =
     "Choose where to keep your Protocols. Click Save to create the folder and let Brightfield use it.";
@@ -341,6 +409,9 @@ mod tests {
             why_open(folder),
             why_source(folder),
             why_location(folder),
+            why_destination(folder),
+            WHY_DESTINATION_FILE.to_string(),
+            WHY_DESTINATION_FOLDER.to_string(),
             WHY_BROWSE.to_string(),
         ];
         for prompt in &prompts {
@@ -368,6 +439,7 @@ mod tests {
             why_open(folder),
             why_source(folder),
             why_location(folder),
+            why_destination(folder),
         ] {
             assert!(prompt.contains("the folder Protocols"), "{prompt}");
             assert!(prompt.ends_with("Click Open to allow access."), "{prompt}");

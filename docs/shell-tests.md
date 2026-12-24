@@ -319,7 +319,7 @@ Things the audit saw and left alone:
 | `typed_sql_palette_dark` | `typed_sql_baseline.rs::typed_sql_palette_dark_surface` | keep | The same in dark. |
 | `typed_sql_palette_light` | `typed_sql_baseline.rs::typed_sql_palette_light_surface` | keep | Whole window with the statement card open over the canvas with no scrim, and the grid previewing the statement's first page. |
 | `typed_sql_spine_dark` | `typed_sql_baseline.rs::typed_sql_spine_dark_surface` | keep | The same in dark. |
-| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the `sql` step with its not-recorded dot and the new table in the spine, its grid, and the Columns tab listing its two columns. |
+| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the kept step's row in the spine reading `not recorded`, its grid, and the Columns tab listing its two columns. |
 | `versions_panel_dark` | `versions_panel.rs::the_versions_panel_dark_baseline` | keep | The same in dark. |
 | `versions_panel_light` | `versions_panel.rs::the_versions_panel_light_baseline` | keep | The Versions panel at 236 high over four versions: caption line, four-column table, zebra rows, under the map. |
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
