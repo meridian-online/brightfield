@@ -343,7 +343,12 @@ fn set(at: &[PathPart], key: &str, held: Held, value: Option<String>) -> Vec<Spe
         (Held::Absent, None) => Vec::new(),
         (Held::Absent, Some(value)) => vec![add(value)],
         (Held::Set, Some(value)) => vec![SpecEdit::Replace { path, value }],
-        (Held::Bare, Some(value)) => vec![SpecEdit::Delete { path }, add(value)],
+        // Filled where it stands, so the comments around it stay. arc puts the
+        // value right after the colon, so it brings its own space.
+        (Held::Bare, Some(value)) => vec![SpecEdit::Replace {
+            path,
+            value: format!(" {value}"),
+        }],
         (_, None) => vec![SpecEdit::Delete { path }],
     }
 }
@@ -650,12 +655,26 @@ impl MakingSettings {
         let Some(attempts) = wanted.attempts else {
             return set(&step, "retry", self.opened.holds("retry"), None);
         };
+        let backoff = wanted.wait.map(|wait| seconds(wait / WAIT_PER_BACKOFF));
+        let waits = wanted.wait != was.wait.or(Some(DEFAULT_WAIT));
         let mut edits = Vec::new();
-        let held = self.opened.holds("retry");
-        if held != Held::Set {
-            // A bare key, which the attempts then give its first child. One
-            // written `retry: null` has a value to take out first.
-            edits.extend(set(&step, "retry", held, Some(String::new())));
+        match self.opened.holds("retry") {
+            Held::Set => {}
+            // A bare key, which the attempts then give its first child.
+            Held::Absent => {
+                edits.extend(set(&step, "retry", Held::Absent, Some(String::new())));
+            }
+            // `retry:` and `retry: null` read alike, and arc adds a child only
+            // to the first, so both are given the whole mapping.
+            Held::Bare => {
+                let backoff = backoff.filter(|_| waits);
+                let backoff = backoff.map(|sec| format!(", backoff_sec: {sec}"));
+                let value = format!(
+                    "{{max_attempts: {attempts}{}}}",
+                    backoff.unwrap_or_default()
+                );
+                return set(&step, "retry", Held::Bare, Some(value));
+            }
         }
         if wanted.attempts != was.attempts {
             let held = self.opened.retry_holds("max_attempts");
@@ -666,9 +685,8 @@ impl MakingSettings {
                 Some(attempts.to_string()),
             ));
         }
-        if wanted.wait != was.wait.or(Some(DEFAULT_WAIT)) {
+        if waits {
             let held = self.opened.retry_holds("backoff_sec");
-            let backoff = wanted.wait.map(|wait| seconds(wait / WAIT_PER_BACKOFF));
             edits.extend(set(&retry, "backoff_sec", held, backoff));
         }
         edits
@@ -1175,6 +1193,36 @@ steps:
             let after = saved(&making, &text);
             let read = StepSettings::read(&after, "load").unwrap().unwrap();
             assert_eq!(read.says.attempts, Some(2), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_key_with_nothing_in_it_is_filled_and_keeps_the_comments_around_it() {
+        for nothing in ["", " null", " ~"] {
+            let mut keys = String::new();
+            for key in ["description", "retry", "timeout_sec"] {
+                keys.push_str(&format!(
+                    "    # above {key}\n    {key}:{nothing} # beside {key}\n      # below {key}\n"
+                ));
+            }
+            let sql = "    sql: models/load.sql\n";
+            let text = MANIFEST.replace(sql, &format!("{sql}{keys}"));
+            let mut making = form(&text, "load");
+            making.description = "Loads the orders".to_string();
+            making.attempts = "2".to_string();
+            making.wait = "6".to_string();
+            making.limit = "30".to_string();
+            let after = saved(&making, &text);
+            let says = StepSettings::read(&after, "load").unwrap().unwrap().says;
+            assert_eq!(says.description, "Loads the orders", "{after}");
+            assert_eq!((says.attempts, says.wait), (Some(2), Some(6.0)), "{after}");
+            assert_eq!(says.limit, Some(30.0), "{after}");
+            for key in ["description", "retry", "timeout_sec"] {
+                for place in ["above", "beside", "below"] {
+                    let comment = format!("# {place} {key}\n");
+                    assert!(after.contains(&comment), "{comment} is lost: {after}");
+                }
+            }
         }
     }
 

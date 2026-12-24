@@ -6,7 +6,7 @@
 //! arc splices each into the file's bytes, so comments, key order and quoting
 //! outside the edit are kept, checks the result with the loader `arc run`
 //! uses, and writes it whole or not at all. The state it replaces is kept in
-//! the Protocol's history, and one [`write`] is one version however many
+//! the Protocol's history, and one [`write()`] is one version however many
 //! edits it holds.
 //!
 //! This calls arc's library rather than `arc edit-protocol`, which takes one
