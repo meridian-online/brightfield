@@ -42,6 +42,19 @@ const CHIPS_BEFORE_SCROLL: usize = 6;
 const WALK_KEPT_FOR: Duration = Duration::from_secs(2);
 /// The folders at the top of a Protocol's folder that hold what a run makes.
 const SKIPPED_FOLDERS: [&str; 2] = ["build", "db"];
+/// Folders that hold the packages a script depends on and not the explorer's
+/// own scripts, left out wherever they sit beneath the Protocol's folder.
+const DEPENDENCY_FOLDERS: [&str; 6] = [
+    "node_modules",
+    "renv",
+    "venv",
+    "env",
+    "__pycache__",
+    "site-packages",
+];
+/// The file a Python virtual environment keeps at its top, whatever the
+/// environment's folder is called.
+const VIRTUAL_ENVIRONMENT_MARK: &str = "pyvenv.cfg";
 
 /// The file endings the operator `op_name` runs, as arc reads them: Bun picks
 /// JavaScript or TypeScript by the ending, in lower case.
@@ -62,70 +75,124 @@ fn files_noun(op_name: &str) -> &'static str {
     }
 }
 
-/// The files under `dir` that end in one of `endings`, as paths relative to
-/// `dir` with `/` between their parts, in name order. `build/` and `db/` at
-/// the top, and folders whose names start with a dot, are left out. The walk
-/// stops at [`MAX_FILES`] files, [`MAX_ENTRIES`] entries or [`MAX_DEPTH`]
-/// folders down.
+/// What one walk of a Protocol's folder found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScriptFiles {
+    /// The script files, as paths relative to the folder with `/` between
+    /// their parts: a folder's own files in name order, then those of the
+    /// folders beneath it.
+    pub files: Vec<String>,
+    /// Whether the walk stopped at one of its bounds with part of the folder
+    /// unread, so that the folder may hold files this does not list.
+    pub cut_short: bool,
+}
+
+/// Whether the walk leaves out the folder `name`, found `depth` folders
+/// beneath the Protocol's folder at `path`.
+fn skips_folder(name: &str, path: &Path, depth: usize) -> bool {
+    name.starts_with('.')
+        || (depth == 0 && SKIPPED_FOLDERS.contains(&name))
+        || DEPENDENCY_FOLDERS.contains(&name)
+        || path.join(VIRTUAL_ENVIRONMENT_MARK).is_file()
+}
+
+/// The files under `dir` that end in one of `endings`.
+///
+/// Each folder's own files are listed before the walk goes into the folders
+/// beneath it, and the folders at one depth share what is left of the entries
+/// the walk may read, so a folder with a great many files does not keep the
+/// walk from the folders beside it. `build/` and `db/` at the top, folders
+/// whose names start with a dot, and the folders packages are installed into
+/// ([`DEPENDENCY_FOLDERS`], and a folder holding `pyvenv.cfg`) are left out.
+/// The walk stops at [`MAX_FILES`] files, [`MAX_ENTRIES`] entries or
+/// [`MAX_DEPTH`] folders down.
 #[must_use]
-pub fn script_files(dir: &Path, endings: &[&str]) -> Vec<String> {
-    fn walk(
-        folder: &Path,
-        relative: &str,
-        depth: usize,
-        endings: &[&str],
-        entries_left: &mut usize,
-        out: &mut Vec<String>,
-    ) {
-        let Ok(read) = std::fs::read_dir(folder) else {
-            return;
-        };
-        let mut entries: Vec<(String, bool)> = read
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().to_str()?.to_string();
-                // A link is not followed: `file_type` reads the entry itself.
-                let kind = entry.file_type().ok()?;
-                (kind.is_dir() || kind.is_file()).then_some((name, kind.is_dir()))
-            })
-            .collect();
-        entries.sort();
-        for (name, is_dir) in entries {
-            if out.len() >= MAX_FILES || *entries_left == 0 {
-                return;
+pub fn script_files(dir: &Path, endings: &[&str]) -> ScriptFiles {
+    script_files_within(dir, endings, MAX_ENTRIES)
+}
+
+/// [`script_files`], reading at most `max_entries` folder entries.
+fn script_files_within(dir: &Path, endings: &[&str], max_entries: usize) -> ScriptFiles {
+    let mut found = ScriptFiles::default();
+    let mut entries_left = max_entries;
+    // The folders of one depth, each with its path relative to `dir`.
+    let mut level: Vec<(PathBuf, String)> = vec![(dir.to_path_buf(), String::new())];
+    let mut depth = 0;
+    while !level.is_empty() {
+        let mut beneath: Vec<(PathBuf, String)> = Vec::new();
+        let folders = level.len();
+        for (index, (folder, relative)) in level.into_iter().enumerate() {
+            if found.files.len() >= MAX_FILES || entries_left == 0 {
+                found.cut_short = true;
+                return found;
             }
-            *entries_left -= 1;
-            let path = if relative.is_empty() {
-                name.clone()
-            } else {
-                format!("{relative}/{name}")
+            // This folder's share of the entries left, for it and the folders
+            // of this depth still to be read.
+            let share = entries_left.div_ceil(folders - index);
+            let Ok(mut read) = std::fs::read_dir(&folder) else {
+                continue;
             };
-            if is_dir {
-                let skipped = name.starts_with('.')
-                    || (depth == 0 && SKIPPED_FOLDERS.contains(&name.as_str()));
-                if !skipped && depth < MAX_DEPTH {
-                    walk(
-                        &folder.join(&name),
-                        &path,
-                        depth + 1,
-                        endings,
-                        entries_left,
-                        out,
-                    );
+            // Entries are taken against the share as they are read, so a
+            // folder that holds more is not read or sorted whole.
+            let mut entries: Vec<(String, bool)> = Vec::new();
+            let mut taken = 0;
+            while taken < share {
+                let Some(entry) = read.next() else {
+                    break;
+                };
+                taken += 1;
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                // A link is not followed: `file_type` reads the entry itself.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() || kind.is_file() {
+                    entries.push((name, kind.is_dir()));
                 }
-            } else if Path::new(&name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| endings.contains(&e))
-            {
-                out.push(path);
+            }
+            entries_left -= taken;
+            if taken == share && read.next().is_some() {
+                found.cut_short = true;
+            }
+            entries.sort();
+            for (name, is_dir) in entries {
+                let path = if relative.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{relative}/{name}")
+                };
+                if is_dir {
+                    let below = folder.join(&name);
+                    if skips_folder(&name, &below, depth) {
+                        continue;
+                    }
+                    if depth < MAX_DEPTH {
+                        beneath.push((below, path));
+                    } else {
+                        found.cut_short = true;
+                    }
+                } else if Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| endings.contains(&e))
+                {
+                    if found.files.len() >= MAX_FILES {
+                        found.cut_short = true;
+                        return found;
+                    }
+                    found.files.push(path);
+                }
             }
         }
+        level = beneath;
+        depth += 1;
     }
-    let mut out = Vec::new();
-    let mut entries_left = MAX_ENTRIES;
-    walk(dir, "", 0, endings, &mut entries_left, &mut out);
-    out
+    found
 }
 
 /// One walk of a Protocol's folder for an operator's files, and when it was made.
@@ -133,7 +200,7 @@ struct Walk {
     dir: PathBuf,
     op_name: String,
     at: Instant,
-    files: Vec<String>,
+    found: ScriptFiles,
 }
 
 /// The last walk the `script` field drew from.
@@ -142,21 +209,38 @@ static LAST_WALK: Mutex<Option<Walk>> = Mutex::new(None);
 /// [`script_files`] for the operator `op_name`, from the last walk of the
 /// same folder while that walk is newer than [`WALK_KEPT_FOR`], so drawing the
 /// field does not read the folder on each frame.
-fn script_files_for_drawing(dir: &Path, op_name: &str) -> Vec<String> {
+fn script_files_for_drawing(dir: &Path, op_name: &str) -> ScriptFiles {
     let mut last = LAST_WALK.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(walk) = last.as_ref() {
         if walk.dir == dir && walk.op_name == op_name && walk.at.elapsed() < WALK_KEPT_FOR {
-            return walk.files.clone();
+            return walk.found.clone();
         }
     }
-    let files = script_files(dir, endings(op_name));
+    let found = script_files(dir, endings(op_name));
     *last = Some(Walk {
         dir: dir.to_path_buf(),
         op_name: op_name.to_string(),
         at: Instant::now(),
-        files: files.clone(),
+        found: found.clone(),
     });
-    files
+    found
+}
+
+/// What the `script` field says in place of its chips when a walk found no
+/// file of the operator's language. A walk that read the whole folder says the
+/// folder holds no such file, and one that was cut short says no more than
+/// that it found no such file in what it read.
+fn no_files_sentence(op_name: &str, cut_short: bool) -> String {
+    let noun = files_noun(op_name);
+    if cut_short {
+        format!(
+            "This Protocol's folder holds too many files to list them all, and Brightfield found no {noun} in the ones it read. Type your script's path in the field above."
+        )
+    } else {
+        format!(
+            "This Protocol's folder holds no {noun} yet. Add yours to the folder to choose it here."
+        )
+    }
 }
 
 /// The digest read from one file, and the file's modified time and length when
@@ -245,11 +329,13 @@ fn stale_sentence(script: &str) -> String {
     format!("{script} has changed since this digest was taken")
 }
 
-/// The faults arc would refuse the step for only when it runs: a `script` that
-/// names no file in the Protocol's folder, under `script`, and a `sha256` that
-/// is not the digest of that file, under `sha256`. A blank `script` or
-/// `sha256` is left to arc's own check, and nothing is checked while the
-/// Protocol's folder is not known.
+/// The faults arc would refuse the step for only when it runs: under `script`,
+/// a path that names no file Brightfield can read once it is joined to the
+/// Protocol's folder, and under `sha256`, a digest that is not that file's. The
+/// path is not held to the folder: one that leads out of it, or starts at the
+/// root, passes when a file is there, as arc runs such a step and a step
+/// written by hand may hold one. A blank `script` or `sha256` is left to arc's
+/// own check, and nothing is checked while the Protocol's folder is not known.
 #[must_use]
 pub fn check(draft: &OperatorDraft, protocol_dir: Option<&Path>) -> Vec<(String, String)> {
     let Some(dir) = protocol_dir else {
@@ -277,14 +363,15 @@ pub fn check(draft: &OperatorDraft, protocol_dir: Option<&Path>) -> Vec<(String,
     }
 }
 
-/// Set the draft's `script` to `script`. The digest follows the script when it
-/// was following it already, which is when `sha256` is blank or is the digest
-/// of the file the draft named until now: it becomes the new file's digest, or
-/// blank when `script` names no file. A digest that was not the last file's is
-/// left as it is, for the check to report.
+/// Set the draft's `script` to `script`, as typing in the field or choosing a
+/// chip does. When `script` names a file, `sha256` becomes that file's digest:
+/// the explorer has chosen the file as it is now. When it names none, as a path
+/// half typed does, a digest that was following the script (`sha256` blank, or
+/// the digest of the file the draft named until now) is dropped, and any other
+/// is left for the check to report.
 pub fn choose_script(draft: &mut OperatorDraft, dir: &Path, script: &str) {
     let pinned = text_of(draft, "sha256").trim().to_string();
-    let follows = pinned.is_empty()
+    let followed = pinned.is_empty()
         || script_on_disk(dir, text_of(draft, "script")) == ScriptOnDisk::File(pinned);
     if script.is_empty() {
         draft.with.remove("script");
@@ -294,17 +381,16 @@ pub fn choose_script(draft: &mut OperatorDraft, dir: &Path, script: &str) {
             serde_json::Value::String(script.to_string()),
         );
     }
-    if follows {
-        match script_on_disk(dir, script) {
-            ScriptOnDisk::File(digest) => {
-                draft
-                    .with
-                    .insert("sha256".to_string(), serde_json::Value::String(digest));
-            }
-            _ => {
-                draft.with.remove("sha256");
-            }
+    match script_on_disk(dir, script) {
+        ScriptOnDisk::File(digest) => {
+            draft
+                .with
+                .insert("sha256".to_string(), serde_json::Value::String(digest));
         }
+        _ if followed => {
+            draft.with.remove("sha256");
+        }
+        _ => {}
     }
 }
 
@@ -322,15 +408,15 @@ pub fn use_the_files_digest(draft: &mut OperatorDraft, dir: &Path) -> bool {
     }
 }
 
-/// The first file of the operator's language under the Protocol's folder, with
-/// its digest. Reads, produces and R's version are left for the explorer.
+/// The first file of the operator's language the walk of the Protocol's folder
+/// lists, which is the one nearest the top, with its digest. Reads, produces and R's version are left for the explorer.
 fn defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
     let mut with = BTreeMap::new();
     let Some(dir) = begin.protocol_dir else {
         return with;
     };
-    let files = script_files(dir, endings(&begin.description.long_name));
-    if let Some(first) = files.first() {
+    let found = script_files(dir, endings(&begin.description.long_name));
+    if let Some(first) = found.files.first() {
         with.insert(
             "script".to_string(),
             serde_json::Value::String(first.clone()),
@@ -354,7 +440,7 @@ fn step_name(draft: &OperatorDraft) -> String {
 }
 
 /// The key's name, `required` beside it when it is, and arc's description.
-fn draw_label(key: &str, cx: &OperatorFieldCx<'_>, ui: &mut egui::Ui) {
+pub(super) fn draw_label(key: &str, cx: &OperatorFieldCx<'_>, ui: &mut egui::Ui) {
     let sem = semantic(cx.mode.is_dark());
     let font = ui_font();
     let muted = chrome::colour(sem.text.muted);
@@ -415,16 +501,13 @@ fn draw_script(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
         chosen = Some(text);
     }
 
-    let files = script_files_for_drawing(dir, &cx.draft.op_name);
+    let ScriptFiles { files, cut_short } = script_files_for_drawing(dir, &cx.draft.op_name);
     ui.add_space(spacing::SPACE_1);
     if files.is_empty() {
         ui.label(
-            egui::RichText::new(format!(
-                "This Protocol's folder holds no {} yet. Add yours to the folder to choose it here.",
-                files_noun(&cx.draft.op_name)
-            ))
-            .font(font.clone())
-            .color(chrome::colour(sem.text.muted)),
+            egui::RichText::new(no_files_sentence(&cx.draft.op_name, cut_short))
+                .font(font.clone())
+                .color(chrome::colour(sem.text.muted)),
         );
     } else {
         let draw_chips = |ui: &mut egui::Ui, chosen: &mut Option<String>| {
@@ -678,21 +761,24 @@ mod tests {
         ] {
             write(dir, file, "x");
         }
+        // A folder's own files come before those of the folders beneath it.
+        let found = script_files(dir, endings("uv"));
         assert_eq!(
-            script_files(dir, endings("uv")),
+            found.files,
             vec![
                 "analysis.py",
-                "scripts/build/kept.py",
                 "scripts/clean.py",
+                "scripts/build/kept.py",
                 "scripts/deep/model.py",
             ]
         );
+        assert!(!found.cut_short);
         assert_eq!(
-            script_files(dir, endings("uvr")),
+            script_files(dir, endings("uvr")).files,
             vec!["scripts/old.r", "scripts/tidy.R"]
         );
         assert_eq!(
-            script_files(dir, endings("bun")),
+            script_files(dir, endings("bun")).files,
             vec!["web/fetch.mjs", "web/fetch.ts"]
         );
     }
@@ -703,9 +789,86 @@ mod tests {
         for n in 0..(MAX_FILES + 5) {
             write(tmp.path(), &format!("s{n:03}.py"), "x");
         }
-        let files = script_files(tmp.path(), endings("uv"));
-        assert_eq!(files.len(), MAX_FILES);
-        assert_eq!(files[0], "s000.py");
+        let found = script_files(tmp.path(), endings("uv"));
+        assert_eq!(found.files.len(), MAX_FILES);
+        assert_eq!(found.files[0], "s000.py");
+        assert!(found.cut_short);
+    }
+
+    #[test]
+    fn installed_packages_do_not_crowd_out_the_folders_own_scripts() {
+        let tmp = folder();
+        let dir = tmp.path();
+        // More files than the field offers, in a folder that sorts first.
+        for n in 0..(MAX_FILES + 6) {
+            write(dir, &format!("node_modules/pkg/m{n:03}.js"), "x");
+        }
+        write(dir, "scripts/shape.ts", "console.log('shape')\n");
+        write(dir, "scripts/node_modules/dep/index.js", "x");
+        let found = script_files(dir, endings("bun"));
+        assert_eq!(found.files, vec!["scripts/shape.ts"]);
+        assert!(!found.cut_short);
+        let draft = begun("bun", "bun@1", dir);
+        assert_eq!(text_of(&draft, "script"), "scripts/shape.ts");
+
+        // R's package folder, and Python's environments under any name.
+        write(dir, "renv/activate.R", "x");
+        write(dir, "scripts/tidy.R", "cat('tidy')\n");
+        assert_eq!(
+            script_files(dir, endings("uvr")).files,
+            vec!["scripts/tidy.R"]
+        );
+        assert_eq!(
+            text_of(&begun("uvr", "uvr@1", dir), "script"),
+            "scripts/tidy.R"
+        );
+        for file in [
+            "venv/lib/a.py",
+            "env/lib/b.py",
+            "tools/py311/pyvenv.cfg",
+            "tools/py311/lib/c.py",
+            "scripts/__pycache__/d.py",
+            "lib/site-packages/e.py",
+            "scripts/build/kept.py",
+        ] {
+            write(dir, file, "x");
+        }
+        assert_eq!(
+            script_files(dir, endings("uv")).files,
+            vec!["scripts/build/kept.py"]
+        );
+    }
+
+    #[test]
+    fn a_folder_larger_than_the_walks_bound_does_not_hide_the_one_beside_it() {
+        let tmp = folder();
+        let dir = tmp.path();
+        let bound = 40;
+        for n in 0..(bound + 20) {
+            write(dir, &format!("data/part{n:03}.csv"), "x");
+        }
+        write(dir, "scripts/x.py", "print('x')\n");
+        let found = script_files_within(dir, endings("uv"), bound);
+        assert_eq!(found.files, vec!["scripts/x.py"]);
+        assert!(found.cut_short, "data/ was not read whole");
+
+        // With no script to find, a walk that was cut short does not say the
+        // folder holds none.
+        std::fs::remove_file(dir.join("scripts/x.py")).expect("remove");
+        let found = script_files_within(dir, endings("uv"), bound);
+        assert!(found.files.is_empty());
+        assert!(found.cut_short);
+        let said = no_files_sentence("uv", found.cut_short);
+        assert!(!said.contains("holds no"), "{said}");
+        assert!(said.contains("found no Python scripts"), "{said}");
+
+        // A walk that read the whole folder does say so.
+        let found = script_files(dir, endings("uv"));
+        assert!(!found.cut_short);
+        assert_eq!(
+            no_files_sentence("uv", found.cut_short),
+            "This Protocol's folder holds no Python scripts yet. Add yours to the folder to choose it here."
+        );
     }
 
     #[test]
@@ -820,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_script_moves_a_digest_that_followed_the_last_one_and_leaves_any_other() {
+    fn choosing_a_script_takes_its_digest_and_a_path_to_no_file_leaves_one_that_did_not_follow() {
         let tmp = folder();
         let dir = tmp.path();
         write(dir, "a.py", "print('a')\n");
@@ -844,19 +1007,46 @@ mod tests {
         choose_script(&mut draft, dir, "a.py");
         assert_eq!(text_of(&draft, "sha256"), digest_a);
 
-        // A digest that was not the last file's is kept, and reported.
+        // A digest that was not the last file's is kept while the path names
+        // no file, and reported.
         let other = "f".repeat(64);
         draft
             .with
             .insert("sha256".to_string(), serde_json::json!(other));
-        choose_script(&mut draft, dir, "b.py");
+        choose_script(&mut draft, dir, "b.p");
         assert_eq!(text_of(&draft, "sha256"), other);
-        assert_eq!(check(&draft, Some(dir)).len(), 1);
-        assert_eq!(check(&draft, Some(dir))[0].0, "sha256");
+        // Once the path names a file, the digest is that file's.
+        choose_script(&mut draft, dir, "b.py");
+        assert_eq!(text_of(&draft, "sha256"), digest_b);
+        assert_eq!(check(&draft, Some(dir)), Vec::new());
 
         // Clearing the path removes the key, so arc's check asks for it.
         choose_script(&mut draft, dir, "");
         assert!(!draft.with.contains_key("script"));
+    }
+
+    #[test]
+    fn choosing_another_script_while_the_digest_is_stale_takes_the_new_files_digest() {
+        let tmp = folder();
+        let dir = tmp.path();
+        write(dir, "a.py", "print('a')\n");
+        write(dir, "b.py", "print('b')\n");
+        let mut draft = OperatorDraft::empty("uv", "uv@1");
+        choose_script(&mut draft, dir, "a.py");
+
+        // a.py is edited on disk: the digest stays as it was, and is a fault.
+        write(dir, "a.py", "print('a, and then more')\n");
+        assert_eq!(text_of(&draft, "sha256"), sha256_of("print('a')\n"));
+        assert_eq!(
+            check(&draft, Some(dir)),
+            vec![("sha256".to_string(), stale_sentence("a.py"))]
+        );
+
+        // b.py is chosen: the digest is b.py's, and nothing says b.py changed.
+        choose_script(&mut draft, dir, "b.py");
+        assert_eq!(text_of(&draft, "script"), "b.py");
+        assert_eq!(text_of(&draft, "sha256"), sha256_of("print('b')\n"));
+        assert_eq!(check(&draft, Some(dir)), Vec::new());
     }
 
     #[test]
