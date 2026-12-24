@@ -26,6 +26,7 @@ Verification (each expected to pass):
 
 ## Task 2: the two slots
 
+- `crates/brightfield-shell/src/operator_form.rs`: the list widget (`draw_string_array_widget`) writes each row in the type the schema's `items.type` declares. `integer` and `number` rows are parsed as `draw_number_widget` parses its field; a row that does not parse is recorded as a fault under the field (as the YAML box records its parse errors) and the text stays as typed; blank rows are left out as today; string lists are unchanged. Put the conversion in a pure function with unit tests: `90`, `95` under integer items give `[90, 95]`; `abc` gives a fault; `0.5` under number items gives `0.5`; a string list is unchanged; reading `[90]` back shows `90`.
 - `crates/brightfield-shell/src/operator_ui/statsforecast.rs` and `surprise.rs`, each a `static UI: OperatorUi` with `slot()`, after `convert_charset.rs`, with the values in the spec's table (`OperatorStart::Protocol`, `Stage::Model`, no `field_widget`, a default `out`, a fixed step name). Pick each icon from the Tabler names the ribbon already draws.
 - List both in `operator_ui::OPERATORS` after the existing slots, and declare `op-statsforecast` and `op-surprise` built in `brightfield-keys`' `all_operator_entries`, with arc's catalogue title as the label and a one-sentence help. Add "Surprise" to the label test's list of names if the sentence-case rule refuses it.
 - `beyond_edition::OPERATORS`: `("statsforecast", Some("uv"))`, `("surprise", Some("uv"))`.
@@ -35,16 +36,17 @@ Verification (each expected to pass):
 Verification (each expected to pass):
 
 - `cargo nextest run -p brightfield-keys`
-- `cargo nextest run -p brightfield-shell --lib operator_ui:: beyond_edition::`
+- `cargo nextest run -p brightfield-shell --lib operator_ui:: beyond_edition:: operator_form::`
 - `cargo nextest run -p brightfield-shell --test shell palette_words:: operation_registry:: overlay_wiring:: operator_form_flow::`
 - `cargo nextest run -p brightfield-shell --features managed-edition --test managed beyond_edition::`
 
 ## Task 3: the end-to-end test and the nightly's run
 
 - `crates/brightfield-shell/tests/operator_forecast_recommend_forms.rs`, declared in `tests/shell.rs` (see `docs/shell-tests.md`), modelled on `tests/operator_column_forms.rs` and `tests/operator_form_flow.rs`:
-  - `the_forecast_form_is_found_kept_and_saved` and `the_recommend_form_is_found_kept_and_saved`: open a trusted, writable Protocol, find the row in the palette by arc's word, start it, assert the form shows the operator's title and its default `out`, assert Enter keeps nothing while a required field is blank, fill the fields, keep with Enter, Save, and read the `op:` step and its `with:` back from `arcform.yaml`.
-  - `#[ignore]`d `the_saved_forecast_and_recommend_steps_run_through_uv`: writes `build/sales.parquet` and `build/ratings.parquet` with DuckDB (the shapes arc's own end-to-end test uses: 24 months of one shop, six viewers over three films), saves both steps through the forms' save path, runs the Protocol, and asserts the forecast file holds `horizon` rows with a `forecast` column and the recommendation file one row for each viewer. The ignore reason names `uv` and the network.
+  - `the_forecast_form_is_found_kept_and_saved` and `the_recommend_form_is_found_kept_and_saved`: open a trusted, writable Protocol, find the row in the palette by arc's word, start it, assert the form shows the operator's title and its default `out`, assert Enter keeps nothing while a required field is blank, fill the fields, keep with Enter, Save, and read the `op:` step and its `with:` back from `arcform.yaml`. The forecast test also adds a level of `90` through the list's + Add and reads `levels: [90]` back as an integer.
+  - `#[ignore]`d `the_saved_forecast_and_recommend_steps_run_through_uv`: writes `build/sales.parquet` and `build/ratings.parquet` with DuckDB (the shapes arc's own end-to-end test uses: 24 months of one shop, six viewers over three films), saves both steps through the forms' save path, runs the Protocol, and asserts the forecast file holds `horizon` rows with a `forecast` column and the recommendation file one row for each viewer. The ignore reason names `uv` and the network, and the test fails with a message naming `uv` when it is not on `PATH`.
 - `scripts/nightly-network.sh`: a header entry under ALARM and an alarm target `forecast_recommend_run|-p brightfield-shell --test shell|operator_forecast_recommend_forms::the_saved_forecast_and_recommend_steps_run_through_uv|1`.
+- `.github/workflows/nightly-network.yml`: install `uv` before the network step, in the way the repository's workflows install their other tools.
 
 Verification:
 
