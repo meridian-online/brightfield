@@ -453,7 +453,7 @@ impl RowMarks {
         self.row_key.as_ref()
     }
 
-    /// [`Self::row_key`], or why the rows have none.
+    /// [`Self::row_key`], or why it is not known.
     fn key_or_why(&self) -> Result<Arc<str>, String> {
         self.row_key.clone().ok_or_else(|| {
             self.key_fault
