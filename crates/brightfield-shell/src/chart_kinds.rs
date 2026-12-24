@@ -27,9 +27,9 @@
 //!   under a `data:` block without knowing which kind built it;
 //! - it **loads clean**: the composed document's diagnostics carry nothing
 //!   advisory, because the window raises those as a banner over the picture. A
-//!   block whose interactor binds a name nothing declares or reads draws a chart
-//!   and tells the reader, in the same frame, that one of its instructions had
-//!   no effect.
+//!   block whose interactor binds a name it neither declares nor reads draws a
+//!   chart and tells the reader, in the same frame, that one of its
+//!   instructions had no effect.
 //!   `no_kinds_block_asks_for_something_the_load_says_had_no_effect` is what
 //!   says so;
 //! - it reads the source named [`crate::data_file::SOURCE`], because this
