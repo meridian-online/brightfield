@@ -108,6 +108,7 @@ struct Window {
     ctx: egui::Context,
     time: f64,
     last_text: Vec<String>,
+    last_placed: Vec<(egui::Pos2, String)>,
 }
 
 impl Window {
@@ -117,6 +118,7 @@ impl Window {
             ctx: egui::Context::default(),
             time: 0.0,
             last_text: Vec::new(),
+            last_placed: Vec::new(),
         };
         win.frame(Vec::new());
         win.app
@@ -150,7 +152,8 @@ impl Window {
         for clipped in &out.shapes {
             collect_text(&clipped.shape, &mut text);
         }
-        self.last_text = text.into_iter().map(|(_, s)| s).collect();
+        self.last_text = text.iter().map(|(_, s)| s.clone()).collect();
+        self.last_placed = text;
     }
 
     fn click(&mut self, at: egui::Pos2) {
@@ -1155,4 +1158,86 @@ fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
         .unwrap_or_else(|e| panic!("{:?} reads as the joined rows: {e}", rows.data));
     assert_eq!((joined, named), (6, 6), "{:?}", rows.data);
     assert_eq!(included, Some(6), "the bins cover the six joined rows");
+}
+
+/// In a Protocol of several sources a step's table opens from the Model view,
+/// from its copy in the Protocol's `.grid` folder. A saved sort's grid shows
+/// the sort's order there too: `city`, the first column, would sort these rows
+/// with Auckland first.
+#[test]
+fn a_ran_sort_in_a_multi_table_protocol_shows_its_rows_in_order() {
+    let data_dir = write_two_csv_folder("geo_sorted");
+    let mut win = Window::open_folder(&data_dir);
+    let cities = win.drawn_row("world_cities");
+    win.click(cities.rect.center());
+    assert_eq!(win.app.model_grid_table(), Some("world_cities"));
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("population DESC".to_owned()),
+        });
+    win.frame(Vec::new());
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("the window has a Protocol to save")
+        .expect("the Save records");
+    win.frame(Vec::new());
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    assert!(win.app.run_protocol(&win.ctx), "the run did not start");
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+
+    const SORTED: &str = "world_cities_sorted_by_population";
+    // The run left the window on the sorted table, moved to in place. Going
+    // back to the model and opening the table from there reads its own copy.
+    assert!(win.app.back_to_model(), "nothing unsaved holds the grid");
+    win.frame(Vec::new());
+    assert!(win.app.open_model_in_grid(
+        &win.ctx,
+        &brightfield_render::model_scene::Selection::Dataset(SORTED.to_owned()),
+    ));
+    win.frame(Vec::new());
+    assert_eq!(win.app.model_grid_table(), Some(SORTED));
+    assert!(win
+        .app
+        .focus_pane(PaneKey::new(brightfield_shell::data_grid::DATA)));
+    win.frame(Vec::new());
+    assert!(
+        win.app.chart_doc().grid_read_view().order.is_none(),
+        "the order must come from the table, not from a pending `order by`"
+    );
+
+    let mut rows = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the sorted table's grid drew")
+        .row_cells
+        .clone();
+    rows.sort_by_key(|(row, ..)| *row);
+    const CITIES: [&str; 6] = [
+        "Tokyo",
+        "Sydney",
+        "Melbourne",
+        "Osaka",
+        "Auckland",
+        "Wellington",
+    ];
+    let drawn: Vec<&str> = rows
+        .iter()
+        .filter_map(|(_, rect, clip)| {
+            let seen = rect.intersect(*clip);
+            win.last_placed
+                .iter()
+                .filter(|(at, _)| seen.contains(*at))
+                .find_map(|(_, text)| CITIES.into_iter().find(|city| text == city))
+        })
+        .collect();
+    assert_eq!(drawn, CITIES);
 }

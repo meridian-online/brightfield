@@ -485,6 +485,83 @@ fn a_ran_steps_grid_scrolls_its_whole_table() {
     );
 }
 
+/// The `median_income` figures the grid drew on the last frame, top to bottom.
+fn drawn_incomes(win: &Window) -> Vec<f64> {
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
+    let col = housing_columns()
+        .iter()
+        .position(|c| c == "median_income")
+        .expect("median_income column");
+    let (_, head, head_clip) = drawn
+        .header_cells
+        .iter()
+        .find(|(c, ..)| *c == col)
+        .expect("median_income header");
+    let across = head.intersect(*head_clip).x_range();
+    let mut rows = drawn.row_cells.clone();
+    rows.sort_by_key(|(row, ..)| *row);
+    rows.iter()
+        .filter_map(|(_, rect, clip)| {
+            let down = rect.intersect(*clip).y_range();
+            win.texts
+                .iter()
+                .filter(|(at, _)| across.contains(at.x) && down.contains(at.y))
+                .find_map(|(_, text)| text.replace(',', "").parse().ok())
+        })
+        .collect()
+}
+
+#[test]
+fn a_ran_sorts_grid_shows_its_rows_in_the_sorts_order() {
+    let root = TempDir::new("sorted-rows");
+    let folder = saved_housing_folder(&root, None, Some(SORT_ORDER));
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+    win.click_grid_under(SORT_STEP);
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "the ran sort's grid is still its preview"
+    );
+    assert!(
+        win.app.chart_doc().grid_read_view().order.is_none(),
+        "the order must come from the table, not from a pending `order by`"
+    );
+
+    let top = drawn_incomes(&win);
+    assert!(top.len() > 5, "too few incomes drawn: {top:?}");
+    assert!(
+        (top[0] - 15.0001).abs() < 0.01,
+        "row 0 is not the highest income: {top:?}"
+    );
+    assert!(top.windows(2).all(|w| w[0] >= w[1]), "{top:?}");
+
+    // Past the first window, whose rows the read ahead brings in.
+    let over = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("grid pane drew")
+        .body
+        .center();
+    win.run(vec![vec![egui::Event::PointerMoved(over)]]);
+    for _ in 0..40 {
+        win.run(vec![vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        }]]);
+    }
+    win.settle();
+    let deep = drawn_incomes(&win);
+    assert!(deep.len() > 5, "too few incomes drawn: {deep:?}");
+    assert!(
+        deep[0] < top[top.len() - 1],
+        "the grid did not scroll: {deep:?}"
+    );
+    assert!(deep.windows(2).all(|w| w[0] >= w[1]), "{deep:?}");
+}
+
 #[test]
 fn a_step_the_run_did_not_make_keeps_its_preview() {
     let root = TempDir::new("not-reached");

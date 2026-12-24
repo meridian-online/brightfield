@@ -1678,8 +1678,17 @@ fn read_typed(
                 Err(PreviewRefusal::Superseded) => return None,
                 Err(_) => None,
             };
-            // The page ends in the window SQL the applied grid reads through:
-            // ordered when an order is pending, `ORDER BY ALL` when not.
+            // The page is in the order the applied grid shows the same rows
+            // in: the pending order when there is one, the order a run stored
+            // its table in, and `ORDER BY ALL` for a data file.
+            // A condition with a star keeps `ORDER BY ALL` there and here.
+            if source.order.is_none()
+                && crate::node_rows::is_run_copy(&source.data)
+                && !brightfield_engine::condition_has_star(condition)
+            {
+                filter[0].1 =
+                    PreviewOp::Statement(stored_order_filter(&source.root_table, condition));
+            }
             if let Some(order) = &source.order {
                 let taken: Vec<_> = of.chain.iter().chain(&filter).cloned().collect();
                 filter.push((
@@ -1734,6 +1743,18 @@ fn read_typed(
         }),
         Some(of),
     ))
+}
+
+/// The rows of `table` that `condition` keeps, in the order `table` holds
+/// them. The rows are numbered before the condition runs, because DuckDB can
+/// answer a condition with a join, which hands rows back in another order.
+fn stored_order_filter(table: &str, condition: &str) -> String {
+    let table = format!("\"{}\"", table.replace('"', "\"\""));
+    format!(
+        "SELECT * EXCLUDE (\"__bf_stored_row\") \
+         FROM (SELECT *, row_number() OVER () AS \"__bf_stored_row\" FROM {table}) AS {table} \
+         WHERE (\n{condition}\n) ORDER BY \"__bf_stored_row\""
+    )
 }
 
 /// A table name for the typed statement's own step that neither the root
