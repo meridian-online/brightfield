@@ -74,8 +74,8 @@ pub enum StatementAssets {
         /// Relation produced by `CREATE [OR REPLACE] TABLE|VIEW <name>`.
         produced: Option<String>,
         /// Relations modified in place by `INSERT`, `MERGE`, `UPDATE`, or
-        /// `DELETE`. [`extract_statement_assets`] finds only an `INSERT`'s;
-        /// arc's reading finds them all.
+        /// `DELETE`. [`extract_statement_assets`] fills this for an `INSERT`;
+        /// arc's reading covers the other three too.
         changed: BTreeSet<String>,
         /// Relations read (table factors), CTE-local names excluded.
         consumed_relations: BTreeSet<String>,
@@ -756,9 +756,9 @@ fn split_with_clause(sql: &str) -> Option<WithClause> {
 }
 
 /// One statement's CTE view: the declared CTEs, the main body's reads, and the
-/// relation the statement produces or fills — all derived from the statement
-/// with its `WITH` clause stripped, so one malformed CTE body costs only that
-/// CTE.
+/// relation the statement produces or fills. They are derived from the statement
+/// with its `WITH` clause stripped, so one malformed CTE body costs that CTE
+/// and not its siblings.
 struct CteView {
     ctes: Vec<CteAssets>,
     main: ScopedReads,

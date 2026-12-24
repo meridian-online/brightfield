@@ -22,9 +22,9 @@
 //!    invisible until something is selected;
 //! 6. when two degraded statements produce the same relation the FIRST reason
 //!    is the one that sticks, and each statement still carries its own chip;
-//! 7. a statement with no relation to draw is never promoted out of its chip,
-//!    while an `INSERT` keeps the table it fills, badged and chipped as in 4
-//!    and 5.
+//! 7. a statement that produces no relation is never promoted out of its chip;
+//! 8. an `INSERT` with a malformed CTE body keeps the table it fills, badged
+//!    and chipped as in 4 and 5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
