@@ -8,7 +8,7 @@
 //! made since the last Save placed into the text on disk on every Save after.
 //!
 //! The tests here drive Save through the gesture a person has — the chart palette
-//! on `space`, `save-spec` typed, enter — because a direct call to
+//! on `space`, `save-protocol` typed, enter — because a direct call to
 //! `save_protocol` proves the method and not the product
 //! (`tests/saved_protocol_working_directory.rs` says why), and reads the
 //! result off the disk and the window title rather than off the flag behind
@@ -266,13 +266,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -515,7 +515,9 @@ fn a_y_scale_edit_changes_one_line_and_normalise_toggle_leaves_file_unchanged() 
         !session.marked(),
         "throwing the view-only normalise toggle must not mark the window unsaved"
     );
-    session.save();
+    // With nothing unsaved the Save command is greyed, so the write is asked for directly.
+    let ctx = session.ctx.clone();
+    assert!(matches!(session.app.save_protocol(&ctx), Some(Ok(_))));
     assert_eq!(
         session.chart_text(),
         saved,

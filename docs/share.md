@@ -80,6 +80,7 @@ The row is not called "Save Protocol" because `save-protocol` is already ⌘S, a
 - **The 10 MB line** (`SEED_LIMIT`) is Hugh's "some data is small and can travel", expressed as a size. A file of exactly 10 MB travels, and one byte more does not. A local database file read as a source is a file under the same rule.
 - **Inside means inside once links are followed.** A path reached through an absolute path, `..` or a symlink that leaves the folder counts as outside, so it is never listed as travelling in the folder.
 - **Paths the opener would refuse are blockers too:** a `step.sql` outside the folder, a SQL output path or glob outside it, or a local source that is missing.
+- **A path written as a pattern is read as the file it names.** DuckDB's file readers take a path as a pattern, so a load step over `data [2024]/a.csv` is written `data [[]2024]/a.csv`, which names that file alone (`brightfield_engine::file_pattern`). Share reads it back to the plain path when that file is there, and writes the rewritten path as a pattern again. A Protocol's rename and move do the same for a source kept in its folder. The lineage column, `.sources.json` and `datapackage.json` hold the plain path. SQLite and DuckDB files are opened by their plain path, since neither is read as a pattern.
 
 ### Bringing files in
 

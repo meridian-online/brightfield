@@ -18,6 +18,14 @@
 # The limit is 600 seconds for `create`, which copies and compresses the whole
 # payload, and 120 for the rest. A healthy call takes seconds.
 # BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS overrides both; the self-test uses it.
+#
+# A `create` that fails with "Resource busy" is tried up to four times, five
+# seconds apart, each with the full limit. One such failure stopped a gate
+# whose change touched no packaging, and the same step passed in the gates
+# around it. Any other failure, and a stall, is reported at once. The other
+# verbs are not retried here: their callers do it, with a clean-up between
+# tries. BRIGHTFIELD_HDIUTIL_RETRY_SECONDS overrides the wait, for the
+# self-test.
 set -uo pipefail
 
 case "${1:?usage: scripts/hdiutil-limited.sh VERB [ARGS…]}" in
@@ -26,6 +34,8 @@ create) limit=600 ;;
 esac
 limit="${BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS:-$limit}"
 GRACE_SECONDS=3
+CREATE_TRIES=4
+RETRY_SECONDS="${BRIGHTFIELD_HDIUTIL_RETRY_SECONDS:-5}"
 
 # live_tree PID… — the given processes and all their descendants that are still
 # running, one per line. A zombie has already ended, so it is left out.
@@ -68,29 +78,60 @@ stop_tree() {
 }
 
 survivors=""
-hdiutil "$@" &
-child=$!
+child=""
+errors=""
 # A background job of a script ignores Ctrl+C, so pass a stop on to it. This
 # script then dies of the signal itself: a calling script carries on after a
 # child that only exits with 130.
 trap 'stop_tree; trap - INT; kill -INT $$' INT
 trap 'stop_tree; exit 143' TERM HUP
+trap '[ -z "$errors" ] || rm -f "$errors"' EXIT
 
-SECONDS=0
-while kill -0 "$child" 2>/dev/null; do
-  if [ "$SECONDS" -ge "$limit" ]; then
-    {
-      echo "hdiutil-limited: STALLED: \`hdiutil $*\` was still running after ${limit} s, so it was stopped."
-      echo "  What was running under it (pid, parent, state, CPU time, command):"
-      for pid in $(live_tree "$child"); do
-        ps -o pid=,ppid=,stat=,time=,command= -p "$pid" | sed 's/^/    /'
-      done
-    } >&2
-    stop_tree
-    [ -z "$survivors" ] ||
-      echo "hdiutil-limited: still running after SIGKILL: ${survivors}" >&2
-    exit 124
+# run_limited ARGS… — one hdiutil call, stopped with status 124 at the limit.
+run_limited() {
+  hdiutil "$@" &
+  child=$!
+  SECONDS=0
+  while kill -0 "$child" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$limit" ]; then
+      {
+        echo "hdiutil-limited: STALLED: \`hdiutil $*\` was still running after ${limit} s, so it was stopped."
+        echo "  What was running under it (pid, parent, state, CPU time, command):"
+        for pid in $(live_tree "$child"); do
+          ps -o pid=,ppid=,stat=,time=,command= -p "$pid" | sed 's/^/    /'
+        done
+      } >&2
+      stop_tree
+      [ -z "$survivors" ] ||
+        echo "hdiutil-limited: still running after SIGKILL: ${survivors}" >&2
+      return 124
+    fi
+    sleep 0.2
+  done
+  wait "$child"
+  local status=$?
+  child="" # ended, so a stop during the wait between tries signals nothing
+  return "$status"
+}
+
+if [ "$1" != create ]; then
+  run_limited "$@"
+  exit
+fi
+
+# hdiutil's stderr goes through a file so the reason can be read, and is
+# printed after each try.
+errors="$(mktemp "${TMPDIR:-/tmp}/bf-hdiutil.XXXXXX")" || exit 1
+try=1
+while :; do
+  run_limited "$@" 2>"$errors"
+  status=$?
+  cat "$errors" >&2
+  if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || [ "$try" -ge "$CREATE_TRIES" ] ||
+    ! grep -q 'Resource busy' "$errors"; then
+    exit "$status"
   fi
-  sleep 0.2
+  try=$((try + 1))
+  echo "hdiutil-limited: the resource was busy; try ${try} of ${CREATE_TRIES} in ${RETRY_SECONDS} s" >&2
+  sleep "$RETRY_SECONDS"
 done
-wait "$child"

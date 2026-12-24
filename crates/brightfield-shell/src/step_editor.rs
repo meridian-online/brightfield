@@ -15,13 +15,13 @@ use crate::design::{to_color32, Mode};
 use crate::editor::{treatment, Access};
 
 /// Maximum number of completion rows shown in the floating popup at once.
-const MAX_VISIBLE_COMPLETIONS: usize = 12;
+pub(crate) const MAX_VISIBLE_COMPLETIONS: usize = 12;
 
 /// Minimum width of the scoped SQL completions popup in logical points.
 const POPUP_MIN_WIDTH: f32 = 220.0;
 
 /// Maximum width of the scoped SQL completions popup in logical points.
-const POPUP_MAX_WIDTH: f32 = 380.0;
+pub(crate) const POPUP_MAX_WIDTH: f32 = 380.0;
 
 /// Persistent UI state for one step's SQL editor surface.
 #[derive(Clone, Debug, Default)]
@@ -340,8 +340,9 @@ fn accept_completion(
         return None;
     }
     let replace_range = raw_start..raw_end;
-    let insert_end = replace_range.start + item.label.len();
-    text.replace_range(replace_range, &item.label);
+    let inserted = item.insert_text();
+    let insert_end = replace_range.start + inserted.len();
+    text.replace_range(replace_range, &inserted);
     state.cursor_byte = insert_end;
     state.cursor_char = byte_to_char(text, insert_end);
     state.pending_cursor_byte = Some(insert_end);
@@ -705,6 +706,58 @@ pub fn draw_step_sql_editor(
     outcome
 }
 
+/// Paint one completion row in `row_rect`: its kind, its name and its detail,
+/// over the selected row's ground when it is `selected`.
+pub(crate) fn paint_completion_row(
+    painter: &egui::Painter,
+    row_rect: egui::Rect,
+    item: &SqlCompletionItem,
+    selected: bool,
+    mode: Mode,
+) {
+    let sem = semantic(mode.is_dark());
+    let ui_font = egui::FontId::proportional(typography::UI_SIZE);
+    let mono_font = egui::FontId::monospace(typography::UI_SIZE - 1.0);
+    if selected {
+        painter.rect_filled(
+            row_rect,
+            radius::CONTROL,
+            to_color32(sem.rows.selected_background),
+        );
+    }
+    let kind_rect = painter.text(
+        egui::pos2(row_rect.left() + spacing::SPACE_2, row_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        completion_kind_tag(item.kind),
+        mono_font.clone(),
+        to_color32(sem.text.muted),
+    );
+    let detail_left = if let Some(detail) = &item.detail {
+        let d = painter.text(
+            egui::pos2(row_rect.right() - spacing::SPACE_2, row_rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            detail,
+            mono_font.clone(),
+            to_color32(sem.text.muted),
+        );
+        d.left() - spacing::SPACE_2
+    } else {
+        row_rect.right() - spacing::SPACE_2
+    };
+    let label_left = kind_rect.right() + spacing::SPACE_2;
+    let label_room = egui::Rect::from_min_max(
+        egui::pos2(label_left, row_rect.top()),
+        egui::pos2(detail_left.max(label_left), row_rect.bottom()),
+    );
+    painter.with_clip_rect(label_room).text(
+        egui::pos2(label_left, row_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &item.label,
+        ui_font,
+        to_color32(sem.text.primary),
+    );
+}
+
 /// Paint the scoped SQL completions popup on the foreground layer without
 /// creating a hand-rolled `egui::Area` or stealing keyboard focus from the
 /// editor `TextEdit`.
@@ -771,8 +824,6 @@ fn draw_completions_popup(
             .then(|| i.pointer.interact_pos())
             .flatten()
     });
-    let ui_font = egui::FontId::proportional(typography::UI_SIZE);
-    let mono_font = egui::FontId::monospace(typography::UI_SIZE - 1.0);
     let mut accepted_idx = None;
 
     for idx in 0..visible {
@@ -794,43 +845,12 @@ fn draw_completions_popup(
         if row_resp.hovered() || pointer.is_some_and(|p| row_rect.contains(p)) {
             state.completion_selected = idx;
         }
-        if idx == state.completion_selected {
-            painter.rect_filled(
-                row_rect,
-                radius::CONTROL,
-                to_color32(sem.rows.selected_background),
-            );
-        }
-        let kind_rect = painter.text(
-            egui::pos2(row_rect.left() + spacing::SPACE_2, row_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            completion_kind_tag(item.kind),
-            mono_font.clone(),
-            to_color32(sem.text.muted),
-        );
-        let detail_left = if let Some(detail) = &item.detail {
-            let d = painter.text(
-                egui::pos2(row_rect.right() - spacing::SPACE_2, row_rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                detail,
-                mono_font.clone(),
-                to_color32(sem.text.muted),
-            );
-            d.left() - spacing::SPACE_2
-        } else {
-            row_rect.right() - spacing::SPACE_2
-        };
-        let label_left = kind_rect.right() + spacing::SPACE_2;
-        let label_room = egui::Rect::from_min_max(
-            egui::pos2(label_left, row_rect.top()),
-            egui::pos2(detail_left.max(label_left), row_rect.bottom()),
-        );
-        painter.with_clip_rect(label_room).text(
-            egui::pos2(label_left, row_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &item.label,
-            ui_font.clone(),
-            to_color32(sem.text.primary),
+        paint_completion_row(
+            &painter,
+            row_rect,
+            item,
+            idx == state.completion_selected,
+            mode,
         );
         if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {
             accepted_idx = Some(idx);

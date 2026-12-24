@@ -96,10 +96,9 @@ const SHOW_VIEW: [(&str, ModelView); 3] = [
     ("show-model-file", ModelView::File),
 ];
 
-/// How long the file view's text must rest after an edit before it is read, in milliseconds: the
-/// shell's typing pause, [`crate::typed_sql::TYPED_PAUSE`].
-#[allow(clippy::cast_possible_truncation)] // 300 ms fits a u64
-pub const FILE_PAUSE_MS: u64 = crate::typed_sql::TYPED_PAUSE.as_millis() as u64;
+/// How long the file view's text must rest after an edit before it is read, in milliseconds.
+/// Longer than [`crate::typed_sql::TYPED_PAUSE`], whose reads run on data already loaded.
+pub const FILE_PAUSE_MS: u64 = 300;
 
 /// The width of the Discard edit control at the end of a refused edit's error line.
 const DISCARD_WIDTH: f32 = 96.0;
