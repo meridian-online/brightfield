@@ -2,7 +2,18 @@
 
 Spec: `docs/superpowers/specs/2026-12-24-interactions-inputs-and-legends-design.md`. One `cargo` build runs at a time. Each task writes its failing test first, runs `cargo xtask ci --step fmt` and `--step clippy` before its commit and `--step comment-citations` after, and waits for its reviews. A name becomes Implemented only in the task that makes it work in the window.
 
-Dependencies: 1 before all; 2 before 3, 4, 5 and 8; 6 before 7; 9 last. 5, 6 and 8 do not depend on each other.
+## Four pull requests
+
+| Pull request | Tasks | Starts |
+|---|---|---|
+| Clicks, hovers and regions | 1, 2, 3, 4 | now |
+| Pan and zoom | 5 | when the first has merged |
+| Inputs | 6, 7 | when the first has merged |
+| Legends | 8 | when the first has merged |
+
+The last three do not depend on each other. Each pull request does its own share of Task 9. A name still waiting for a later one stays Unimplemented and is still reported, so each can merge alone.
+
+Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7.
 
 ## Task 1: contributors and clauses (`brightfield-spec`, `brightfield-sql`, `brightfield-engine`)
 
@@ -55,8 +66,8 @@ Check: `--test shell page_search::` and `page_table::`.
 
 Check: `--test shell declared_legend::`, and `--test gpu --test-threads 1` for new baselines. No existing baseline moves.
 
-## Task 9: examples, docs and the gate
+## Task 9: examples, docs and the gate, in each pull request
 
-- The walk over every published file; an example under `examples/`.
-- A `docs/` page with its line in `CLAUDE.md`; `docs/source-layout.md`; `deviations.yaml` and `DEVIATIONS.md`; a changelog entry; this plan and the spec removed.
+- The walk over every published file, which starts in the first pull request with the names still to come listed as allowed. Each later one takes its names off the list, and the last leaves it empty. An example under `examples/`.
+- A `docs/` page with its line in `CLAUDE.md`; `docs/source-layout.md`; `deviations.yaml` and `DEVIATIONS.md`; a changelog entry. What a pull request builds moves from the spec into the docs page; the last to merge removes the spec and this plan.
 - `cargo xtask gate <pr>`: the whole gate, tens of minutes.
