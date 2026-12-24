@@ -64,9 +64,9 @@ fn files_noun(op_name: &str) -> &'static str {
 
 /// The files under `dir` that end in one of `endings`, as paths relative to
 /// `dir` with `/` between their parts, in name order. `build/` and `db/` at
-/// the top, and every folder whose name starts with a dot, are left out, and
-/// the walk stops at [`MAX_FILES`] files, [`MAX_ENTRIES`] entries or
-/// [`MAX_DEPTH`] folders down.
+/// the top, and folders whose names start with a dot, are left out. The walk
+/// stops at [`MAX_FILES`] files, [`MAX_ENTRIES`] entries or [`MAX_DEPTH`]
+/// folders down.
 #[must_use]
 pub fn script_files(dir: &Path, endings: &[&str]) -> Vec<String> {
     fn walk(
@@ -139,9 +139,9 @@ struct Walk {
 /// The last walk the `script` field drew from.
 static LAST_WALK: Mutex<Option<Walk>> = Mutex::new(None);
 
-/// [`script_files`] for the operator `op_name`, walked again only once the
-/// last walk of the same folder is older than [`WALK_KEPT_FOR`], so drawing
-/// the field does not read the folder on every frame.
+/// [`script_files`] for the operator `op_name`, from the last walk of the
+/// same folder while that walk is newer than [`WALK_KEPT_FOR`], so drawing the
+/// field does not read the folder on each frame.
 fn script_files_for_drawing(dir: &Path, op_name: &str) -> Vec<String> {
     let mut last = LAST_WALK.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(walk) = last.as_ref() {

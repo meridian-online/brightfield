@@ -72,12 +72,12 @@ pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
 /// The full edition, which an operator that starts a program from outside the
 /// app needs. It is said first, since nothing the window holds changes it.
 const FULL_EDITION: Requirement = Requirement::of(Need::Grant(Grant::FullEdition));
-/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator only the full edition runs.
+/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator that needs the full edition.
 pub const OPERATOR_NEEDS_PROTOCOL_FULL_EDITION: &[Requirement] = &[FULL_EDITION, EDITABLE_PROTOCOL];
-/// As [`OPERATOR_NEEDS_TABLE`], for an operator only the full edition runs.
+/// As [`OPERATOR_NEEDS_TABLE`], for an operator that needs the full edition.
 pub const OPERATOR_NEEDS_TABLE_FULL_EDITION: &[Requirement] =
     &[FULL_EDITION, EDITABLE_PROTOCOL, ROWS, RECORDED];
-/// As [`OPERATOR_NEEDS_SPINE`], for an operator only the full edition runs.
+/// As [`OPERATOR_NEEDS_SPINE`], for an operator that needs the full edition.
 pub const OPERATOR_NEEDS_SPINE_FULL_EDITION: &[Requirement] = &[
     FULL_EDITION,
     EDITABLE_PROTOCOL,
