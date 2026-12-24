@@ -73,14 +73,14 @@ An operation that writes a file asks where before its form opens. Its slot lists
 Each of these is reversible, and each is the owner's to overturn. When the forms were finished, on 2026-11-27, he had overturned none of them, so each stands as written.
 
 1. **A kept operation, other than filter and sort, is a new node**: an unsaved step at the spine's foot with the not-recorded mark and its table in front, as a statement kept from the palette is. Filter and sort stay views of the node in front.
-2. **The preview runs arc's own model on each edit.** arc's round trip, about 150 ms a call when this was built, is the floor until arc can render a model in-process.
+2. **The preview runs arc's own model on each edit.** arc's round trip, about 150 ms a call when this was built, is the floor until drafts use arc's in-process render (`arc::spec::operation_model`, from arc 0.3.0).
 3. **Fade, don't clear.** While an edit fails, the grid keeps the last good rows faded. The rows are not faded while a newer edit is being read and has not been refused: the read takes about a tenth of a second, and a fade at each keystroke would flicker.
 4. **A preview states its own missing values**, as a line above its rows naming each column that has some with its count. The header band's counts are the loaded table's, which the operation may have changed. A coloured validity band in the preview's own header would need the rest of the column profile for rows that are not profiled, so the count is given as a number.
 5. **Direct actions keep at once.** An operation that asks nothing keeps its step as soon as arc admits it and DuckDB has run it, and the status band says what it did and that `remove-step`'s key on the spine takes it back: "Hid house_age · d d in the sidebar takes it back" for a hidden column, and "Kept" with the step's name in place of the first part for any other. A dedupe that keeps every row keeps no step and says the table has no duplicate rows. A refusal keeps nothing and leaves arc's or DuckDB's reason on the status band; there are no earlier rows to fade, since the action asked for nothing before it.
 6. **Names.** `<table>_<word>_by_<column>` for row operations and `<table>_<word>_<column>` for column operations, slugged and in lower case, with `_2`, `_3` for a name taken. A name says only what that one step did, and is fixed when the draft is kept. The column comes from a value read as arc reads it: a column's name given bare (`By::Name`, as hide and rename give theirs) is taken whole, so `median income` names `with_nulls_renamed_median_income`, and a value arc takes as SQL (`By::Value`) is read for a plain column and names nothing when it is an expression.
 7. **Keys** take VisiData's where it has one: `-` hide, `=` derive, `f` fill, `shift-f` summarise, `&` join, `shift-m` unpivot (melt). The rest are `shift-r` rename, `shift-t` cast, `shift-u` dedupe, `shift-l` limit, `shift-y` sample, `shift-i` number, `shift-d` fill rows, `shift-v` expand, `shift-e` patch, `shift-a` append, `p` join positional, `n` set operation, `d` compare tables, `r` join range, `z` join fuzzy, `g` group matches, `shift-j` merge tables, `c` pick survivor, `shift-p` pivot, `shift-x` transpose, `shift-g` rollup, `shift-o` window (`OVER`), `shift-n` normalise, `shift-s` split table, `shift-k` correlate, `shift-q` reorder columns, `s` split column, `shift-h` promote headers, `i` set column metadata, `e` encode column, `shift-z` scale column, `m` map schema, `v` cluster values, `[` find similar, `a` find outliers, `b` find itemsets, `q` evaluate model, `x` build features, `u` walk graph, `y` fit regression, `]` classify neighbours, `t` resample series, `ctrl-r` read delimited, `ctrl-d` list files, `ctrl-g` generate rows, `ctrl-t` manage DDL, `ctrl-k` read columnar, `ctrl-m` parse XML, and `ctrl-l` tokenise text. Bare grid keys (`a`, `b`, `c`, `d`, `e`, `f`, `g`, `h`, `i`, `j`, `k`, `l`, `m`, `n`, `o`, `p`, `q`, `r`, `s`, `t`, `u`, `v`, `w`, `x`, `y`, `z`, `[`, `]`) refuse a held Shift so shifted grid operations never collide with bare movement or operation keys.
 8. **An operation does not start over a `where` or `order by` that is applied and not recorded**, and says why: it would read the table, not the rows on screen.
-9. **The Editor shows a step's SQL read-only.** Editing it there into a SQL step is later work.
+9. **The Editor shows a step's SQL read-only.** It is edited in the step's own pane (`StepPane`).
 10. **`remove-step` on a kept step takes it back at once**, a kept statement included, since no file holds it. A step kept after it that reads its table refuses that, named in a banner.
 11. **A statement typed over a draft's grid is a step of its own.** The draft's text is arc's model, which is corrected from the operation and not typed over.
 12. **A `read-file` step previews when it reads a local CSV, Parquet, JSON, or NDJSON file**, loaded beside the data file before the preview's connection is shut (`read_json_auto(..., format = 'auto')` for `.json` and `.ndjson`). A URL, a glob, another format, or a path from the home folder is left to a run, and the preview says so.
@@ -164,16 +164,15 @@ Each of these is reversible, and each is the owner's to overturn. When the forms
 - The one-step start is a pinned row on the header menu, worded "Count each value" (the analyst's question) rather than a new key or a second ribbon command, since `shift-f` already starts it from a cell and the menu is where a column's actions are asked.
 - A deferred keep applies to every operation kept on Enter, not only Summarise rows, since each meets the same read between an edit and its preview.
 
-## What arc lacks
+## What arc lacks, and what Brightfield has not taken up
 
-These are arcform's to close. Until then the workarounds above stand.
+One gap is arcform's to close: `join-tables` takes exactly one of `using` or `condition`, which arc's check enforces and its schema does not state, so a form learns it from the refusal.
 
-1. **A render that writes nothing, in-process.** Each edit records into a throwaway Protocol through a child process. A library call that returns the model for a request, with arc's refusals and no folder, would close most of the gap to Instant SQL and retire the stub tables.
-2. **A record of a step's operation that a program can read.** A generated step carries its model and a header written for a person. Brightfield reads the tables a step reads from that header, which is ambiguous for a table whose name holds a comma and a space. A header of two names that are one table is settled by the model's own quoted spelling; three or more names with two of them one table is not. Correcting a recorded step from its form is out of reach for the same reason.
-3. **Which column values must already exist.** A column-shaped value does not say whether it must be a column of the table or is a new name, so each operation's `begin` says it.
-4. **A list item holding a comma.** The command line splits a list on `,`.
-5. **Rules the schema does not state.** `join-tables` takes exactly one of `using` or `condition`, which only arc's check enforces, so a form learns it from the refusal.
-6. **No stage in a description.** Brightfield holds the stages.
+arc 0.3.0 closed the others this section once listed. What it added, and where Brightfield still works around the lack of it:
+
+- arc renders an operation's model in process and writes nothing (`arc::spec::operation_model`). Drafts still go through `draft_model`'s throwaway Protocol and a child process.
+- arc records a step's operation as JSON on its `-- operation:` line, which `arc operation read` returns. `recorded_operation` in `generated.rs` reads it for the steps that write a file.
+- arc's schema marks a column value as existing (`x-of`) or new (`x-new`), takes a JSON list where an item holds a comma, and gives a stage in `arc operation describe`.
 
 ## Adding an operation
 

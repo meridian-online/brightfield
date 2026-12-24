@@ -1,6 +1,7 @@
 //! Public entry points: data-source DDL emission and per-mark
 //! query emission.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use brightfield_spec::analysis::SELECTED_COLUMN;
@@ -1221,14 +1222,14 @@ pub fn plan_for_mark_keyed(
     }
 
     // Selection threading: if the mark has a filter_by reference and the
-    // referenced name is a SelectionNode in spec.params, compile the live
+    // referenced name is a selection (`selection_node`), compile the live
     // contributors into a predicate and thread it into the lowered plan.
     // Self-exclusion identity is the stable plot-node path
     // (decision 4) — `plot_node_path`, NOT `parent_plot`, so a mark and the
     // brushing interactor in the same plot resolve to the same identity (else a
     // plot filters itself).
     if let Some(selection_name) = mark_filter_by_name(mark) {
-        if let Some(ParamNode::Selection(sel_node)) = spec.params.get(selection_name) {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let self_source = brightfield_spec::analysis::plot_node_path(&mark_path);
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
@@ -1237,7 +1238,7 @@ pub fn plan_for_mark_keyed(
                         .map(|(_, c)| c.as_slice())
                 })
                 .unwrap_or(&[]);
-            let predicate = compile_selection(sel_node, self_source, contributors);
+            let predicate = compile_selection(&sel_node, self_source, contributors);
             // Skip wrapping in Predicate::True case so unfiltered queries
             // stay structurally identical to pre-card behaviour (relied on
             // by existing render-shape tests).
@@ -1273,29 +1274,13 @@ pub fn plan_for_mark_keyed(
     // aggregating families outside that list (heatmaps, rasters, hexbins and
     // contours) have no bar to draw a part of.
     //
-    // Two departures from the filterBy path above:
-    //   FIX A — the `by:` selection may be created ONLY by an `as:` binding and
-    //     never declared in `params:` (weather's `$range`), so it is absent from
-    //     `spec.params`. A declared Selection uses its resolution; an as-bound-only
-    //     name synthesises a default-resolution node. A declared VALUE param is not
-    //     a selection → skipped (analysis warns HighlightBindingNonSelection).
-    //   FIX B — highlight NEVER self-excludes (`HIGHLIGHT_NO_SELF_EXCLUDE`): the
-    //     brushed plot must dim its OWN rows.
-    // (The filterBy gate above shares FIX A's blind spot — an as-bound-only
-    // `filterBy` is likewise inert there — but that is a pre-existing
-    // limitation, out of this card's scope; left untouched deliberately.)
+    // One departure from the filterBy path above: a highlight does not
+    // self-exclude (`HIGHLIGHT_NO_SELF_EXCLUDE`), because the brushed plot must
+    // dim its OWN rows (`highlight_does_not_self_exclude`). A declared VALUE param is not a selection and is skipped (analysis
+    // warns HighlightBindingNonSelection).
     let mark_highlight_by = collect_mark_highlight_by(spec);
     if let Some(Some(selection_name)) = mark_highlight_by.get(mark_index) {
-        let default_node = as_bound_selection_default();
-        let sel_node = match spec.params.get(selection_name) {
-            Some(ParamNode::Selection(sel)) => Some(sel),
-            // A declared value param is not a selection — never projects.
-            Some(ParamNode::Value(_)) => None,
-            // As-bound-only (or unknown): synthesise a resolution. An unknown name
-            // simply has no live contributors → True → no projection.
-            None => Some(&default_node),
-        };
-        if let Some(sel_node) = sel_node {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1303,7 +1288,7 @@ pub fn plan_for_mark_keyed(
                         .map(|(_, c)| c.as_slice())
                 })
                 .unwrap_or(&[]);
-            let predicate = compile_selection(sel_node, HIGHLIGHT_NO_SELF_EXCLUDE, contributors);
+            let predicate = compile_selection(&sel_node, HIGHLIGHT_NO_SELF_EXCLUDE, contributors);
             if predicate != Predicate::True {
                 plan = if plan_aggregates(&plan) {
                     if brightfield_spec::analysis::mark_can_honour_highlight(mark) {
@@ -1640,7 +1625,7 @@ fn emit_rows_plan(
     selection_predicates: Option<&[SelectionPredicate]>,
 ) -> EmittedQuery {
     if let Some(selection_name) = filter_by {
-        if let Some(ParamNode::Selection(sel_node)) = spec.params.get(selection_name) {
+        if let Some(sel_node) = selection_node(spec, selection_name) {
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1648,7 +1633,7 @@ fn emit_rows_plan(
                         .map(|(_, c)| c.as_slice())
                 })
                 .unwrap_or(&[]);
-            let predicate = compile_selection(sel_node, self_source, contributors);
+            let predicate = compile_selection(&sel_node, self_source, contributors);
             if predicate != Predicate::True {
                 plan = QueryPlan::Filter {
                     input: Box::new(plan),
@@ -1808,28 +1793,24 @@ fn plot_highlight_by_name(items: &[Component]) -> Option<String> {
 /// things that have to go on not colliding.
 const HIGHLIGHT_NO_SELF_EXCLUDE: &str = crate::lower::NO_SELF_EXCLUDE;
 
-/// The resolution synthesised for a selection that is created ONLY by an `as:`
-/// binding and never declared in `params:` — e.g. `highlight.yaml`'s `$range`,
-/// which exists solely via `intervalXY as: $range`. `compile_selection` still
-/// reads the live contributors; only the resolution needs a default.
+/// **How the selection `name` combines its clauses**: its `params:` declaration,
+/// or `intersect` where the file never declares it, which is what Mosaic makes
+/// of a name it first meets in an `as:` or a `filterBy:`. `None` for a declared
+/// value, which is not a selection.
 ///
-/// `Single` matches every EXPLICIT resolution in the highlight corpus (splom's
-/// `$brush`, weather's `$click` are both `single`), never self-excludes, and —
-/// for a single-contributor brush (the corpus shape) — resolves identically to
-/// any other resolution. Multi-contributor as-bound selections are a documented
-/// edge (they combine as "most recent" under `single`).
-///
-/// Public because a surface that READS what a selection holds has to reach the
-/// same answer the emit path reaches. A readout that skipped the undeclared
-/// names would go silent on exactly the specs whose selection is born from a
-/// gesture; one that guessed a second default would eventually disagree with
-/// the SQL about what the brush means.
+/// Every surface that resolves a selection asks here, so a chart's query, its
+/// rows, its highlight, its pre-aggregation and the readout of what a brush
+/// holds cannot disagree about an undeclared one.
 #[must_use]
-pub fn as_bound_selection_default() -> SelectionNode {
-    SelectionNode {
-        select: SelectionResolution::Single,
-        status: ImplStatus::Implemented,
-        options: IndexMap::new(),
+pub fn selection_node<'a>(spec: &'a Spec, name: &str) -> Option<Cow<'a, SelectionNode>> {
+    match spec.params.get(name) {
+        Some(ParamNode::Selection(node)) => Some(Cow::Borrowed(node)),
+        Some(ParamNode::Value(_)) => None,
+        None => Some(Cow::Owned(SelectionNode {
+            select: SelectionResolution::Intersect,
+            status: ImplStatus::Implemented,
+            options: IndexMap::new(),
+        })),
     }
 }
 
@@ -2860,6 +2841,65 @@ plot:
             emitted.sql
         );
         assert!(emitted.sql.contains("a > 1"));
+    }
+
+    /// A selection named only by `as:` and `filterBy:` filters as the same file
+    /// does with it declared `intersect`: every contributor's clause applies,
+    /// the brushing plot's own included, to the chart and to its rows.
+    #[test]
+    fn an_undeclared_selection_filters_as_a_declared_intersect() {
+        let body = r#"
+vconcat:
+  - plot:
+      - mark: areaY
+        data: { from: walk, filterBy: $brush }
+        x: t
+        y: v
+      - select: intervalX
+        as: $brush
+  - plot:
+      - mark: dot
+        data: { from: walk, filterBy: $brush }
+        x: t
+        y: v
+"#;
+        let undeclared = parse_spec(body, Format::Yaml).unwrap().spec;
+        let declared = parse_spec(
+            &format!("params:\n  brush: {{ select: intersect }}\n{body}"),
+            Format::Yaml,
+        )
+        .unwrap()
+        .spec;
+        let selections = vec![(
+            "brush".to_string(),
+            vec![
+                (
+                    "root/vconcat[0]".to_string(),
+                    Predicate::Expr("t > 1".to_string()),
+                ),
+                (
+                    "root/vconcat[1]".to_string(),
+                    Predicate::Expr("v < 9".to_string()),
+                ),
+            ],
+        )];
+        for mark in 0..2 {
+            let chart = |spec: &Spec| {
+                emit_query(spec, mark, None, Some(&selections))
+                    .expect("emit")
+                    .sql
+            };
+            let rows = |spec: &Spec| {
+                emit_rows_query(spec, mark, None, Some(&selections), RowsAudience::Plot)
+                    .expect("emit rows")
+                    .sql
+            };
+            for sql in [chart(&undeclared), rows(&undeclared)] {
+                assert!(sql.contains("t > 1") && sql.contains("v < 9"), "{sql}");
+            }
+            assert_eq!(chart(&undeclared), chart(&declared));
+            assert_eq!(rows(&undeclared), rows(&declared));
+        }
     }
 
     /// FIX B: highlight does NOT self-exclude — a plot that BRUSHES and

@@ -30,7 +30,7 @@ An option is counted once for each mark that takes it, and those not supported a
 
 `docs/mosaic-side-by-side.md` says how each example is compared with Mosaic. These are the differences recorded in `crates/brightfield-conformance/vendor/mosaic-differences/`.
 
-0 of 57 have no recorded difference.
+2 of 57 have no recorded difference.
 
 | Cause | Examples | Differences | What it is |
 | --- | ---: | ---: | --- |
@@ -44,7 +44,6 @@ An option is counted once for each mark that takes it, and those not supported a
 | `grid-colours` | 6 | 12 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
-| `undeclared-selections` | 4 | 6 | A selection the spec uses without declaring it under `params` filters nothing. |
 | `data-file-options` | 3 | 10 | A data file's `where` and `select` are not read, so every row and column loads. |
 | `failing-queries` | 3 | 6 | The mark's query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time. |
 | `gesture-columns` | 3 | 18 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
@@ -69,7 +68,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | --- | ---: | ---: |
 | aeromagnetic-survey | 3 | 1 |
 | airline-travelers | 7 | no interaction |
-| area-sine | 0 | 2 |
+| area-sine | 0 | 0 |
 | athlete-birth-waffle | 1 | 1 |
 | athlete-height | 7 | 1 |
 | athletes | 3 | 4 |
@@ -94,14 +93,14 @@ An option is counted once for each mark that takes it, and those not supported a
 | line | 3 | no interaction |
 | line-density | 1 | 1 |
 | line-multi-series | 7 | 1 |
-| linear-regression | 1 | 1 |
+| linear-regression | 1 | 0 |
 | linear-regression-10m | 1 | 1 |
 | mark-types | 17 | no interaction |
 | moving-average | 5 | 1 |
 | normalize | 6 | 1 |
 | nyc-taxi-rides | 1 | 1 |
 | observable-latency | 3 | 2 |
-| overview-detail | 0 | 1 |
+| overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
@@ -114,7 +113,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | splom | 16 | 16 |
 | symbols | 12 | 2 |
 | table | 1 | no interaction |
-| triangle-wave | 0 | 2 |
+| triangle-wave | 0 | 0 |
 | unemployment | 2 | no interaction |
 | us-county-map | 6 | no interaction |
 | us-state-map | 5 | no interaction |
