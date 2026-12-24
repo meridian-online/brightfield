@@ -17,7 +17,7 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 
 - **A copy is tab-separated text**, which a spreadsheet, an editor and a message all take. A value holding a tab, a line break or a quote is quoted.
 - **It is the stored value, not the formatted one.** The grid rounds and groups for reading; a copy is for working with. A missing value is empty.
-- **The rows copied are every row the grid shows**, on screen or not, under its filter, its sort and a chart's selection. A copy stops at 100,000 rows or a million cells, and its toast says how many rows it took.
+- **The rows copied are every row the grid shows**, on screen or not, under its filter, its sort and a chart's selection. A copy stops at 100,000 rows or a million cells, and its toast says how many rows it took. With no rows shown it says so and leaves the clipboard alone.
 - **A column and the rows carry their names on the first line; a cell and a row do not**, since a row is mostly pasted under others like it.
 - **`⌘C` is the grid's only while the grid has the keys** and no text field does.
 
@@ -34,7 +34,7 @@ The keys are digits and symbols because each bare and shifted letter over the gr
 - **Marks are saved at once, in `marks.csv` in the Protocol's folder**: a table's name, a mark and a row's key on each line. They are notes, not a step, so Save has nothing to record and no run reads them. The file is read again before each change, so two windows keep each other's marks; one that does not read as marks is refused and left alone. With no mark left the file goes.
 - **The grid draws them at the row's leading edge**, a square, a flag and a star, each in its own place and in the text's ink. Colour in the grid means a column's kind and nothing else.
 - **The foot counts them.** The count is of the table's rows, read on a worker since it reads the whole table; until it lands, the foot shows how many the file holds. A click on it, or `5`, offers the marked rows alone, each mark's alone, or every row.
-- **Showing marked rows is not a filter to save.** It narrows what the grid reads and is not text in `where`, so the title is not marked unsaved. Moving to another table ends it.
+- **Showing marked rows is not a filter to save.** It narrows what the grid reads and is not text in `where`, so the title is not marked unsaved. Moving to another table ends it. The header band and the Columns tab describe the marked rows while they are shown alone, as they do under a `where`.
 - **Up to 100,000 rows of a table can be marked**, because the rows shown alone are named one by one in the grid's query.
 - The page reads its rows' keys only once the table has a mark, so a table with none reads as it did.
 

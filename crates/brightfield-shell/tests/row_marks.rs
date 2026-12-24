@@ -137,6 +137,22 @@ fn every_row_a_filter_shows_is_marked_then_shown_alone() {
         Some(Showing::Any)
     );
     assert_eq!(rows(&win), kept);
+    // The header band describes the marked rows, not the whole table.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let low = |win: &scenes::Window| {
+        let profiles = win.app.chart_doc().grid_rows_profiles()?;
+        let age = profiles.iter().find(|p| p.name == "house_age")?;
+        age.min.as_deref()?.parse::<f64>().ok()
+    };
+    while low(&win).is_none() && std::time::Instant::now() < deadline {
+        win.settle();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let low = low(&win).expect("the band read the marked rows");
+    assert!(
+        low > 40.0,
+        "the least house_age of the marked rows is {low}"
+    );
     assert!(
         !win.app.has_unsaved_work(),
         "showing marks is no edit to save"

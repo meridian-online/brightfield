@@ -143,6 +143,9 @@ impl ChartDoc {
             .then(|| self.grid_cursor.map(|at| at.col).ok_or(NO_CELL))
             .transpose()?;
         let (columns, rows, total) = self.shown_rows(0, most_rows)?;
+        if rows.is_empty() {
+            return Err("The grid shows no rows to copy.".to_owned());
+        }
         let kept = |at: usize| only.is_none_or(|col| col == at);
         let mut text = line(
             columns

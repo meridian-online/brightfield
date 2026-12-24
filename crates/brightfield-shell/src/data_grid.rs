@@ -5164,7 +5164,7 @@ impl Item<ChartDoc> for DataGridItem {
             let mut source = PreviewRows::whole(&typed.page);
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             let column_roles =
-                derive_column_roles(&names, view.condition.as_deref(), doc.making(), None);
+                derive_column_roles(&names, filtered_by.as_deref(), doc.making(), None);
             let mut table = draw(ui, &mut source, &column_roles);
             // The table scrolls through the page it holds; the rows recorded
             // as drawn are the condition's, which the bands say.

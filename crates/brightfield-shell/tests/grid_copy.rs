@@ -83,6 +83,29 @@ fn a_copy_of_the_rows_takes_the_ones_off_screen_and_leaves_out_the_filtered() {
 }
 
 #[test]
+fn a_copy_of_no_rows_is_refused_and_leaves_the_clipboard_alone() {
+    let mut win = grid();
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("house_age < 0".to_owned()),
+        order: None,
+    });
+    win.settle();
+    win.commands.clear();
+    win.press("*");
+    assert!(
+        !win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(_))),
+        "an empty copy replaced the clipboard"
+    );
+    let refused = win.app.chart_doc_mut().copy_from_grid("copy-rows");
+    assert_eq!(
+        refused.expect_err("there was nothing to copy"),
+        "The grid shows no rows to copy."
+    );
+}
+
+#[test]
 fn a_copy_key_with_no_cell_says_what_it_needs() {
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");
