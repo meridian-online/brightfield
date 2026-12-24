@@ -71,7 +71,7 @@ The rules already in place hold: everything above is exploration, drawn dashed o
 - **A chart and the step it needed are one move.** One Step back removes both.
 - **A waiting step goes when nothing uses it.** If the analyst picks a different chart that does not read the step, it leaves the spine, and Step back returns it. A saved step is never removed this way.
 
-This replaces the country map's rule that its steps stay off the spine until Save. They are drawn dashed instead, like any other waiting step.
+The country map's steps are drawn dashed until Save too, where they now stay off the spine. How the map writes them does not change; see "How it is built".
 
 ## Which work belongs to the chart
 
@@ -107,13 +107,26 @@ What follows from it:
 
 ## How it is built
 
-**Outcomes are a list, not code in the window.** Each entry has an id, the parts it belongs to, a test for whether it applies, a plain label, search words, any value it asks for, and what it does: a list of the chart edits that exist now (`ChartEdit`), with an optional Protocol operation. The window draws the list and never decides what is in it. The list lives in a module with no window code, so every entry can be tested over every kind of chart.
+**Outcomes are a list, not code in the window.** Each entry has an id, the parts it belongs to, a test for whether it applies, a plain label, search words, any value it asks for, and what it does: a list of chart edits (`ChartEdit`), with an optional Protocol operation. The window draws the list and never decides what is in it. The list lives in a module with no window code, so every entry can be tested over every kind of chart.
 
-**Settings come from Mosaic's schema.** The vendored schema gives each name, description and allowed values. The mark and settings work now under way records which of them Brightfield reads, and that record decides whether a row is live or greyed. Plot settings are shared out among the parts by one function, and a setting it does not place goes to the empty space, so none can be lost. Keeping one writes `SetMarkOption` or `SetPlotAttribute`.
+**Four edits are new.** The existing edits each change one plot that is already there, so these are added, each written in place on Save and undone like the rest:
+
+| Edit | For |
+|---|---|
+| Put a second plot under the first, and take it away | "Two plots, one above the other" |
+| Set a legend option, and remove it | The legend's own settings, which belong to the legend's entry in the file and not to the plot |
+
+**A saved chart may then hold two plots.** Today a chart is a spec with one plot. It becomes one plot, or two stacked plots that share x and read the same table. The shelf edits the plot last clicked, the upper one at first. A dashboard names and draws the pair as one chart. Any other arrangement of plots is still a dashboard.
+
+**Settings come from Mosaic's schema.** The vendored schema gives each name, description and allowed values. The mark and settings work now under way records which of them Brightfield reads, and that record decides whether a row is live or greyed. One function gives every setting a part. Plot settings go to the part they name, and to the empty space when they name none. A mark's options go to the marks, and a legend's to the legend. Where a chart has no legend, the colour settings go to the marks. Keeping a setting writes `SetMarkOption`, `SetPlotAttribute` or the new legend edit.
 
 **Pictures are drawn off the main thread**, by the worker that draws the four-square, over rows already loaded. An outcome that needs a step is worked out by the operations' preview, which writes nothing. A picture that is not ready leaves its label usable. A newer request replaces a waiting one.
 
-**One move, one undo entry.** The draft chart already records what a country map wrote, so that it can be taken back. That becomes the general case: a move holds its chart edits and the steps it added. Until Save, a step's rows come from its preview, and the Protocol's file is not touched.
+**One move, one undo entry.** The draft chart already records what a country map wrote, so that it can be taken back. A move now holds its chart edits and the step it added. Until Save, that step's rows come from its preview, and nothing in the Protocol's folder is touched.
+
+**The country map is the one exception.** It needs several steps, a relationship and two copied files, and its outlines are read from the folder. So it goes on writing when it is picked and taking everything back if it is not saved, as it does now. It joins the undo rule above: one Step back takes back the map and all it wrote.
+
+**Rows left out reuse what is already recorded.** A conversion that fails rows already writes them to a `<table>__failed` table with a count, a badge and a pill in the grid's header. The step's row and the Step section read that same table, so there is one count in one set of words. For a filter, rows in and out are the two tables' counts from the last run. The rows left out are those for which the condition is false or missing, read by a query when they are asked for. Where the step has not run, or something above it has changed since, the counts are not shown and the section says to run it. When the step sits in a closed drawer on the spine, the drawer's row carries the count, as it carries the failed-rows badge now.
 
 **Refusals stay where they are.** On an untrusted or read-only Protocol, outcomes that only change the chart still preview. Those that add a step are greyed with the existing reason.
 
@@ -122,6 +135,7 @@ What follows from it:
 | Needs | From | Without it |
 |---|---|---|
 | SQL on any channel | The channel expressions work | Second axis, change since the first value, smoothing |
+| The check that draws a chart file in Mosaic and compares it | The side-by-side comparison work | Proof that two-measure and note files are portable |
 | `rectX`, anchored text, and the record of which settings are read | The common marks and settings work | Shading, right-hand labels, the greyed state of settings |
 
 The start list, the Change section, one-move steps and the Step section's counts can be built first.
@@ -141,9 +155,10 @@ Each is a pull request of its own and is usable when it lands.
 ## How we know it works
 
 - **Nine tasks, end to end.** The prototype's tasks become window tests, driven by pointer and by keyboard: count by group, compare several columns over time, show which is biggest, match a picture, fix crowded labels, show a target, show two measures, explain closed days, find a missing month.
-- **Nothing cut off.** One test takes the marks and plot settings in the schema and fails if any cannot be reached both from a part and from the search.
+- **Nothing cut off.** One test takes every mark, every option of each mark, every plot setting and every legend option in the schema. It fails if any cannot be reached both from a part and from the search.
+- **Nothing written early.** Keeping an outcome that adds a step, and then not saving, leaves the Protocol's folder byte for byte as it was. For the country map, it does so once the map is taken back.
 - **Every outcome holds.** Each is applied to each kind of chart it claims to fit. The result must draw, save, reopen the same, and step back to exactly where it began.
-- **The chart file is portable.** Files written by the two-measure and note outcomes are drawn by Mosaic itself in the side-by-side check.
+- **The chart file is portable.** Files written by the two-measure and note outcomes are drawn by Mosaic itself, at the release Brightfield vendors, in the side-by-side comparison now being built. Those outcomes do not ship until that check covers them, and it fails when Mosaic cannot run.
 - **It keeps up.** Over a table of a million rows, the Change section opens in one frame and a preview never blocks the window.
 - **People.** Five people who have not used Brightfield try the nine tasks with no help. We record where they first click, what they type and where they stop. A task that two of them cannot finish is redesigned before the promotion.
 
@@ -168,4 +183,7 @@ Hugh, 24 December 2026:
 3. **"Left out" is said only for steps that filter or set rows aside.** A summary that turns 612 rows into 8 has not dropped 604.
 4. **Clicking a step from a chart still opens that step's table.** The counts and the way to the left-out rows are beside it, in the rail.
 5. **Agent proposals wait.** Hugh first described the flow as including them. The prototype did not, so they are left for a later design.
-6. **Newcomers try it alongside the build**, on the prototype first and then on the window, and do not hold up the first pull requests.
+6. **A saved chart may hold two stacked plots.** Without it, the third way to show two measures would have to be a dashboard.
+7. **The country map keeps writing as it is picked.** Holding its steps, relationship and files in memory would be a large change for no difference an analyst would see.
+8. **Five newcomers, and two failures mean a redesign.** These numbers are mine.
+9. **Newcomers try it alongside the build**, on the prototype first and then on the window, and do not hold up the first pull requests.
