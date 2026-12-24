@@ -1744,6 +1744,18 @@ impl LiveDashboard {
         ])
     }
 
+    /// Whether a gesture on a chart holds a clause in the selection the rows
+    /// read at [`Self::rows_mark`] are filtered by: what a control that clears
+    /// or keeps the chart's selection acts on.
+    #[must_use]
+    pub fn rows_selected_on_a_chart(&self) -> bool {
+        self.rows_selection().is_some_and(|by| {
+            self.chart_gesture_clauses()
+                .iter()
+                .any(|(name, _)| *name == by)
+        })
+    }
+
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,
     /// when that mark names one.
     #[must_use]

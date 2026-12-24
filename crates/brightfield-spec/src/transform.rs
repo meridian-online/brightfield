@@ -372,7 +372,12 @@ impl ChannelExpr {
     #[must_use]
     pub fn is_outline(&self) -> bool {
         match self {
-            Self::Sql(sql) => is_one_call_of(&sql.text, "st_asgeojson"),
+            // The first spatial call is the outermost, so its result is what the
+            // rest of the text works on.
+            Self::Sql(sql) => calls(&sql.text)
+                .iter()
+                .find(|call| call.name.starts_with("st_"))
+                .is_some_and(|call| call.name == "st_asgeojson"),
             Self::Call(call) => call.name == TransformName::GeoJson,
             _ => false,
         }
@@ -1047,26 +1052,6 @@ pub fn extensions_in(text: &str) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// Whether `text` is one call of `function` and nothing around it but a cast.
-fn is_one_call_of(text: &str, function: &str) -> bool {
-    let words = words(text);
-    if words.first().map(String::as_str) != Some(function) {
-        return false;
-    }
-    let mut depth = 0_usize;
-    for (at, word) in words.iter().enumerate().skip(1) {
-        match word.as_str() {
-            "(" => depth += 1,
-            ")" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth == 0 {
-            return word == ")" && words.get(at + 1).is_none_or(|next| next == ":");
-        }
-    }
-    false
-}
-
 /// The function calls in `text`, outside quotes, comments and subqueries.
 fn calls(text: &str) -> Vec<TextCall> {
     let words = words(text);
@@ -1233,7 +1218,12 @@ mod tests {
                 true,
             ),
             ("{ sql: 'ST_GeomFromGeoJSON(ST_AsGeoJSON(geom))' }", false),
-            ("{ sql: 'ST_AsGeoJSON(geom) || ST_AsGeoJSON(geom)' }", false),
+            ("{ sql: 'CAST((ST_AsGeoJSON(geom)) AS VARCHAR)' }", true),
+            (
+                "{ sql: 'coalesce(ST_AsGeoJSON(a), ST_AsGeoJSON(b))' }",
+                true,
+            ),
+            ("{ sql: 'ST_Centroid(geom)' }", false),
             ("{ centroid: geom }", false),
         ] {
             assert_eq!(expr(written).is_outline(), outline, "{written}");

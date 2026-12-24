@@ -873,6 +873,62 @@ plot:
     assert_eq!(lengths, numbers(&drawn, "__bf_ch_y").iter().sum::<f64>());
 }
 
+/// A stack split into panels by a bin, or by an expression beside a window, is
+/// stacked within each panel: the segments of a bar add up to its topmost end.
+#[test]
+fn a_stack_split_by_a_calculated_column_is_stacked_in_each_panel() {
+    for (facet, more) in [
+        ("{ bin: v, steps: 2 }", ""),
+        ("{ sql: 'v % 2' }", ""),
+        (
+            "{ sql: 'v % 2' }",
+            "    opacity: { sum: { sum: v }, orderby: kind }\n",
+        ),
+    ] {
+        for offset in ["", "stackOffset: normalize\n"] {
+            let mut session = session(&format!(
+                "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: v, step: 10 }}
+    y: {{ count: }}
+    fill: kind
+    fx: {facet}
+{more}{offset}"
+            ));
+            let drawn = session
+                .execute_mark(0)
+                .unwrap_or_else(|e| panic!("{facet} {more} {offset}: {e}"));
+            let mut bars = std::collections::BTreeMap::new();
+            for batch in &drawn {
+                let column = |name: &str| texts(std::slice::from_ref(batch), name);
+                assert!(!column("__bf_ch_fx").is_empty(), "{facet}");
+                let value = |name: &str, row: usize| {
+                    let held = cast(batch.column_by_name(name).expect(name), &DataType::Float64)
+                        .expect("a number");
+                    held.as_any()
+                        .downcast_ref::<Float64Array>()
+                        .unwrap()
+                        .value(row)
+                };
+                for row in 0..batch.num_rows() {
+                    // One bin across, so a panel is a bar.
+                    let bar = value("__bf_ch_fx", row).to_bits();
+                    let (low, high) = (value("__bf_stack_y1", row), value("__bf_stack_y2", row));
+                    let held = bars.entry(bar).or_insert((f64::MAX, 0.0_f64, 0.0_f64));
+                    *held = (held.0.min(low), held.1.max(high), held.2 + high - low);
+                }
+            }
+            assert!(bars.len() > 1, "{facet}: one bar is no split");
+            for (bottom, top, length) in bars.into_values() {
+                assert_eq!(bottom, 0.0, "{facet} {offset}");
+                assert!((top - length).abs() < 1e-9, "{facet} {offset}");
+            }
+        }
+    }
+}
+
 /// An expression may name its table as `source`, in a plain histogram and in
 /// the clause a highlight dims rows by.
 #[test]

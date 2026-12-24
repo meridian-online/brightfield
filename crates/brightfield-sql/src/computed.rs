@@ -487,6 +487,16 @@ fn plain_key(column: String) -> Key {
     }
 }
 
+/// The group key returned as `column`, as a window over the groups has to write
+/// it: a key worked out in the `GROUP BY` has no column of its own beneath it
+/// for a window to name.
+fn as_grouped(keys: &[Key], column: String) -> String {
+    match keys.iter().find(|key| key.column == column) {
+        Some(key) if key.in_place => key.sql.clone(),
+        _ => column,
+    }
+}
+
 /// Where each segment of a binned rect sits in its bin's stack, for a rect
 /// split by its `fill` and for any rect on a plot whose stacks are measured
 /// against their own totals. Empty for every other mark.
@@ -516,17 +526,8 @@ fn stacked(
         return Vec::new();
     }
     let order = match mark.options.get("fill") {
-        // As the group key is written: a key worked out in the `GROUP BY` has
-        // no column of its own beneath it for a window to name.
         Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
-            let column = quoted_name(&computed_column("fill"));
-            keys.iter().find(|key| key.column == column).map(|key| {
-                if key.in_place {
-                    key.sql.clone()
-                } else {
-                    column
-                }
-            })
+            Some(as_grouped(keys, quoted_name(&computed_column("fill"))))
         }
         _ => grouping_fill(&mark.options).map(quoted_name),
     };
@@ -544,7 +545,11 @@ fn stacked(
     let written = measured.to_string();
     let measure = crate::cube::find_top_level_as(&written).map_or(&*written, |at| &written[..at]);
     let partition = std::iter::once(low.to_string())
-        .chain(ctx.facet_keys(&[]))
+        .chain(
+            ctx.facet_keys(&[])
+                .into_iter()
+                .map(|facet| as_grouped(keys, facet)),
+        )
         .collect::<Vec<_>>()
         .join(", ");
     stack_exprs(&Stack {

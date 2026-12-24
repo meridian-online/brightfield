@@ -167,6 +167,7 @@ hconcat:
     assert_eq!(live.selection_clauses(), []);
     assert_eq!(live.chart_gesture_clauses(), []);
     assert!(!live.rows_narrowed(), "there is no selection to clear");
+    assert!(!live.rows_selected_on_a_chart());
     let after = live
         .apply(Interaction::Select {
             name: "picked".to_string(),
@@ -182,4 +183,6 @@ hconcat:
     assert_eq!(after.plots.len(), 2);
     let read = live.rows_selection_sql(&[]).expect("the brush's clause");
     assert_ne!(read, "FALSE");
+    assert!(live.rows_narrowed());
+    assert!(live.rows_selected_on_a_chart());
 }
