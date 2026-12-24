@@ -1874,8 +1874,8 @@ fn mark_filter_by_name(mark: &Mark) -> Option<&str> {
 /// reads its whole source whatever the selection holds. `None` for a mark that
 /// names no selection.
 ///
-/// The name is removed, rather than the selection's clauses, because a
-/// selection can leave out rows while it holds no clause.
+/// The name is removed, rather than the selection's clauses, so the answer does
+/// not depend on what a selection with no clause lets through.
 #[must_use]
 pub fn without_filter_by(spec: &Spec, index: usize) -> Option<Spec> {
     mark_filter_by_name(collect_marks(spec).get(index)?)?;

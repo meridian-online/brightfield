@@ -271,13 +271,40 @@ pub(super) struct ComposeInputs<'a> {
     /// From [`rows_without_selection`]: what a mark in a plot its selection
     /// emptied draws without that selection. The plot takes its scales, its
     /// margins and its legend from these rows and draws none of them.
-    pub(super) unselected: &'a [Option<RecordBatch>],
+    pub(super) unselected: &'a [Option<Unselected>],
 }
 
-/// For each mark, the rows it draws without its selection, where that
-/// selection is what left its plot's data marks with no rows. `None` where the
-/// plot has rows, was refused or is not composed, or its source has no rows
-/// either.
+/// What a mark in a plot its selection emptied draws without that selection.
+#[derive(Clone)]
+pub(super) struct Unselected {
+    rows: RecordBatch,
+    /// What `rows` is a sample of, when the session samples the mark.
+    facts: Option<MarkFacts>,
+}
+
+/// Whether `batches`, the answer to the query of a mark of `kind`, describe no
+/// source rows. A fitted line answers one row whatever it is fitted to, and
+/// over no rows the extents in it are null
+/// (the fitted line in
+/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
+    let fitted = matches!(kind, MarkKind::RegressionX | MarkKind::RegressionY);
+    batches.iter().all(|batch| {
+        batch.num_rows() == 0
+            || fitted
+                && batch
+                    .column_by_name("x_min")
+                    .is_some_and(|least| least.null_count() == least.len())
+    })
+}
+
+/// For each mark, what it draws without its selection, where that selection is
+/// what left its plot's data marks with no rows. `None` where the plot has
+/// rows, is not composed, or its source has no rows either.
+///
+/// A mark the engine refused draws nothing with or without the selection, and
+/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
+/// as emptied.
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -287,41 +314,54 @@ pub(super) fn rows_without_selection(
     spec: &Spec,
     results: &[Result<Vec<RecordBatch>, EngineError>],
     plot_placements: Option<&[PlotPlacement]>,
-) -> Vec<Option<RecordBatch>> {
+) -> Vec<Option<Unselected>> {
     let marks = collect_marks(spec);
-    let mut rows: Vec<Option<RecordBatch>> = vec![None; results.len()];
+    let mut unselected: Vec<Option<Unselected>> = vec![None; results.len()];
     for (plot, group) in collect_plot_groups(spec).iter().enumerate() {
         if plot_placements.and_then(|p| p.get(plot)) == Some(&PlotPlacement::Skip) {
             continue;
         }
-        let data_marks: Vec<usize> = group
+        let answered: Vec<(usize, &Vec<RecordBatch>)> = group
             .mark_indices
             .iter()
-            .copied()
-            .filter(|&mi| !super::is_countries_backdrop(marks[mi]))
+            .filter(|&&mi| {
+                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
+            })
+            .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
             .collect();
-        let empty = |mi: &usize| {
-            matches!(results.get(*mi), Some(Ok(batches))
-                if batches.iter().all(|batch| batch.num_rows() == 0))
-        };
-        if !data_marks.iter().all(empty) {
+        if !answered
+            .iter()
+            .all(|&(mi, batches)| describes_no_rows(marks[mi].kind, batches))
+        {
             continue;
         }
-        for mi in data_marks {
-            rows[mi] = match session.execute_mark_unselected(mi) {
-                Some(Ok(batches)) => assemble_batches(batches)
-                    .ok()
-                    .flatten()
-                    .filter(|batch| batch.num_rows() > 0),
+        for (mi, _) in answered {
+            let batches = match session.execute_mark_unselected(mi) {
+                None => continue,
+                Some(Ok(batches)) => batches,
                 Some(Err(e)) => {
                     eprintln!("warning: rows of mark {mi} without its selection: {e}");
+                    continue;
+                }
+            };
+            if describes_no_rows(marks[mi].kind, &batches) {
+                continue;
+            }
+            let Ok(Some(rows)) = assemble_batches(batches) else {
+                continue;
+            };
+            let facts = match session.unselected_mark_facts(mi) {
+                None => None,
+                Some(Ok(facts)) => Some(facts),
+                Some(Err(e)) => {
+                    eprintln!("warning: unsampled facts for mark {mi} without its selection: {e}");
                     None
                 }
-                None => None,
             };
+            unselected[mi] = Some(Unselected { rows, facts });
         }
     }
-    rows
+    unselected
 }
 
 /// Build the composited dashboard from a spec and its per-mark execution
@@ -611,16 +651,17 @@ pub(super) fn compose_from_results(
             let mut drawn: Vec<usize> = Vec::new();
             for &mi in &group.mark_indices {
                 let without_selection = unselected.get(mi).and_then(Option::as_ref);
-                let Some(batch) =
-                    without_selection.or_else(|| batches.get(mi).and_then(Option::as_ref))
+                let Some(batch) = without_selection
+                    .map(|unselected| &unselected.rows)
+                    .or_else(|| batches.get(mi).and_then(Option::as_ref))
                 else {
                     continue;
                 };
-                // What was measured under the selection describes no rows.
-                let mark_facts = facts
-                    .get(mi)
-                    .and_then(Option::as_ref)
-                    .filter(|_| without_selection.is_none());
+                // The frame's domains are those of the rows it is settled by;
+                // the notice counts the rows the selection holds.
+                let selected_facts = facts.get(mi).and_then(Option::as_ref);
+                let mark_facts = without_selection
+                    .map_or(selected_facts, |unselected| unselected.facts.as_ref());
                 let renderer: &dyn MarkRenderer = match find_renderer(&registry, kinds[mi]) {
                     Some(r) => r,
                     None => {
@@ -648,8 +689,12 @@ pub(super) fn compose_from_results(
                 // A mark is sampled exactly when the session produced unsampled
                 // facts for it; `drawn` is what actually arrived, `of` is what the
                 // same query returns without the clause.
-                let sample = mark_facts.map(|f| SampleFact {
-                    drawn: batch.num_rows() as u64,
+                let sample = selected_facts.map(|f| SampleFact {
+                    drawn: if without_selection.is_some() {
+                        0
+                    } else {
+                        batch.num_rows() as u64
+                    },
                     of: f.rows,
                 });
                 if let Some(f) = mark_facts {
@@ -695,7 +740,7 @@ pub(super) fn compose_from_results(
                         plot_domains.merge_band_categories(channel, cats);
                     }
                 }
-                frame_only.push(without_selection.map(|rows| rows.slice(0, 0)));
+                frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
                     batch,
                     channel_map: &channel_maps[mi],

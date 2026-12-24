@@ -365,7 +365,36 @@ impl Session {
     /// # Errors
     /// Returns the DuckDB error if the facts query fails.
     pub fn unsampled_mark_facts(&mut self, index: usize) -> Option<Result<MarkFacts, EngineError>> {
+        self.measure_mark_facts(index, None)
+    }
+
+    /// [`Self::unsampled_mark_facts`] for the rows
+    /// [`Self::execute_mark_unselected`] draws a sample of. `None` when the
+    /// mark names no selection, and where that one answers `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsampled_mark_facts`].
+    pub fn unselected_mark_facts(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<MarkFacts, EngineError>> {
         self.sample?;
+        let spec = without_filter_by(&self.spec, index)?;
+        self.measure_mark_facts(index, Some(&spec))
+    }
+
+    /// The facts of the mark at `index`: under its selection, or over
+    /// `unselected`, the session's spec with that mark's `filterBy` taken off.
+    /// The two answers are kept apart, so a chart its selection has emptied
+    /// asks for neither again as it is redrawn.
+    fn measure_mark_facts(
+        &mut self,
+        index: usize,
+        unselected: Option<&Spec>,
+    ) -> Option<Result<MarkFacts, EngineError>> {
+        self.sample?;
+        let kept_as = (index, unselected.is_some());
         let params = if self.param_state.is_empty() {
             None
         } else {
@@ -390,8 +419,9 @@ impl Session {
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
+        let spec = unselected.unwrap_or(&self.spec);
         let unsampled = match emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections_ref,
@@ -404,7 +434,7 @@ impl Session {
         };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
-        match self.emit_for_mark(index, params, selections_ref) {
+        match self.emit_for_mark_in(spec, index, params, selections_ref) {
             Ok(sampled) if sampled.sql == unsampled.sql => return None,
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
@@ -416,7 +446,7 @@ impl Session {
         // mark that no longer is.
         if let Some((_, facts)) = self
             .facts_cache
-            .get(&index)
+            .get(&kept_as)
             .filter(|(statement, _)| *statement == unsampled.sql)
         {
             return Some(Ok(facts.clone()));
@@ -545,7 +575,8 @@ impl Session {
         // the fact set is cached with that gap in it. That is the same answer
         // the next call would compute, and re-running a statement DuckDB has
         // just refused would spend the whole measurement to arrive back here.
-        self.facts_cache.insert(index, (unsampled.sql, out.clone()));
+        self.facts_cache
+            .insert(kept_as, (unsampled.sql, out.clone()));
         Some(Ok(out))
     }
 

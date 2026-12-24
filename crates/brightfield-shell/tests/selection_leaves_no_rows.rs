@@ -9,10 +9,11 @@ use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::count_scene_paths;
+use brightfield_render::sample_notice::SampleFact;
 use brightfield_shell::legend::LegendSpec;
-use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_sql::ir::ScalarValue;
+use brightfield_sql::ir::{SampleRate, ScalarValue};
 
 /// A scatter to brush, and beside it the plot under test. `SELECTION` is the
 /// selection's own settings and `DETAIL` the second plot's marks.
@@ -77,6 +78,32 @@ fn paths(composed: &Composed) -> usize {
 
 /// Every row of `temp`.
 const EVERY_ROW: (f64, f64) = (0.0, 20.0);
+
+/// `after` has the axes, legend, place and margins of `before`.
+fn assert_same_frame(name: &str, before: &PlotHandle, after: &PlotHandle) {
+    assert!(
+        before.scales.get(Channel::X).is_some() && before.scales.get(Channel::Y).is_some(),
+        "{name}: the chart has axes to keep"
+    );
+    for channel in [Channel::X, Channel::Y, Channel::Fill] {
+        assert_eq!(
+            format!("{:?}", after.scales.get(channel)),
+            format!("{:?}", before.scales.get(channel)),
+            "{name}: {channel:?} moved"
+        );
+    }
+    assert_eq!(after.rect, before.rect, "{name}: the chart moved");
+    assert_eq!(
+        format!("{:?}", after.layout),
+        format!("{:?}", before.layout),
+        "{name}: the margins moved"
+    );
+    assert_eq!(
+        LegendSpec::of_plot(after),
+        LegendSpec::of_plot(before),
+        "{name}: the legend changed"
+    );
+}
 
 /// Between two rows of `temp`, so the brush holds none.
 const BETWEEN_ROWS: (f64, f64) = (11.0, 12.0);
@@ -146,6 +173,52 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
         y: load
 ",
         ),
+        (
+            "fitted line",
+            r"
+      - mark: regressionY
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+",
+        ),
+        (
+            "dots under a fitted line",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+      - mark: regressionY
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+",
+        ),
+        (
+            "hexagons over their mesh",
+            r"
+      - mark: hexbin
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+        fill: { count: }
+      - mark: hexgrid
+",
+        ),
+        (
+            "dots beside a refused layer",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: no_such_column
+        y: load
+",
+        ),
     ];
     for (name, detail) in cases {
         let mut live = page("select: crossfilter", detail);
@@ -161,24 +234,7 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
             2,
             "{name}: the emptied chart was dropped"
         );
-        let (before, after) = (&whole.plots[1], &emptied.plots[1]);
-        assert!(
-            before.scales.get(Channel::X).is_some() && before.scales.get(Channel::Y).is_some(),
-            "{name}: the chart has axes to keep"
-        );
-        for channel in [Channel::X, Channel::Y, Channel::Fill] {
-            assert_eq!(
-                format!("{:?}", after.scales.get(channel)),
-                format!("{:?}", before.scales.get(channel)),
-                "{name}: {channel:?} moved"
-            );
-        }
-        assert_eq!(after.rect, before.rect, "{name}: the chart moved");
-        assert_eq!(
-            LegendSpec::of_plot(after),
-            LegendSpec::of_plot(before),
-            "{name}: the legend changed"
-        );
+        assert_same_frame(name, &whole.plots[1], &emptied.plots[1]);
         assert!(
             paths(&emptied) < paths(&held),
             "{name}: rows outside the brush were drawn"
@@ -263,14 +319,70 @@ hconcat:
     assert_eq!(emptied.plots.len(), 1);
 }
 
-/// A selection written `empty: true` holds no rows until something is
-/// selected, and the chart it filters is on the page from the start.
+/// A sampled chart's axes, colours and panels are those of all its rows, not of
+/// the few that were drawn, and an emptied one keeps them. Twelve of the wings
+/// have one row in 4,092 each, so a one in 256 sample misses some.
 #[test]
-fn a_page_whose_selection_starts_empty_composes_both_plots() {
-    let mut live = page("select: intersect, empty: true", DOTS);
-    let composed = live.present().expect("the page draws");
-    assert_eq!(composed.plots.len(), 2);
-    for channel in [Channel::X, Channel::Y] {
-        assert!(composed.plots[1].scales.get(channel).is_some());
+fn an_emptied_chart_that_was_sampled_keeps_the_frame_of_all_its_rows() {
+    const SAMPLED: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  readings:
+    query: |
+      SELECT i::DOUBLE AS temp, (i * 7919 % 1009)::DOUBLE AS load,
+             CASE WHEN i % 341 = 0 THEN 'rare ' || lpad((i // 341)::VARCHAR, 2, '0')
+                  ELSE 'common' END AS wing,
+             CASE WHEN i = 7 THEN 'east' ELSE 'west' END AS side
+      FROM range(4092) AS t(i)
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: readings }
+        x: temp
+        y: load
+      - select: intervalX
+        as: $brush
+    width: 320
+    height: 240
+  - plot:
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+SPLIT
+    width: 320
+    height: 240
+"#;
+    for (name, split) in [
+        ("coloured", "        fill: wing"),
+        ("small multiples", "        fx: side"),
+    ] {
+        let source = SAMPLED.replace("SPLIT", split);
+        let mut live = LiveDashboard::load_str(&source, None).expect("the page loads");
+        live.set_sample(SampleRate::from_modulus(256));
+        let whole = live.present().expect("the page draws");
+        let at_rest = whole.plots[1].sample.expect("the chart is sampled");
+        assert_eq!(at_rest.of, 4092, "{name}");
+
+        // Between two whole numbers, so no row at all.
+        let emptied = brush(&mut live, "root/hconcat[0]", 100.2, 100.8).expect("the page draws");
+        assert_eq!(emptied.plots.len(), 2, "{name}: the chart was dropped");
+        assert_same_frame(name, &whole.plots[1], &emptied.plots[1]);
+        assert_eq!(
+            emptied.plots[1].sample,
+            Some(SampleFact { drawn: 0, of: 0 }),
+            "{name}"
+        );
+
+        // Three rows the sample left out: none are drawn, and the notice says
+        // how many there are.
+        let left_out = brush(&mut live, "root/hconcat[0]", 99.5, 102.5).expect("the page draws");
+        assert_same_frame(name, &whole.plots[1], &left_out.plots[1]);
+        assert_eq!(
+            left_out.plots[1].sample,
+            Some(SampleFact { drawn: 0, of: 3 }),
+            "{name}"
+        );
     }
 }

@@ -48,11 +48,13 @@ The Chart activity works over any table or view node:
 
 ## A chart its selection leaves with no rows
 
-A selection can hold no row of a chart it filters: a brush between two values, or a selection written so that it holds nothing until something is chosen. The chart keeps its place, as Mosaic's does, with its axes, panels and legend drawn and no marks.
+A selection can hold no row of a chart it filters, as a brush between two values does. The chart keeps its place, as Mosaic's does, with its axes, panels and legend drawn and no marks.
 
 - **Its frame is the one it has without the selection.** An empty chart has no values to place its axes by, so each of its marks is asked for its rows again with its `filterBy` taken off (`Session::execute_mark_unselected`). The scales, margins, panels and legend are read from those rows, and none of them are drawn (`rows_without_selection` in `pipeline/compose.rs`). Parameters and a zoom still apply.
-- **The name is taken off, not the clauses,** because a selection can leave out rows while it holds no clause.
-- **Only a chart with no rows at all.** One with a layer that still has rows is drawn from that layer, as before.
+- **The name is taken off, not the clauses,** so the frame does not depend on what a selection with no clause lets through.
+- **A sampled chart keeps the frame of all its rows.** The rows asked for again are a sample too, so their ends, categories and panels are measured over all of them (`Session::unselected_mark_facts`), as they are for the chart at rest. Its notice counts the rows the selection holds, which can be more than none when the sample left out the few it does.
+- **A layer that draws nothing of its own does not count.** A fitted line answers one blank row over no data, `hexgrid` draws a mesh over none, and a layer whose query was refused is not drawn either way.
+- **A chart with a layer that still has rows** is drawn from that layer.
 - **A table with no rows is not this case.** Without the selection the chart is still empty, so it is left off the page. A chart panned or zoomed off its data has its own path in the same function, which takes its axes from the range the reader moved to.
 
 ## The window moves to the node in focus
