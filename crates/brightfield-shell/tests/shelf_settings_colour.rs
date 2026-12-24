@@ -2237,8 +2237,8 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     assert!(!domain.warns(), "the chart draws the file's domain");
 }
 
-/// **Colours the file gives names warn only on a mark that does not draw them**:
-/// a dot, a line and a bar draw a `colorRange` over names, and a map keeps the
+/// **Colours the file gives names warn on a map and not on a dot, a line or a
+/// bar**: those three draw a `colorRange` over names, and a map keeps the
 /// default colours.
 #[test]
 fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
