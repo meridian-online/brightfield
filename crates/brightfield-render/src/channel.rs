@@ -208,7 +208,7 @@ pub struct ChannelMap {
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
-    opacity_range: Option<(f64, f64)>,
+    opacity_ranges: OpacityRanges,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -221,6 +221,18 @@ pub struct ChannelMap {
     area_stack: Option<BarStack>,
     facets: MarkFacets,
     style: MarkStyle,
+}
+
+/// The range each opacity option's column is held to, clear at the first end and
+/// solid at the second. `None` for one that is not held.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OpacityRanges {
+    /// `opacity:`.
+    pub all: Option<(f64, f64)>,
+    /// `fillOpacity:`.
+    pub fill: Option<(f64, f64)>,
+    /// `strokeOpacity:`.
+    pub stroke: Option<(f64, f64)>,
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -670,17 +682,17 @@ impl ChannelMap {
         self.opacity_column.as_deref()
     }
 
-    /// Hold a column's opacities to `range` (clear at its first end, solid at
-    /// its second) in place of the range of the rows drawn. A layer drawn a
-    /// panel at a time sets it, so a value looks the same in each.
-    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
-        self.opacity_range = Some(range);
+    /// Hold the opacity columns to `ranges` in place of the ranges of the rows
+    /// drawn. A layer drawn a panel at a time sets them, so a value looks the
+    /// same in each.
+    pub fn set_opacity_ranges(&mut self, ranges: OpacityRanges) {
+        self.opacity_ranges = ranges;
     }
 
-    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    /// The ranges [`ChannelMap::set_opacity_ranges`] held.
     #[must_use]
-    pub fn opacity_range(&self) -> Option<(f64, f64)> {
-        self.opacity_range
+    pub fn opacity_ranges(&self) -> OpacityRanges {
+        self.opacity_ranges
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.

@@ -1,9 +1,9 @@
 //! How a mark is painted: the opacity, stroke, dash and offset options every
 //! mark shares, read from its options once.
 //!
-//! The lowerers read it to find the columns a mark's paint needs, and the
-//! renderers to paint, so the two cannot disagree about which options name a
-//! column.
+//! The renderers paint from it, and the SQL that adds up a stack's rows reads
+//! each number option through [`NumberOrColumn::read`] too, so the two agree
+//! about which options name a column.
 
 use indexmap::IndexMap;
 

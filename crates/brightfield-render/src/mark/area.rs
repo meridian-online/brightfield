@@ -68,7 +68,9 @@ fn area_spans(
         .into_iter()
         .flatten()
     {
-        let (Some(place), Some(value)) = (along[row], values[row]) else {
+        // A value that is not a number has no height, and one in a stack would
+        // take away the place of the series above it.
+        let (Some(place), Some(value)) = (along[row], values[row].filter(|v| v.is_finite())) else {
             continue;
         };
         if !stacks {
@@ -295,5 +297,32 @@ mod tests {
             0,
             "a single point can't form an area"
         );
+    }
+
+    /// A NaN in the lowest series leaves the series above it where they stand.
+    #[test]
+    fn a_nan_takes_no_part_in_an_areas_stack() {
+        use arrow::array::{ArrayRef, StringArray};
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 0.0, 1.0])) as ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![f64::NAN, 2.0, 3.0, 4.0])),
+            ),
+            ("c", Arc::new(StringArray::from(vec!["a", "a", "b", "b"]))),
+        ])
+        .expect("a batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".to_string());
+        cm.insert(Channel::Y, "y".to_string());
+        cm.insert(Channel::Fill, "c".to_string());
+        let along = [Some(0.0), Some(1.0), Some(0.0), Some(1.0)];
+        let values = [Some(f64::NAN), Some(2.0), Some(3.0), Some(4.0)];
+        let spans = super::area_spans(&batch, &cm, &along, &values);
+        let expected = [None, Some((0.0, 2.0)), Some((0.0, 3.0)), Some((2.0, 6.0))];
+        assert_eq!(spans, expected);
     }
 }

@@ -1,6 +1,7 @@
 ### Added
 
 - Charts written by hand can set more of how a mark is painted: `fillOpacity`, `strokeOpacity`, `strokeWidth`, `strokeDasharray` and the other line options, `mixBlendMode`, `paintOrder`, `dx` and `dy` now work on every mark Brightfield draws except `text`, where the mark has a fill or a line for them to act on.
+- A number column on `stroke` colours the outline of each bar, area, cell, rect, rule, hexagon and shape on the plot's colour scheme, as it does a dot and a line.
 - Lines and areas take a `curve`, such as `step` or `catmull-rom`, and can be split into series by `z`. Lines take a `marker` on their points.
 - An area split by a column of names is stacked, one series on another.
 - A contour's `thresholds` sets how many lines it draws, and a hexgrid's `binWidth` sets the size of its hexagons.

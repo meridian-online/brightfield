@@ -7,7 +7,7 @@
 
 use indexmap::IndexMap;
 
-use brightfield_spec::analysis::{stacked_bar, StackedBar};
+use brightfield_spec::analysis::{stacked_bar, StackedRows};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
@@ -1661,7 +1661,7 @@ impl MarkLower for BarLowerer {
                 return Ok(plan);
             };
             // A bar that stacks its rows is ranked by the stacks it draws.
-            if let Some(StackedBar { band, value }) = stacked_bar(mark) {
+            if let Some(StackedRows { band, value, .. }) = stacked_bar(mark) {
                 let (descending, limit) = sort;
                 let band = quoted_name(&band);
                 // Rows with no category draw no bar, so they take no place

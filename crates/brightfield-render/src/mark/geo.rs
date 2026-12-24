@@ -11,7 +11,7 @@ use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
-use super::outline::Outline;
+use super::outline::{augment_stroke_ramp, Outline};
 use super::projection::Projection;
 use super::{column_as_f64, column_as_string, FillColour, HighlightState, MarkRenderer};
 
@@ -799,6 +799,7 @@ impl MarkRenderer for GeoRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         if !channel_map.draws_in_plot_scales() {
             let projection = channel_map.projection().unwrap_or_default();
             let unprojected = channel_map.mark_projection().on_the_plot().is_none();

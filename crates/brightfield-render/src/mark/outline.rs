@@ -3,11 +3,14 @@
 use arrow::record_batch::RecordBatch;
 use kurbo::{Cap, Join, Stroke};
 use peniko::Color;
+use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
-use super::{column_as_f64, column_as_string, StrokeColour};
+use super::{
+    column_as_f64, column_as_string, HighlightState, Interpolation, MarkRenderer, StrokeColour,
+};
 
 /// Whether the mark names an ink for `channel`: a column, or a colour other
 /// than `none`.
@@ -151,4 +154,127 @@ pub(super) fn augment_stroke_ramp(
         Some(_) => return,
     };
     scales.insert(Channel::Stroke, ramp);
+}
+
+/// A mark whose number `stroke` column is coloured on a ramp in the plot's
+/// scheme, and which draws as `mark` does otherwise.
+pub(super) struct RampedStroke<R> {
+    mark: R,
+    scheme: SequentialScheme,
+}
+
+impl<R: MarkRenderer + Send + Sync + 'static> RampedStroke<R> {
+    pub(super) fn boxed(mark: R, scheme: SequentialScheme) -> Box<dyn MarkRenderer + Send + Sync> {
+        Box::new(Self { mark, scheme })
+    }
+}
+
+impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
+    fn render(
+        &self,
+        scene: &mut Scene,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+        highlight: Option<&HighlightState>,
+    ) {
+        self.mark
+            .render(scene, batch, channel_map, scales, highlight);
+    }
+
+    fn render_beyond_frame(
+        &self,
+        scene: &mut Scene,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+        highlight: Option<&HighlightState>,
+    ) {
+        self.mark
+            .render_beyond_frame(scene, batch, channel_map, scales, highlight);
+    }
+
+    fn render_interpolated(
+        &self,
+        scene: &mut Scene,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+        interpolation: Interpolation<'_>,
+        highlight: Option<&HighlightState>,
+    ) {
+        self.mark
+            .render_interpolated(scene, batch, channel_map, scales, interpolation, highlight);
+    }
+
+    fn zero_baseline_channel(&self) -> Option<Channel> {
+        self.mark.zero_baseline_channel()
+    }
+
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        self.mark
+            .augment_scales(scales, batch, channel_map, x_range, y_range);
+    }
+
+    fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
+        self.mark.suppresses_frame(channel_map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array};
+    use brightfield_spec::vocab::MarkKind;
+
+    use super::super::configured_renderer;
+    use super::*;
+    use crate::scale::infer_scales;
+
+    /// A number on `stroke` gives each row a colour of the plot's scheme on the
+    /// marks that are outlined, as it does on a line and a dot.
+    #[test]
+    fn a_number_stroke_is_on_the_plots_ramp_for_each_outlined_mark() {
+        let numbers = |values: [f64; 2]| Arc::new(Float64Array::from(values.to_vec())) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([
+            ("x", numbers([1.0, 2.0])),
+            ("y", numbers([3.0, 4.0])),
+            ("n", numbers([10.0, 90.0])),
+        ])
+        .expect("a batch");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::X, "x".to_string());
+        map.insert(Channel::Y, "y".to_string());
+        map.insert(Channel::Stroke, "n".to_string());
+        let (across, down) = ((40.0, 600.0), (450.0, 20.0));
+        for kind in [
+            MarkKind::AreaY,
+            MarkKind::BarY,
+            MarkKind::RectY,
+            MarkKind::RuleX,
+            MarkKind::Cell,
+            MarkKind::Hexbin,
+            MarkKind::Geo,
+        ] {
+            let mut scales = infer_scales(&batch, &map, across, down);
+            configured_renderer(kind, SequentialScheme::Blues, None, None, None)
+                .expect("a renderer")
+                .augment_scales(&mut scales, &batch, &map, across, down);
+            let Some(Scale::Sequential { stops, .. }) = scales.get(Channel::Stroke) else {
+                panic!("{kind:?}: {:?}", scales.get(Channel::Stroke));
+            };
+            assert_eq!(*stops, SequentialScheme::Blues.stops(), "{kind:?}");
+            let outline = Outline::of(&scales, &map, &batch).expect("a stroke");
+            assert_ne!(outline.colour(0), outline.colour(1), "{kind:?}");
+        }
+    }
 }

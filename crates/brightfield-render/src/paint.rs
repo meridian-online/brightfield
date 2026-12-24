@@ -60,11 +60,15 @@ impl Paint {
     /// renderer's own line, kept unless the mark sets its own.
     pub(crate) fn of(channel_map: &ChannelMap, batch: &RecordBatch, stroke: Stroke) -> Self {
         let style = channel_map.style();
-        let range = channel_map.opacity_range();
+        let ranges = channel_map.opacity_ranges();
         Self {
             opacity: MarkOpacity::of(channel_map, batch),
-            fill_opacity: MarkOpacity::of_option(style.fill_opacity.as_ref(), range, batch),
-            stroke_opacity: MarkOpacity::of_option(style.stroke_opacity.as_ref(), range, batch),
+            fill_opacity: MarkOpacity::of_option(style.fill_opacity.as_ref(), ranges.fill, batch),
+            stroke_opacity: MarkOpacity::of_option(
+                style.stroke_opacity.as_ref(),
+                ranges.stroke,
+                batch,
+            ),
             width: RowNumber::of(style.stroke_width.as_ref(), batch),
             stroke: styled_stroke(style, stroke),
             blend: style.blend.map(blend),
@@ -93,8 +97,9 @@ impl Paint {
             .apply(self.opacity.apply(colour, row), row)
     }
 
-    /// `colour` on a marker of `row`'s line. The mark's `opacity` covers its
-    /// markers, and its `strokeOpacity` the line alone.
+    /// `colour` on what goes with `row`'s shape: a line's marker, a bar's label.
+    /// The mark's `opacity` covers it, and `fillOpacity` and `strokeOpacity` the
+    /// shape alone.
     pub(crate) fn marker_colour(&self, colour: Color, row: usize) -> Color {
         self.opacity.apply(colour, row)
     }
@@ -257,4 +262,41 @@ fn blend(mode: BlendMode) -> peniko::BlendMode {
         BlendMode::PlusLighter => return Compose::PlusLighter.into(),
     };
     mix.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array};
+
+    use super::*;
+    use crate::mark::hold_opacity_ranges;
+
+    /// A layer split into panels holds each opacity option to the range of its
+    /// own column over the whole layer, so a value is as solid in one panel as
+    /// in another.
+    #[test]
+    fn each_opacity_column_is_held_to_its_own_range_across_panels() {
+        let numbers = |values: [f64; 2]| Arc::new(Float64Array::from(values.to_vec())) as ArrayRef;
+        let layer = RecordBatch::try_from_iter([
+            ("pop", numbers([10.0, 100.0])),
+            ("share", numbers([2.0, 4.0])),
+        ])
+        .expect("a batch");
+        let mut map = ChannelMap::new();
+        map.set_opacity_column("share".to_string());
+        map.set_style(MarkStyle {
+            fill_opacity: Some(NumberOrColumn::Column("pop".to_string())),
+            ..MarkStyle::default()
+        });
+        let held = hold_opacity_ranges(&map, &layer);
+        let solid = |panel: usize| {
+            let paint = Paint::of(&held, &layer.slice(panel, 1), Stroke::new(1.0));
+            let ink = Color::new([0.0, 0.0, 0.0, 1.0]);
+            paint.fill_colour(ink, 0).components[3]
+        };
+        assert!((solid(0) - 0.1 * 0.5).abs() < 1e-6, "{}", solid(0));
+        assert!((solid(1) - 1.0).abs() < 1e-6, "{}", solid(1));
+    }
 }

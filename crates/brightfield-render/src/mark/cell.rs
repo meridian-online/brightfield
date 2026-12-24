@@ -8,7 +8,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
-use super::outline::{is_filled, outline_stroke, Outline};
+use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
 use super::{column_as_f64, inset_rect, position_keys, FillColour, HighlightState, MarkRenderer};
 
 /// Renders one filled rect per (x category, y category) pair — a
@@ -121,6 +121,7 @@ impl MarkRenderer for CellRenderer {
         _x_range: (f64, f64),
         _y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         let Some(fill_col) = channel_map.get(Channel::Fill) else {
             return;
         };

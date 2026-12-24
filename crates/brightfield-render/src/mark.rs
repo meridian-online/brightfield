@@ -13,7 +13,7 @@ use kurbo::{Line, Rect};
 use peniko::Color;
 use vello::Scene;
 
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{Channel, ChannelMap, OpacityRanges};
 use crate::ink::ChartInk;
 use crate::scale::{
     apply_colour_override, ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
@@ -65,6 +65,7 @@ pub use text::TextRenderer;
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
+use outline::RampedStroke;
 pub(crate) use text::{column_as_labels, number_labels};
 
 /// The `otherwise` override a highlight applies to its NON-matching
@@ -1116,17 +1117,18 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
     })
 }
 
-/// `channel_map` with the range of its opacity column over `batch` held, for a
+/// `channel_map` with the range of each opacity column over `batch` held, for a
 /// layer whose rows are drawn a panel at a time.
-pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+pub(crate) fn hold_opacity_ranges(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+    let range = |column: Option<&str>| opacity_range(&column_as_f64(batch, column?)?);
+    let option = |option: &Option<NumberOrColumn>| range(option.as_ref()?.column());
+    let style = channel_map.style();
     let mut held = channel_map.clone();
-    if let Some(range) = channel_map
-        .opacity_column()
-        .and_then(|col| column_as_f64(batch, col))
-        .and_then(|raw| opacity_range(&raw))
-    {
-        held.set_opacity_range(range);
-    }
+    held.set_opacity_ranges(OpacityRanges {
+        all: range(channel_map.opacity_column()),
+        fill: option(&style.fill_opacity),
+        stroke: option(&style.stroke_opacity),
+    });
     held
 }
 
@@ -1144,12 +1146,12 @@ impl MarkOpacity {
             return Self::Constant(op.clamp(0.0, 1.0) as f32);
         }
         channel_map.opacity_column().map_or(Self::None, |col| {
-            Self::of_column(col, channel_map.opacity_range(), batch)
+            Self::of_column(col, channel_map.opacity_ranges().all, batch)
         })
     }
 
     /// [`Self::of`] for `fillOpacity:` or `strokeOpacity:`. `range` is the one
-    /// the plot's opacity scale holds, if it holds one.
+    /// its column is held to, if it is held to one.
     pub(crate) fn of_option(
         option: Option<&NumberOrColumn>,
         range: Option<(f64, f64)>,
@@ -1284,13 +1286,11 @@ impl<'a> StrokeColour<'a> {
 /// TODO(card-runtime-reactivity): downstream registry will own per-mark
 /// lifecycle and re-render policy; for now this is a stateless lookup.
 pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
-    vec![
+    let mut renderers: Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> = vec![
         (MarkKind::Dot, Box::new(DotRenderer::default())),
         (MarkKind::DotX, Box::new(DotRenderer::default())),
         (MarkKind::DotY, Box::new(DotRenderer::default())),
         (MarkKind::Circle, Box::new(DotRenderer::default())),
-        (MarkKind::BarX, Box::new(BarRenderer { axis: BarAxis::X })),
-        (MarkKind::BarY, Box::new(BarRenderer { axis: BarAxis::Y })),
         (
             MarkKind::Line,
             Box::new(LineRenderer {
@@ -1311,34 +1311,6 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
                 axis: LineAxis::Y,
                 scheme: Default::default(),
             }),
-        ),
-        (
-            MarkKind::AreaY,
-            Box::new(AreaRenderer { axis: AreaAxis::Y }),
-        ),
-        (
-            MarkKind::AreaX,
-            Box::new(AreaRenderer { axis: AreaAxis::X }),
-        ),
-        (
-            MarkKind::RuleX,
-            Box::new(RuleRenderer { axis: RuleAxis::X }),
-        ),
-        (
-            MarkKind::RuleY,
-            Box::new(RuleRenderer { axis: RuleAxis::Y }),
-        ),
-        (
-            MarkKind::Rect,
-            Box::new(RectRenderer { kind: RectKind::Xy }),
-        ),
-        (
-            MarkKind::RectX,
-            Box::new(RectRenderer { kind: RectKind::X }),
-        ),
-        (
-            MarkKind::RectY,
-            Box::new(RectRenderer { kind: RectKind::Y }),
         ),
         (MarkKind::Text, Box::new(TextRenderer)),
         (
@@ -1372,7 +1344,48 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         // the mark's `ChannelMap`, so the registry default carries that
         // behaviour and the colour scheme is what `configured_renderer` adds.
         (MarkKind::Geo, Box::new(GeoRenderer::default())),
-    ]
+    ];
+    renderers.extend(SHAPES.into_iter().filter_map(|kind| {
+        shape_renderer(kind, SequentialScheme::default()).map(|renderer| (kind, renderer))
+    }));
+    renderers
+}
+
+/// The marks [`shape_renderer`] draws.
+const SHAPES: [MarkKind; 9] = [
+    MarkKind::BarX,
+    MarkKind::BarY,
+    MarkKind::AreaY,
+    MarkKind::AreaX,
+    MarkKind::RuleX,
+    MarkKind::RuleY,
+    MarkKind::Rect,
+    MarkKind::RectX,
+    MarkKind::RectY,
+];
+
+/// The renderer of a bar, an area, a rule or a rect, whose number `stroke`
+/// column is coloured on a ramp in `scheme`. `None` for any other mark.
+fn shape_renderer(
+    kind: MarkKind,
+    scheme: SequentialScheme,
+) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
+    let bar = |axis| RampedStroke::boxed(BarRenderer { axis }, scheme);
+    let area = |axis| RampedStroke::boxed(AreaRenderer { axis }, scheme);
+    let rule = |axis| RampedStroke::boxed(RuleRenderer { axis }, scheme);
+    let rect = |kind| RampedStroke::boxed(RectRenderer { kind }, scheme);
+    Some(match kind {
+        MarkKind::BarX => bar(BarAxis::X),
+        MarkKind::BarY => bar(BarAxis::Y),
+        MarkKind::AreaY => area(AreaAxis::Y),
+        MarkKind::AreaX => area(AreaAxis::X),
+        MarkKind::RuleX => rule(RuleAxis::X),
+        MarkKind::RuleY => rule(RuleAxis::Y),
+        MarkKind::Rect => rect(RectKind::Xy),
+        MarkKind::RectX => rect(RectKind::X),
+        MarkKind::RectY => rect(RectKind::Y),
+        _ => return None,
+    })
 }
 
 /// Build the scheme/attribute-configured renderer for a ramp-fill or contour
@@ -1381,8 +1394,8 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
 ///
 /// The ONE construction site both the app's first render and the cross-filter
 /// coordinator's live rebuild dispatch through (renderer seam):
-/// raster/heatmap/cell/hexbin and the dot family carry the plot's
-/// `colorScheme`, heatmap/contour
+/// raster/heatmap/cell/hexbin, the dot and line families, and the
+/// bars, areas, rules and rects carry the plot's `colorScheme`, heatmap/contour
 /// carry the mark's `bandwidth`, contour carries its iso-level `thresholds`,
 /// hexgrid carries its `binWidth`, and geo carries the `colorScheme` for a
 /// choropleth ramp. A mark rebuilt through the same configured renderer its
@@ -1434,7 +1447,7 @@ pub fn configured_renderer(
             scheme,
             colour_scale: ColourScale::Linear,
         })),
-        _ => None,
+        _ => shape_renderer(kind, scheme),
     }
 }
 

@@ -180,10 +180,10 @@ impl Session {
     /// `rule` or `hexgrid` sibling with no positional column of its own is
     /// skipped rather than filtered on a column it never selected.
     ///
-    /// A bar that stacks its rows takes no extent on its value axis. The
+    /// A bar or an area that stacks its rows takes no extent on its value axis. The
     /// extent there is a range of totals, and the column holds the rows the
     /// totals are made of, so a filter on it would take rows out of the stack
-    /// it is a view of. The scale crops the bar instead.
+    /// it is a view of. The scale crops the mark instead.
     pub(super) fn navigation_passes(&self, index: usize) -> Vec<Box<dyn Pass>> {
         match self.navigation_pass(index) {
             Some(pass) => vec![Box::new(pass)],
@@ -199,11 +199,10 @@ impl Session {
             .and_then(|plot| self.nav_extents.get(&plot))?;
         let (mut x_col, mut y_col) = self.positional_column_names(index);
         if let Some(mark) = brightfield_sql::emit::collect_marks(&self.spec).get(index) {
-            if brightfield_spec::analysis::stacked_bar(mark).is_some() {
-                match mark.kind.band_aggregate_axes() {
-                    Some(("x", _)) => x_col = None,
-                    _ => y_col = None,
-                }
+            match brightfield_spec::analysis::stacked_rows(mark).map(|s| s.value_key) {
+                Some("x") => x_col = None,
+                Some(_) => y_col = None,
+                None => {}
             }
         }
         fn axis<'a>(

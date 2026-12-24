@@ -3,6 +3,7 @@
 //! shadowed-colour detection.
 
 use crate::ast::{AggregateFunc, BinOperand, SpecValue};
+use crate::layout::NumberOrColumn;
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -610,7 +611,23 @@ pub(super) fn consumed_option_shape_is_readable(
             _ => SpecValue::Array(Vec::new()),
         };
         if let Some(reads) = crate::layout::paint_option_reads(key, &written) {
-            return reads;
+            // These draw bins or a fit, whose rows have no such column.
+            let summarises = matches!(
+                mark_name,
+                "regressionX"
+                    | "regressionY"
+                    | "density"
+                    | "densityX"
+                    | "densityY"
+                    | "contour"
+                    | "heatmap"
+                    | "raster"
+                    | "hexbin"
+                    | "hexgrid"
+            );
+            let names_a_column = matches!(key, "fillOpacity" | "strokeOpacity" | "strokeWidth")
+                && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some());
+            return reads && !(summarises && names_a_column);
         }
     }
     let is_finite_number = |v: &serde_yaml::Value| match v {

@@ -921,9 +921,14 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             dir,
             limit,
         },
-        QueryPlan::Sample { input, modulus } if plan_ranks_bands(&input) => QueryPlan::Sample {
+        QueryPlan::Sample {
+            input,
+            modulus,
+            whole,
+        } if plan_ranks_bands(&input) => QueryPlan::Sample {
             input: Box::new(apply_selection_filter(*input, predicate)),
             modulus,
+            whole,
         },
         QueryPlan::Aggregation {
             input,
@@ -1209,6 +1214,8 @@ pub fn plan_for_mark_keyed(
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
+                // A stack missing some of its series' rows would end short.
+                whole: brightfield_spec::analysis::stacked_area(mark).map(|area| area.band),
             };
         }
     }
@@ -2547,6 +2554,7 @@ plot:
         let sampled = QueryPlan::Sample {
             input: Box::new(dot.clone()),
             modulus: 4,
+            whole: None,
         };
         assert!(
             plan_returns_rows(&sampled),

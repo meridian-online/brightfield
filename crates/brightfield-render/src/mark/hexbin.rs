@@ -9,7 +9,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
 
-use super::outline::{is_filled, outline_stroke, Outline};
+use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
 use super::raster::RASTER_MIN_T;
 use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
 
@@ -192,6 +192,7 @@ impl MarkRenderer for HexbinRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         // Widen each positional scale by one constant half-hex, RAW-ANCHORED:
         // domain = [raw_min - dx, raw_max + dx], where raw_min/raw_max are the
         // lowerer's binning extent carried in-band (__bf_hex_x0/x1/y0/y1) and dx

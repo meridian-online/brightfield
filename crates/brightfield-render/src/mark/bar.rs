@@ -299,8 +299,8 @@ pub fn plan_bar_x_labels(
             scales.ink().on_solid
         };
         let placed = place_bar_label(width, baseline, tip, ink, knockout);
-        let x = placed.at;
-        let y = centre + centre_offset;
+        let x = placed.at + channel_map.style().dx;
+        let y = centre + centre_offset + channel_map.style().dy;
         let (x0, x1) = match placed.anchor {
             TextAnchor::Start => (x, x + width),
             TextAnchor::Middle => (x - width / 2.0, x + width / 2.0),
@@ -676,9 +676,9 @@ impl MarkRenderer for BarRenderer {
                     let placed = place_bar_label(needed, baseline, tip, ink, knockout);
                     labels.push((
                         text,
-                        centre,
-                        placed.at + centre_offset,
-                        paint.fill_colour(placed.colour, i),
+                        centre + channel_map.style().dx,
+                        placed.at + centre_offset + channel_map.style().dy,
+                        paint.marker_colour(placed.colour, i),
                     ));
                 }
             }
@@ -1385,6 +1385,29 @@ mod tests {
                     labels[j].text
                 );
             }
+        }
+    }
+
+    /// A horizontal bar's label moves with the bar, and stays solid when only
+    /// the bar's fill is faded.
+    #[test]
+    fn a_label_moves_with_its_bar_and_is_not_faded_with_its_fill() {
+        use brightfield_spec::layout::{MarkStyle, NumberOrColumn};
+        let (mut cm, batch) = stacked_bar("barX", &[("a", Some(4.0)), ("b", Some(9.0))]);
+        cm.set_label(LabelForm::Count);
+        let scales = infer_scales(&batch, &cm, (110.0, 240.0), (140.0, 44.0));
+        let before = super::plan_bar_x_labels(&batch, &cm, &scales, None);
+        cm.set_style(MarkStyle {
+            dx: 5.0,
+            dy: -3.0,
+            fill_opacity: Some(NumberOrColumn::Number(0.2)),
+            ..MarkStyle::default()
+        });
+        let after = super::plan_bar_x_labels(&batch, &cm, &scales, None);
+        assert_eq!(before.len(), 2);
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!((b.x - a.x, b.y - a.y), (5.0, -3.0));
+            assert_eq!(b.colour, a.colour);
         }
     }
 

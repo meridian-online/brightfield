@@ -287,9 +287,16 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         // subquery projects. WHICH columns those are is therefore load-bearing,
         // in both directions — see the two placement rules recorded on the
         // sampling seam in `emit`.
-        QueryPlan::Sample { input, modulus } => {
+        QueryPlan::Sample {
+            input,
+            modulus,
+            whole,
+        } => {
             let inner = render_query(input, bindings);
-            format!("SELECT * FROM ({inner}) AS _s WHERE hash(_s) % {modulus} = 0")
+            let hashed = whole
+                .as_ref()
+                .map_or_else(|| "_s".to_string(), |c| format!("_s.{}", quoted_name(c)));
+            format!("SELECT * FROM ({inner}) AS _s WHERE hash({hashed}) % {modulus} = 0")
         }
         QueryPlan::AttachShapes {
             input,

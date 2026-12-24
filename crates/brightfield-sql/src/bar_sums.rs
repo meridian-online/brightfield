@@ -1,15 +1,17 @@
-//! Adds up the rows of a stacked bar, for a table too large to draw row by row.
+//! Adds up the rows of a stacked bar or area, for a table too large to draw row
+//! by row.
 //!
-//! A bar over rows that share a category ends at their total. Past the number
+//! A bar over rows that share a category ends at their total, and an area split
+//! into series ends, at each place along it, at theirs. Past the number
 //! of marks the renderer can draw, a row-level mark is sampled, and a sampled
 //! stack would end short of the total by the rows it left out.
-//! [`BarSumPass`] replaces the rows with one row for each part of a bar that
-//! looks different, carrying that part's sum, so the bar still ends at its
+//! [`BarSumPass`] replaces the rows with one row for each part of a stack that
+//! looks different, carrying that part's sum, so the stack still ends at its
 //! total.
 
-use brightfield_spec::analysis::{stacked_bar, StackedBar, SELECTED_COLUMN};
+use brightfield_spec::analysis::{stacked_area, stacked_rows, StackedRows, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::MarkFacets;
+use brightfield_spec::layout::{MarkFacets, NumberOrColumn};
 use brightfield_spec::vocab::is_colour_literal;
 
 use crate::binding::ParamValues;
@@ -27,7 +29,7 @@ const BELOW_COL: &str = "__bf_bar_below";
 /// The row's value as a `DOUBLE`.
 const VALUE_COL: &str = "__bf_bar_value";
 
-/// Sums a stacked bar's rows over its category and the columns that change how
+/// Sums a stacked mark's rows over its category and the columns that change how
 /// a row is drawn. Runs last, over every filter the mark's rows take.
 #[derive(Debug, Clone)]
 pub struct BarSumPass {
@@ -38,7 +40,7 @@ pub struct BarSumPass {
 }
 
 impl BarSumPass {
-    /// The pass for `mark`, or `None` when it is not a bar that stacks its
+    /// The pass for `mark`, or `None` when it does not stack its
     /// rows, or when the column it stacks also gives its category, panel or colour.
     ///
     /// `params` are the values the params hold now: an `opacity: $p` whose
@@ -51,36 +53,41 @@ impl BarSumPass {
         params: Option<&ParamValues>,
         facets: &MarkFacets,
     ) -> Option<Self> {
-        let StackedBar { band, value } = stacked_bar(mark)?;
+        let StackedRows { band, value, .. } = stacked_rows(mark)?;
         let mut keys = vec![band];
         for facet in facets.columns() {
             if !keys.iter().any(|key| key == facet) {
                 keys.push(facet.to_string());
             }
         }
-        for channel in [
+        // `z` splits an area into its series, and does nothing to a bar.
+        let series = stacked_area(mark).map(|_| "z");
+        for channel in series.into_iter().chain([
             "fill",
             "stroke",
             "opacity",
             "fillOpacity",
             "strokeOpacity",
             "strokeWidth",
-        ] {
+        ]) {
             let written = match mark.options.get(channel) {
                 Some(ValueOrParamRef::Value(value)) => Some(value),
                 Some(ValueOrParamRef::Param(param)) => params.and_then(|p| p.get(&param.0)),
                 None => None,
             };
-            let Some(SpecValue::String(name)) = written else {
-                continue;
+            let name = match (channel, written) {
+                ("z", Some(SpecValue::String(name))) => Some(name.clone()),
+                ("fill" | "stroke", Some(SpecValue::String(name))) => {
+                    (!is_colour_literal(name)).then(|| name.clone())
+                }
+                ("z" | "fill" | "stroke", _) => None,
+                (_, Some(value)) => match NumberOrColumn::read(value) {
+                    Some(NumberOrColumn::Column(name)) => Some(name),
+                    _ => None,
+                },
+                _ => None,
             };
-            let constant = match channel {
-                "fill" | "stroke" => is_colour_literal(name),
-                _ => name.trim().parse::<f64>().is_ok(),
-            };
-            if !constant && !keys.contains(name) {
-                keys.push(name.clone());
-            }
+            keys.extend(name.filter(|name| !keys.contains(name)));
         }
         (!keys.contains(&value)).then_some(Self { keys, value })
     }
@@ -141,5 +148,39 @@ impl Pass for BarSumPass {
             }),
             keys: vec![(ROW_COL.to_string(), SortDir::Asc)],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_spec::{parse_spec, Format};
+
+    use super::*;
+    use crate::emit::collect_marks;
+
+    /// The columns the sums of `mark` are kept apart by.
+    fn keys(mark: &str) -> Option<Vec<String>> {
+        let yaml = format!("plot:\n  - {{ data: {{ from: t }}, {mark} }}\n");
+        let spec = parse_spec(&yaml, Format::Yaml).expect("it parses").spec;
+        let marks = collect_marks(&spec);
+        BarSumPass::for_mark(marks[0], None, &MarkFacets::default()).map(|pass| pass.keys)
+    }
+
+    #[test]
+    fn a_width_in_pixels_is_no_column_to_keep_sums_apart_by() {
+        let bar = "mark: barY, x: k, y: v, strokeWidth";
+        assert_eq!(keys(&format!("{bar}: 2px")), Some(vec!["k".to_string()]));
+        let by_column = Some(vec!["k".to_string(), "n".to_string()]);
+        assert_eq!(keys(&format!("{bar}: n")), by_column);
+    }
+
+    #[test]
+    fn an_area_is_summed_by_place_and_series_when_it_stacks() {
+        let split = |by: &str| Some(vec!["day".to_string(), by.to_string()]);
+        assert_eq!(keys("mark: areaY, x: day, y: v, fill: c"), split("c"));
+        assert_eq!(keys("mark: areaX, x: v, y: day, z: c"), split("c"));
+        assert_eq!(keys("mark: areaY, x: day, y: v, z: red"), split("red"));
+        assert_eq!(keys("mark: areaY, x: day, y: v, fill: red"), None);
+        assert_eq!(keys("mark: areaY, x: day, y: v, fill: c, z: null"), None);
     }
 }

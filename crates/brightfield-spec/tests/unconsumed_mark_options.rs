@@ -270,12 +270,15 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
     assert!(on("densityX", "fill: red").contains("densityX:y"));
     assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
     assert!(on("raster", "fill: red").contains("raster:fill"));
+    assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
     assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
     for (mark, options) in [
         ("raster", "fill: density"),
         ("hexbin", "fill: { count: }"),
         ("rect", "x1: c, y1: d"),
         ("contour", "thresholds: 5"),
+        ("contour", "strokeWidth: 2"),
+        ("dot", "strokeWidth: n"),
     ] {
         assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
     }
