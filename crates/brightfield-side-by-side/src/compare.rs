@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::encode::{self, Encoded};
 use crate::output::{
     self, describe, number, same_rows, same_value, text, Data, Grid, Kept, Mark, Output, Scale,
+    Sides,
 };
 
 /// One thing the two sides do not agree on.
@@ -95,10 +96,7 @@ pub fn encoding(
             drawn |= ours.not_drawn.is_none();
             for side in ["fx", "fy"] {
                 let column = ours.columns.get(side).into_iter().flatten();
-                split
-                    .entry(side)
-                    .or_insert_with(Vec::new)
-                    .extend(column.cloned());
+                split.entry(side).or_default().extend(column.cloned());
             }
             mark(
                 &format!("{plot}, mark {} ({})", m + 1, ours.kind),
@@ -285,7 +283,7 @@ pub(crate) fn pairs(
     ours: &Encoded,
     out: &mut Vec<Difference>,
 ) {
-    let both: Vec<(&[Value], &[Value])> = theirs
+    let both: Vec<Sides<'_>> = theirs
         .channels
         .iter()
         .filter_map(
@@ -450,7 +448,7 @@ pub(crate) fn cells(
                 }
                 // The same cells and the same counts can still be paired
                 // otherwise. A summary does not hold the pairs to compare.
-                let both: Vec<(&[Value], &[Value])> = places
+                let both: Vec<Sides<'_>> = places
                     .iter()
                     .map(|(_, kept, placed)| (kept, placed.as_slice()))
                     .chain([(&kept, mine.as_slice())])

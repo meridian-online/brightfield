@@ -451,11 +451,14 @@ fn describe_summary(s: &Summary, rows: usize) -> String {
     }
 }
 
+/// One column as each side holds it.
+pub type Sides<'a> = (&'a [Value], &'a [Value]);
+
 /// Whether two sets of rows pair their values the same way, given that each
 /// column holds the same values. `columns` are the pairs to compare.
 #[must_use]
-pub fn same_rows(columns: &[(&[Value], &[Value])]) -> bool {
-    let rows = |side: fn(&(&[Value], &[Value]), usize) -> String| {
+pub fn same_rows(columns: &[Sides<'_>]) -> bool {
+    let rows = |side: fn(&Sides<'_>, usize) -> String| {
         let n = columns.first().map_or(0, |c| c.0.len());
         let mut out: Vec<String> = (0..n)
             .map(|i| {
