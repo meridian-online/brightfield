@@ -411,6 +411,11 @@ fn remote_tab_allows_direct_uri_without_listing_and_composes_filename() {
         compose(RemoteService::Azure, "azblob://box/x/", "a.csv", false),
         "az://box/x/a.csv"
     );
+    // The scheme in capitals is recorded as arc reads it; the bucket is kept as typed.
+    assert_eq!(
+        compose(RemoteService::S3, "S3://Bucket/x/", "a.csv", false),
+        "s3://Bucket/x/a.csv"
+    );
 
     // Opened again on a destination, it holds the same one.
     for (address, directory) in [

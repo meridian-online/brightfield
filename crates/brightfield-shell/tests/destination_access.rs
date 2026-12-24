@@ -112,3 +112,21 @@ fn a_typed_destination_asks_for_its_folder_on_continue_and_a_picked_one_only_onc
     let draft = win.making().expect("the form opens");
     assert_eq!(draft.value("target"), Some(&*typed.to_string_lossy()));
 }
+
+#[test]
+fn a_path_from_the_home_folder_is_not_in_the_apps_container() {
+    let tmp = tempfile::tempdir().expect("a temp folder");
+    let container = tmp
+        .path()
+        .join("Library/Containers/online.example.app/Data");
+    let before = std::env::var_os("HOME");
+    std::env::set_var("HOME", &container);
+    let typed = picker::outside_protocol("~/a.csv", None);
+    let opens_on = picker::browse_from(None);
+    match before {
+        Some(home) => std::env::set_var("HOME", home),
+        None => std::env::remove_var("HOME"),
+    }
+    assert_eq!(typed, Some(tmp.path().join("a.csv")));
+    assert_eq!(opens_on, tmp.path().join("Downloads"));
+}

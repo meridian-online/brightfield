@@ -35,6 +35,7 @@ use crate::operation_ui::{Draft, FormEvent};
 use crate::operator_ui::OperatorFieldCx;
 use crate::protocol::{mono_font, ui_font};
 use crate::secrets::{CredentialKind, CredentialsVault, GroupTemplate};
+use crate::sources_browser::home;
 use crate::storage_browser::{
     StorageBrowser, StorageCredential, StorageEntry, StorageEntryKind, StorageFailure,
     StorageLister, StorageRequest,
@@ -299,12 +300,13 @@ impl RemoteService {
 }
 
 /// `address` with a scheme DuckDB writes to: `service`'s when it has none, and `az`
-/// for an `azblob` one, which DuckDB does not know.
+/// for an `azblob` one, which DuckDB does not know. The scheme is in lower case, the
+/// only one arc reads.
 fn with_scheme(service: RemoteService, address: &str) -> String {
     let address = address.trim();
     match address.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("azblob") => format!("az://{rest}"),
-        Some(_) => address.to_string(),
+        Some((scheme, rest)) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
         None => format!("{}://{}", service.scheme(), address.trim_start_matches('/')),
     }
 }
@@ -473,7 +475,7 @@ fn local_target(text: &str) -> PathBuf {
     let text = text.trim();
     let text = text.strip_prefix("file://").unwrap_or(text);
     match text.strip_prefix("~/") {
-        Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
+        Some(rest) => home().join(rest),
         None => PathBuf::from(text),
     }
 }
@@ -503,7 +505,7 @@ pub fn browse_from(protocol_dir: Option<&Path>) -> PathBuf {
         Some(dir) => Some(dir.join("exports"))
             .filter(|exports| exports.is_dir())
             .unwrap_or_else(|| dir.to_path_buf()),
-        None => std::env::home_dir().unwrap_or_default().join("Downloads"),
+        None => home().join("Downloads"),
     }
 }
 
