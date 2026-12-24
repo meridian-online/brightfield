@@ -341,6 +341,8 @@ pub fn rebuilds(sql: &str) -> bool {
         return false;
     }
     let mut mentioned: Vec<String> = Vec::new();
+    // An `EXPORT DATABASE` reads each table and names none.
+    let mut exported = false;
     for fragment in split_statements(sql) {
         let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
             .tokenize()
@@ -358,16 +360,16 @@ pub fn rebuilds(sql: &str) -> bool {
         {
             return false;
         }
-        if file_write_target(&tokens).is_some()
-            || SESSION_WORDS.iter().any(|word| is_word(first, word))
-        {
+        let writes = file_write_target(&tokens).is_some();
+        exported |= writes && tokens.iter().any(|token| is_word(token, "export"));
+        if writes || SESSION_WORDS.iter().any(|word| is_word(first, word)) {
             mentioned.extend(dotted_names(&tokens));
             continue;
         }
         let replaces = is_word(first, "create")
             && tokens.get(1).is_some_and(|token| is_word(token, "or"))
             && tokens.get(2).is_some_and(|token| is_word(token, "replace"));
-        if !replaces {
+        if !replaces || exported {
             return false;
         }
         // `[TEMP] TABLE`, `[RECURSIVE] VIEW`, `MACRO` and so on, then the name.
@@ -1137,6 +1139,14 @@ mod tests {
             ),
             // `raw` may be the database's own name, so this may be one table.
             ("CREATE OR REPLACE TABLE a AS FROM raw.a", false),
+            (
+                "CREATE OR REPLACE TABLE a AS SELECT 1; EXPORT DATABASE 'all'",
+                true,
+            ),
+            (
+                "EXPORT DATABASE 'all'; CREATE OR REPLACE TABLE a AS SELECT 1",
+                false,
+            ),
             ("CREATE OR REPLACE", false),
             ("CREATE OR REPLACE TABLE", false),
             ("SELECT 'unended", false),

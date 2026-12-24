@@ -1149,7 +1149,8 @@ mod tests {
         duckdb::Connection::open(&db)
             .unwrap()
             .execute_batch(
-                "CREATE TABLE _arcform_state AS SELECT 'back' AS step_name, 'success' AS status;",
+                "CREATE TABLE _arcform_state AS SELECT 'back' AS step_name, 'success' AS status, \
+                 current_timestamp AS last_run_at;",
             )
             .unwrap();
         let without = Without::of(dir.path(), false)
