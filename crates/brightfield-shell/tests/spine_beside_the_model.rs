@@ -2763,6 +2763,13 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
     std::fs::remove_file(&copy).expect("the grid's copy of the rows");
     std::fs::create_dir(&copy).expect("a folder in its place");
     click_place(&mut win, 0);
+    // From the model, with no grid open, the step still opens when its own table's rows cannot:
+    // another table's grid carries it, and nothing is left to say.
+    let at = mark_of(&win, "sales_count");
+    win.click(at);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_count"));
+    assert!(said(&win).is_empty(), "{:?}", said(&win));
+    click_place(&mut win, 0);
     let at = win.drawn_row("sales_named").name_rect.center();
     win.click(at);
     win.frame(Vec::new());
