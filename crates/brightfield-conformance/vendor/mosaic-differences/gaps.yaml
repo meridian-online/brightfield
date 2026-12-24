@@ -30,7 +30,7 @@
 - id: one-gesture-per-plot
   missing: A plot keeps one brush or click, and any other selects nothing.
 - id: gesture-columns
-  missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
+  missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing.
 - id: cell-size

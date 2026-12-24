@@ -1767,9 +1767,9 @@ impl From<&BinOperand> for ChannelField {
 /// expression. The private `positional_column` in this module states why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelColumns {
-    /// Field for the x channel (the first child mark's `x:` slot).
+    /// Field for the x channel (the first child mark whose `x:` names one).
     pub x: Option<ChannelField>,
-    /// Field for the y channel (the first child mark's `y:` slot).
+    /// Field for the y channel (the first child mark whose `y:` names one).
     pub y: Option<ChannelField>,
 }
 
@@ -1791,13 +1791,13 @@ pub struct BrushableBinding {
     pub selection: String,
     /// Brush kind.
     pub kind: BrushKind,
-    /// Resolved x/y channel columns from the parent plot's first child mark.
+    /// Resolved x/y channel columns of the parent plot's marks.
     pub channels: ChannelColumns,
 }
 
 /// Walk the spec tree and build the list of brushable interactor bindings.
 /// Each `(Plot, brushable Interactor)` pair produces one entry; the parent
-/// plot's first child Mark's `x:` and `y:` options become the channels.
+/// plot's child marks' `x:` and `y:` options become the channels.
 pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
@@ -1813,10 +1813,10 @@ fn collect_brushable_bindings(
 ) {
     match component {
         Component::Plot(p) => {
-            // Resolve channels once per plot from the first child Mark.
+            // Resolve channels once per plot from its child marks.
             // Channels are shared across all brushable interactors in this
             // plot — they describe the plot's data axes, not the interactor's.
-            let channels = first_mark_channels(&p.items);
+            let channels = axis_columns(&p.items);
             // A projection whose two axes do not invert separately gets no
             // interval brush. `axis_interval` (brightfield-shell) inverts each
             // axis's pixel independently to build `column BETWEEN lo AND hi`;
@@ -1906,26 +1906,29 @@ fn collect_brushable_bindings(
     }
 }
 
-/// Inspect the first `Mark` child of a plot's items list and pull its `x:`
-/// and `y:` channel options. Skips non-mark items (interactors, legends), and
-/// `geo` marks, whose outlines carry no `x` or `y` channel: the countries drawn
-/// behind a map's points leave the brush the points' columns
+/// The columns a plot's axes carry: for each axis, the column of the first
+/// `Mark` child that names one on it (see [`positional_column`]).
+///
+/// Each axis is looked up on its own, so a mark that names no column, such as a
+/// `frame`, or names one on the other axis alone, leaves the axis to a later
+/// mark (`a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it`,
+/// `a_brush_looks_up_each_axis_on_its_own`).
+///
+/// Skips non-mark items (interactors, legends), and `geo` marks, whose outlines
+/// carry no `x` or `y` channel: the countries drawn behind a map's points leave
+/// the brush the points' columns
 /// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
-/// Returns empty `ChannelColumns` when there is no such mark, or when neither
-/// positional channel resolves to a column (see [`positional_column`]).
-fn first_mark_channels(items: &[Component]) -> ChannelColumns {
-    for item in items {
-        if let Component::Mark(m) = item {
-            if m.kind == MarkKind::Geo {
-                continue;
-            }
-            return ChannelColumns {
-                x: positional_column(m, "x"),
-                y: positional_column(m, "y"),
-            };
-        }
+fn axis_columns(items: &[Component]) -> ChannelColumns {
+    let first = |key: &str| {
+        items.iter().find_map(|item| match item {
+            Component::Mark(m) if m.kind != MarkKind::Geo => positional_column(m, key),
+            _ => None,
+        })
+    };
+    ChannelColumns {
+        x: first("x"),
+        y: first("y"),
     }
-    ChannelColumns::default()
 }
 
 /// The data field a **positional** channel's pixels invert to: the column
@@ -3988,6 +3991,51 @@ plot:
                 Some(ChannelField::Column("latitude".into()))
             )
         );
+    }
+
+    /// The columns a brush on a plot of `marks` sweeps, as `(x, y)` names.
+    fn swept(marks: &str) -> (Option<String>, Option<String>) {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\nplot:\n{marks}  \
+             - {{ select: intervalXY, as: $sel }}\n"
+        );
+        let bindings =
+            build_brushable_bindings(&parse_spec(&yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        let name = |field: &Option<ChannelField>| field.as_ref().map(|f| f.name().to_string());
+        (name(&bindings[0].channels.x), name(&bindings[0].channels.y))
+    }
+
+    /// A frame is drawn around a plot's marks and names no column, so a brush over one sweeps
+    /// the columns of the marks inside it.
+    #[test]
+    fn a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it() {
+        assert_eq!(
+            swept(
+                "  - { mark: frame, stroke: '#ccc' }\n  \
+                 - { mark: dot, data: { from: t }, x: bill_length, y: body_mass }\n"
+            ),
+            (Some("bill_length".into()), Some("body_mass".into()))
+        );
+    }
+
+    /// Each axis is looked up on its own, so a mark that names a column on one axis alone
+    /// leaves the other to a later mark, and the first mark to name an axis keeps it.
+    #[test]
+    fn a_brush_looks_up_each_axis_on_its_own() {
+        assert_eq!(
+            swept(
+                "  - { mark: ruleX, data: { from: t }, x: day }\n  \
+                 - { mark: dot, data: { from: t }, x: other, y: price }\n"
+            ),
+            (Some("day".into()), Some("price".into()))
+        );
+    }
+
+    /// A plot whose marks name no column on an axis has nothing there to sweep.
+    #[test]
+    fn a_brush_over_marks_with_no_columns_reads_none() {
+        assert_eq!(swept("  - { mark: frame }\n"), (None, None));
     }
 
     #[test]

@@ -36,7 +36,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | --- | ---: | ---: | --- |
 | `mark-options` | 24 | 80 | An option written on the mark is not read, such as an opacity, a curve, a tip or a link. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
-| `channel-expressions` | 15 | 77 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
+| `channel-expressions` | 15 | 87 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
@@ -48,7 +48,6 @@ An option is counted once for each mark that takes it, and those not supported a
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
 | `undeclared-selections` | 4 | 6 | A selection the spec uses without declaring it under `params` filters nothing. |
 | `data-file-options` | 3 | 10 | A data file's `where` and `select` are not read, so every row and column loads. |
-| `gesture-columns` | 3 | 18 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
 | `legends` | 2 | 13 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. |
@@ -57,6 +56,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
+| `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `parameter-columns` | 1 | 8 | A channel whose column is named by a parameter is not read. |
@@ -104,13 +104,13 @@ An option is counted once for each mark that takes it, and those not supported a
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
-| protein-design | 29 | 18 |
+| protein-design | 29 | 27 |
 | region-tests | 17 | 3 |
 | seattle-temp | 13 | no interaction |
 | seattle-weather-pivot | 1 | no interaction |
 | sketch-aggregates | 11 | 4 |
 | sorted-bars | 4 | 1 |
-| splom | 16 | 16 |
+| splom | 16 | 0 |
 | symbols | 12 | 2 |
 | table | 1 | no interaction |
 | triangle-wave | 3 | 2 |
