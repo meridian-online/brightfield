@@ -520,8 +520,8 @@ fn a_file_with_no_column_to_chart_opens_on_its_rows() {
 /// into one `Severity::Warning` headed as notes or as settings that were not used, and the user has
 /// no spec of their own to go and correct — the spec was synthesised by the
 /// chart kind. The one-category table is the case that reached this: its block
-/// binds `$sel` from a `toggleY` and a `highlight`, and a block whose
-/// `as:` names a selection it neither declares nor reads earns that advisory.
+/// binds `$sel` from a `toggleY` and a `highlight`, and once earned an advisory
+/// for leaving it undeclared. A selection its own highlight reads no longer does.
 #[test]
 fn a_one_category_table_opens_without_a_banner_over_its_picture() {
     let dir = TempDir::new("one-category-banner");
