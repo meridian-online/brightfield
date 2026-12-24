@@ -1306,7 +1306,7 @@ pub fn propose_joins(
         crate::own_files::profile(&mut protocol)?;
         crate::own_files::write_packages(&protocol)?;
         let dovetail = crate::discovery::Dovetail::new(runner);
-        let model = crate::discovery::sample_pass(&dovetail, &protocol, None)?;
+        let model = crate::discovery::sample_pass(&dovetail, &protocol)?;
         Ok(model
             .relationships
             .iter()

@@ -1,6 +1,6 @@
-//! The discovery seam: its stand-in, the full pass that runs on a worker and folds into the model
-//! as it stands when it lands, starts only once the sample's save is written, and is stopped when a
-//! newer pass supersedes it, and the dovetail child that runs each pass over a copy of the database.
+//! The discovery seam: its stand-in, the passes that run on a worker and fold into the model as it
+//! stands when they land, the full pass starting only once the sample's save is written and a pass
+//! stopped when a newer one supersedes it, and the dovetail child that runs each pass over a copy of the database.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -221,6 +221,18 @@ fn retail_pane(name: &str) -> ModelPane {
     pane
 }
 
+/// Poll `pane` as frames do until a pass lands, and answer what came of it.
+fn land(pane: &mut ModelPane) -> Dispatched {
+    let due = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(landed) = pane.poll_discovery(0) {
+            return landed;
+        }
+        assert!(Instant::now() < due, "the pass never landed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// What the analyst decides between the passes, as the pane's model holds it: the possible
 /// segments join kept, and promo_codes a reference table.
 fn analyst_decisions_stand(model: &Model) {
@@ -282,7 +294,8 @@ fn sample_then_full_merges_without_flicker() {
 
     // The sample pass proposes stores as a reference table, and its full pass waits.
     let (release, gate) = mpsc::channel();
-    let done = pane.rediscover(Gated::new(stores_as_reference(), gate));
+    pane.rediscover(Gated::new(stores_as_reference(), gate));
+    let done = land(&mut pane);
     assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
     assert!(pane.discovering(), "the full pass is still out");
     let after_sample = pane.model.clone();
@@ -366,6 +379,7 @@ fn full_pass_waits_for_a_file_edit_to_be_read() {
         .expect("the written model runs");
     let (release, gate) = mpsc::channel();
     pane.rediscover(Gated::new(retail_model(), gate));
+    land(&mut pane);
 
     // A hand edit is typed and waiting out its pause when the full pass lands.
     let text = pane.file_text().to_string();
@@ -654,6 +668,12 @@ fn full_pass_reads_the_file_the_sample_save_wrote() {
         read,
     });
     assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
+    assert!(
+        seen.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the full pass waits for the sample to be folded in"
+    );
+    let done = land(&mut pane);
+    assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
     assert_eq!(role_of(&pane.model, "stores"), Role::Reference);
 
     // The full pass started once the sample's save was written: it reads the whole new file.
@@ -677,8 +697,10 @@ fn a_superseded_full_pass_is_stopped_and_never_merged() {
         asked: Some(asked),
         ..Gated::new(retail_model(), old_gate)
     });
+    land(&mut pane);
     let (release_new, new_gate) = mpsc::channel();
     pane.rediscover(Gated::new(retail_model(), new_gate));
+    land(&mut pane);
 
     // The first pass answers after the second superseded it: it was asked to stop, and what it
     // proposes goes nowhere.
@@ -719,7 +741,8 @@ fn a_rediscover_whose_save_fails_still_runs_the_full_pass() {
         .expect("the model reads");
 
     let (release, gate) = mpsc::channel();
-    let done = pane.rediscover(Gated::new(stores_as_reference(), gate));
+    pane.rediscover(Gated::new(stores_as_reference(), gate));
+    let done = land(&mut pane);
     assert!(matches!(done, Dispatched::Failed(_)), "{done:?}");
     assert!(pane.discovering(), "the full pass runs after a failed save");
     release.send(stores_as_reference()).unwrap();
@@ -733,6 +756,116 @@ impl Discovery for Failing {
     fn discover(&self, _protocol: &OwnProtocol, _pass: Pass) -> Result<Model, String> {
         Err("dovetail could not run".to_string())
     }
+}
+
+#[test]
+fn a_rediscover_whose_sample_fails_says_so_and_runs_no_full_pass() {
+    let mut pane = retail_pane("failed-sample-rediscover");
+    let before = pane.model.clone();
+    pane.rediscover(Failing);
+    let done = land(&mut pane);
+    assert!(matches!(done, Dispatched::Failed(_)), "{done:?}");
+    assert_eq!(
+        pane.status(),
+        Some("Discovery failed: dovetail could not run")
+    );
+    assert!(!pane.discovering(), "no full pass follows");
+    assert_eq!(pane.model, before);
+}
+
+/// A discoverer whose sample pass waits for the test to hand it a model, then says on `asked`
+/// whether it had been asked to stop by then, and whose full pass answers `full`.
+struct SampleGated {
+    sample: Receiver<Model>,
+    asked: Sender<bool>,
+    full: Model,
+}
+
+impl Discovery for SampleGated {
+    fn discover(&self, protocol: &OwnProtocol, pass: Pass) -> Result<Model, String> {
+        self.discover_until(protocol, pass, &Cancel::default())
+    }
+
+    fn discover_until(
+        &self,
+        _protocol: &OwnProtocol,
+        pass: Pass,
+        cancel: &Cancel,
+    ) -> Result<Model, String> {
+        if pass == Pass::Full {
+            return Ok(self.full.clone());
+        }
+        let model = self
+            .sample
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|_| "the test never answered the sample pass".to_string())?;
+        let _ = self.asked.send(cancel.requested());
+        Ok(model)
+    }
+}
+
+#[test]
+fn rediscover_does_not_wait_for_its_sample_and_keeps_edits_made_meanwhile() {
+    let mut pane = retail_pane("sample-on-worker");
+    let (release, sample) = mpsc::channel();
+    let (asked, _asked) = mpsc::channel();
+    // The sample is handed over only after `rediscover` has answered, so a pane that waited for
+    // it would answer without a pass out.
+    pane.rediscover(SampleGated {
+        sample,
+        asked,
+        full: stores_as_reference(),
+    });
+    assert!(pane.discovering(), "the sample pass is out");
+    assert_eq!(pane.poll_discovery(0), None, "the sample has not landed");
+    assert_eq!(role_of(&pane.model, "stores"), Role::Entity);
+
+    // The analyst decides while the sample runs, and the sample would undo it.
+    for edit in [
+        Edit::KeepJoin {
+            relationship: "customer_segments_customers".into(),
+        },
+        Edit::SetRole {
+            dataset: "promo_codes".into(),
+            role: Role::Reference,
+        },
+    ] {
+        let done = pane.dispatch(ModelAction::Edit(edit));
+        assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
+    }
+    release.send(stores_as_reference()).unwrap();
+    let done = land(&mut pane);
+    assert!(matches!(done, Dispatched::Done(_)), "{done:?}");
+    analyst_decisions_stand(&pane.model);
+    assert_eq!(role_of(&pane.model, "stores"), Role::Reference);
+    assert!(pane.discovering(), "the full pass follows the sample");
+    land(&mut pane);
+    assert!(!pane.discovering());
+    analyst_decisions_stand(&pane.model);
+}
+
+#[test]
+fn a_superseded_sample_pass_is_stopped_and_never_merged() {
+    let mut pane = retail_pane("superseded-sample");
+    let (release, sample) = mpsc::channel();
+    let (asked, was_asked) = mpsc::channel();
+    pane.rediscover(SampleGated {
+        sample,
+        asked,
+        full: stores_as_reference(),
+    });
+    let (release_full, gate) = mpsc::channel();
+    pane.rediscover(Gated::new(retail_model(), gate));
+    release.send(stores_as_reference()).unwrap();
+    assert_eq!(
+        was_asked.recv_timeout(Duration::from_secs(30)),
+        Ok(true),
+        "the superseded sample was asked to stop"
+    );
+    release_full.send(retail_model()).unwrap();
+    assert!(pane.finish_discovery().is_some());
+    assert!(!pane.discovering());
+    assert_eq!(role_of(&pane.model, "stores"), Role::Entity);
 }
 
 #[test]

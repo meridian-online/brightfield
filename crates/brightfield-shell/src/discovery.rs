@@ -4,8 +4,8 @@
 //! A [`Discovery`] reads a [`OwnProtocol`] (its data packages and raw tables) and answers a
 //! [`Model`]. It runs in two passes, a quick one over a sample and a complete one over the whole table,
 //! and each is folded into the model already held so what the analyst has decided survives both.
-//! [`sample_pass`] answers the sample's model at once, and [`FullPass`] runs the full pass on a
-//! worker, whose answer the holder folds into its model as that stands when the answer lands,
+//! [`sample_pass`] runs the sample pass on the calling thread, as an open does, and
+//! [`RunningPass`] runs either pass on a worker, whose answer the holder folds into its model as that stands when the answer lands,
 //! edits made in the meantime included. A pass that is superseded is told to stop, and its answer
 //! goes nowhere. [`discover_with`] runs both passes in turn on the calling thread.
 //!
@@ -678,33 +678,48 @@ fn source_file_of(file: &Path, dir: &Path) -> String {
         .into_owned()
 }
 
-/// The full pass of a discovery, running on a worker thread until it answers. Dropping it, as
+/// What a pass on a worker answers: the model it proposes, with the discoverer handed back so a
+/// sample pass's holder can start the full pass with it, or the reason it failed.
+pub type Answer = Result<(Model, Box<dyn Discovery + Send>), String>;
+
+/// One pass of a discovery, running on a worker thread until it answers. Dropping it, as
 /// replacing it with a new pass does, asks the pass to stop and throws its answer away.
-pub struct FullPass {
-    answer: Receiver<Result<Model, String>>,
+pub struct RunningPass {
+    pass: Pass,
+    answer: Receiver<Answer>,
     cancel: Cancel,
 }
 
-impl FullPass {
-    /// Run `discovery`'s full pass over `protocol` on a worker thread.
+impl RunningPass {
+    /// Run `discovery`'s `pass` over `protocol` on a worker thread.
     #[must_use]
-    pub fn start(discovery: Box<dyn Discovery + Send>, protocol: &OwnProtocol) -> Self {
+    pub fn start(discovery: Box<dyn Discovery + Send>, protocol: &OwnProtocol, pass: Pass) -> Self {
         let (send, answer) = mpsc::channel();
         let protocol = protocol.clone();
         let cancel = Cancel::default();
         let asked = cancel.clone();
         std::thread::spawn(move || {
-            let answered = discovery.discover_until(&protocol, Pass::Full, &asked);
+            let answered = discovery.discover_until(&protocol, pass, &asked);
             if !asked.requested() {
                 // The holder may have stopped waiting, and then the answer goes nowhere.
-                let _ = send.send(answered);
+                let _ = send.send(answered.map(|model| (model, discovery)));
             }
         });
-        Self { answer, cancel }
+        Self {
+            pass,
+            answer,
+            cancel,
+        }
     }
 
-    /// The full pass's model once it has answered, without waiting; `None` while it runs.
-    pub fn try_take(&self) -> Option<Result<Model, String>> {
+    /// Which pass this is.
+    #[must_use]
+    pub fn pass(&self) -> Pass {
+        self.pass
+    }
+
+    /// The pass's answer once it has one, without waiting; `None` while it runs.
+    pub fn try_take(&self) -> Option<Answer> {
         match self.answer.try_recv() {
             Ok(answer) => Some(answer),
             Err(TryRecvError::Empty) => None,
@@ -712,43 +727,36 @@ impl FullPass {
         }
     }
 
-    /// The full pass's model, waiting for it.
+    /// The pass's answer, waiting for it.
     ///
     /// # Errors
     ///
     /// The reason the pass failed.
-    pub fn wait(self) -> Result<Model, String> {
+    pub fn wait(self) -> Answer {
         self.answer
             .recv()
             .unwrap_or_else(|_| Err(STOPPED.to_string()))
     }
 }
 
-impl Drop for FullPass {
+impl Drop for RunningPass {
     fn drop(&mut self) {
         self.cancel.request();
     }
 }
 
-/// What a full pass whose worker ended without answering says.
-const STOPPED: &str = "the full discovery pass stopped without answering";
+/// What a pass whose worker ended without answering says.
+const STOPPED: &str = "the pass stopped without answering";
 
-/// The sample pass of `discovery` over `protocol`, folded into `held`: the model the caller holds,
-/// or when it holds none, the one on disk if there is one and otherwise the sample pass's own.
+/// The sample pass of `discovery` over `protocol`, run on the calling thread and folded into the
+/// model on disk if there is one, and otherwise the sample pass's own.
 ///
 /// # Errors
 ///
 /// The reason the pass failed, or the model on disk could not be read.
-pub fn sample_pass(
-    discovery: &dyn Discovery,
-    protocol: &OwnProtocol,
-    held: Option<&Model>,
-) -> Result<Model, String> {
+pub fn sample_pass(discovery: &dyn Discovery, protocol: &OwnProtocol) -> Result<Model, String> {
     let sample = discovery.discover(protocol, Pass::Sample)?;
-    let held = match held {
-        Some(model) => model.clone(),
-        None => on_disk(protocol)?.unwrap_or_else(|| sample.clone()),
-    };
+    let held = on_disk(protocol)?.unwrap_or_else(|| sample.clone());
     Ok(merge_discovery(&held, &sample))
 }
 
@@ -757,14 +765,14 @@ pub fn sample_pass(
 /// pass's own. What the analyst has decided in between is kept as it is (see
 /// [`merge_discovery`]).
 ///
-/// The passes run one after the other on the calling thread; [`FullPass`] runs the full pass on
-/// a worker.
+/// The passes run one after the other on the calling thread; [`RunningPass`] runs one on a
+/// worker.
 ///
 /// # Errors
 ///
 /// The reason either pass failed.
 pub fn discover_with(discovery: &dyn Discovery, protocol: &OwnProtocol) -> Result<Model, String> {
-    let after_sample = sample_pass(discovery, protocol, None)?;
+    let after_sample = sample_pass(discovery, protocol)?;
     let full = discovery.discover(protocol, Pass::Full)?;
     Ok(merge_discovery(&after_sample, &full))
 }

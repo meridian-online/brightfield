@@ -733,7 +733,7 @@ pub(super) fn draw_model_pane(
         let pause = std::time::Duration::from_millis(crate::model_pane::FILE_PAUSE_MS);
         ui.ctx().request_repaint_after(pause);
     }
-    // Discovery's full pass, on its worker: a fold draws again at once, and a pass still running
+    // Discovery's running pass, on its worker: a fold draws again at once, and a pass still running
     // is looked for again shortly.
     if doc.poll_discovery(now_ms).is_some() {
         ui.ctx().request_repaint();
@@ -744,7 +744,7 @@ pub(super) fn draw_model_pane(
     }
 }
 
-/// How often a frame looks for discovery's full pass while it runs, in milliseconds.
+/// How often a frame looks for discovery's running pass, in milliseconds.
 const DISCOVERY_POLL_MS: u64 = 100;
 
 impl MeridianApp {
