@@ -19,7 +19,7 @@
 //! is left as it is and said, never written over.
 //!
 //! **Showing the marked rows alone** narrows what the grid reads, and leaves
-//! the table as it is ([`RowMarks::condition`]). It is held for as long as the window is on
+//! the table as it is (`RowMarks::condition`). It is held for as long as the window is on
 //! the table and is not text in the `where` field, so Save does not record it.
 
 use std::collections::{BTreeMap, HashMap};
