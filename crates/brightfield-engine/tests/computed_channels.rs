@@ -969,6 +969,45 @@ plot:
     );
 }
 
+/// A plain histogram over an expression needs the extension its functions come
+/// from, as a dot over the same expression does.
+#[test]
+#[cfg_attr(
+    feature = "managed-duckdb",
+    ignore = "the managed library names the edition and not a folder"
+)]
+fn a_histogram_of_an_expression_names_the_extension_it_needs() {
+    let extensions = tempfile::tempdir().expect("a folder for extensions");
+    let spec = parse_spec(
+        &format!(
+            "{ROWS}plot:\n  - mark: rectY\n    data: {{ from: t }}\n    \
+             x: {{ bin: {{ sql: 'datasketch_hll_estimate(v)' }} }}\n    y: {{ count: }}\n"
+        ),
+        Format::Yaml,
+    )
+    .expect("the spec parses")
+    .spec;
+    let analysis = analyse_spec(&spec).expect("the spec is analysed");
+    let options = LoadOptions {
+        network: NetworkPolicy::Disabled,
+        extension_directory: Some(extensions.path().to_path_buf()),
+        ..LoadOptions::default()
+    };
+    let mut session = Engine::new()
+        .load_spec_with(spec, analysis, None, &options)
+        .expect("the page loads")
+        .session;
+    let refused = session.execute_mark(0).expect_err("no sketch is to be had");
+    assert!(
+        matches!(
+            &refused,
+            brightfield_engine::error::EngineError::TransformUnavailable { extension, .. }
+                if extension == "datasketches"
+        ),
+        "{refused}"
+    );
+}
+
 /// A param written `{ date: }` is an instant in an expression, whether it names
 /// a day or a time.
 #[test]

@@ -166,6 +166,7 @@ hconcat:
     // keep as a filter.
     assert_eq!(live.selection_clauses(), []);
     assert_eq!(live.chart_gesture_clauses(), []);
+    assert!(!live.rows_narrowed(), "there is no selection to clear");
     let after = live
         .apply(Interaction::Select {
             name: "picked".to_string(),

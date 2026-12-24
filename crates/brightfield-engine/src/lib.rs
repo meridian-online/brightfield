@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
-use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{BinOperand, Component, MarkData, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_spec::vocab::MarkKind;
 #[cfg(test)]
@@ -868,6 +868,10 @@ impl Session {
             .flat_map(|mark| mark.options.values())
             .filter_map(|value| match value {
                 ValueOrParamRef::Value(SpecValue::Transform(t)) => Some(t.expr.extensions()),
+                ValueOrParamRef::Value(SpecValue::Bin {
+                    operand: BinOperand::Expression(sql),
+                    ..
+                }) => Some(brightfield_spec::transform::extensions_in(sql)),
                 _ => None,
             })
             .flatten()

@@ -39,7 +39,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
 | `cell-size` | 7 | 22 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
-| `grid-colours` | 6 | 13 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column or drawn on the scale the spec asks for. |
+| `grid-colours` | 6 | 13 | The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for. |
 | `data-file-options` | 5 | 17 | A data file's `where` and `select` are not read, so every row and column loads. |
 | `grouping-column` | 5 | 9 | The column `z` that splits a line or a stack, or `null` to keep it whole, is not read. |
 | `failing-queries` | 4 | 17 | The mark's query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time. |

@@ -352,18 +352,7 @@ impl ChannelExpr {
     #[must_use]
     pub fn extensions(&self) -> BTreeSet<&'static str> {
         match self {
-            Self::Sql(sql) => calls(&sql.text)
-                .iter()
-                .filter_map(|call| {
-                    if call.name.starts_with("datasketch_") {
-                        Some("datasketches")
-                    } else if call.name.starts_with("st_") {
-                        Some("spatial")
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
+            Self::Sql(sql) => extensions_in(&sql.text),
             Self::Call(call) => {
                 let mut needed: BTreeSet<_> = call.parts().flat_map(Self::extensions).collect();
                 if call.name.needs_datasketches() {
@@ -383,9 +372,7 @@ impl ChannelExpr {
     #[must_use]
     pub fn is_outline(&self) -> bool {
         match self {
-            Self::Sql(sql) => calls(&sql.text)
-                .iter()
-                .any(|call| call.name == "st_asgeojson"),
+            Self::Sql(sql) => is_one_call_of(&sql.text, "st_asgeojson"),
             Self::Call(call) => call.name == TransformName::GeoJson,
             _ => false,
         }
@@ -1043,6 +1030,43 @@ struct TextCall {
     windowed: bool,
 }
 
+/// The DuckDB extensions the function calls in `text` come from.
+#[must_use]
+pub fn extensions_in(text: &str) -> BTreeSet<&'static str> {
+    calls(text)
+        .iter()
+        .filter_map(|call| {
+            if call.name.starts_with("datasketch_") {
+                Some("datasketches")
+            } else if call.name.starts_with("st_") {
+                Some("spatial")
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Whether `text` is one call of `function` and nothing around it but a cast.
+fn is_one_call_of(text: &str, function: &str) -> bool {
+    let words = words(text);
+    if words.first().map(String::as_str) != Some(function) {
+        return false;
+    }
+    let mut depth = 0_usize;
+    for (at, word) in words.iter().enumerate().skip(1) {
+        match word.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return word == ")" && words.get(at + 1).is_none_or(|next| next == ":");
+        }
+    }
+    false
+}
+
 /// The function calls in `text`, outside quotes, comments and subqueries.
 fn calls(text: &str) -> Vec<TextCall> {
     let words = words(text);
@@ -1197,6 +1221,23 @@ mod tests {
             "{ max: { sql: 'datasketch_hll(12, v)' }, partitionby: [{ centroidX: geom }] }";
         assert_eq!(expr(nested).extensions(), both);
         assert_eq!(expr("{ max: v }").extensions(), BTreeSet::new());
+    }
+
+    #[test]
+    fn an_outline_is_what_the_whole_value_gives() {
+        for (written, outline) in [
+            ("{ geojson: geom }", true),
+            ("{ sql: 'ST_AsGeoJSON(geom)' }", true),
+            (
+                "{ sql: 'ST_AsGeoJSON(ST_Simplify(geom, 1))::VARCHAR' }",
+                true,
+            ),
+            ("{ sql: 'ST_GeomFromGeoJSON(ST_AsGeoJSON(geom))' }", false),
+            ("{ sql: 'ST_AsGeoJSON(geom) || ST_AsGeoJSON(geom)' }", false),
+            ("{ centroid: geom }", false),
+        ] {
+            assert_eq!(expr(written).is_outline(), outline, "{written}");
+        }
     }
 
     fn malformed(y: &str) -> Vec<String> {

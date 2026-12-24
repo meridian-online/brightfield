@@ -32,7 +32,7 @@
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
-  missing: 'The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column or drawn on the scale the spec asks for.'
+  missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
 - id: grouping-column
   missing: The column `z` that splits a line or a stack, or `null` to keep it whole, is not read.
 - id: scale-options

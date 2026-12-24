@@ -26,6 +26,7 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0).
 - **Grouped.** When any channel aggregates, each channel that does not is a group key (`computed::grouped`). Keys are computed beneath the `GROUP BY`, unless a channel holds a window, which has to repeat the key's own text.
 - **The `source` alias.** Published specs write `source.Symbol`, so a relation is named `source` when text in it says so, and keeps its usual alias otherwise.
 - **Aggregates in text.** `{ sql: }` text is searched for the aggregate functions Mosaic lists. A name inside quotes, a comment or a subquery does not count, and a call followed by `OVER` is a window.
+- **Bins and empty values.** A bin with a unit, a step or a measure other than a plain count returns a group for the rows with no value, as Mosaic does, and no bar is drawn for it. A plain histogram (`bin` with a count) leaves those rows out.
 - **Windows and filters.** A selection narrows the rows beneath a window, so the window covers the rows it keeps. A pan or zoom stays above one, which would otherwise change as the reader pans.
 - **Params.** Values are written in outside quotes and comments. A frame held by a param is written as its bounds.
 

@@ -1657,10 +1657,11 @@ impl LiveDashboard {
 
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
-    /// clause ([`Self::selection_clauses`]), or one written `empty: true` that
-    /// is still unused. A selection that only highlights,
-    /// or one the rows mark is not filtered by, leaves those rows as they are,
-    /// so it is not a narrowing however much it holds.
+    /// clause ([`Self::selection_clauses`]). One written `empty: true` that
+    /// holds no clause keeps the rows out as well, but there is no selection to
+    /// clear, so it is not a narrowing. Neither is a selection that only
+    /// highlights, or one the rows mark is not filtered by, which leaves those
+    /// rows as they are.
     #[must_use]
     pub fn rows_narrowed(&self) -> bool {
         let Some((_, Some(by))) = self.rows_read() else {
@@ -1668,8 +1669,9 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clause_apart_from(by, &[crate::app::GRID_CONTRIBUTOR])
-            .is_some()
+        self.gesture_selection_clauses()
+            .iter()
+            .any(|(name, _)| name == by)
     }
 
     /// **What each live selection currently HOLDS**, as `(name, clause)` pairs
