@@ -18,7 +18,7 @@ A Run, from the title band, a key, the palette or the missing-pack banner, goes 
 
 1. **A Protocol with no operator step runs at once.** Only an operator step can declare a pack, so a Protocol of SQL, command and check steps starts no preflight, and its run starts as it always has.
 2. **Otherwise the preflight runs on a worker.** Every pack installed: the run starts. A preflight that fails hands the run to arc anyway, which says what is wrong in its own words.
-3. **Small packs missing: they download without asking.** The title band's activity area says `Downloading <pack> · <n>%`, with `(2 of 3)` when there are several, and a Cancel. The run starts when the last one is in.
+3. **Small packs missing: they download without asking.** The title band's progress readout stands in Run's place, since the run waits on the download, and says `Downloading <pack> · <n>%`, with `(2 of 3)` when there are several, and a Cancel. The run starts when the last one is in.
 4. **A large pack missing: the Download confirmation sheet asks.** It lists every pack the run would download once, large and small together, so a Protocol needing several large packs asks once rather than once per pack. Each pack shows its download and on-disk size and the steps that read it with arc's reason. The sheet also shows the combined sizes, that every file is SHA-256 verified, the folder the packs go in, and the free space there. Download & run is greyed when they do not fit. Download & run downloads them with the title band's progress, then runs. Cancel, Esc and a click on the backdrop download nothing and leave the Protocol unrun.
 5. **A damaged pack is downloaded again** in the same transfer, with `--force`.
 
@@ -39,7 +39,9 @@ The Downloaded assets sheet (`crates/brightfield-shell/src/downloaded_assets.rs`
 - **Runtime artefacts** (collapsed by default): aggregate byte total with Expand showing the runtime stores and Clear on safe disposable categories (`working-dbs`). In the managed edition, `uv_cache` and `duckdb_extensions` rows are omitted from both the expanded list and the displayed totals.
   - **Earlier versions of examples** is a row here when a newer Brightfield has replaced an example that was opened before (`crates/brightfield-shell/src/earlier_examples.rs`). Its size is what the folders Clear would remove take; their working databases are counted under Working databases, though Clear removes them too. Clear takes each older folder that is unchanged, and keeps one that is open in the window or may hold changes; the row says how many are kept.
 
-A transfer started from the sheet lives on `MeridianApp` rather than inside the modal overlay, so closing the sheet with Esc lets the download continue with title-band progress and Cancel (yielding the title band to a Protocol run while one is in progress). When a Run's preflight finds it needs the pack currently downloading from the sheet, it waits for that transfer before preflighting again (and cancels cleanly if that transfer is cancelled), while Protocols needing other packs run at once.
+A transfer started from the sheet lives on `MeridianApp` rather than inside the modal overlay, so closing the sheet with Esc lets the download continue with title-band progress and Cancel (yielding the title band to a Protocol run while one is in progress). Such a transfer holds no run back, so Run stays drawn and can be taken, and the readout stands left of Run. Once a run of the open Protocol waits for the pack it is downloading, the readout stands in Run's place, as that run's own download would. When a Run's preflight finds it needs the pack currently downloading from the sheet, it waits for that transfer before preflighting again (and cancels cleanly if that transfer is cancelled), while Protocols needing other packs run at once.
+
+The title band's readout is the design system's loading cue, then the download's label and share, then Cancel. On a narrow band it gives way in steps so that it never covers the document's name or Share: first to the cue, the share and Cancel, then to the cue alone, and where even the cue has no room it is not drawn (`docs/chrome.md`). The sheet draws the same cue while it reads what is on disk and while an action is busy. Each cue is still while the system's reduced-motion setting is on.
 
 Five entry points open the sheet:
 
@@ -47,7 +49,7 @@ Five entry points open the sheet:
 2. **Command palette**: the `open-downloaded-assets` ("Downloaded assets") command.
 3. **macOS App menu**: `Brightfield › Downloaded Assets…` below `Preferences…`, queued through `OpenQueue::ask_downloaded_assets`.
 4. **Download confirmation sheet and missing-pack banner**: the **Manage downloaded assets** button.
-5. **Title-band activity area**: clicking an active download progress indicator opens the Downloaded assets sheet instead of the run log.
+5. **Title-band progress readout**: clicking the readout of an active download opens the Downloaded assets sheet, where a run's readout opens the run log.
 
 ## The managed edition
 
