@@ -2657,16 +2657,19 @@ steps:
 
     #[test]
     fn pds_targetless_statement_fabricates_no_orphan_node() {
-        // An UPDATE's target is not read here, so what it reads must not
-        // become a floating node with no incident edges.
+        // An UPDATE's target is not drawn on this route, so neither it nor
+        // what it reads may become a floating node with no incident edges.
         let g = graph_of_step(
             "CREATE TABLE agg AS SELECT 1 AS n;\n\
-             UPDATE agg SET n = (SELECT max(n) FROM extra_src);",
+             UPDATE other SET n = (SELECT max(n) FROM extra_src);",
             "",
         );
         assert!(
-            !g.nodes.keys().any(|k| k.contains("extra_src")),
-            "the UPDATE's consumed relation is not fabricated as an orphan node"
+            !g.nodes
+                .keys()
+                .any(|k| k.contains("extra_src") || k.contains("other")),
+            "the UPDATE's relations are not fabricated as orphan nodes: {:?}",
+            g.nodes.keys()
         );
         assert!(
             g.nodes.contains_key("asset.d.agg"),
