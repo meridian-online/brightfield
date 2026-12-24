@@ -123,10 +123,12 @@ fn a_path_from_the_home_folder_is_not_in_the_apps_container() {
     std::env::set_var("HOME", &container);
     let typed = picker::outside_protocol("~/a.csv", None);
     let opens_on = picker::browse_from(None);
+    let moved_to = brightfield_shell::rename::resolve_location("~/Work", Path::new("/p"));
     match before {
         Some(home) => std::env::set_var("HOME", home),
         None => std::env::remove_var("HOME"),
     }
     assert_eq!(typed, Some(tmp.path().join("a.csv")));
     assert_eq!(opens_on, tmp.path().join("Downloads"));
+    assert_eq!(moved_to, tmp.path().join("Work"));
 }

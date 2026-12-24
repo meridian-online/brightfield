@@ -299,15 +299,27 @@ impl RemoteService {
     }
 }
 
-/// `address` with a scheme DuckDB writes to: `service`'s when it has none, and `az`
-/// for an `azblob` one, which DuckDB does not know. The scheme is in lower case, the
-/// only one arc reads.
+/// `address` with a scheme arc reads and DuckDB writes to: in lower case, the only one
+/// arc reads, and `az` for `azblob`, which DuckDB does not know. Text that is not an
+/// address in one of the stores is left alone.
+fn plain_scheme(address: &str) -> String {
+    match address.split_once("://") {
+        Some((scheme, rest)) if RemoteService::of_address(address).is_some() => {
+            let scheme = scheme.trim_start().to_ascii_lowercase();
+            let scheme = if scheme == "azblob" { "az" } else { &scheme };
+            format!("{scheme}://{rest}")
+        }
+        _ => address.to_string(),
+    }
+}
+
+/// [`plain_scheme`] of `address`, which is in `service`'s store when it names none.
 fn with_scheme(service: RemoteService, address: &str) -> String {
     let address = address.trim();
-    match address.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("azblob") => format!("az://{rest}"),
-        Some((scheme, rest)) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
-        None => format!("{}://{}", service.scheme(), address.trim_start_matches('/')),
+    if address.contains("://") {
+        plain_scheme(address)
+    } else {
+        format!("{}://{}", service.scheme(), address.trim_start_matches('/'))
     }
 }
 
@@ -714,9 +726,11 @@ impl DestinationModal {
         if let Some(service) = RemoteService::of_address(path) {
             self.remote.service = service;
             self.remote.credential = credential;
+            // A folder's address, for a step that writes one file, names no file yet.
+            let names_output = self.directory || !path.ends_with('/');
             let whole = path.trim_end_matches('/');
             match whole.rsplit_once('/') {
-                Some((folder, name)) if !folder.ends_with('/') => {
+                Some((folder, name)) if names_output && !folder.ends_with('/') => {
                     self.remote.address = as_folder(folder);
                     self.remote.name = if self.directory {
                         as_folder(name)
@@ -879,19 +893,19 @@ impl DestinationModal {
         match self.layer {
             StorageLayer::Local => {
                 let text = self.local.trim();
+                if is_elsewhere(text) {
+                    return Err(if self.options.allow_remote {
+                        "This is a remote address. Enter it under Remote."
+                    } else {
+                        "This step writes on this computer only. Enter a path."
+                    });
+                }
                 let target = local_target(text);
                 if target.as_os_str().is_empty() || (!self.directory && text.ends_with('/')) {
                     return Err(if self.directory {
                         "Name the folder to write."
                     } else {
                         "Name the file to write."
-                    });
-                }
-                if is_elsewhere(text) {
-                    return Err(if self.options.allow_remote {
-                        "This is a remote address. Enter it under Remote."
-                    } else {
-                        "This step writes on this computer only. Enter a path."
                     });
                 }
                 if self.options.inside_only && outside_protocol(text, protocol_dir).is_some() {
@@ -1265,6 +1279,7 @@ pub fn field(
 ) -> FieldEvent {
     let mut event = FieldEvent::None;
     if text_field(ui, id, text).changed() {
+        *text = plain_scheme(text);
         event = FieldEvent::Changed;
     }
     let ask = |layer| {

@@ -430,6 +430,24 @@ fn remote_tab_allows_direct_uri_without_listing_and_composes_filename() {
         );
         assert_eq!(path(&again).as_deref(), Ok(address));
     }
+    // A folder's address, for a step that writes one file, takes the default name.
+    let folder = DestinationModal::new(EVERYWHERE, "orders", false, Arc::new(Shelf)).holding(
+        "s3://bucket/exports/",
+        None,
+        StorageLayer::Remote,
+    );
+    assert_eq!(
+        path(&folder).as_deref(),
+        Ok("s3://bucket/exports/orders.csv")
+    );
+
+    // Under Local, a remote address is told where it goes, folder or not.
+    for address in ["s3://bucket/a.csv", "s3://bucket/exports/"] {
+        let mut local = DestinationModal::new(EVERYWHERE, "orders", false, Arc::new(Shelf));
+        local.take_local_pick(Path::new(address), None);
+        let said = path(&local).expect_err("not a path here");
+        assert!(said.contains("under Remote"), "{address}: {said}");
+    }
 }
 
 #[test]
@@ -657,6 +675,21 @@ fn a_step_that_writes_a_file_asks_where_before_its_form_opens() {
         win.making().expect("still being made").value("target"),
         Some("s3://bucket/exports/nulls.csv")
     );
+
+    // An address typed in the form is held with the scheme arc reads.
+    for (typed, held) in [
+        ("S3://Bucket/a.csv", "s3://Bucket/a.csv"),
+        ("azblob://box/a.csv", "az://box/a.csv"),
+        ("exports/A file.csv", "exports/A file.csv"),
+    ] {
+        let field = egui::Id::new(("operation-destination", "target"));
+        win.ctx.memory_mut(|m| m.request_focus(field));
+        win.settle();
+        win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
+        win.type_text(typed);
+        let draft = win.making().expect("still being made");
+        assert_eq!(draft.value("target"), Some(held));
+    }
 }
 
 #[test]
