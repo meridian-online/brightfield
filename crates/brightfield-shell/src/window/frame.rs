@@ -613,6 +613,7 @@ impl MeridianApp {
         self.step_back_key(&ctx);
         self.rename_chart_key(&ctx);
         self.add_to_dashboard_key(&ctx);
+        self.paste_table_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The console, on the same gate.
@@ -626,6 +627,8 @@ impl MeridianApp {
         // Keep a brushed selection as the grid's `where` filter, ahead of the
         // grid's cursor keys so Shift+W never falls through to bare `w`.
         self.keep_selection_as_filter_key(&ctx, graph_on_canvas);
+        // The marks of the table in front, for the keys and the draw after them.
+        self.sync_marks(&ctx);
         // `A` where it opens the sources browser, ahead of the grid's keys, whose Append rows
         // has the same key once there is a second table to append.
         self.browser_key(&ctx);

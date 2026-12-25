@@ -156,9 +156,20 @@ pub(super) fn carve_shelf_band(
     }
     let active_layer = charts.shelf.active_layer.min(layers.len() - 1);
     charts.shelf.active_layer = active_layer;
-    let Some(channels) = hero_shelf_channels_for_layer(&charts.doc, active_layer) else {
+    let Some(mut channels) = hero_shelf_channels_for_layer(&charts.doc, active_layer) else {
         return body;
     };
+    // A mark under the list's cursor is drawn and not kept, so the cells stay
+    // those of the mark kept, which the list's keys and a click go to.
+    if matches!(charts.doc.shelf_preview(), Some((ShelfChannel::Mark, _))) {
+        channels.own = charts
+            .doc
+            .shelf_kept_page()
+            .and_then(|(live, composed)| {
+                page_shelf_channels_for_layer(live, composed, active_layer)
+            })
+            .and_then(|kept| kept.own);
+    }
     if layers.len() > 1 || charts.shelf.can_add_layer {
         let strip_h = LAYER_STRIP_HEIGHT.min(body.height());
         let strip_rect = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), strip_h));
@@ -1017,7 +1028,10 @@ impl MeridianApp {
                 ListReport::Set(edit) => {
                     moved = None;
                     previewed = None;
-                    rewrote |= self.charts.doc.set_axis_row_layer(HERO_PLOT, layer, &edit);
+                    rewrote |= self
+                        .charts
+                        .doc
+                        .set_axis_row_layer(HERO_PLOT, layer, &edit, &table);
                 }
                 // A typed row's field holds a value: drawn, not kept. Of the
                 // previews in one batch only the last is drawn, as of the moves.
@@ -1038,7 +1052,7 @@ impl MeridianApp {
             Some(Some(edit)) => {
                 self.charts
                     .doc
-                    .preview_axis_row_layer(HERO_PLOT, layer, &edit);
+                    .preview_axis_row_layer(HERO_PLOT, layer, &edit, &table);
             }
             Some(None) => {
                 self.charts.doc.drop_shelf_preview();

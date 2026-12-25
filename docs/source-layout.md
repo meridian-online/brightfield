@@ -27,7 +27,7 @@ A split preserves behaviour. It changes where code lives and nothing else: not w
 
 A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct in place of the run of positional arguments, because a call of nine positional arguments does not say which is which and the lint is right about it.
 
-- **The struct is named for what it carries** (`SideListConfig`, `ChartRowSpec`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
+- **The struct is named for what it carries** (`ComposeInputs`, `HeldTableContext`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
@@ -63,6 +63,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
+| `dashboard_add_sheet.rs` | Add to dashboard: the list of dashboards over the saved chart on the canvas, and adding the chart to the one taken or to a new one. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
@@ -73,6 +74,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
 | `join_workbench.rs` | The window's side of the collapsible Join Profile workbench: Model-edge and Grid draft/committed docking, async `JoinProfileWorker` polling, Spine warning marks, diagnostic tabs and read-only sub-grids, and schema-guarded in-place rewrites. |
 | `keys.rs` | The window's keys: keystroke tokens read as egui keys, the bindings of the navigation, grid and Versions families, and the handlers that take a command's key. |
+| `marks_sheet.rs` | The marks on the grid's rows in the window: their keys and commands, and the list that marks the rows shown or shows the marked ones. |
 | `menus.rs` | The menu bar: its rows read against what the window holds, and the commands chosen from a menu. |
 | `model_pane.rs` | The model pane of an own-files Protocol: its document and spine, its keys and actions, its rows in the grid, and its drawing. |
 | `node_move.rs` | The window moving to the node in focus: that node's rows opened in the chart document's session and the held table changed in place. |
@@ -81,6 +83,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `operation_host.rs` | The window's side of an operation: starting it, reading it as it is made, keeping it, dropping it, and saying what it needs. |
 | `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes and quick open. |
 | `panel_tiles.rs` | A dashboard's panel tiles: opening a tile over the grid and going back, saving the open panel, and reading the panels again after a reload or a run. |
+| `paste_sheet.rs` | Paste a table: the clipboard's text read as a table, the sheet that shows it, and adding it as a file and a source. |
 | `places.rs` | The places above the spine and the title band's place fields: their keys, verbs and tabs, and the Protocol's name and Location fields. |
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
 | `preview_run.rs` | A node no run has reached running on its own as a preview, one at a time, and the move that completes when it lands. |
@@ -107,7 +110,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 ## The one long function
 
-`MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
+`MeridianApp::draw` lives whole in `frame.rs`. It is the one long function left in the family, and most of `frame.rs`. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
 
 ## The column explorer's modules
 
@@ -277,7 +280,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 ## What is left to split
 
-No source file under `crates/*/src` is over 5,000 lines, and no `#[allow(clippy::too_many_arguments)]` attribute remains under `crates/*/src`.
+To list the source files over 5,000 lines, run `find crates -path '*/src/*' -name '*.rs' -exec wc -l {} + | awk '$1 > 5000 && $2 != "total"' | sort -rn`; to list the attributes, `grep -rn 'allow(clippy::too_many_arguments)' crates/*/src`. Each file or function they name is still to split or to group.
 
 ## Not done in a split
 

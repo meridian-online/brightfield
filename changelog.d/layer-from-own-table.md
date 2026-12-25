@@ -1,6 +1,6 @@
 ### Added
 
-- Add layer on the chart shelf offers the chart's own table, so a line can go over bars of the same data. It opens with `a` from the shelf as well as by a click, and the new layer starts on the first one's x and y.
+- Add layer on the chart shelf offers the chart's own table, so a line can go over bars of the same data. It opens with `a` from the shelf as well as by a click, and the new layer starts on the first one's x and y. If the chart filters the table's rows, the new layer draws the same filtered rows.
 
 ### Changed
 

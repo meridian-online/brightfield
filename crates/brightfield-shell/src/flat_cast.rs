@@ -85,7 +85,7 @@ pub(crate) fn raw_name(column: &str) -> String {
 }
 
 /// `name` as a SQL identifier.
-fn sql_ident(name: &str) -> String {
+pub(crate) fn sql_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -283,6 +283,80 @@ pub(crate) fn raw_columns_declared(spec: &Spec) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// **The source whose columns are `source`'s own**, without any its SQL adds: a source written
+/// `SELECT *, … FROM "t"` or `SELECT * REPLACE (…), … FROM "t"`, as the columns a chart derives
+/// and casts are, is followed to `t`, and so on down. A query that leaves out or filters rows or
+/// columns is not.
+#[must_use]
+pub(crate) fn own_source(spec: &Spec, source: &str) -> String {
+    let mut at = source.to_owned();
+    // A source read from itself would be followed for ever.
+    for _ in 0..=spec.data.len() {
+        let Some(DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql)) =
+            spec.data.get(&at).map(|source| &source.kind)
+        else {
+            break;
+        };
+        let read = sql
+            .trim()
+            .strip_prefix("SELECT *")
+            .and_then(|rest| rest.rsplit_once(" FROM "))
+            .filter(|(added, _)| {
+                added.is_empty() || added.starts_with(',') || added.starts_with(" REPLACE (")
+            })
+            .and_then(|(added, from)| {
+                let (read, after) = quoted_ident(from)?;
+                // The columns a chart derives over the ones a cast makes, or
+                // either alone. A query that reads another table before this
+                // one filters or joins by it.
+                let whole = match after {
+                    "" => !reads_a_table(added),
+                    ")" => added
+                        .split_once(" FROM (SELECT *")
+                        .is_some_and(|(over, cast)| !reads_a_table(over) && !reads_a_table(cast)),
+                    _ => false,
+                };
+                whole.then_some(read)
+            });
+        let Some(read) = read else {
+            break;
+        };
+        at = read;
+    }
+    at
+}
+
+/// Whether `sql` has a `FROM` outside its quoted text and its brackets.
+fn reads_a_table(sql: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+    let mut word = String::new();
+    for c in sql.chars().chain([' ']) {
+        if let Some(open) = quote {
+            // A doubled quote closes and opens again, which reads the same.
+            if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if depth == 0 && word.eq_ignore_ascii_case("from") {
+            return true;
+        }
+        word.clear();
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The double-quoted SQL identifier `text` starts with, unescaped, and the text after it.
@@ -542,6 +616,36 @@ pub(crate) fn keep_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_that_casts_or_derives_is_followed_to_the_one_whose_columns_it_adds_to() {
+        let casts = vec![("revenue".to_string(), "TRY(1)".to_string())];
+        let derived = vec!["strftime(\"seen\", '%Y') AS \"seen FROM y\"".to_string()];
+        let own = |text: &str| {
+            let spec = brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml)
+                .expect("the source spec parses")
+                .spec;
+            own_source(&spec, SOURCE)
+        };
+        let file = Path::new("/tmp/x.csv");
+        assert_eq!(own(&source_spec_casting(file, &casts, &derived)), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &casts, &[])), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &[], &derived)), ROWS);
+        assert_eq!(own(&source_spec_casting(file, &[], &[])), SOURCE);
+        // A query of the reader's own has the columns it names.
+        let grouped = format!("data:\n  {SOURCE}: 'SELECT a, sum(b) AS b FROM \"t\" GROUP BY a'\n");
+        assert_eq!(own(&grouped), SOURCE);
+        for query in [
+            r#"SELECT * EXCLUDE ("notes") FROM "orders""#,
+            r#"SELECT * FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS one FROM "orders" WHERE a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS one FROM "orders" where a IN (SELECT a FROM "targets")"#,
+            r#"SELECT *, 1 AS n FROM "orders" UNION ALL SELECT *, 2 AS n FROM "returns""#,
+            r#"SELECT *, 1 AS one FROM "orders" WHERE a IS DISTINCT FROM "b""#,
+        ] {
+            assert_eq!(own(&format!("data:\n  {SOURCE}: '{query}'\n")), SOURCE);
+        }
+    }
 
     #[test]
     fn raw_columns_are_the_aliases_a_casting_source_declares() {

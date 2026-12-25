@@ -686,15 +686,21 @@ fn held_recorded_condition_refuses_keep_without_losing_brush() {
 /// gesture, and keeps the chart's own mark count narrowed to the brushed rows.
 #[test]
 fn intersect_selection_keeps_charts_narrowed_after_shift_w() {
+    keeps_charts_narrowed_after_shift_w("params:\n  brush:\n    select: intersect\n");
+}
+
+/// A brush the file never declares is an `intersect` one, so it is kept the
+/// same way, and the grid's condition reaches the charts it filters.
+#[test]
+fn an_undeclared_selection_keeps_charts_narrowed_after_shift_w() {
+    keeps_charts_narrowed_after_shift_w("");
+}
+
+fn keeps_charts_narrowed_after_shift_w(params: &str) {
     hermetic_home();
     let root = TempDir::new("intersect-keep");
     let spec_path = root.0.join("intersect.yaml");
-    std::fs::write(
-        &spec_path,
-        r#"
-params:
-  brush:
-    select: intersect
+    let body = r#"
 data:
   t:
     - { x: 1, y: 10 }
@@ -719,9 +725,8 @@ vconcat:
         y: y
     width: 300
     height: 180
-"#,
-    )
-    .expect("write intersect spec");
+"#;
+    std::fs::write(&spec_path, format!("{params}{body}")).expect("write intersect spec");
 
     let boot = Boot::open(
         spec_path.to_str().expect("utf-8"),

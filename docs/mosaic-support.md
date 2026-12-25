@@ -30,45 +30,45 @@ An option is counted once for each mark that takes it, and those not supported a
 
 `docs/mosaic-side-by-side.md` says how each example is compared with Mosaic. These are the differences recorded in `crates/brightfield-conformance/vendor/mosaic-differences/`.
 
-0 of 57 have no recorded difference.
+3 of 57 have no recorded difference.
 
 | Cause | Examples | Differences | What it is |
 | --- | ---: | ---: | --- |
-| `mark-options` | 24 | 80 | An option written on the mark is not read, such as an opacity, a curve, a tip or a link. |
+| `mark-options` | 26 | 83 | An option written on the mark is not read, such as an opacity, a curve, a tip or a link. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
-| `channel-expressions` | 15 | 77 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
+| `channel-expressions` | 15 | 87 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
-| `cell-size` | 7 | 22 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
-| `grid-colours` | 6 | 12 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
+| `cell-size` | 9 | 26 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
+| `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
-| `failing-queries` | 4 | 7 | The mark's query fails: a named colour is read as a column, a table named by a parameter is not found, or a grid is asked for over time. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
-| `undeclared-selections` | 4 | 6 | A selection the spec uses without declaring it under `params` filters nothing. |
-| `data-file-options` | 3 | 10 | A data file's `where` and `select` are not read, so every row and column loads. |
-| `gesture-columns` | 3 | 18 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
+| `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
-| `legends` | 2 | 13 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
+| `written-labels` | 2 | 4 | Labels listed in the spec itself, as `text: ['2019']` or as rows under the mark's own `data`, are not drawn. |
+| `DEV-0005` | 1 | 1 | Deliberate: see `DEVIATIONS.md` |
 | `category-order` | 1 | 1 | A colour scale holds the categories drawn, where Mosaic's holds every category. |
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
+| `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `parameter-columns` | 1 | 8 | A channel whose column is named by a parameter is not read. |
+| `raster-extent` | 1 | 10 | A raster spreads over every row, not the `xDomain` and `yDomain` its plot sets, so its cells are wider and it counts rows Mosaic leaves out. |
+| `rows-past-a-limit` | 1 | 3 | The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
-| `written-labels` | 1 | 2 | Labels listed in the spec itself, as `text: ['2019']`, are not drawn. |
 
 | Example | Differences in what is drawn | Differences in what an interaction selects |
 | --- | ---: | ---: |
 | aeromagnetic-survey | 3 | 1 |
 | airline-travelers | 8 | no interaction |
-| area-sine | 0 | 2 |
+| area-sine | 0 | 0 |
 | athlete-birth-waffle | 1 | 1 |
 | athlete-height | 7 | 1 |
 | athletes | 3 | 4 |
@@ -90,30 +90,30 @@ An option is counted once for each mark that takes it, and those not supported a
 | flights-hexbin | 8 | 7 |
 | gaia | 8 | 0 |
 | legends | 11 | 1 |
-| line | 3 | no interaction |
+| line | 0 | no interaction |
 | line-density | 1 | 1 |
 | line-multi-series | 10 | 1 |
-| linear-regression | 1 | 1 |
-| linear-regression-10m | 1 | 1 |
-| mark-types | 19 | no interaction |
+| linear-regression | 1 | 0 |
+| linear-regression-10m | 5 | 0 |
+| mark-types | 18 | no interaction |
 | moving-average | 6 | 1 |
 | normalize | 6 | 1 |
-| nyc-taxi-rides | 1 | 1 |
-| observable-latency | 3 | 2 |
-| overview-detail | 0 | 1 |
+| nyc-taxi-rides | 10 | 4 |
+| observable-latency | 8 | 4 |
+| overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
-| protein-design | 29 | 18 |
+| protein-design | 29 | 26 |
 | region-tests | 17 | 3 |
 | seattle-temp | 13 | no interaction |
 | seattle-weather-pivot | 1 | no interaction |
 | sketch-aggregates | 11 | 4 |
 | sorted-bars | 4 | 1 |
-| splom | 16 | 16 |
+| splom | 16 | 0 |
 | symbols | 12 | 2 |
 | table | 1 | no interaction |
-| triangle-wave | 3 | 2 |
+| triangle-wave | 3 | 0 |
 | unemployment | 2 | no interaction |
 | us-county-map | 6 | no interaction |
 | us-state-map | 5 | no interaction |
@@ -121,5 +121,5 @@ An option is counted once for each mark that takes it, and those not supported a
 | walmart-openings | 4 | no interaction |
 | weather | 4 | 3 |
 | wind-map | 1 | 1 |
-| window-frame | 7 | no interaction |
+| window-frame | 2 | no interaction |
 | wnba-shots | 13 | 2 |

@@ -34,6 +34,8 @@ version mismatches) surface as `ParseWarning`.
 
 ## ParseWarning variants
 
+The variants a caller meets first; `src/parse/warnings.rs` documents every one.
+
 - `Unimplemented { name, surface, status }` — a known vocabulary name whose
   implementation status is `Planned` or `Unimplemented`. The parser emits an
   AST stub carrying the same `ImplStatus`, so downstream preflight (a

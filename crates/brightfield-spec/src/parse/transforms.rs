@@ -98,6 +98,9 @@ pub(super) struct BandedAggregate {
     pub(super) func: AggregateFunc,
     /// The column the aggregate reads; `None` for `{count:}`.
     pub(super) column: Option<String>,
+    /// The aggregate a `text` mark writes on its label, worked out over the
+    /// same groups: `text: {avg: wind}` beside `y: {avg: wind}`.
+    pub(super) label: Option<(AggregateFunc, Option<String>)>,
 }
 
 /// Resolve a mark's positional `bin` + `count` pair, or `None` when the mark
@@ -171,7 +174,8 @@ pub(super) fn binned_histogram(
 ///   asked.
 /// - **No column of its own on a mark that is not a bar**
 ///   ([`PER_ROW_FIELDS`]): a dot sized by a column has a size a row, which a
-///   grouped row does not hold.
+///   grouped row does not hold. A `text` mark's label is the exception where a
+///   group has one value for it: the group's own column, or an aggregate.
 ///
 /// `{count: col}` is `COUNT(col)`, which leaves out the rows with no value in
 /// `col`, and `{count:}` is `COUNT(*)`, as in Mosaic.
@@ -185,9 +189,17 @@ pub(super) fn banded_aggregate(
     {
         return None;
     }
-    if kind.band_aggregate_axes().is_none() && PER_ROW_FIELDS.iter().any(|f| per_row(parent, f)) {
+    if kind.band_aggregate_axes().is_none()
+        && PER_ROW_FIELDS
+            .iter()
+            .any(|f| !(kind == MarkKind::Text && *f == "text") && per_row(parent, f))
+    {
         return None;
     }
+    let label = (kind == MarkKind::Text)
+        .then(|| channel_map_at(parent, "text"))
+        .flatten()
+        .and_then(aggregate_transform);
     kind.summary_axes()
         .iter()
         .find_map(|&(value_channel, group_channel)| {
@@ -195,11 +207,21 @@ pub(super) fn banded_aggregate(
             if mark_is_grouped_beyond(parent, &group_column) {
                 return None;
             }
+            let names_the_group =
+                || plain_column_at(parent, "text").is_some_and(|c| c == group_column);
+            if kind == MarkKind::Text
+                && per_row(parent, "text")
+                && label.is_none()
+                && !names_the_group()
+            {
+                return None;
+            }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
             Some(BandedAggregate {
                 value_channel,
                 func,
                 column,
+                label: label.clone(),
             })
         })
 }
@@ -431,7 +453,20 @@ pub(super) fn inline_source_columns(root: &serde_yaml::Mapping) -> InlineColumns
         return out;
     };
     for (name, def) in data {
-        let (Some(name), serde_yaml::Value::Sequence(rows)) = (name.as_str(), def) else {
+        // The rows alone, or under `data:` beside their options. A `select:`
+        // is SQL, so what it leaves is for DuckDB to say.
+        let rows = match def {
+            serde_yaml::Value::Mapping(entry)
+                if entry.contains_key(serde_yaml::Value::String("select".to_string())) =>
+            {
+                None
+            }
+            serde_yaml::Value::Mapping(entry) => {
+                entry.get(serde_yaml::Value::String("data".to_string()))
+            }
+            rows => Some(rows),
+        };
+        let (Some(name), Some(serde_yaml::Value::Sequence(rows))) = (name.as_str(), rows) else {
             continue;
         };
         let columns: std::collections::HashSet<String> = rows
@@ -1190,7 +1225,7 @@ mod tests {
     /// column or without.
     #[test]
     fn a_mark_that_could_summarise_is_one_the_parser_lifts() {
-        for kind in ["barY", "dot", "line", "lineY", "areaY"] {
+        for kind in ["barY", "dot", "line", "lineY", "areaY", "text"] {
             for (written, func, column) in [
                 ("avg: wind", AggregateFunc::Avg, Some("wind")),
                 ("count: wind", AggregateFunc::Count, Some("wind")),
@@ -1216,7 +1251,7 @@ mod tests {
             "{ mark: dot, x: weather, y: { avg: wind }, r: rain }",
             "{ mark: barY, y: { avg: wind } }",
             "{ mark: barX, x: weather, y: { avg: wind } }",
-            "{ mark: text, x: weather, y: { avg: wind } }",
+            "{ mark: text, x: weather, y: { avg: wind }, text: rain }",
         ] {
             let y = y_of(mark);
             assert!(
@@ -1224,6 +1259,47 @@ mod tests {
                 "{mark}: {y:?}"
             );
         }
+    }
+
+    /// A label worked out over the groups is lifted with the axis it stands on,
+    /// and the group's own name may label it. With no summary on an axis there
+    /// are no groups to work a label out over, so it is reported as not drawn.
+    #[test]
+    fn a_label_is_summarised_with_the_axis_it_stands_on() {
+        let label_of = |mark: &str| {
+            let out = parse_spec(mark, Format::Yaml).expect("parses");
+            let Some(Component::Mark(m)) = out.spec.root else {
+                panic!("expected a mark");
+            };
+            let named = out
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::UnconsumedChannelTransform { .. }));
+            if matches!(
+                m.options.get("y"),
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            ) {
+                assert!(crate::analysis::mark_could_summarise(&m, "y"), "{mark}");
+            }
+            (m.options.get("text").cloned(), named)
+        };
+        assert_eq!(
+            label_of("{ mark: text, x: weather, y: { avg: wind }, text: { max: rain } }"),
+            (summary(AggregateFunc::Max, Some("rain")), false)
+        );
+        assert_eq!(
+            label_of("{ mark: text, x: weather, y: { avg: wind }, text: weather }"),
+            (
+                Some(ValueOrParamRef::Value(SpecValue::String("weather".into()))),
+                false
+            )
+        );
+        let (label, named) = label_of("{ mark: text, x: weather, y: wind, text: { avg: wind } }");
+        assert!(named, "a label with no groups is reported");
+        assert!(!matches!(
+            label,
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+        ));
     }
 
     /// an aggregate channel round-trips through serialise → parse.

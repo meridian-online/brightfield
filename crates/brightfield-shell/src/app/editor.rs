@@ -868,10 +868,11 @@ impl ChartDoc {
     }
 
     /// Hand the applied grid condition to the charts: for each conjunctive
-    /// selection the document declares (`select: crossfilter` or `select:
-    /// intersect`), publish it as a clause under [`GRID_CONTRIBUTOR`], or
-    /// retract it when the grid has no condition. A document that declares no
-    /// such selection keeps the grid's view to the grid alone.
+    /// selection the document has (one declared `select: crossfilter` or
+    /// `select: intersect`, or one it filters by and does not declare), publish
+    /// it as a clause under [`GRID_CONTRIBUTOR`], or retract it when the grid
+    /// has no condition. A document with no such selection keeps the grid's
+    /// view to the grid alone.
     ///
     /// The grid is not a plot, so no chart's own-clause exclusion matches its
     /// path: its clause narrows every chart, and only the grid retracts it.

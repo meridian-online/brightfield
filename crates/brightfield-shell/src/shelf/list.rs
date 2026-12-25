@@ -502,10 +502,28 @@ impl ColumnList {
     /// query put it. Reports nothing: the page is already drawn from the
     /// channels the list was handed.
     pub fn rebind(&mut self, channels: ShelfChannels) {
-        self.channels = channels;
+        self.take_channels(channels);
         if self.query.is_empty() {
             self.cursor = self.held();
             self.scroll = true;
+        }
+    }
+
+    /// Whether the band draws a cell for `channel`.
+    fn has_cell(&self, channel: ShelfChannel) -> bool {
+        self.channels.cells().contains(&channel)
+    }
+
+    /// Hold `channels`. A list open on a cell the mark no longer has goes to
+    /// the mark's, as [`super::ShelfBand::set_channels`] puts the band.
+    fn take_channels(&mut self, channels: ShelfChannels) {
+        self.channels = channels;
+        if !self.has_cell(self.channel) {
+            self.channel = ShelfChannel::Mark;
+            self.tab = ListTab::Columns;
+            self.query.clear();
+            self.querying = false;
+            self.cursor = self.held();
         }
     }
 
@@ -528,7 +546,7 @@ impl ColumnList {
             .is_marks()
             .then(|| self.cursor.and_then(|i| self.marks.get(i)).map(|m| m.kind))
             .flatten();
-        self.channels = channels;
+        self.take_channels(channels);
         if let Some(settings) = settings {
             self.set_settings(settings);
         }
@@ -1320,9 +1338,9 @@ impl ColumnList {
             .channel
             .index()
             .checked_add_signed(by)
-            .and_then(|i| ShelfChannel::ALL.get(i));
+            .and_then(|i| self.channels.cells().get(i).copied());
         if let Some(to) = to {
-            self.go_to(*to, true, out);
+            self.go_to(to, true, out);
         }
     }
 
@@ -1356,6 +1374,12 @@ impl ColumnList {
             "go-to-x-cell" => self.go_to(ShelfChannel::X, false, out),
             "go-to-y-cell" => self.go_to(ShelfChannel::Y, false, out),
             "go-to-colour-cell" => self.go_to(ShelfChannel::Colour, false, out),
+            "go-to-label-cell" if self.has_cell(ShelfChannel::Label) => {
+                self.go_to(ShelfChannel::Label, false, out);
+            }
+            "go-to-size-cell" if self.has_cell(ShelfChannel::Size) => {
+                self.go_to(ShelfChannel::Size, false, out);
+            }
             UNDO => out.push(ListReport::Undo),
             _ => return false,
         }
