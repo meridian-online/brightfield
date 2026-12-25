@@ -69,10 +69,10 @@ pub use preview::{
     preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
     preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
     sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
-    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
-    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
-    SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, LocalReader,
+    PreviewBounds, PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal,
+    PreviewStop, SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview,
+    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,

@@ -4111,8 +4111,10 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML, YAML, a Google
+            // Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and no other word.
             for word in v.label.split(' ').skip(1) {
+                let word = word.trim_end_matches(',');
                 assert!(
                     !word.starts_with(char::is_uppercase)
                         || [
@@ -4122,7 +4124,15 @@ mod tests {
                             "Excel",
                             "CSV",
                             "PDF",
-                            "XML"
+                            "XML",
+                            "YAML",
+                            "Google",
+                            "Sheet",
+                            "OpenDocument",
+                            "SAS",
+                            "SPSS",
+                            "Stata",
+                            "Windows"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

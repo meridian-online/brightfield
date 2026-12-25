@@ -263,6 +263,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         defaults: empty_registry_test_defaults,
         field_widget: None,
         name_rule: registry_test_step_name,
+        follow: None,
     };
     static TEST_FETCH: OperatorUi = OperatorUi {
         op_name: "http_fetch",
@@ -275,6 +276,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         defaults: empty_registry_test_defaults,
         field_widget: None,
         name_rule: registry_test_step_name,
+        follow: None,
     };
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
@@ -328,9 +330,9 @@ fn each_built_operations_draft_names_only_what_arc_describes() {
 fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
-            "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => {
-                Stage::Connect
-            }
+            "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
+            | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
+            | "read-html-table" => Stage::Connect,
             "join-tables"
             | "append-rows"
             | "join-positional"

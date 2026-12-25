@@ -208,6 +208,42 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::L)
         }),
+        "ctrl-y" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::Y)
+        }),
+        "ctrl-e" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::E)
+        }),
+        "ctrl-u" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::U)
+        }),
+        "ctrl-h" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::H)
+        }),
+        "ctrl-i" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::I)
+        }),
+        "ctrl-f" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::F)
+        }),
         // The console's tabs.
         "cmd-shift-l" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))

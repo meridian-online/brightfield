@@ -455,6 +455,154 @@ pub(super) fn stepped_int_field(
     (draft.value(spec.key).unwrap_or_default() != text.as_str()).then_some(text)
 }
 
+/// Maximum height of a typed-columns row list, so the controls below it stay
+/// in reach at narrow viewports.
+const TYPED_COLUMNS_MAX_HEIGHT: f32 = 180.0;
+
+/// One entry of a reader's `columns` JSON array: a column's name and the
+/// DuckDB type it is read as.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct TypedColumn {
+    pub(super) name: String,
+    #[serde(rename = "type")]
+    pub(super) ty: String,
+}
+
+/// Read a `columns` draft value as its entries; text that is no such JSON
+/// array reads as no entries.
+#[must_use]
+pub(super) fn parse_typed_columns(text: &str) -> Vec<TypedColumn> {
+    serde_json::from_str::<Vec<TypedColumn>>(text).unwrap_or_default()
+}
+
+/// Spell `entries` as a `columns` draft value: a JSON array, or the empty
+/// text for no entries, which leaves the value out of what arc is asked.
+#[must_use]
+pub(super) fn format_typed_columns(entries: &[TypedColumn]) -> String {
+    if entries.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_string())
+    }
+}
+
+/// A bounded row list editing the typed columns `draft` holds under `key`:
+/// a name and a DuckDB type on each row, a button that takes the row off, and
+/// "+ Add column" under the list. `id_prefix` keeps each field's id the
+/// form's own. Returns the new value when a row was edited, added or removed.
+pub(super) fn typed_columns(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    draft: &Draft,
+    key: &str,
+    id_prefix: &str,
+) -> Option<String> {
+    let sem = semantic(cx.mode.is_dark());
+    let primary = chrome::colour(sem.text.primary);
+    let muted = chrome::colour(sem.text.muted);
+    let font = ui_font();
+    let mut columns = parse_typed_columns(draft.value(key).unwrap_or_default());
+    let mut changed = false;
+    let mut remove_at = None;
+    if !columns.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt(format!("{id_prefix}-columns"))
+            .max_height(TYPED_COLUMNS_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (idx, col) in columns.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("#{}", idx + 1))
+                                .font(font.clone())
+                                .color(muted),
+                        );
+                        let mut name = col.name.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .id(egui::Id::new(format!("{id_prefix}-col-name-{idx}")))
+                                    .font(font.clone())
+                                    .text_color(primary)
+                                    .hint_text("name")
+                                    .desired_width(96.0),
+                            )
+                            .changed()
+                        {
+                            col.name = name;
+                            changed = true;
+                        }
+                        let mut ty = col.ty.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut ty)
+                                    .id(egui::Id::new(format!("{id_prefix}-col-type-{idx}")))
+                                    .font(font.clone())
+                                    .hint_text("VARCHAR")
+                                    .desired_width(80.0),
+                            )
+                            .changed()
+                        {
+                            col.ty = ty;
+                            changed = true;
+                        }
+                        if ui
+                            .small_button(egui::RichText::new("\u{00d7}").font(font.clone()))
+                            .clicked()
+                        {
+                            remove_at = Some(idx);
+                        }
+                    });
+                }
+            });
+    }
+    if let Some(idx) = remove_at {
+        columns.remove(idx);
+        changed = true;
+    }
+    if ui
+        .button(egui::RichText::new("+ Add column").font(font))
+        .clicked()
+    {
+        let existing: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        columns.push(TypedColumn {
+            name: free_column_name("col", &existing),
+            ty: "VARCHAR".to_string(),
+        });
+        changed = true;
+    }
+    changed.then(|| format_typed_columns(&columns))
+}
+
+/// The draft's value for a switch that is off unless set: `true` when on, and
+/// no value when off, which leaves arc's own default.
+#[must_use]
+pub(super) fn on_or_unset(on: bool) -> String {
+    if on {
+        "true".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Whether the first row a reader reads holds the column names: arc's
+/// default, unless the draft's `header` says `false`.
+#[must_use]
+pub(super) fn header_on(draft: &Draft) -> bool {
+    draft.value("header").map(str::trim) != Some("false")
+}
+
+/// The draft's value for `header`: no value when on, which is arc's default,
+/// and `false` when off.
+#[must_use]
+pub(super) fn header_value(on: bool) -> String {
+    if on {
+        String::new()
+    } else {
+        "false".to_string()
+    }
+}
+
 #[cfg(test)]
 pub(super) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
     crate::one_step::ColumnFacts {
@@ -527,6 +675,46 @@ mod tests {
         assert_eq!(free_column_name("name", &existing), "name_3");
         assert_eq!(free_column_name("value", &existing), "value_2");
         assert_eq!(free_column_name("split", &existing), "split");
+    }
+
+    #[test]
+    fn typed_columns_round_trip_and_no_entries_is_no_value() {
+        let entries = vec![
+            TypedColumn {
+                name: "id".to_string(),
+                ty: "BIGINT".to_string(),
+            },
+            TypedColumn {
+                name: "opened".to_string(),
+                ty: "DATE".to_string(),
+            },
+        ];
+        let text = format_typed_columns(&entries);
+        assert_eq!(
+            text,
+            r#"[{"name":"id","type":"BIGINT"},{"name":"opened","type":"DATE"}]"#
+        );
+        assert_eq!(parse_typed_columns(&text), entries);
+        assert_eq!(format_typed_columns(&[]), "");
+        assert!(parse_typed_columns("").is_empty());
+        assert!(parse_typed_columns("id BIGINT").is_empty());
+    }
+
+    #[test]
+    fn a_switch_at_arcs_default_holds_no_value() {
+        assert_eq!(on_or_unset(true), "true");
+        assert_eq!(on_or_unset(false), "");
+        assert_eq!(header_value(true), "");
+        assert_eq!(header_value(false), "false");
+
+        let mut draft = Draft::empty("read-ods");
+        assert!(header_on(&draft));
+        draft.set("header", header_value(false));
+        assert!(!header_on(&draft));
+        draft.set("header", " false ".to_string());
+        assert!(!header_on(&draft));
+        draft.set("header", header_value(true));
+        assert!(header_on(&draft));
     }
 
     #[test]

@@ -949,6 +949,90 @@ fn tokenise_text() -> VerbEntry {
     )
 }
 
+// ---- read-yaml ----
+const READ_YAML_BUILT: bool = true;
+fn read_yaml() -> VerbEntry {
+    entry(
+        "read-yaml",
+        "Read a YAML file",
+        NEEDS_PROTOCOL,
+        "ctrl-y",
+        "Read the documents or the items of a list in a YAML file into a table",
+        (2, 5, 2),
+        "ctrl-y = YAML read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-log ----
+const READ_LOG_BUILT: bool = true;
+fn read_log() -> VerbEntry {
+    entry(
+        "read-log",
+        "Read a log file",
+        NEEDS_PROTOCOL,
+        "ctrl-e",
+        "Read web-server access logs or syslog files into a table with a row for each line",
+        (2, 3, 2),
+        "ctrl-e = event log read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-ods ----
+const READ_ODS_BUILT: bool = true;
+fn read_ods() -> VerbEntry {
+    entry(
+        "read-ods",
+        "Read an OpenDocument spreadsheet",
+        NEEDS_PROTOCOL,
+        "ctrl-u",
+        "Read one sheet of an OpenDocument spreadsheet into a table",
+        (2, 1, 2),
+        "ctrl-u = OpenDocument read; o and s are Open and Save off the Mac and d lists files, so it takes one of the Control letters left",
+    )
+}
+
+// ---- read-google-sheet ----
+const READ_GOOGLE_SHEET_BUILT: bool = true;
+fn read_google_sheet() -> VerbEntry {
+    entry(
+        "read-google-sheet",
+        "Read a Google Sheet",
+        NEEDS_PROTOCOL,
+        "ctrl-h",
+        "Read one tab of a Google Sheet into a table",
+        (2, 2, 2),
+        "ctrl-h = Google Sheet read, for the h in sheet; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-xml ----
+const READ_XML_BUILT: bool = true;
+fn read_xml() -> VerbEntry {
+    entry(
+        "read-xml",
+        "Read an XML file",
+        NEEDS_PROTOCOL,
+        "ctrl-i",
+        "Read the repeating records of an XML file into a table",
+        (2, 2, 2),
+        "ctrl-i = import XML records, beside ctrl-m (parse-xml); Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- read-html-table ----
+const READ_HTML_TABLE_BUILT: bool = true;
+fn read_html_table() -> VerbEntry {
+    entry(
+        "read-html-table",
+        "Read a table from a web page",
+        NEEDS_PROTOCOL,
+        "ctrl-f",
+        "Read one table of an HTML page into a table",
+        (2, 2, 1),
+        "ctrl-f = fetch a table from a web page; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -1010,6 +1094,12 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_COLUMNAR_BUILT, read_columnar()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (READ_YAML_BUILT, read_yaml()),
+        (READ_LOG_BUILT, read_log()),
+        (READ_ODS_BUILT, read_ods()),
+        (READ_GOOGLE_SHEET_BUILT, read_google_sheet()),
+        (READ_XML_BUILT, read_xml()),
+        (READ_HTML_TABLE_BUILT, read_html_table()),
     ]
 }
 
@@ -1029,7 +1119,10 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => Some(Stage::Connect),
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
+        | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
+            Some(Stage::Connect)
+        }
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1080,7 +1173,7 @@ pub fn is_operation_verb(longname: &str) -> bool {
 const OP_HTTP_FETCH_BUILT: bool = false;
 const OP_OPENDAL_FETCH_BUILT: bool = false;
 const OP_DLT_BUILT: bool = false;
-const OP_ARCHIVE_EXTRACT_BUILT: bool = false;
+const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
 const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
@@ -1094,6 +1187,19 @@ const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = false;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_STATISTICS_READ_BUILT: bool = true;
+const OP_PDF_READ_BUILT: bool = true;
+const OP_EVTX_READ_BUILT: bool = true;
+const OP_BUN_BUILT: bool = false;
+const OP_UVR_BUILT: bool = false;
+const OP_STANDARDISE_CONTACT_BUILT: bool = false;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
+const OP_RECONCILE_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = false;
+const OP_ARCHIVE_CREATE_BUILT: bool = false;
+const OP_STATA_WRITE_BUILT: bool = false;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1113,8 +1219,8 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             Stage::Connect,
             protocol_operator(
                 "op-opendal-fetch",
-                "Fetch from cloud storage",
-                "Copy an object from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the protocol directory",
+                "Fetch from a store or file server",
+                "Copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP, HDFS or HTTPS into the protocol directory",
             ),
         ),
         (
@@ -1131,8 +1237,8 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             Stage::Connect,
             protocol_operator(
                 "op-archive-extract",
-                "Unpack a zip archive",
-                "Extract selected or matching files from a zip archive into a directory",
+                "Unpack an archive",
+                "Extract selected or matching files from a zip, tar or gzip archive into a directory",
             ),
         ),
         (
@@ -1250,6 +1356,123 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-datapackage-describe",
                 "Describe a Data Package",
                 "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+        (
+            OP_OPENDAL_LIST_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-opendal-list",
+                "List stored files",
+                "List the files in a bucket, on a file server or in HDFS, one row each with its size, date and address",
+            ),
+        ),
+        (
+            OP_STATISTICS_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-statistics-read",
+                "Read a SAS, SPSS or Stata file",
+                "Load a statistics package's data file into a table, with its variable and value labels",
+            ),
+        ),
+        (
+            OP_PDF_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-pdf-read",
+                "Read the text of a PDF",
+                "Load the text and metadata of a PDF into a table with a row for each page",
+            ),
+        ),
+        (
+            OP_EVTX_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-evtx-read",
+                "Read a Windows event log",
+                "Load a Windows event log into a table with a row for each event",
+            ),
+        ),
+        (
+            OP_BUN_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-bun",
+                "Run a JavaScript or TypeScript script",
+                "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
+            ),
+        ),
+        (
+            OP_UVR_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-uvr",
+                "Run an R script",
+                "Execute a digest-pinned R script with uvr, its R version and CRAN packages pinned and its assets declared",
+            ),
+        ),
+        (
+            OP_STANDARDISE_CONTACT_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-standardise-contact",
+                "Standardise names and phone numbers",
+                "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
+            ),
+        ),
+        (
+            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-parse-international-address",
+                "Split international addresses",
+                "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
+            ),
+        ),
+        (
+            OP_RECONCILE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-reconcile",
+                "Match names to a reference service",
+                "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
+            ),
+        ),
+        (
+            OP_OPENDAL_PUT_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-opendal-put",
+                "Send a file to a store",
+                "Copy a file as it is to S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP or HDFS",
+            ),
+        ),
+        (
+            OP_ARCHIVE_CREATE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-archive-create",
+                "Pack files into an archive",
+                "Pack named or matched files into a zip, tar or gzipped tar archive",
+            ),
+        ),
+        (
+            OP_STATA_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-stata-write",
+                "Write a Stata file",
+                "Write a table to a Stata data file",
+            ),
+        ),
+        (
+            OP_GOOGLE_SHEETS_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-google-sheets-write",
+                "Write to Google Sheets",
+                "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
             ),
         ),
     ]
@@ -1453,6 +1676,12 @@ mod tests {
             "read-columnar",
             "parse-xml",
             "tokenise-text",
+            "read-yaml",
+            "read-log",
+            "read-ods",
+            "read-google-sheet",
+            "read-xml",
+            "read-html-table",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

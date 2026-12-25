@@ -1846,6 +1846,7 @@ fn plan_manifest_operator_edit(
             "schema",
             "overrides",
             "extension",
+            "path",
         ] {
             if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
                 if rewrite_str(val) {
@@ -2134,6 +2135,7 @@ fn collect_operator_step(
         "schema",
         "overrides",
         "extension",
+        "path",
     ] {
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
             classify_source(canonical_dir, Path::new(""), path, produced, builder);
@@ -5100,6 +5102,86 @@ mod tests {
         let split_plan = plan(&split_dir).expect("plan succeeds");
         assert_eq!(split_plan.blocker(), None);
         assert!(split_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn a_file_reader_steps_path_is_classified_archived_and_brought_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let reading = |name: &str, op: &str, path: &str| {
+            format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: read_file\n    op: {op}\n    \
+                 with:\n      path: {path}\n      output: rows\n"
+            )
+        };
+
+        // A file inside the folder travels, and the archive's entries hold it.
+        let inside_dir = root.join("inside_proto");
+        write_file(&inside_dir.join("docs/report.pdf"), b"%PDF-1.4\n");
+        write_file(
+            &inside_dir.join("arcform.yaml"),
+            reading("inside_proto", "pdf_read@1", "docs/report.pdf").as_bytes(),
+        );
+        let inside_plan = plan(&inside_dir).expect("plan succeeds");
+        assert_eq!(inside_plan.blocker(), None);
+        assert_eq!(inside_plan.sources.len(), 1, "{:?}", inside_plan.sources);
+        assert_eq!(inside_plan.sources[0].label, "docs/report.pdf");
+        assert_eq!(inside_plan.sources[0].fate, Fate::Travels);
+        let loaded = arc::spec::Manifest::load(&inside_dir).expect("the manifest loads");
+        let excluded = collect_excluded_paths(&inside_dir, &loaded);
+        let mut entries = ArchiveEntries::new();
+        collect_archive_entries(&inside_dir, &loaded, &inside_plan, &excluded, &mut entries)
+            .expect("the archive's entries are listed");
+        assert!(entries.by_rel.contains_key(Path::new("docs/report.pdf")));
+
+        // A file that is not there blocks sharing, and so does one over the limit.
+        let missing_dir = root.join("missing_proto");
+        write_file(
+            &missing_dir.join("arcform.yaml"),
+            reading("missing_proto", "evtx_read@1", "logs/system.evtx").as_bytes(),
+        );
+        assert_eq!(
+            plan(&missing_dir).expect("plan succeeds").blocker(),
+            Some("logs/system.evtx cannot be found.".to_string())
+        );
+        let large_dir = root.join("large_proto");
+        write_sized_file(&large_dir.join("data/survey.sav"), SEED_LIMIT + 1);
+        write_file(
+            &large_dir.join("arcform.yaml"),
+            reading("large_proto", "statistics_read@1", "data/survey.sav").as_bytes(),
+        );
+        assert_eq!(
+            plan(&large_dir).expect("plan succeeds").blocker(),
+            Some("data/survey.sav cannot travel.".to_string())
+        );
+
+        // A file outside the folder is brought in, and the step then names the copy.
+        let outside = root.join("shared/report.pdf");
+        write_file(&outside, b"%PDF-1.4\n");
+        let outside_dir = root.join("outside_proto");
+        write_file(
+            &outside_dir.join("arcform.yaml"),
+            reading("outside_proto", "pdf_read@1", "../shared/report.pdf").as_bytes(),
+        );
+        let before = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        assert_eq!(to_bring, vec![outside]);
+        bring_in(&outside_dir, &to_bring).expect("the file is brought in");
+
+        assert!(outside_dir.join("data/report.pdf").is_file());
+        let rewritten =
+            std::fs::read_to_string(outside_dir.join("arcform.yaml")).expect("the manifest");
+        assert!(rewritten.contains("path: data/report.pdf"), "{rewritten}");
+        let after = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(after.blocker(), None);
+        assert_eq!(after.sources.len(), 1, "{:?}", after.sources);
+        assert_eq!(after.sources[0].label, "data/report.pdf");
+        assert_eq!(after.sources[0].fate, Fate::Travels);
     }
 
     #[test]

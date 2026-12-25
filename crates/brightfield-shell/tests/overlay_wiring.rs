@@ -1687,6 +1687,7 @@ static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_test_op_defaults,
         field_widget: None,
         name_rule: test_op_name,
+        follow: None,
     };
 
 static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
@@ -1701,6 +1702,7 @@ static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_test_op_defaults,
         field_widget: None,
         name_rule: test_op_name,
+        follow: None,
     };
 
 #[test]

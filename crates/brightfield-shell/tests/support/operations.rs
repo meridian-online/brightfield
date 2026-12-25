@@ -628,6 +628,47 @@ impl OpWindow {
         self.app.protocol_model().step_ran(step)
     }
 
+    /// Run the Protocol, as the Run command does, and draw frames until the
+    /// run has landed.
+    pub fn run_to_end(&mut self) {
+        let ctx = self.ctx.clone();
+        assert!(
+            self.app.run_protocol(&ctx),
+            "the run did not start: {:?}",
+            self.said()
+        );
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while self.app.run_outstanding() {
+            assert!(Instant::now() < deadline, "the run did not land");
+            self.run(Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.settle();
+    }
+
+    /// The first value of each row `sql` gives over the Protocol's database,
+    /// which a run writes. `sql` gives text: a number is cast in the query.
+    pub fn db_text(&self, sql: &str) -> Vec<String> {
+        let db = arc::spec::protocol_db_path(self.dir()).expect("the Protocol's database path");
+        assert!(
+            db.is_file(),
+            "no database at {}: {}",
+            db.display(),
+            self.banners()
+        );
+        let conn = duckdb::Connection::open(&db).expect("the Protocol's database opens");
+        let mut statement = conn.prepare(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let mut rows = statement.query([]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().unwrap_or_else(|e| panic!("{sql}: {e}")) {
+            out.push(
+                row.get::<_, String>(0)
+                    .unwrap_or_else(|e| panic!("{sql}: {e}")),
+            );
+        }
+        out
+    }
+
     /// Select what the step `step` makes on the spine, with the graph on the
     /// canvas, where the spine's `d d` and the palette's `remove-step` act.
     pub fn select_made_by(&mut self, step: &str) {
