@@ -37,6 +37,10 @@ pub struct LineRenderer {
 }
 
 impl MarkRenderer for LineRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Stroke]
+    }
+
     /// Put a number `stroke` column on a sequential ramp, so each series of a
     /// line split by a number has its own colour
     /// (`line_y_splits_on_an_integer_stroke_in_one_colour_per_value`).

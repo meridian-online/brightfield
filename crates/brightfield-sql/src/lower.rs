@@ -1846,12 +1846,21 @@ impl MarkLower for BarLowerer {
 }
 
 /// Lowerer for the marks that draw a row each and can draw a summary instead:
-/// `dot`, `line`, `lineX`, `lineY`, `areaX` and `areaY`.
+/// `dot`, `line`, `lineX`, `lineY`, `areaX`, `areaY` and `text`.
 ///
 /// `y: {avg: wind}` with `x: weather` is grouped as [`BarLowerer`] groups it.
 /// With no aggregate on an axis [`MarkKind::summary_axes`] names, the rows pass
 /// through [`SimpleLowerer`] unchanged.
+///
+/// A `text` mark's label may be an aggregate too, worked out over the same
+/// groups under a name of its own (`LABEL_COL`), so a label that is the
+/// largest of a column can stand at that column's average.
 pub struct SummaryLowerer;
+
+/// The column a summarised `text` mark's label comes back under. The renderer
+/// reads it by the same name (`brightfield_render::channel`'s
+/// `AGGREGATE_LABEL_COL`), as it does `__bf_count`.
+const LABEL_COL: &str = "__bf_label";
 
 impl MarkLower for SummaryLowerer {
     fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
@@ -1906,10 +1915,27 @@ fn grouped_plan(
     let aggregate = hex_aggregate_expr(agg);
     let value_alias = aggregate_output_column(&aggregate);
     let facets = ctx.facet_keys(&[&band_key]);
+    let label = (mark.kind == MarkKind::Text)
+        .then(|| opt_aggregate(&mark.options, "text"))
+        .flatten()
+        .map(|agg| match hex_aggregate_expr(&agg) {
+            // The smallest or largest of a column is one of its own values, so
+            // it keeps the column's type: a label may be a date or a word,
+            // which no cast makes a number.
+            AggregateExpr::Call(call) => AggregateExpr::Call(AggregateCall {
+                cast: match agg.0 {
+                    AggregateFunc::Min | AggregateFunc::Max => None,
+                    _ => call.cast,
+                },
+                alias: Some(LABEL_COL.to_string()),
+                ..call
+            }),
+            raw @ AggregateExpr::Raw(_) => raw,
+        });
     let aggregated = QueryPlan::Aggregation {
         input: Box::new(filtered),
         group_by: [vec![band_key.clone()], facets.clone()].concat(),
-        aggregates: vec![aggregate],
+        aggregates: std::iter::once(aggregate).chain(label).collect(),
     };
     Ok(Some(match sort {
         Some(sort) => apply_split_sort(
@@ -2228,7 +2254,7 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
 
 /// Build the registry of mark lowerers.
 ///
-/// Registers SummaryLowerer for dots, lines and areas, which hands a mark with
+/// Registers SummaryLowerer for dots, lines, areas and text, which hands a mark with
 /// no summary to SimpleLowerer; the statistical-mark
 /// lowerers (RegressionLowerer, DensityLowerer) for regression and density
 /// kinds.
@@ -2243,7 +2269,7 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
         (MarkKind::RuleY, Box::new(SimpleLowerer)),
-        (MarkKind::Text, Box::new(SimpleLowerer)),
+        (MarkKind::Text, Box::new(SummaryLowerer)),
         // Bar family — a pre-aggregated bar delegates to SimpleLowerer; a
         // positional aggregate on the value axis with a column on the band
         // axis becomes a GROUP BY on the band. Registered for exactly the

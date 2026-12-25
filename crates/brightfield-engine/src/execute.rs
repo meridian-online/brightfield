@@ -11,8 +11,8 @@ use duckdb::arrow::record_batch::RecordBatch;
 
 use crate::error::EngineError;
 use crate::facts::{
-    band_columns, categorical_columns, facet_columns, positional_columns, read_categories,
-    read_facet_values, read_mark_facts, MarkFacts,
+    band_columns, categorical_columns, facet_columns, number_extent_sql, positional_columns,
+    read_categories, read_facet_values, read_mark_facts, read_number_extent, MarkFacts,
 };
 
 use super::load::error_is_network_shaped;
@@ -521,9 +521,10 @@ impl Session {
         // `typeof(...) = 'VARCHAR'` is a filter rather than a guard around the
         // query: a non-string column yields no rows, which is exactly "no
         // categorical domain to restore" and needs no separate probe. A numeric
-        // colour column therefore costs one empty scan and supplies nothing,
-        // which is the right answer — a list of categories puts nothing back
-        // for a scale that is not built from one.
+        // colour column is not built from a list of categories but runs between
+        // the ends of its rows, so the empty answer is what asks for those
+        // ends. Asked second, the extent costs a string column no scan and a
+        // literal colour no second warning.
         for (channel, col) in categorical_columns(&self.spec, index) {
             let sql = format!(
                 "SELECT DISTINCT {col} AS \"__bf_cat\" FROM ({}) AS __bf_cats \
@@ -534,7 +535,18 @@ impl Session {
             self.record_scan(&sql);
             match read_categories(&self.conn, &sql, index) {
                 Ok(cats) if !cats.is_empty() => out.categories.push((channel, cats)),
-                Ok(_) => {}
+                Ok(_) => {
+                    let sql = number_extent_sql(&col, &unsampled.sql);
+                    self.preagg.log_sql(&sql);
+                    self.record_scan(&sql);
+                    match read_number_extent(&self.conn, &sql, index) {
+                        Ok(Some(extent)) => out.ramp_extents.push((channel, extent)),
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!("warning: unsampled colour extent for mark {index}: {e}");
+                        }
+                    }
+                }
                 Err(e) => eprintln!("warning: unsampled categories for mark {index}: {e}"),
             }
         }
@@ -2084,6 +2096,41 @@ plot:
         assert!(times
             .iter()
             .all(|col| matches!(col.data_type(), DataType::Timestamp(..))));
+    }
+
+    /// The ends a colour ramp runs between are the whole table's, without the
+    /// NaN row DuckDB sorts above every number, and a text column has none.
+    #[test]
+    fn a_number_colour_columns_extent_is_measured_over_the_unsampled_rows() {
+        let yaml = |fill: &str| {
+            format!(
+                "
+data:
+  t:
+    type: table
+    query: SELECT i AS a, i AS b, 'g' || (i % 3) AS name, i % 2 = 0 AS even,
+      CASE WHEN i = 500 THEN 'nan'::DOUBLE ELSE i - 2.5 END AS v FROM range(1024) AS t(i)
+plot:
+  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, fill: {fill} }}
+"
+            )
+        };
+        let mut session = facts_session(&yaml("v"));
+        assert_eq!(
+            facts_of(&mut session).ramp_extents,
+            [(
+                "fill".to_string(),
+                crate::facts::NumberExtent {
+                    min: -2.5,
+                    max: 1020.5,
+                    least_positive: Some(0.5),
+                }
+            )]
+        );
+        let text = facts_of(&mut facts_session(&yaml("name")));
+        assert!(text.ramp_extents.is_empty() && !text.categories.is_empty());
+        let flag = facts_of(&mut facts_session(&yaml("even")));
+        assert!(flag.ramp_extents.is_empty(), "{:?}", flag.ramp_extents);
     }
 
     /// A mark that names a column and is drawn whole all the same would

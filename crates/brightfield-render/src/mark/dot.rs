@@ -295,6 +295,10 @@ pub struct DotRenderer {
 }
 
 impl MarkRenderer for DotRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     /// Build the fill ramp a number-column fill paints along
     /// (`DotRenderer::augment_fill_ramp`), then equal-aspect the X/Y domains
     /// when the mark asked for it

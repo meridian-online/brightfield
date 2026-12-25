@@ -683,6 +683,10 @@ pub(crate) fn geo_projected_bbox(
 }
 
 impl MarkRenderer for GeoRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,

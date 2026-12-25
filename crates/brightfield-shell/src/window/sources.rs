@@ -89,7 +89,8 @@ enum AddedCanvas {
 }
 
 /// Add what `paths` hold to `protocol` and read what its canvas then shows: the part of an add
-/// that needs no window.
+/// that needs no window. Paths the window has `written` for the add go again when it fails, from
+/// the folder as it is then named.
 fn add_and_open(
     mut protocol: crate::own_files::OwnProtocol,
     paths: &[PathBuf],
@@ -97,10 +98,17 @@ fn add_and_open(
     runner: crate::run::Runner,
     mode: crate::design::Mode,
     now_in: &std::sync::OnceLock<PathBuf>,
+    written: bool,
 ) -> Result<AddedProtocol, String> {
     let discoverer = crate::discovery::Dovetail::new(&runner);
     let added =
-        crate::own_files::add_sources_with(&mut protocol, paths, joins, &runner, &discoverer)?;
+        crate::own_files::add_sources_with(&mut protocol, paths, joins, &runner, &discoverer);
+    if written && added.is_err() {
+        for name in paths.iter().filter_map(|path| path.file_name()) {
+            let _ = std::fs::remove_file(protocol.dir.join(name));
+        }
+    }
+    let added = added?;
     let _ = now_in.set(protocol.dir.clone());
     let canvas = if protocol.sources.tables.len() > 1 {
         crate::model_pane::ModelPane::open(protocol.clone(), runner)
@@ -524,7 +532,7 @@ impl MeridianApp {
 
     /// Say that sources are added only to Protocols Brightfield made, as an add to any other is
     /// answered.
-    fn say_sources_refused(&mut self, ctx: &egui::Context) {
+    pub(super) fn say_sources_refused(&mut self, ctx: &egui::Context) {
         self.notifications.raise(
             Notification::new(
                 NotificationId::new(ADD_SOURCE_REFUSED_BANNER),
@@ -613,8 +621,22 @@ impl MeridianApp {
         joins: Option<&[crate::own_files::AcceptedJoin]>,
         how: crate::telemetry::events::OpenHow,
     ) {
+        self.add_sources_writing(ctx, paths, joins, how, false);
+    }
+
+    /// [`Self::add_sources`], of files the window wrote into the Protocol's folder for the add
+    /// when `written`: they are deleted when the add fails, on whichever thread it ran. Answers
+    /// whether the add was begun; one refused before that leaves them to the caller.
+    pub(super) fn add_sources_writing(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        joins: Option<&[crate::own_files::AcceptedJoin]>,
+        how: crate::telemetry::events::OpenHow,
+        written: bool,
+    ) -> bool {
         let Some(first) = paths.first() else {
-            return;
+            return false;
         };
         // On the door nothing is open to add to: going Home lets go of the Protocol that was open.
         if self.front_door_is_live() {
@@ -623,7 +645,7 @@ impl MeridianApp {
                 .clone()
                 .unwrap_or_else(crate::data_file::installed_extensions);
             self.open_paths_knowing_how(ctx, paths.to_vec(), &installed, how);
-            return;
+            return true;
         }
         let held = self
             .empty_protocol
@@ -633,10 +655,10 @@ impl MeridianApp {
         let chosen = first.to_string_lossy().into_owned();
         let Some(protocol) = held else {
             self.say_sources_refused(ctx);
-            return;
+            return false;
         };
         if self.refuse_if_the_folder_is_gone(ctx) {
-            return;
+            return false;
         }
         if self.run_outstanding() {
             self.say_open_failed(
@@ -645,7 +667,7 @@ impl MeridianApp {
                 "A run is writing into the Protocol's folder. Add the source once it finishes."
                     .to_string(),
             );
-            return;
+            return false;
         }
         // A preview of a step no run has reached runs it in the folder, over the database the add
         // runs the Protocol in.
@@ -657,11 +679,11 @@ impl MeridianApp {
                  finishes."
                     .to_string(),
             );
-            return;
+            return false;
         }
         if self.open_writing() {
             self.say_open_failed(ctx, &chosen, OPEN_WRITING.to_string());
-            return;
+            return false;
         }
         let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
             self.say_open_failed(
@@ -669,7 +691,7 @@ impl MeridianApp {
                 &chosen,
                 "Brightfield cannot run Protocols in this window.".to_string(),
             );
-            return;
+            return false;
         };
         let what = if paths.len() > 1 {
             format!("{} and {} more", display_name(first), paths.len() - 1)
@@ -691,13 +713,21 @@ impl MeridianApp {
         let now_in = std::sync::Arc::new(std::sync::OnceLock::new());
         let renamed_to = std::sync::Arc::clone(&now_in);
         let read = move || {
-            let added = add_and_open(protocol, &asked.paths, &joins, runner, mode, &renamed_to);
+            let added = add_and_open(
+                protocol,
+                &asked.paths,
+                &joins,
+                runner,
+                mode,
+                &renamed_to,
+                written,
+            );
             AddedRead { asked, added }
         };
         if !self.opens_on_a_worker {
             let read = read();
             self.land_added(ctx, read);
-            return;
+            return true;
         }
         // The window goes on drawing while the add runs, under a sheet that takes the keys and the
         // pointer: the add rewrites the manifest and the model file, so an edit made meanwhile
@@ -712,6 +742,8 @@ impl MeridianApp {
         ) {
             self.opening_adds(what, dir, now_in);
         }
+        // With no worker to be had it has run here already.
+        true
     }
 
     /// Take the sources an add has written into the Protocol, on whichever thread it ran: what the

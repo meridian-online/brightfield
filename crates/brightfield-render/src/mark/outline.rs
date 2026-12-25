@@ -207,6 +207,12 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
             .render_interpolated(scene, batch, channel_map, scales, interpolation, highlight);
     }
 
+    /// The outline's ramp. The marks wrapped here fill along none
+    /// (`a_renderer_names_the_channels_it_builds_a_ramp_under`).
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Stroke]
+    }
+
     fn zero_baseline_channel(&self) -> Option<Channel> {
         self.mark.zero_baseline_channel()
     }

@@ -30,6 +30,10 @@ pub struct CellRenderer {
 }
 
 impl MarkRenderer for CellRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,

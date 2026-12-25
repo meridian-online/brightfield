@@ -70,6 +70,10 @@ impl HexbinRenderer {
 }
 
 impl MarkRenderer for HexbinRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,

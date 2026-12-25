@@ -48,6 +48,8 @@ pub const ORGANISE_JOINS: &str = "organise-joins";
 
 /// The `pick-step` verb's longname: the registry's, spelled once here.
 pub const PICK_STEP: &str = "pick-step";
+/// The `fit-graph` verb's longname: the registry's, spelled once here.
+pub const FIT_GRAPH: &str = "fit-graph";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -101,6 +103,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::Escape => "escape",
         Key::S if mods.shift => "shift-s",
         Key::S if mods.is_none() => "s",
+        Key::F if mods.is_none() => "f",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -427,6 +430,7 @@ impl ProtocolModel {
         self.filter = FilterState::default();
         self.filter_search_focused = false;
         self.spine_filter_open = false;
+        self.fit_graph = false;
         self.reset_compact();
     }
 
@@ -807,6 +811,14 @@ impl ProtocolModel {
                         }
                     }
                 }
+                true
+            }
+            // The Steps sheet covers the graph, so there is nothing to fit.
+            FIT_GRAPH if self.show_sheet => false,
+            FIT_GRAPH => {
+                self.fit_graph = !self.fit_graph;
+                // Back at full size the canvas has to find the selection again.
+                self.request_frame();
                 true
             }
             PICK_STEP => self.pick_step(canvas_node),
@@ -1304,7 +1316,7 @@ mod tests {
     use super::super::load::{load_protocol_offline, load_protocol_str};
     use super::super::tests::{model, EDGAR};
     use super::super::ProtocolModel;
-    use super::{protocol_key_table, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
+    use super::{protocol_key_table, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
 
     /// A verb the model has no arm for is not one of its own, which `perform`
     /// tells from one of its own that left the model as it was.
@@ -2352,6 +2364,7 @@ steps:
         doc.model.set_filter_query("gleif".to_string());
         doc.model.spine_filter_open = true;
         doc.model.filter_search_focused = true;
+        assert!(doc.model.dispatch(FIT_GRAPH, None));
         assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
         assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
 
@@ -2387,6 +2400,7 @@ steps:
             doc.model.filter_search_focused,
             "same-dir reload leaves the keyboard in the filter search"
         );
+        assert!(doc.model.fits_graph(), "same-dir reload keeps the fit");
 
         // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
         let mut inputs_b = load_protocol_offline(EDGAR).expect("load other");
@@ -2404,6 +2418,7 @@ steps:
         assert!(doc.model.filter.query.is_empty());
         assert!(!doc.model.filter_matches.active);
         assert!(!doc.model.filter_search_focused);
+        assert!(!doc.model.fits_graph(), "another Protocol opens unfitted");
     }
 
     #[test]
