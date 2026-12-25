@@ -7,7 +7,7 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
-use crate::scale::{merge_linear_scale, Scale, ScaleSet};
+use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 
 use super::raster::bin_step;
 use super::{
@@ -193,7 +193,8 @@ impl MarkRenderer for Density1DRenderer {
 
         // Widen the bin axis to the padded KDE domain (±3σ past the data,
         // matching `render`'s grid) so the tapered tails are on-plot rather than
-        // clipped. Unions with the inferred [lo, hi] via merge_linear_scale.
+        // clipped. Unions with the inferred [lo, hi] via merge_cell_extent, since
+        // the bins may be times.
         if let Some(bin_col) = channel_map.get(bin_channel) {
             if let Some(pairs) = density_1d_weighted_pairs(batch, bin_col) {
                 let bandwidth = silverman_1d_weighted(&pairs);
@@ -201,7 +202,7 @@ impl MarkRenderer for Density1DRenderer {
                 let hi = pairs.last().unwrap().0;
                 if bandwidth > 0.0 && hi > lo {
                     let pad = DENSITY_TAIL_SIGMAS * bandwidth;
-                    merge_linear_scale(scales, bin_channel, lo - pad, hi + pad, bin_range);
+                    merge_cell_extent(scales, bin_channel, lo - pad, hi + pad, bin_range);
                 }
             }
         }
@@ -451,14 +452,14 @@ impl MarkRenderer for Density2DRenderer {
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::Float64Array;
-    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::array::{Float64Array, TimestampMicrosecondArray};
+    use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use arrow::record_batch::RecordBatch;
     use vello::Scene;
 
     use crate::channel::{Channel, ChannelMap};
     use crate::kde::kde_2d;
-    use crate::scale::infer_scales;
+    use crate::scale::{infer_scales, Scale};
 
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
     use super::{build_kde_grid, Density1DRenderer, Density2DRenderer, DensityAxis, MarkRenderer};
@@ -505,6 +506,50 @@ mod tests {
             count_scene_paths(&scene) >= 1,
             "Density1DRenderer (X) must emit at least one filled path"
         );
+    }
+
+    /// The curve runs three bandwidths past the outer bins, so an axis of time
+    /// has to reach as far as an axis of numbers does.
+    #[test]
+    fn density1d_over_time_widens_the_axis_for_its_tails() {
+        let hour = 3_600_000_000_i64;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "t_bin",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                false,
+            ),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+        ]));
+        let bins: Vec<i64> = (100..108).map(|h| h * hour).collect();
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(TimestampMicrosecondArray::from(bins)),
+                Arc::new(Float64Array::from(vec![
+                    1.0, 4.0, 10.0, 20.0, 20.0, 10.0, 4.0, 1.0,
+                ])),
+            ],
+        )
+        .unwrap();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "t_bin".to_string());
+        let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
+        let renderer = Density1DRenderer {
+            axis: DensityAxis::X,
+        };
+        renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
+
+        let Some(Scale::Time {
+            domain_min_us,
+            domain_max_us,
+            ..
+        }) = scales.get(Channel::X)
+        else {
+            panic!("a time column keeps a time axis");
+        };
+        assert!(*domain_min_us < 100 * hour, "{domain_min_us}");
+        assert!(*domain_max_us > 107 * hour, "{domain_max_us}");
     }
 
     #[test]

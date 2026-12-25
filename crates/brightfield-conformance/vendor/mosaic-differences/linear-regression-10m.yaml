@@ -1,26 +1,25 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: |-
-    not drawn: No marks rendered successfully. Mark 0 did not run: query failed for mark 0 (raster): Catalog Error: Table with name 'flights10m' does not exist!
-    Did you mean "flights10m"?
-
-    LINE 1: ...*) AS DOUBLE) AS __bf_count FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay...
-                                                                              ^^^^^^^^^^^^^^
-      SQL: SELECT * FROM (SELECT CAST((SELECT min("time") FROM "'flights10m'") + (least(floor(("time" - (SELECT min("time") FROM "'flights10m'")) / nullif((SELECT max("time") FROM "'flights10m'") - (SELECT min("time") FROM "'flights10m'"), 0) * 100), 99) + 0.5) * ((SELECT max("time") FROM "'flights10m'") - (SELECT min("time") FROM "'flights10m'")) / 100 AS DOUBLE) AS "time", CAST((SELECT min("delay") FROM "'flights10m'") + (least(floor(("delay" - (SELECT min("delay") FROM "'flights10m'")) / nullif((SELECT max("delay") FROM "'flights10m'") - (SELECT min("delay") FROM "'flights10m'"), 0) * 100), 99) + 0.5) * ((SELECT max("delay") FROM "'flights10m'") - (SELECT min("delay") FROM "'flights10m'")) / 100 AS DOUBLE) AS "delay", CAST(COUNT(*) AS DOUBLE) AS __bf_count FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay" IS NOT NULL) AS _a GROUP BY 1, 2) AS _o ORDER BY "time" ASC, "delay" ASC; Mark 1 did not run: query failed for mark 1 (regressionY): Catalog Error: Table with name 'flights10m' does not exist!
-    Did you mean "flights10m"?
-
-    LINE 1: ...") AS DOUBLE) AS y_max FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay...
-                                                                         ^^^^^^^^^^^^^^
-      SQL: SELECT "gray", regr_slope("delay", "time") AS slope, regr_intercept("delay", "time") AS intercept, regr_count("delay", "time") AS n, regr_avgx("delay", "time") AS x_bar, regr_sxx("delay", "time") AS sxx, regr_sxy("delay", "time") AS sxy, regr_syy("delay", "time") AS syy, CAST(min("time") AS DOUBLE) AS x_min, CAST(max("time") AS DOUBLE) AS x_max, CAST(min("delay") AS DOUBLE) AS y_min, CAST(max("delay") AS DOUBLE) AS y_max FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay" IS NOT NULL) AS _a GROUP BY 1; Mark 2 did not run: query failed for mark 2 (regressionY): Catalog Error: Table with name 'flights10m' does not exist!
-    Did you mean "flights10m"?
-
-    LINE 1: ...") AS DOUBLE) AS y_max FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay...
-                                                                         ^^^^^^^^^^^^^^
-      SQL: SELECT "firebrick", regr_slope("delay", "time") AS slope, regr_intercept("delay", "time") AS intercept, regr_count("delay", "time") AS n, regr_avgx("delay", "time") AS x_bar, regr_sxx("delay", "time") AS sxx, regr_sxy("delay", "time") AS sxy, regr_syy("delay", "time") AS syy, CAST(min("time") AS DOUBLE) AS x_min, CAST(max("time") AS DOUBLE) AS x_max, CAST(min("delay") AS DOUBLE) AS y_min, CAST(max("delay") AS DOUBLE) AS y_max FROM (SELECT * FROM (SELECT * FROM "'flights10m'") AS _f WHERE "time" IS NOT NULL AND "delay" IS NOT NULL) AS _a GROUP BY 1
-  cause: failing-queries
-- layer: 4
-  at: example
-  mosaic: 1 actions
-  brightfield: not drawn
-  cause: failing-queries
+  at: plot 1, mark 1 (raster), imageRendering
+  mosaic: pixelated
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 1 (raster), x cells
+  mosaic: 0.165517 wide
+  brightfield: 0.23983 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (raster), y cells
+  mosaic: 2.72727 wide
+  brightfield: 2.35 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (raster), total
+  mosaic: '19869'
+  brightfield: '20000'
+  cause: mark-options
+- layer: 3
+  at: plot 1, color scale
+  mosaic: symlog 0 to 42
+  brightfield: linear 0 to 50
+  cause: grid-colours
