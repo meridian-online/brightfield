@@ -8,9 +8,12 @@ use brightfield_engine::ColumnProfile;
 use brightfield_spec::ast::Spec;
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::{ChartDoc, ChartFault, ShelfKeep, SHELF_REFUSED};
+use super::{ChartDoc, ChartFault, RowLayer, ShelfKeep, SHELF_REFUSED};
 use crate::outcomes::{apply_edits, Change};
-use crate::shelf_edit::{put_colour_layer, put_column_layer, put_mark_layer, RuleWritten};
+use crate::shelf_edit::{
+    put_colour_layer, put_column_layer, put_label_layer, put_mark_layer, put_size_layer,
+    RuleWritten,
+};
 use brightfield_spec::layout::PlotAxis;
 
 /// The name a preview of edits is held under in place of a column's: `name`
@@ -46,7 +49,7 @@ impl ChartDoc {
         table: &[ColumnProfile],
     ) -> bool {
         match change {
-            Change::Row(edit) => self.preview_axis_row_layer(plot, layer, edit),
+            Change::Row(edit) => self.preview_axis_row_layer(plot, layer, edit, table),
             Change::Mark(kind) => self.preview_shelf_mark_layer(plot, layer, *kind, table),
             Change::Column { channel, column } => {
                 self.preview_shelf_column_layer(plot, layer, *channel, column, table)
@@ -112,7 +115,7 @@ impl ChartDoc {
         table: &[ColumnProfile],
     ) -> bool {
         match change {
-            Change::Row(edit) => self.set_axis_row_layer(plot, layer, edit),
+            Change::Row(edit) => self.set_axis_row_layer(plot, layer, edit, table),
             Change::Mark(kind) => self.keep_shelf_mark_layer(plot, layer, *kind, table),
             Change::Column { channel, column } => {
                 self.keep_shelf_column_layer(plot, layer, *channel, column, table)
@@ -168,7 +171,11 @@ impl ChartDoc {
                     .shelf_kept_page()
                     .is_some_and(|(live, _)| live.names_charts());
                 let rule = self.row_rule_written(plot, &spec, &path, edit);
-                return Self::axis_row_written(&spec, &path, layer, edit, named, &rule)
+                let on = RowLayer {
+                    index: layer,
+                    table,
+                };
+                return Self::axis_row_written(&spec, &path, on, edit, named, &rule)
                     .ok()
                     .flatten()
                     .map(|(spec, _)| spec);
@@ -181,6 +188,16 @@ impl ChartDoc {
                     ShelfChannel::Y => PlotAxis::Y,
                     ShelfChannel::Colour => {
                         return put_colour_layer(&mut spec, &path, layer, column, table)
+                            .is_ok_and(|edits| !edits.is_empty())
+                            .then_some(spec)
+                    }
+                    ShelfChannel::Label => {
+                        return put_label_layer(&mut spec, &path, layer, column, table)
+                            .is_ok_and(|edits| !edits.is_empty())
+                            .then_some(spec)
+                    }
+                    ShelfChannel::Size => {
+                        return put_size_layer(&mut spec, &path, layer, column, table)
                             .is_ok_and(|edits| !edits.is_empty())
                             .then_some(spec)
                     }

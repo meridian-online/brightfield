@@ -301,7 +301,7 @@ impl Facts<'_> {
             ShelfChannel::X => &self.channels.x,
             ShelfChannel::Y => &self.channels.y,
             ShelfChannel::Colour => &self.channels.colour,
-            ShelfChannel::Mark => return None,
+            ShelfChannel::Mark | ShelfChannel::Label | ShelfChannel::Size => return None,
         };
         let name = binding.column()?;
         self.table.iter().find(|p| p.name == name)
@@ -313,7 +313,10 @@ impl Facts<'_> {
         let binding = match channel {
             ShelfChannel::X => &self.channels.x,
             ShelfChannel::Y => &self.channels.y,
-            ShelfChannel::Mark | ShelfChannel::Colour => return false,
+            ShelfChannel::Mark
+            | ShelfChannel::Colour
+            | ShelfChannel::Label
+            | ShelfChannel::Size => return false,
         };
         match binding {
             Binding::Column(name) => {
