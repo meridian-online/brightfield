@@ -268,6 +268,37 @@ fn bars_turned_on_their_side_take_their_axes_with_them() {
     assert!(spec.get("yTickFormat").is_none(), "{text}");
 }
 
+/// A number format the column's own type gives is on the chart already, so it
+/// is not offered, and the others are.
+#[test]
+fn a_format_the_column_type_gives_is_not_offered() {
+    let mut chart = Chart::open(
+        "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { sum: price }\n",
+    );
+    chart.keep(&chart.named("y-format-currency"));
+    let spec = chart.spec();
+    let hero = &chart.doc.composed.plots[0];
+    let path = ComponentPath(hero.path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("a plot");
+    let channels = ShelfChannels::of_plot(plot).expect("a mark");
+    let settings = ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+        .with_mark_layer(plot, 0, &hero.scales)
+        .with_rule_formats(None, Some("$,f"));
+    let ids: Vec<String> = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &settings,
+        table: &chart.table,
+    })
+    .into_iter()
+    .map(|o| o.id)
+    .collect();
+    assert!(!ids.contains(&"y-format-currency".to_string()), "{ids:?}");
+    assert!(ids.contains(&"y-format-percent".to_string()), "{ids:?}");
+}
+
 /// A preview adds nothing to what Save writes, and backing out of it puts the
 /// chart back.
 #[test]

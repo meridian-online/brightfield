@@ -1332,6 +1332,7 @@ impl ChartDoc {
         self.shelf_list_state = None;
         self.axis_row_values = AxisRowValues::default();
         self.axis_chrome = AxisChromeDrawn::default();
+        self.part_request = None;
         // The watch list described the replaced document's files, and any
         // in-flight marks belonged to its session — both go with it.
         self.watch.watch(None, Vec::new());

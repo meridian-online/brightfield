@@ -857,7 +857,10 @@ fn axis(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
                     .iter()
                     .find(|(name, _)| *name == preset)
                     .and_then(|(_, writes)| *writes);
-                if let Some(writes) = writes.filter(|_| r.value != preset) {
+                // A format the column's own type gives reads as auto, and the
+                // chart has it all the same.
+                let held = r.format.as_ref().and_then(|f| f.specifier.as_deref());
+                if let Some(writes) = writes.filter(|w| r.value != preset && held != Some(*w)) {
                     push(
                         &format!("format-{preset}"),
                         format!("{label} on {a}"),

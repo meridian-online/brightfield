@@ -521,6 +521,9 @@ impl ChartItem {
         let input = surface_input(ctx, frame_page);
         let hovered = input.hovered;
         let pointer = input.pointer_pos;
+        // The legend may be drawn past the raster's edge, under it or at its
+        // right, so a point on it is read on the page without being cut to it.
+        let legend_pointer = hand_on_page(at, frame_page);
         let drag_pointer = hand_on_page(at, drag_page);
         let pan_pointer = hand_on_page(at, pan_page);
         let down = matches!(
@@ -566,14 +569,14 @@ impl ChartItem {
         // The drag state machine: press starts a brush in the plot under
         // the pointer, release commits it. Edge-triggered on the button.
         if down && !self.was_down && !on_chrome && !covered {
-            // `frame_by` is `Some` wherever `pointer` is — the pointer is
-            // page-local against the box that offset named — and taken
-            // together rather than unwrapped so the press cannot latch an
-            // origin the page was not read in.
-            if let Some((p, by)) = pointer.zip(frame_by) {
-                if on_hero_legend(doc, p) {
-                    self.part_press = Some(PartPress::Named(Part::Legend));
-                } else if let Some(plot) = plot_at(&doc.composed.plots, p) {
+            if legend_pointer.is_some_and(|p| on_hero_legend(doc, p)) {
+                self.part_press = Some(PartPress::Named(Part::Legend));
+            } else if let Some((p, by)) = pointer.zip(frame_by) {
+                // `frame_by` is `Some` wherever `pointer` is — the pointer is
+                // page-local against the box that offset named — and taken
+                // together rather than unwrapped so the press cannot latch an
+                // origin the page was not read in.
+                if let Some(plot) = plot_at(&doc.composed.plots, p) {
                     // Pressing on a tile selects the column it draws, whatever
                     // else the press goes on to do. It is here, on the press
                     // edge and outside the two conditions below, because
@@ -634,7 +637,11 @@ impl ChartItem {
         // click. The pointer must still be on the part the press began on.
         if released {
             if let Some(pressed) = self.part_press.take() {
-                if let Some(request) = pointer.and_then(|p| part_clicked(doc, pressed, p)) {
+                let over = match pressed {
+                    PartPress::Named(Part::Legend) => legend_pointer,
+                    _ => pointer,
+                };
+                if let Some(request) = over.and_then(|p| part_clicked(doc, pressed, p)) {
                     doc.request_part(request);
                     repaint = true;
                 }
@@ -946,13 +953,14 @@ fn chrome_part_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> Option
         .then_some(PartPress::Named(Part::Title))
 }
 
-/// Whether `p` is on the hero's legend, which stands beside the plot's own box.
+/// Whether `p` is on the hero's legend, which stands beside the plot's own box
+/// or under it. A file may keep a band for a legend the chart has none to draw
+/// in, and that band is not one.
 fn on_hero_legend(doc: &ChartDoc, p: kurbo::Point) -> bool {
-    let Some(handle) = doc
-        .composed
-        .plots
-        .get(HERO_PLOT)
-        .filter(|_| doc.axis_targets_live)
+    let Some(handle) =
+        doc.composed.plots.get(HERO_PLOT).filter(|plot| {
+            doc.axis_targets_live && crate::legend::LegendSpec::of_plot(plot).is_some()
+        })
     else {
         return false;
     };

@@ -589,3 +589,93 @@ fn turning_from_the_shelf_to_the_section_puts_its_column_back() {
     assert_eq!(drawn_spec(&win), was);
     assert!(searching(&win));
 }
+
+/// Click the middle of the hero's legend, wherever the chart keeps it.
+fn click_the_legend(win: &mut Window) {
+    let handle = hero(win);
+    let band = handle.legend_right.or(handle.legend_below);
+    let band = band.expect("the chart keeps room for its legend");
+    // A plot's rect and its legend's are on one page.
+    let page = win.app.composed_plot_rects()[0].min
+        - egui::vec2(handle.rect.x as f32, handle.rect.y as f32);
+    let to = page
+        + egui::vec2(
+            (band.x + band.width / 2.0) as f32,
+            (band.y + band.height / 2.0) as f32,
+        );
+    win.click(to);
+    win.settle();
+}
+
+/// The legend answers a click at the plot's right and under it, where it is
+/// drawn past the picture the plot is.
+#[test]
+fn a_legend_is_clicked_at_the_right_and_below() {
+    let mut win = weather_bars("changelegend");
+    crate::shelf_summary::put(&mut win, "c", "weather");
+    assert!(hero(&win).legend_right.is_some(), "{}", win.said());
+    click_the_legend(&mut win);
+    assert_eq!(part(&win), Some(Part::Legend), "at the right");
+
+    let below = row(&win, "legend-below");
+    win.click(below);
+    win.settle();
+    win.press("escape");
+    assert_eq!(part(&win), None);
+    assert!(hero(&win).legend_below.is_some(), "{}", win.said());
+    click_the_legend(&mut win);
+    assert_eq!(part(&win), Some(Part::Legend), "below");
+}
+
+/// Whether a frame has been asked for at once, since it was last read. A
+/// blinking cursor or a watched file asks for one later, which is not counted.
+fn woken(win: &Window) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let wake = woken.clone();
+    win.ctx.set_request_repaint_callback(move |asked| {
+        if asked.delay.is_zero() {
+            wake.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    woken
+}
+
+/// With no further event, a section that has just been scrolled or searched
+/// asks for the frames that picture its rows, and then for no more.
+#[test]
+fn an_idle_window_pictures_the_rows_and_comes_to_rest() {
+    let mut win = weather_bars("changerest");
+    win.press("shift-e");
+    let woken = woken(&win);
+    // Draw frames as a window with no input does, only while one is asked for.
+    let rest = |win: &mut Window| {
+        let began = std::time::Instant::now();
+        while woken.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            win.run(vec![Vec::new()]);
+            assert!(began.elapsed().as_secs() < 30, "the window never rests");
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pictured = |win: &Window| {
+        let change = win.app.change_section().expect("open");
+        change.unpictured().is_empty()
+            && change
+                .drawn()
+                .rows
+                .iter()
+                .filter(|(id, _, _)| change.outcome(id).is_some_and(|o| o.change().is_some()))
+                .all(|(id, _, _)| change.picture_of(id).is_some())
+    };
+    // The worker asks for a frame as each picture lands.
+    let wait = |win: &mut Window| loop {
+        rest(win);
+        if pictured(win) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "rows left unpictured");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    wait(&mut win);
+    win.run(vec![vec![egui::Event::Text("grid".to_string())]]);
+    wait(&mut win);
+}

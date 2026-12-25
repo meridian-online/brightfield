@@ -515,7 +515,19 @@ impl ChangePane {
             }
         }
         if over || in_flight.remaining == 0 {
-            self.in_flight = None;
+            let asked = self.in_flight.take().map(|(_, ids)| ids);
+            self.leave_unpictured(asked.unwrap_or_default());
+        }
+    }
+
+    /// Note that those of `ids` with no picture will have none, so they are not
+    /// asked for each frame.
+    fn leave_unpictured(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.pictures.entry(id).or_insert_with(|| Held {
+                picture: Err(String::new()),
+                drawn: 0,
+            });
         }
     }
 
@@ -586,10 +598,10 @@ impl ChangePane {
             return;
         }
         // A window with no thread to draw on lists the outcomes in words.
-        self.in_flight = worker
-            .compose(self.generation, jobs, mode, ctx)
-            .ok()
-            .map(|in_flight| (in_flight, ids));
+        match worker.compose(self.generation, jobs, mode, ctx) {
+            Ok(in_flight) => self.in_flight = Some((in_flight, ids)),
+            Err(_) => self.leave_unpictured(ids),
+        }
     }
 
     /// Draw the section into `ui`, `room` tall.
@@ -690,6 +702,15 @@ impl ChangePane {
         }
         if moved {
             self.pointed_at = pointed;
+        }
+        // The window acts on what was asked for, reads the outcomes and starts
+        // the pictures ahead of this in a frame, so each waits for the next.
+        if !self.asked.is_empty()
+            || self.take_focus
+            || self.read_from.is_none()
+            || !self.unpictured().is_empty()
+        {
+            ui.ctx().request_repaint();
         }
     }
 
