@@ -21,17 +21,17 @@
 - layer: 3
   at: plot 1, mark 3 (hexbin), x
   mosaic: 663 values, -0.45 to 50.85, sum 16602.8
-  brightfield: 278 values, -1.11111 to 51.1111, sum 6931.11 (#e7135f30)
+  brightfield: 272 values, -1.11111 to 51.1111, sum 6795.56 (#6cc4fd23)
   cause: hexagons
 - layer: 3
   at: plot 1, mark 3 (hexbin), y
   mosaic: 663 values, -0.0299889 to 85.7065, sum 14497.6
-  brightfield: 278 values, 0 to 84.1282, sum 7537.89 (#7e17f196)
+  brightfield: 272 values, 0 to 84.1282, sum 7285.5 (#74b264a8)
   cause: hexagons
 - layer: 3
   at: plot 1, mark 3 (hexbin), fill
   mosaic: 663 values, 0 to 3, sum 491.5
-  brightfield: 278 values, 0 to 3, sum 167.387 (#3c79c4ac)
+  brightfield: 272 values, 0 to 3, sum 167.722 (#2bed4319)
   cause: hexagons
 - layer: 3
   at: plot 1, r scale

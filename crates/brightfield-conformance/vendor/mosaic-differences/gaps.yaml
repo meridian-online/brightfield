@@ -12,13 +12,11 @@
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels
-  missing: 'Labels listed in the spec itself, as `text: [''2019'']`, are not drawn.'
+  missing: 'Labels listed in the spec itself, as `text: [''2019'']` or as rows under the mark''s own `data`, are not drawn.'
 - id: channel-expressions
   missing: A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated.
 - id: parameter-columns
   missing: A channel whose column is named by a parameter is not read.
-- id: data-file-options
-  missing: A data file's `where` and `select` are not read, so every row and column loads.
 - id: inputs
   missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
 - id: interactions
@@ -31,6 +29,8 @@
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
   missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
+- id: raster-extent
+  missing: A raster spreads over every row, not the `xDomain` and `yDomain` its plot sets, so its cells are wider and it counts rows Mosaic leaves out.
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
