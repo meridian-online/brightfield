@@ -3834,7 +3834,7 @@ pub use grants::{
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
     unheld_grid_headline, HeaderButtonDrawn, HeaderButtonsDrawn, QuarantineBadgeDrawn,
-    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_HELD_BACK,
     UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{

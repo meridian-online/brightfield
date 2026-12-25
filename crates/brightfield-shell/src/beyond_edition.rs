@@ -2,7 +2,10 @@
 //!
 //! The managed edition runs arc's own operators and the DuckDB extensions built into the app
 //! ([`crate::edition`]). A Protocol with a step outside that opens restricted, as an untrusted one
-//! does, and its band names the first such step, the reason, and Brightfield Studio in plain text.
+//! does, and its band names the first such step and the reason. Where the full edition runs the
+//! step, the band names Brightfield Studio in plain text; a step that runs a Protocol from the
+//! registry, or one in a folder Brightfield could not read, carries a headline and a remedy of its
+//! own ([`BeyondEdition::title`], [`BeyondEdition::runs_it_for`]).
 //! Trust does not lift this restriction, so [`crate::trust::refuses_run`] refuses a run of such a
 //! Protocol however it is trusted (`trust_does_not_lift_the_edition_restriction`).
 //!
@@ -17,7 +20,8 @@
 //!   so arc's FineType operators run;
 //! - a step that runs another Protocol, where that Protocol is a folder holding a step this list
 //!   names ([`Reason::ChildStep`]), is a folder whose Protocol file cannot be read before the run,
-//!   which an earlier step of the run could write ([`Reason::UnreadProtocol`]), or is named in
+//!   which an earlier step of the run could write ([`Reason::UnreadProtocol`]), is a folder the
+//!   system would not let Brightfield read ([`Reason::RefusedProtocol`]), or is named in
 //!   the registry, where there are no steps to read ([`Reason::RegistryProtocol`]). The other
 //!   Protocol's own steps that run a Protocol are followed in turn, as deep as arc runs them
 //!   ([`MAX_CHILD_DEPTH`]);
@@ -115,6 +119,11 @@ pub enum Reason {
     /// load. arc reads that folder when the step runs, after the steps ahead of it, so one of
     /// those could have written a Protocol there.
     UnreadProtocol(String),
+    /// A step that runs the Protocol in a folder the system would not let Brightfield read: the
+    /// folder as the step writes it, and the folder itself, which the remedy names. Told apart
+    /// from [`Reason::UnreadProtocol`] so that a Protocol that is there is not said to be missing
+    /// (`a_folder_the_system_refuses_is_told_apart_from_one_with_no_protocol`).
+    RefusedProtocol { reference: String, folder: PathBuf },
 }
 
 impl BeyondEdition {
@@ -135,7 +144,8 @@ impl BeyondEdition {
             // (`an_operator_arc_does_not_know_in_the_other_protocol_is_left_to_arc`).
             | Reason::ChildStep { .. }
             | Reason::RegistryProtocol
-            | Reason::UnreadProtocol(_) => false,
+            | Reason::UnreadProtocol(_)
+            | Reason::RefusedProtocol { .. } => false,
         }
     }
 
@@ -150,13 +160,15 @@ impl BeyondEdition {
 
     /// Whether the full edition is what runs the step, so that the words after [`sentence`] may
     /// name it. It is not for an operator a newer Brightfield may know, for a Protocol named in
-    /// the registry, or for a folder with no Protocol file to read.
+    /// the registry, for a folder with no Protocol file to read, or for a folder Brightfield was
+    /// not allowed to read.
     #[must_use]
     pub fn full_edition_runs_it(&self) -> bool {
         match self.ground() {
-            Reason::UnknownOperator(_) | Reason::RegistryProtocol | Reason::UnreadProtocol(_) => {
-                false
-            }
+            Reason::UnknownOperator(_)
+            | Reason::RegistryProtocol
+            | Reason::UnreadProtocol(_)
+            | Reason::RefusedProtocol { .. } => false,
             Reason::CommandStep(_)
             | Reason::Precondition
             | Reason::OutsideProgram(_)
@@ -176,6 +188,7 @@ impl BeyondEdition {
             Reason::UnknownOperator(_) => NEWER_TITLE,
             Reason::RegistryProtocol => REGISTRY_TITLE,
             Reason::UnreadProtocol(_) => UNREAD_TITLE,
+            Reason::RefusedProtocol { .. } => REFUSED_TITLE,
             _ => EDITION_TITLE,
         }
     }
@@ -188,6 +201,7 @@ impl BeyondEdition {
             Reason::UnknownOperator(_) => "a newer Brightfield",
             Reason::RegistryProtocol => "a folder path in place of a registry name",
             Reason::UnreadProtocol(_) => "the Protocol one of its steps runs",
+            Reason::RefusedProtocol { .. } => "access to a Protocol one of its steps runs",
             _ => "Brightfield Studio",
         }
     }
@@ -217,6 +231,7 @@ impl BeyondEdition {
             match self.ground() {
                 Reason::RegistryProtocol => REGISTRY_REMEDY.to_string(),
                 Reason::UnreadProtocol(_) => UNREAD_REMEDY.to_string(),
+                Reason::RefusedProtocol { folder, .. } => refused_remedy(folder, edition),
                 _ => "Brightfield Studio runs it.".to_string(),
             }
         }
@@ -230,14 +245,36 @@ pub const EDITION_TITLE: &str = "This Protocol needs Brightfield Studio";
 pub const REGISTRY_TITLE: &str = "A Protocol from the registry cannot be run yet";
 
 /// What follows [`sentence`] for such a step, in either edition.
-pub const REGISTRY_REMEDY: &str = "Brightfield does not run a Protocol from the registry yet.      Give the step the path of a folder that holds the Protocol, such as ../shared.";
+pub const REGISTRY_REMEDY: &str = "Brightfield does not run a Protocol from the registry yet. Give the step the path of a folder that holds the Protocol, such as ../shared.";
 
 /// The headline of a banner over a step that runs a Protocol in a folder where no Protocol file
 /// could be read.
 pub const UNREAD_TITLE: &str = "A step runs a Protocol Brightfield could not read";
 
 /// What follows [`sentence`] for such a step.
-pub const UNREAD_REMEDY: &str = "This edition reads a Protocol's steps before it runs them, so      the folder must hold a Protocol file that opens before the run starts.";
+pub const UNREAD_REMEDY: &str = "This edition reads a Protocol's steps before it runs them, so the folder must hold a Protocol file that opens before the run starts.";
+
+/// The headline of a banner over a step that runs a Protocol in a folder the system would not let
+/// Brightfield read.
+pub const REFUSED_TITLE: &str = "Brightfield was not allowed to read a Protocol";
+
+/// What follows [`sentence`] for such a step: how to let Brightfield read `folder`. The managed
+/// edition asks for a folder a step runs a Protocol in when the Protocol is opened
+/// ([`crate::open_queue::admit`]), so opening it again is how access is given; a folder it
+/// already has access to was refused by its permissions.
+#[must_use]
+pub fn refused_remedy(folder: &Path, edition: Edition) -> String {
+    let folder = folder.display();
+    match edition {
+        Edition::Managed => format!(
+            "Open this Protocol again and allow access to {folder} when Brightfield asks, or \
+             check the folder's permissions."
+        ),
+        Edition::Full => {
+            format!("Check the permissions on {folder}, then open this Protocol again.")
+        }
+    }
+}
 
 /// The headline of a banner that says a step whose operator this Brightfield does not know was not
 /// run.
@@ -375,7 +412,9 @@ fn child_reference(raw: &str) -> Option<ChildReference<'_>> {
 /// A folder that does not resolve, and one whose Protocol file does not load, answer
 /// [`Reason::UnreadProtocol`]: arc reads the folder when the step runs, after the steps ahead of
 /// it, so what one of those wrote there would run unread
-/// (`a_folder_that_is_not_there_or_does_not_load_is_beyond_the_managed_edition`). A cycle and a
+/// (`a_folder_that_is_not_there_or_does_not_load_is_beyond_the_managed_edition`). A folder or a
+/// Protocol file the system refuses to read answers [`Reason::RefusedProtocol`], since the
+/// Protocol may well be there. A cycle and a
 /// Protocol deeper than [`MAX_CHILD_DEPTH`] answer `None`, since arc refuses to run each. So does
 /// a step whose operator arc does not know, which is not a question of the edition.
 fn child_beyond(
@@ -396,8 +435,17 @@ fn child_beyond(
         return None;
     }
     let unread = || Some(Reason::UnreadProtocol(local.to_string()));
-    let Ok(child_dir) = dir.join(local).canonicalize() else {
-        return unread();
+    let refused = |folder: &Path| {
+        Some(Reason::RefusedProtocol {
+            reference: local.to_string(),
+            folder: folder.to_path_buf(),
+        })
+    };
+    let named = dir.join(local);
+    let child_dir = match named.canonicalize() {
+        Ok(child_dir) => child_dir,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return refused(&named),
+        Err(_) => return unread(),
     };
     if walk.active.contains(&child_dir) {
         return None;
@@ -407,6 +455,9 @@ fn child_beyond(
         found
     } else {
         let Ok(manifest) = crate::unknown_operator::load_manifest(&child_dir) else {
+            if read_is_refused(&child_dir) {
+                return refused(&child_dir);
+            }
             return unread();
         };
         walk.active.push(child_dir.clone());
@@ -424,6 +475,16 @@ fn child_beyond(
         child,
         inner: Box::new(inner),
     })
+}
+
+/// Whether the system refuses a read of the Protocol file in `dir`, as it does for a folder no
+/// grant covers under App Sandbox and for a folder or a file whose permissions shut Brightfield
+/// out. A file that is not there is not refused.
+fn read_is_refused(dir: &Path) -> bool {
+    matches!(
+        std::fs::File::open(dir.join(arc::spec::MANIFEST_FILENAME)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    )
 }
 
 /// The first step of the Protocol in `dir` that `edition` cannot run, reading its manifest from
@@ -741,6 +802,10 @@ fn said_of(b: &BeyondEdition, a_step: &str, the: &str) -> String {
             "{a_step} {step} runs the Protocol in {reference}, where Brightfield found no \
              Protocol it could read."
         ),
+        Reason::RefusedProtocol { reference, .. } => format!(
+            "{a_step} {step} runs the Protocol in {reference}, a folder Brightfield was not \
+             allowed to read."
+        ),
     }
 }
 
@@ -985,6 +1050,10 @@ mod tests {
             },
             Reason::RegistryProtocol,
             Reason::UnreadProtocol("./shared".into()),
+            Reason::RefusedProtocol {
+                reference: "../shared".into(),
+                folder: PathBuf::from("/work/shared"),
+            },
         ];
         let mut said: Vec<String> = reasons
             .into_iter()
@@ -1001,13 +1070,25 @@ mod tests {
         said.push(REGISTRY_REMEDY.to_string());
         said.push(UNREAD_TITLE.to_string());
         said.push(UNREAD_REMEDY.to_string());
-        assert_eq!(said.len(), 18);
+        said.push(REFUSED_TITLE.to_string());
+        for edition in [Edition::Managed, Edition::Full] {
+            said.push(refused_remedy(Path::new("/work/shared"), edition));
+        }
+        assert_eq!(said.len(), 22);
         for line in &said {
+            // A lost line continuation leaves a run of spaces in the middle of a sentence.
+            assert!(!line.contains("  "), "{line}");
             assert!(!line.to_lowercase().contains("this brightfield"), "{line}");
             assert!(!line.contains("can't"), "{line}");
             assert!(line.matches("this edition").count() <= 1, "{line}");
         }
-        for title in [NEWER_TITLE, EDITION_TITLE, REGISTRY_TITLE, UNREAD_TITLE] {
+        for title in [
+            NEWER_TITLE,
+            EDITION_TITLE,
+            REGISTRY_TITLE,
+            UNREAD_TITLE,
+            REFUSED_TITLE,
+        ] {
             assert!(title.chars().count() <= 52, "{title}");
         }
     }
@@ -1648,6 +1729,78 @@ mod tests {
         );
         assert_eq!(beyond.title(), REGISTRY_TITLE);
         assert_eq!(beyond.runs_it_for(Edition::Managed), REGISTRY_REMEDY);
+    }
+
+    /// A folder that is there and that the system will not let Brightfield read is not said to
+    /// hold no Protocol: the sentence says the read was not allowed and the remedy says how to
+    /// allow it. A folder at mode `000` refuses what is inside it, and so does a Protocol file
+    /// at mode `000`.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_system_refuses_is_told_apart_from_one_with_no_protocol() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let shut = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("the permissions are set");
+        };
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "../shared"),
+        );
+        let shared = protocol_in(
+            tmp.path(),
+            "shared",
+            "name: shared\nengine: duckdb\nsteps:\n  - name: one\n    sql: sql/one.sql\n",
+        );
+        std::fs::create_dir_all(shared.join("sql")).expect("its folder of steps");
+        std::fs::write(
+            shared.join("sql/one.sql"),
+            "CREATE TABLE one AS SELECT 1 AS n;",
+        )
+        .expect("its step");
+        let file = shared.join(arc::spec::MANIFEST_FILENAME);
+        assert_eq!(found_in(&parent, Edition::Managed), None, "it reads");
+
+        for (path, open) in [(&shared, 0o755), (&file, 0o644)] {
+            shut(path, 0o000);
+            if std::fs::File::open(&file).is_ok() {
+                // Whoever runs this reads past permissions, as root does: nothing is refused.
+                shut(path, open);
+                return;
+            }
+            let beyond = found_in(&parent, Edition::Managed);
+            shut(path, open);
+            let beyond = beyond.expect("the step is found");
+            let folder = shared.canonicalize().expect("the folder resolves");
+            assert_eq!(
+                beyond.reason,
+                Reason::RefusedProtocol {
+                    reference: "../shared".to_string(),
+                    folder: folder.clone(),
+                }
+            );
+            assert_eq!(
+                sentence(&beyond),
+                "Step run_shared runs the Protocol in ../shared, a folder Brightfield was not \
+                 allowed to read."
+            );
+            assert_eq!(beyond.title(), REFUSED_TITLE);
+            assert_eq!(
+                beyond.runs_it_for(Edition::Managed),
+                format!(
+                    "Open this Protocol again and allow access to {} when Brightfield asks, or \
+                     check the folder's permissions.",
+                    folder.display()
+                )
+            );
+            assert!(!beyond.full_edition_runs_it());
+            assert!(!beyond.wants_newer());
+            assert_eq!(found_in(&parent, Edition::Full), None);
+        }
+        // Readable again, it holds nothing back.
+        assert_eq!(found_in(&parent, Edition::Managed), None);
     }
 
     /// arc reads the other Protocol's folder when the step runs, so a step ahead of it could

@@ -32,6 +32,14 @@ const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
 pub const RETYPE_NEEDS_A_TABLE: &str =
     "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
 
+/// What an operation needs over a Protocol held back for a step no edition runs as it is written:
+/// one that runs a Protocol from the registry, or one in a folder Brightfield could not read. The
+/// full edition would not run it either, so the sentence does not name it
+/// (`a_protocol_held_back_for_a_registry_step_does_not_name_studio`).
+const NEEDS_A_PROTOCOL_IT_CAN_RUN: &str =
+    "{command} needs a Protocol Brightfield can run. The banner above says why it cannot run this \
+     one.";
+
 /// What an operation over a Protocol held for an operator this Brightfield does not know needs.
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer version of Brightfield, one that knows every operator this Protocol \
@@ -230,8 +238,9 @@ impl MeridianApp {
         crate::operation_ui::open::hold(&mut situation, &self.operation_context(), column);
         // A restricted Protocol holds no table to make a step from. What an
         // operation lacks there is trust, or, for a Protocol holding a step
-        // this edition cannot run, the full edition: each need a held table
-        // would meet says so, in the words Run says it in.
+        // this edition cannot run, the full edition where that edition runs
+        // the step and a Protocol Brightfield can run where it does not: each
+        // need a held table would meet says so.
         if let Some(restricted) = &self.restricted {
             use brightfield_keys::{Condition, Grant, Need, Selected};
             let trust = if restricted
@@ -240,6 +249,12 @@ impl MeridianApp {
                 .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
             {
                 NEEDS_NEWER_BRIGHTFIELD
+            } else if restricted
+                .beyond
+                .as_ref()
+                .is_some_and(|beyond| !beyond.full_edition_runs_it())
+            {
+                NEEDS_A_PROTOCOL_IT_CAN_RUN
             } else if restricted.beyond.is_some() {
                 Need::Grant(Grant::FullEdition).default_sentence()
             } else {

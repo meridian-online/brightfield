@@ -734,6 +734,104 @@ fn running_the_protocol_beside(name: &str, child: &str) -> PathBuf {
     )
 }
 
+/// A Protocol held back for a step no edition runs as it is written (one that runs a Protocol
+/// from the registry, or one in a folder that is not there) sends nobody to Brightfield Studio:
+/// the grid of a table says the banner gives the reason, and a greyed command says it needs a
+/// Protocol Brightfield can run.
+#[test]
+#[cfg_attr(
+    not(feature = "managed-edition"),
+    ignore = "asks the managed build's own edition"
+)]
+fn a_protocol_held_back_for_a_registry_step_does_not_name_studio() {
+    use brightfield_shell::protocol::SpineRole;
+    for (name, reference) in [
+        ("held_back_registry", "acme/shared"),
+        ("held_back_missing", "../held_back_not_there"),
+    ] {
+        let dir = protocol(
+            name,
+            &format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: base\n    \
+                 sql: models/base.sql\n  - name: run_shared\n    op: run_protocol@1\n    \
+                 with:\n      protocol: {reference}\n"
+            ),
+            &[(
+                "models/base.sql",
+                "CREATE OR REPLACE TABLE base AS SELECT 1 AS id;\n",
+            )],
+        );
+        let (mut app, ctx) = window_on(&dir);
+        let restricted = app.restricted().expect("it opens restricted");
+        let beyond = restricted
+            .beyond
+            .clone()
+            .expect("it is held for a step of it");
+        assert_eq!(beyond.step, "run_shared", "{reference}");
+        assert!(!beyond.full_edition_runs_it(), "{reference}");
+        assert!(!restricted.said().contains("Studio"), "{reference}");
+
+        match app.availability_of("filter-rows-at-cursor") {
+            Some(brightfield_keys::Availability::Missing(why)) => {
+                assert!(
+                    why.ends_with(
+                        "needs a Protocol Brightfield can run. The banner above says why it \
+                         cannot run this one."
+                    ),
+                    "{reference}: {why}"
+                );
+                assert!(!why.contains("Studio"), "{reference}: {why}");
+            }
+            other => panic!("{reference}: filter must be greyed: {other:?}"),
+        }
+
+        // The grid of the table its SQL step makes, by a click on the table's row.
+        let mut time = 0.0;
+        let mut frame = |app: &mut brightfield_shell::window::MeridianApp,
+                         events: Vec<egui::Event>| {
+            time += 1.0;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+        };
+        for _ in 0..4 {
+            frame(&mut app, Vec::new());
+        }
+        let at = app
+            .spine_rows()
+            .iter()
+            .find(|row| row.role == SpineRole::Asset && row.label == "base")
+            .unwrap_or_else(|| panic!("{reference}: no row for the table base"))
+            .rect
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(at), button(true), button(false)],
+        );
+        for _ in 0..4 {
+            frame(&mut app, Vec::new());
+        }
+        assert_eq!(
+            app.unheld_grid_said(),
+            Some(brightfield_shell::window::UNHELD_HELD_BACK),
+            "{reference}"
+        );
+    }
+}
+
 /// A step that runs a Protocol holding a command step is found from the folder, as an open and a
 /// Run ask, and the sentence names both steps. The full edition finds nothing.
 #[test]

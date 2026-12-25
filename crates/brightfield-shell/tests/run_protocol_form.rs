@@ -521,11 +521,42 @@ fn a_protocol_from_the_registry_is_given_its_names_in_the_shared_table() {
     );
     win.wait_for_operator_form();
 
+    // With no Protocol chosen the form asks for a folder's path in its own
+    // words, and nothing drawn offers the registry. This Protocol's own name
+    // holds the word, so the place that names it is left out.
+    win.settle();
+    assert!(
+        win.draws(run_protocol::PROTOCOL_ASKS),
+        "{:?}",
+        win.last_text
+    );
+    let offers_the_registry: Vec<&String> = win
+        .last_text
+        .iter()
+        .map(|(_, text)| text)
+        .filter(|text| text.to_lowercase().contains("registry"))
+        .filter(|text| !text.contains("registry_reference"))
+        .collect();
+    assert!(offers_the_registry.is_empty(), "{offers_the_registry:?}");
+
     // A local Protocol the form reads: a row for each thing it declares.
     win.edit(|draft, dir| run_protocol::choose_protocol(draft, dir, "../child"));
     assert!(win.draws("src_csv"), "{:?}", win.last_text);
     assert_eq!(win.count("+ Add entry"), 0, "{:?}", win.last_text);
     assert!(!win.draws(from_registry));
+
+    // A reference arc refuses as written is not called a registry name: the
+    // note asks for a path that starts ./ or ../.
+    for refused in ["child", "/work/child"] {
+        win.edit(|draft, dir| run_protocol::choose_protocol(draft, dir, refused));
+        assert!(
+            win.draws(run_protocol::NOT_A_FOLDERS_PATH),
+            "{refused}: {:?}",
+            win.last_text
+        );
+        assert!(!win.draws(from_registry), "{refused}");
+    }
+    win.edit(|draft, dir| run_protocol::choose_protocol(draft, dir, "../child"));
     assert!(!win.can_keep(), "the required input is not filled");
 
     // A reference to the registry: the three fields are the shared form's
@@ -542,6 +573,7 @@ fn a_protocol_from_the_registry_is_given_its_names_in_the_shared_table() {
     );
     assert!(!win.draws("src_csv"));
     assert!(win.draws(from_registry), "{:?}", win.last_text);
+    assert!(!win.draws(run_protocol::NOT_A_FOLDERS_PATH));
     // Nothing is known of what it declares, so a name typed for it is no
     // fault and the step keeps.
     win.edit(|draft, _| run_protocol::set_entry(draft, "params", "year", "2026"));

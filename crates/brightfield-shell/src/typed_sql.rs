@@ -320,8 +320,8 @@ pub struct TypedStep {
     pub join_config: Option<KeptJoinStep>,
     /// Present for a kept `command:` step: the draft the command form made,
     /// which says what the step reads and produces. Save appends it to the
-    /// Protocol file through [`crate::manifest_edit::write`], and nothing is
-    /// previewed for it.
+    /// Protocol file through [`crate::manifest_edit::write`]. A command is not
+    /// run for a preview: the Protocol's run makes what it produces.
     pub command: Option<crate::command_form::CommandDraft>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).

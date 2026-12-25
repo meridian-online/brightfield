@@ -188,12 +188,48 @@ fn protocol_folders_for_drawing(dir: &Path) -> ProtocolFolders {
     found
 }
 
-/// What the form says under a reference that is not a folder's path. arc reads
-/// such a reference as a name in the registry, and the arc Brightfield runs
-/// Protocols with refuses to run one, so the note asks for a folder's path. It
-/// is a note and not a fault, so a step holding such a reference still keeps
+/// What the `protocol` field says under its name, in place of arc's
+/// description of it, which offers a name from the registry.
+pub const PROTOCOL_ASKS: &str =
+    "The folder of the Protocol to run, as a path from this Protocol's folder that starts ./ or ../.";
+
+/// What the form says under a reference arc reads as a name in the registry:
+/// `namespace/name`, with or without `@revision` ([`names_the_registry`]). The
+/// arc Brightfield runs Protocols with refuses to run one, so the note asks for
+/// a folder's path. It is a note and not a fault, so a step holding such a
+/// reference still keeps
 /// (`a_protocol_from_the_registry_is_given_its_names_in_the_shared_table`).
 pub const FROM_THE_REGISTRY: &str = "A Protocol from the registry cannot be run yet, and this form cannot list its parameters, inputs and outputs. Type a folder's path, such as ../shared.";
+
+/// What the form says under a reference that is neither a folder's path nor a
+/// name in the registry, such as a bare `shared` or a path from the root, which
+/// arc refuses as written.
+pub const NOT_A_FOLDERS_PATH: &str =
+    "Start the path with ./ or ../, such as ../shared, so that it names a folder from this Protocol's folder.";
+
+/// Whether arc reads `reference` as a name in the registry: two names with one
+/// `/` between them, with or without `@revision`, and not a path that starts
+/// `./`, `../` or `/`. arc's own check of each name's characters is left to arc.
+#[must_use]
+pub fn names_the_registry(reference: &str) -> bool {
+    if reference.trim() != reference
+        || reference.starts_with('/')
+        || reference.starts_with("./")
+        || reference.starts_with("../")
+    {
+        return false;
+    }
+    let name = match reference.split_once('@') {
+        Some((_, "")) => return false,
+        Some((name, _)) => name,
+        None => reference,
+    };
+    let mut parts = name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(namespace), Some(name), None) if !namespace.is_empty() && !name.is_empty()
+    )
+}
 
 /// What the `protocol` field says in place of its chips when a look found no
 /// folder holding a Protocol.
@@ -654,7 +690,27 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
     let sem = semantic(cx.mode.is_dark());
     let font = ui_font();
     let muted = chrome::colour(sem.text.muted);
-    draw_label("protocol", cx, ui);
+    // The field's name and its required mark, with a sentence of this form's
+    // in place of arc's description, which offers a name from the registry.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("protocol")
+                .font(font.clone())
+                .color(chrome::colour(sem.text.primary)),
+        );
+        if cx.required {
+            ui.label(
+                egui::RichText::new("required")
+                    .font(font.clone())
+                    .color(muted),
+            );
+        }
+    });
+    ui.label(
+        egui::RichText::new(PROTOCOL_ASKS)
+            .font(font.clone())
+            .color(muted),
+    );
 
     let current = text_of(cx.draft, "protocol").to_string();
     let mut chosen: Option<String> = None;
@@ -727,8 +783,10 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
             format!(
                 "Brightfield cannot read a Protocol at {reference}, so this form cannot list its parameters, inputs and outputs. Enter each by name."
             )
-        } else {
+        } else if names_the_registry(reference) {
             FROM_THE_REGISTRY.to_string()
+        } else {
+            NOT_A_FOLDERS_PATH.to_string()
         };
         ui.label(egui::RichText::new(note).font(font).color(muted));
     }
@@ -1058,6 +1116,31 @@ steps:
             Ok(())
         } else {
             Err(format!("{:?}", checked.faults))
+        }
+    }
+
+    #[test]
+    fn a_registry_name_is_two_names_and_a_slash() {
+        for reference in [
+            "acme/shared",
+            "acme/shared@v1.2.0",
+            "acme/shared@release/2026",
+        ] {
+            assert!(names_the_registry(reference), "{reference}");
+        }
+        for reference in [
+            "",
+            "shared",
+            "/work/shared",
+            "./shared",
+            "../shared",
+            "a/b/c",
+            "acme/",
+            "/shared",
+            "acme/shared@",
+            " acme/shared",
+        ] {
+            assert!(!names_the_registry(reference), "{reference}");
         }
     }
 

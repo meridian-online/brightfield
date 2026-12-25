@@ -91,7 +91,9 @@ pub enum OpenOutcome {
 ///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`). A
 ///   source that is not there is not asked for, since a grant cannot bring it back: the open goes
 ///   ahead and says the file is missing
-///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`);
+///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`). It needs the folder of
+///   each Protocol one of its steps runs too, where that folder is there, since the open reads
+///   that Protocol's steps (`a_protocol_whose_step_runs_one_in_an_ungranted_folder_asks_for_it`);
 /// - an archive needs the archive file, which a grant on that file alone covers;
 /// - data needs itself: a data file the system granted on its own opens with that grant
 ///   (`a_lone_data_file_opens_with_its_own_grant`), and a folder needs a grant on it.
@@ -127,6 +129,14 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
                         wanted.push(file);
                     }
                 }
+                // The folder of each Protocol a step of this one runs, which the open reads to
+                // say whether this edition runs that Protocol's steps. One that is not there
+                // is not asked for, as a source is not.
+                for folder in protocols_it_runs(&dir) {
+                    if !crate::own_files::is_missing(&folder) {
+                        wanted.push(folder);
+                    }
+                }
                 wanted.push(dir);
             }
             Route::Archive(archive) => wanted.push(archive),
@@ -139,6 +149,41 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
     } else {
         OpenOutcome::NeedsGrant(needed)
     }
+}
+
+/// The folder of each Protocol a step of the Protocol in `dir` runs by a path that starts `./`
+/// or `../`, as its file writes the step, read without arc's validation of the file. Nothing for
+/// a file that does not read or parse: the open says what is wrong with it. The Protocols those
+/// Protocols run in turn are not followed here.
+fn protocols_it_runs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(dir.join(MANIFEST)) else {
+        return Vec::new();
+    };
+    let Ok(raw) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(steps) = raw.get("steps").and_then(serde_yaml::Value::as_sequence) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for step in steps {
+        let runs_a_protocol = step
+            .get("op")
+            .and_then(serde_yaml::Value::as_str)
+            .is_some_and(|op| op.split('@').next() == Some("run_protocol"));
+        let reference = step
+            .get("with")
+            .and_then(|with| with.get("protocol"))
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|reference| reference.starts_with("./") || reference.starts_with("../"));
+        if let (true, Some(reference)) = (runs_a_protocol, reference) {
+            let folder = dir.join(reference);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    folders
 }
 
 /// The Protocol `path` is itself, rather than data: the Protocol directory, for that directory or
