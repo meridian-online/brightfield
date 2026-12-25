@@ -2058,9 +2058,9 @@ impl From<&BinOperand> for ChannelField {
 /// expression. The private `positional_column` in this module states why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelColumns {
-    /// Field for the x channel (the first child mark's `x:` slot).
+    /// Field for the x channel (the first child mark whose `x:` names one).
     pub x: Option<ChannelField>,
-    /// Field for the y channel (the first child mark's `y:` slot).
+    /// Field for the y channel (the first child mark whose `y:` names one).
     pub y: Option<ChannelField>,
 }
 
@@ -4312,6 +4312,52 @@ plot:
                 Some(ChannelField::Column("latitude".into()))
             )
         );
+    }
+
+    /// The columns a brush on a plot of `marks` sweeps, as `(x, y)` names.
+    fn swept(marks: &str) -> (Option<String>, Option<String>) {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\nplot:\n{marks}  \
+             - {{ select: intervalXY, as: $sel }}\n"
+        );
+        let bindings =
+            build_brushable_bindings(&parse_spec(&yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        let name = |field: &Option<ChannelField>| field.as_ref().map(|f| f.name().to_string());
+        (name(&bindings[0].channels.x), name(&bindings[0].channels.y))
+    }
+
+    /// A frame is drawn around a plot's marks and names no column, so a brush over one sweeps
+    /// the columns of the marks inside it.
+    #[test]
+    fn a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it() {
+        assert_eq!(
+            swept(
+                "  - { mark: frame, stroke: '#ccc' }\n  \
+                 - { mark: dot, data: { from: t }, x: bill_length, y: body_mass }\n"
+            ),
+            (Some("bill_length".into()), Some("body_mass".into()))
+        );
+    }
+
+    /// Each axis is looked up on its own, so a mark that names a column on one axis alone
+    /// leaves the other to an earlier mark, and the mark nearest the brush that names an
+    /// axis gives its column.
+    #[test]
+    fn a_brush_looks_up_each_axis_on_its_own() {
+        assert_eq!(
+            swept(
+                "  - { mark: dot, data: { from: t }, x: other, y: price }\n  \
+                 - { mark: ruleX, data: { from: t }, x: day }\n"
+            ),
+            (Some("day".into()), Some("price".into()))
+        );
+    }
+
+    /// A plot whose marks name no column on an axis has nothing there to sweep.
+    #[test]
+    fn a_brush_over_marks_with_no_columns_reads_none() {
+        assert_eq!(swept("  - { mark: frame }\n"), (None, None));
     }
 
     #[test]
