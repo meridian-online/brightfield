@@ -22,11 +22,9 @@
 - id: inputs
   missing: Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing.
 - id: interactions
-  missing: Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing.
-- id: one-gesture-per-plot
-  missing: A plot keeps one brush or click, and any other selects nothing.
+  missing: Brushing a split plot selects nothing.
 - id: gesture-columns
-  missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
+  missing: A brush along an axis whose values the file works out from a column, such as the day of the year, selects nothing.
 - id: legends
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
@@ -51,6 +49,8 @@
   missing: Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing.
 - id: slider-density
   missing: A slider that sets a mark's option does not change the mark.
+- id: bars-past-the-limit
+  missing: Bars a `sort` limit leaves out are not read, where Mosaic reads them and draws them outside the axis, so a click made there in Mosaic has no bar here.
 - id: category-order
   missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
 - id: shared-counts
