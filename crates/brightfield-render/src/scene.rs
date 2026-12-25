@@ -3,6 +3,7 @@
 
 mod facet;
 
+use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
     AxisEnd, AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats,
@@ -478,7 +479,15 @@ pub fn complete_ramps(
         .enumerate()
         .map(|(i, entry)| {
             let (channel, extent) = measured.get(i).copied().flatten()?;
-            extent?.as_rows(entry.channel_map.get(channel)?)
+            let column = entry.channel_map.get(channel)?;
+            let kind = entry
+                .batch
+                .schema()
+                .field_with_name(column)
+                .ok()?
+                .data_type()
+                .clone();
+            extent?.as_rows(column, &kind)
         })
         .collect();
     let stand_ins: Vec<ChartData<'_>> = entries
@@ -505,12 +514,26 @@ pub fn complete_ramps(
 }
 
 impl RampExtent {
-    /// The ends as the rows of a number column named `column`.
-    fn as_rows(self, column: &str) -> Option<RecordBatch> {
-        use arrow::array::{ArrayRef, Float64Array};
-        let mut rows = vec![self.min, self.max];
-        rows.extend(self.least_positive);
-        let rows: ArrayRef = std::sync::Arc::new(Float64Array::from(rows));
+    /// The ends as the rows of a number column named `column`, standing in for
+    /// one of type `kind`.
+    ///
+    /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
+    /// mark still draws a ramp from one, and a raster listed first keeps its
+    /// counts in that ramp only where inference left the channel empty. So
+    /// those columns' ends stay in a type inference does not read either. Each
+    /// conversion is exact, since the ends are values of the column.
+    fn as_rows(self, column: &str, kind: &DataType) -> Option<RecordBatch> {
+        use arrow::array::{ArrayRef, Float32Array, Float64Array, Int8Array, UInt64Array};
+        use std::sync::Arc;
+        let ends = [self.min, self.max].into_iter().chain(self.least_positive);
+        let rows: ArrayRef = match kind {
+            DataType::Float32 => Arc::new(Float32Array::from_iter_values(ends.map(|v| v as f32))),
+            DataType::Int8 => Arc::new(Int8Array::from_iter_values(ends.map(|v| v as i8))),
+            DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
+                Arc::new(UInt64Array::from_iter_values(ends.map(|v| v as u64)))
+            }
+            _ => Arc::new(Float64Array::from_iter_values(ends)),
+        };
         RecordBatch::try_from_iter([(column, rows)]).ok()
     }
 }
@@ -4341,17 +4364,16 @@ mod tests {
     /// A raster listed before dots leaves their ramp alone on a plot at rest and
     /// widens it to its counts on a navigated one, whose layers run twice. The
     /// ramp found from the dots' ends is the one inferred from their rows in
-    /// both.
+    /// both. Inference does not read a `FLOAT`, `TINYINT` or unsigned column, so
+    /// over one the raster's counts are in the ramp at rest too.
     #[test]
     fn a_ramp_found_from_the_ends_follows_the_plots_navigation() {
-        let column = |name: &str, rows: Vec<f64>| {
-            let rows: arrow::array::ArrayRef =
-                std::sync::Arc::new(arrow::array::Float64Array::from(rows));
+        let column = |name: &str, rows: Vec<f64>, kind: &DataType| {
+            let rows = arrow::array::Float64Array::from(rows);
+            let rows = arrow::compute::cast(&rows, kind).unwrap();
             RecordBatch::try_from_iter([(name, rows)]).unwrap()
         };
-        let counts = column("__bf_count", vec![1.0, 50.0]);
-        let rows = column("v", vec![10.0, 15.0, 20.0]);
-        let sampled = column("v", vec![15.0]);
+        let counts = column("__bf_count", vec![1.0, 50.0], &DataType::Float64);
         let raster = crate::mark::RasterRenderer::default();
         let dot = crate::mark::DotRenderer::default();
         let (no_columns, mut fill) = (ChannelMap::new(), ChannelMap::new());
@@ -4365,24 +4387,37 @@ mod tests {
             max: 20.0,
             least_positive: Some(10.0),
         };
-        for (view, min, max) in [(None, 10.0, 20.0), (Some(&view), 0.0, 50.0)] {
-            let layers = |dots| {
-                [
-                    layer(&counts, &no_columns, &raster, view),
-                    layer(dots, &fill, &dot, view),
-                ]
-            };
-            let complete = layers(&rows);
-            let scales = infer_multi_mark_scales(&[&complete[0], &complete[1]], ChartInk::LIGHT);
-            let drawn = scales.get(Channel::Fill).and_then(RampDomain::of);
-            assert_eq!(drawn, Some(RampDomain::Linear { min, max }));
-            assert_eq!(
-                complete_ramps(
-                    &layers(&sampled),
-                    &[None, Some((Channel::Fill, Some(ends)))]
-                ),
-                vec![(Channel::Fill, drawn)]
-            );
+        for (kind, at_rest) in [
+            (DataType::Float64, (10.0, 20.0)),
+            (DataType::Int32, (10.0, 20.0)),
+            (DataType::Float32, (0.0, 50.0)),
+            (DataType::Int8, (0.0, 50.0)),
+            (DataType::UInt8, (0.0, 50.0)),
+            (DataType::UInt64, (0.0, 50.0)),
+        ] {
+            let rows = column("v", vec![10.0, 15.0, 20.0], &kind);
+            let sampled = column("v", vec![15.0], &kind);
+            for (view, min, max) in [(None, at_rest.0, at_rest.1), (Some(&view), 0.0, 50.0)] {
+                let layers = |dots| {
+                    [
+                        layer(&counts, &no_columns, &raster, view),
+                        layer(dots, &fill, &dot, view),
+                    ]
+                };
+                let complete = layers(&rows);
+                let scales =
+                    infer_multi_mark_scales(&[&complete[0], &complete[1]], ChartInk::LIGHT);
+                let drawn = scales.get(Channel::Fill).and_then(RampDomain::of);
+                assert_eq!(drawn, Some(RampDomain::Linear { min, max }), "{kind}");
+                assert_eq!(
+                    complete_ramps(
+                        &layers(&sampled),
+                        &[None, Some((Channel::Fill, Some(ends)))]
+                    ),
+                    vec![(Channel::Fill, drawn)],
+                    "{kind}"
+                );
+            }
         }
     }
 
