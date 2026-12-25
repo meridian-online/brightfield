@@ -34,8 +34,8 @@ An option is counted once for each mark that takes it, and those not supported a
 
 | Cause | Examples | Differences | What it is |
 | --- | ---: | ---: | --- |
-| `mark-options` | 19 | 51 | An option written on the mark is not read, such as an inset on one side, a title, a tip or a clip. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
+| `mark-options` | 18 | 50 | An option written on the mark is not read, such as an inset on one side, a title, a tip or a clip. |
 | `channel-expressions` | 15 | 87 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
@@ -44,9 +44,10 @@ An option is counted once for each mark that takes it, and those not supported a
 | `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
-| `DEV-0022` | 3 | 5 | Deliberate: see `DEVIATIONS.md` |
 | `hexagons` | 3 | 22 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
 | `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
+| `DEV-0022` | 2 | 4 | Deliberate: see `DEVIATIONS.md` |
+| `DEV-0023` | 2 | 2 | Deliberate: see `DEVIATIONS.md` |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `written-labels` | 2 | 4 | Labels listed in the spec itself, as `text: ['2019']` or as rows under the mark's own `data`, are not drawn. |

@@ -2,7 +2,7 @@
   at: plot 1, mark 1 (raster), imageRendering
   mosaic: pixelated
   brightfield: not read
-  cause: DEV-0022
+  cause: DEV-0023
 - layer: 3
   at: plot 1, mark 1 (raster), x cells
   mosaic: 0.165517 wide

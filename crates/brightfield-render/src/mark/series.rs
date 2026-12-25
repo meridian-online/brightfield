@@ -73,6 +73,38 @@ pub(super) struct LinePainter<'a> {
     page: Color,
     curve: CurveStyle,
     markers: Markers,
+    /// Whether a column says which rows make a line.
+    in_series: bool,
+}
+
+/// The markers one stretch of a line wears, where the line changes its look
+/// part way along. `start` is the stretch's first point, `end` its last, and
+/// `count` how many the line has.
+///
+/// These are Observable Plot 0.6.17's rules. A line that is one of a series
+/// starts at its first stretch of two points or more and ends at its last, and
+/// the point a later stretch begins at wears the middle marker. With no series
+/// each stretch is a line of its own.
+fn stretch_markers(
+    markers: Markers,
+    in_series: bool,
+    start: usize,
+    end: usize,
+    count: usize,
+) -> Markers {
+    if !in_series {
+        return markers;
+    }
+    let is_line = end > start;
+    Markers {
+        start: if is_line && start == 0 {
+            markers.start
+        } else {
+            markers.mid
+        },
+        mid: markers.mid,
+        end: markers.end.filter(|_| is_line && end + 1 == count),
+    }
 }
 
 impl<'a> LinePainter<'a> {
@@ -97,6 +129,7 @@ impl<'a> LinePainter<'a> {
                 mid: style.marker_mid,
                 end: style.marker_end,
             },
+            in_series: series_column(channel_map, Channel::Stroke).is_some(),
         }
     }
 
@@ -131,7 +164,9 @@ impl<'a> LinePainter<'a> {
             let last = end == points.len() - 1 && ink(points[end].0) == look;
             let stretch: Vec<Point> = points[start..=end].iter().map(|(_, p)| *p).collect();
             if stretch.len() > 1 || !self.markers.is_empty() {
-                self.draw_stretch(scene, points[start].0, &stretch, look, start == 0, last);
+                let markers =
+                    stretch_markers(self.markers, self.in_series, start, end, points.len());
+                self.draw_stretch(scene, points[start].0, &stretch, look, markers);
             }
             if last {
                 break;
@@ -146,20 +181,10 @@ impl<'a> LinePainter<'a> {
         row: usize,
         points: &[Point],
         look: (Color, f64),
-        first: bool,
-        last: bool,
+        markers: Markers,
     ) {
         let path = line_path(points, self.curve);
         self.paint.draw_inked(scene, &path, None, Some(look));
-        let markers = Markers {
-            start: if first {
-                self.markers.start
-            } else {
-                self.markers.mid
-            },
-            mid: self.markers.mid,
-            end: self.markers.end.filter(|_| last),
-        };
         let line = self.paint.marker_colour(self.colour(row), row);
         let page = self.paint.marker_colour(self.page, row);
         let of = |ink| match ink {
@@ -167,12 +192,48 @@ impl<'a> LinePainter<'a> {
             MarkerInk::Page => page,
         };
         for marker in markers.shapes(&path, look.1) {
-            self.paint.draw_inked(
+            self.paint.draw_marker(
                 scene,
-                &marker.path,
+                &marker,
                 marker.fill.map(of),
-                marker.stroke.map(|(ink, width)| (of(ink), width)),
+                marker.stroke.map(|(ink, _)| of(ink)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_spec::layout::Marker;
+
+    use super::*;
+
+    const WORN: Markers = Markers {
+        start: Some(Marker::Dot),
+        mid: Some(Marker::Tick),
+        end: Some(Marker::Arrow),
+    };
+
+    /// Three points whose last changes colour are a stretch of three and one of
+    /// a single point. Observable Plot 0.6.17 ends the line on the first, and
+    /// puts the middle marker on the second.
+    #[test]
+    fn a_line_that_changes_at_its_last_point_ends_on_its_last_segment() {
+        assert_eq!(stretch_markers(WORN, true, 0, 2, 3), WORN);
+        let after = Markers {
+            start: WORN.mid,
+            mid: WORN.mid,
+            end: None,
+        };
+        assert_eq!(stretch_markers(WORN, true, 2, 2, 3), after);
+        // A series of one point wears the middle marker there too.
+        assert_eq!(stretch_markers(WORN, true, 0, 0, 1), after);
+    }
+
+    /// Without a series, Plot marks both ends of each stretch.
+    #[test]
+    fn each_stretch_of_a_line_in_no_series_wears_every_marker() {
+        assert_eq!(stretch_markers(WORN, false, 0, 1, 3), WORN);
+        assert_eq!(stretch_markers(WORN, false, 1, 2, 3), WORN);
     }
 }

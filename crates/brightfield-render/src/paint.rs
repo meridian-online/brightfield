@@ -11,7 +11,8 @@ use peniko::{Color, Compose, Fill, Mix};
 use vello::Scene;
 
 use crate::channel::ChannelMap;
-use crate::mark::{column_as_f64, MarkOpacity};
+use crate::mark::{column_as_f64, scale_alpha, MarkOpacity};
+use crate::marker::{Marker, MarkerShape};
 
 /// A number for each row, or one for them all.
 enum RowNumber {
@@ -41,6 +42,8 @@ pub(crate) struct Paint {
     opacity: MarkOpacity,
     fill_opacity: MarkOpacity,
     stroke_opacity: MarkOpacity,
+    /// What `fillOpacity` and `strokeOpacity` are where one number sets them.
+    group_opacity: (f32, f32),
     width: Option<RowNumber>,
     stroke: Stroke,
     /// The colour mixing asked for, when it is not the usual one.
@@ -68,6 +71,10 @@ impl Paint {
                 style.stroke_opacity.as_ref(),
                 ranges.stroke,
                 batch,
+            ),
+            group_opacity: (
+                one_number(style.fill_opacity.as_ref()),
+                one_number(style.stroke_opacity.as_ref()),
             ),
             width: RowNumber::of(style.stroke_width.as_ref(), batch),
             stroke: styled_stroke(style, stroke),
@@ -130,6 +137,65 @@ impl Paint {
         fill: Option<Color>,
         stroke: Option<(Color, f64)>,
     ) {
+        self.draw_lined(scene, shape, fill, stroke, &self.stroke);
+    }
+
+    /// Paint `marker`, filled and outlined in `fill` and `stroke`, which have
+    /// the row's `opacity` on them. The opacity one number sets for the mark's
+    /// fills or strokes covers the marker's too, and a column of them the
+    /// line's alone, as an SVG marker takes them from the group around it.
+    pub(crate) fn draw_marker(
+        &self,
+        scene: &mut Scene,
+        marker: &MarkerShape,
+        fill: Option<Color>,
+        stroke: Option<Color>,
+    ) {
+        let line = self.marker_stroke(marker);
+        self.draw_lined(
+            scene,
+            &marker.path,
+            fill.map(|colour| scale_alpha(colour, self.group_opacity.0)),
+            stroke.map(|colour| (scale_alpha(colour, self.group_opacity.1), line.width)),
+            &line,
+        );
+    }
+
+    /// The stroke `marker` is outlined with: the mark's own, dashes included,
+    /// in the marker's units. An arrow is round whatever the line is, and a
+    /// tick is as wide as the line.
+    fn marker_stroke(&self, marker: &MarkerShape) -> Stroke {
+        let mut line = self.stroke.clone();
+        for dash in &mut line.dash_pattern {
+            *dash *= marker.scale;
+        }
+        line.dash_offset *= marker.scale;
+        line.width = marker.stroke.map_or(0.0, |(_, width)| width);
+        match marker.marker {
+            Marker::Arrow | Marker::ArrowReverse => {
+                line = line.with_caps(Cap::Round).with_join(Join::Round);
+            }
+            Marker::Tick | Marker::TickX | Marker::TickY => {
+                let of_mark = match self.width {
+                    Some(RowNumber::Column(_)) => 1.0,
+                    _ => self.stroke.width,
+                };
+                line.width = of_mark * marker.scale;
+            }
+            Marker::Dot | Marker::CircleFill | Marker::CircleStroke => {}
+        }
+        line
+    }
+
+    /// [`Paint::draw_inked`] with the line options of `line`.
+    fn draw_lined(
+        &self,
+        scene: &mut Scene,
+        shape: &impl Shape,
+        fill: Option<Color>,
+        stroke: Option<(Color, f64)>,
+        line: &Stroke,
+    ) {
         let fill = fill.filter(is_seen);
         let stroke = stroke.filter(|(colour, width)| *width > 0.0 && is_seen(colour));
         if fill.is_none() && stroke.is_none() {
@@ -138,7 +204,7 @@ impl Paint {
         if let Some(blend) = self.blend {
             // The layer is clipped to what the shape can cover.
             let reach = if let Some((_, width)) = stroke {
-                width * self.stroke.miter_limit.max(1.0)
+                width * line.miter_limit.max(1.0)
             } else {
                 1.0
             };
@@ -154,7 +220,7 @@ impl Paint {
             if let Some((colour, width)) = stroke {
                 let line = Stroke {
                     width,
-                    ..self.stroke.clone()
+                    ..line.clone()
                 };
                 scene.stroke(&line, self.place, colour, None, shape);
             }
@@ -200,6 +266,13 @@ impl Paint {
     pub(crate) fn stroke(&self, scene: &mut Scene, row: usize, shape: &impl Shape, colour: Color) {
         self.draw(scene, row, shape, None, Some(colour));
     }
+}
+
+/// The opacity `option` sets for the whole mark, or 1 where it sets none.
+fn one_number(option: Option<&NumberOrColumn>) -> f32 {
+    option
+        .and_then(NumberOrColumn::number)
+        .map_or(1.0, |number| number.clamp(0.0, 1.0) as f32)
 }
 
 fn is_seen(colour: &Color) -> bool {
@@ -272,6 +345,48 @@ mod tests {
 
     use super::*;
     use crate::mark::hold_opacity_ranges;
+    use crate::marker::{marker_shape, Position, Vertex};
+
+    /// A marker takes the line options of the line it is on, as Observable Plot
+    /// 0.6.17 draws them: its SVG markers sit in the group that carries them.
+    #[test]
+    fn a_marker_is_outlined_with_its_lines_options_in_its_own_units() {
+        let batch = RecordBatch::try_from_iter([(
+            "w",
+            Arc::new(Float64Array::from(vec![1.0])) as ArrayRef,
+        )])
+        .expect("a batch");
+        let mut map = ChannelMap::new();
+        map.set_style(MarkStyle {
+            stroke_width: Some(NumberOrColumn::Number(3.0)),
+            stroke_opacity: Some(NumberOrColumn::Number(0.5)),
+            fill_opacity: Some(NumberOrColumn::Column("w".to_string())),
+            dashes: Some(vec![4.0, 2.0]),
+            line_cap: Some(LineCap::Butt),
+            ..MarkStyle::default()
+        });
+        let paint = Paint::of(&map, &batch, Stroke::new(1.5));
+        assert_eq!(paint.group_opacity, (1.0, 0.5));
+        let outlined = |marker| {
+            let vertex = Vertex {
+                at: kurbo::Point::ZERO,
+                angle: 0.0,
+                position: Position::End,
+            };
+            paint.marker_stroke(&marker_shape(marker, &vertex, 3.0))
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        let circle = outlined(Marker::CircleStroke);
+        assert!(near(circle.width, 1.5 * 0.667 * 3.0), "{circle:?}");
+        assert!(
+            near(circle.dash_pattern[0], 4.0 * 0.667 * 3.0),
+            "{circle:?}"
+        );
+        assert_eq!(circle.start_cap, Cap::Butt);
+        assert_eq!(outlined(Marker::Arrow).start_cap, Cap::Round);
+        assert!(near(outlined(Marker::Tick).width, 9.0));
+    }
 
     /// A layer split into panels holds each opacity option to the range of its
     /// own column over the whole layer, so a value is as solid in one panel as

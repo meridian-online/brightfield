@@ -60,6 +60,8 @@ pub fn marker_shape(marker: Marker, vertex: &Vertex, stroke_width: f64) -> Marke
     let place =
         Affine::translate(vertex.at.to_vec2()) * Affine::rotate(turn) * Affine::scale(scale);
     MarkerShape {
+        marker,
+        scale,
         path: place * path,
         fill,
         stroke: stroke.map(|(ink, width)| (ink, width * scale)),
@@ -117,6 +119,10 @@ pub enum MarkerInk {
 /// One marker, placed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerShape {
+    /// Which marker it is.
+    pub marker: Marker,
+    /// How many pixels one of its own units is.
+    pub scale: f64,
     /// Its outline, in the plot's pixels.
     pub path: BezPath,
     /// What it is filled with.

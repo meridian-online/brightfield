@@ -1094,7 +1094,7 @@ fn deemphasise(colour: Color, style: &HighlightStyle) -> Color {
 }
 
 /// Multiply a colour's alpha channel by `factor` (clamped to `[0, 1]`).
-fn scale_alpha(colour: Color, factor: f32) -> Color {
+pub(crate) fn scale_alpha(colour: Color, factor: f32) -> Color {
     let [r, g, b, a] = colour.components;
     Color::new([r, g, b, a * factor.clamp(0.0, 1.0)])
 }
