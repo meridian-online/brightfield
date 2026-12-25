@@ -1234,6 +1234,7 @@ impl MeridianApp {
                     model.invalidate_spine();
                 }
                 self.bump_step_values_revision();
+                self.sink_output_dir_cache = None;
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);
                 if let Some((step_name, produced)) = &newest {

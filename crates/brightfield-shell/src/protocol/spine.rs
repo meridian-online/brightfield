@@ -1841,6 +1841,9 @@ impl ProtocolModel {
                         .assets
                         .get(node_id)
                         .is_some_and(|meta| meta.materialized || meta.in_place)
+                    || producer.is_some_and(|step| {
+                        self.is_sink_step(step) && self.step_produced_output_exists(step)
+                    })
             }
         };
         let (kind, marker) = match typed {
@@ -3465,6 +3468,9 @@ steps:
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         };
         // The operator, the issue beside it and the join; then, once the
         // table holds rows, those.

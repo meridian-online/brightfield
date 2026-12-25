@@ -177,6 +177,12 @@ pub struct AssetMeta {
     pub bytes: Option<u64>,
     /// Content hash, when computed.
     pub content_hash: Option<String>,
+    /// Coarse kind recorded by the run contract (`File`, `Directory`, `Remote`, `Table`, …).
+    pub contract_kind: ContractAssetKind,
+    /// Relative or absolute path (or remote URI for `Remote` assets) recorded by the run contract.
+    pub path: Option<String>,
+    /// Name of the step that produced this asset, when any.
+    pub produced_by: Option<StepId>,
 }
 
 /// The built protocol view: the pure [`AssetGraph`] the layout/collapse/render
@@ -277,15 +283,17 @@ fn crate_asset_id(proto: &str, asset: &Asset) -> AssetId {
     let tail = flat_tail(&asset.id);
     match asset.kind {
         ContractAssetKind::Source => format!("source.{proto}.{tail}"),
-        ContractAssetKind::File => format!("file.{proto}.{tail}"),
+        ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+            format!("file.{proto}.{tail}")
+        }
         // Every relation-shaped asset lives under `asset.` (Table/Internal); the
         // node's kind carries the finer distinction.
         _ => format!("asset.{proto}.{tail}"),
     }
 }
 
-/// The node label per kind: SOURCE = host, FILE = its path, everything else the
-/// relation name.
+/// The node label per kind: SOURCE = host, FILE/DIRECTORY/REMOTE = its path or URI,
+/// everything else the relation name.
 fn node_label(asset: &Asset) -> String {
     match asset.kind {
         ContractAssetKind::Source => host_of(
@@ -294,7 +302,9 @@ fn node_label(asset: &Asset) -> String {
                 .as_deref()
                 .unwrap_or_else(|| flat_tail(&asset.id)),
         ),
-        ContractAssetKind::File => flat_tail(&asset.id).to_string(),
+        ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+            flat_tail(&asset.id).to_string()
+        }
         _ => asset.name.clone(),
     }
 }
@@ -488,7 +498,9 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         let id = id_of[asset.id.as_str()].clone();
         let mut kind = match asset.kind {
             ContractAssetKind::Source => AssetKind::Source,
-            ContractAssetKind::File => AssetKind::File,
+            ContractAssetKind::File | ContractAssetKind::Directory | ContractAssetKind::Remote => {
+                AssetKind::File
+            }
             ContractAssetKind::Table | ContractAssetKind::Model => AssetKind::Table,
             // A dashboard carries a spec of its own and is drawn as the node it
             // is — not folded into a produced file, which is what reached the
@@ -561,6 +573,11 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 in_place,
                 bytes: asset.bytes,
                 content_hash: asset.content_hash.clone(),
+                contract_kind: asset.kind,
+                path: asset.path.clone().or_else(|| {
+                    (asset.kind == ContractAssetKind::Remote).then(|| asset.name.clone())
+                }),
+                produced_by: asset.produced_by.clone(),
             },
         );
     }
