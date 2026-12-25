@@ -153,7 +153,7 @@ ignore = [
   # phone-number metadata into a table at build time. Drop when finetype-core
   # moves off the crate.
   "RUSTSEC-2023-0089",
-  # chrono 0.4.44, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
+  # chrono 0.4.41, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
   # NOTICES, not vulnerabilities, published together when chrono's maintainers
   # stopped; the humantime advisory says it wraps chrono, though the humantime
   # in Cargo.lock depends on nothing, so here it is chrono's notice only. No safe upgrade
@@ -183,4 +183,21 @@ ignore = [
   # operator reads a Windows event log with, and which uses it to decode the
   # log's ANSI strings. Drop this waiver when evtx moves off the crate.
   "RUSTSEC-2021-0153",
+  # suppaftp 8.0.5: a VULNERABILITY. A carriage return or line feed in a user
+  # name, password or path ends the FTP command it is sent in and starts
+  # another, so whoever chooses those strings can send the server commands of
+  # their own inside the signed-in session. It arrives with arcform, which
+  # moves files to and from an FTP server through it, and with opendal's FTP
+  # service, which arcform lists a server's folders through. Both ask for
+  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The strings
+  # come from a Protocol's own steps and the credentials the analyst binds to
+  # them, and a folder's names from the server a step names. So the exposure
+  # is a Protocol someone else wrote, run by an analyst against a server with
+  # the analyst's own sign-in: its author already chooses that server and the
+  # paths read or written there, and a line break in a path would let them
+  # send it other commands, a delete for one, as the analyst. A server that
+  # returns such a name is only sent its own text back. The repair is
+  # arcform's, by refusing a line break in these strings or moving to suppaftp
+  # 10.0.2; drop this waiver when the pinned arcform has either.
+  "RUSTSEC-2026-0271",
 ]
