@@ -3813,17 +3813,30 @@ mod tests {
         let cols = vec!["country".to_string(), "code".to_string()];
         let mode_ctx = JoinWorkbenchMode::GridDraft;
 
-        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 200.0), |ui| {
-            draw_workbench(ui, &mut state, &mode_ctx, &cols, &cols, Mode::Light)
-        });
+        let mut draw = |pane_height: f32| {
+            let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, pane_height), |ui| {
+                draw_workbench(ui, &mut state, &mode_ctx, &cols, &cols, Mode::Light)
+            });
+            let undo = drawn
+                .action_buttons
+                .iter()
+                .find(|(label, _)| label == "Undo all")
+                .expect("Undo all drew")
+                .1;
+            (drawn.rect, undo)
+        };
+        let (_, tall_undo) = draw(600.0);
+        let (panel, undo) = draw(200.0);
 
-        let undo = drawn
-            .action_buttons
-            .iter()
-            .find(|(label, _)| label == "Undo all")
-            .expect("Undo all drew")
-            .1;
-        assert!(undo.max.y <= 200.0, "Undo all is below the pane: {undo:?}");
+        // A recorded button rect is clipped to the pane, so compare heights.
+        assert!(
+            panel.max.y <= 200.0,
+            "the panel runs past the pane: {panel:?}"
+        );
+        assert!(
+            (undo.height() - tall_undo.height()).abs() < 0.5,
+            "Undo all is cut off: {undo:?} against {tall_undo:?}"
+        );
     }
 
     #[test]
