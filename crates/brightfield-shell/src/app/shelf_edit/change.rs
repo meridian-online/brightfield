@@ -16,7 +16,20 @@ use brightfield_spec::layout::PlotAxis;
 /// The name a preview of edits is held under in place of a column's: `name`
 /// after a character no column list offers, so it is never read as a column.
 fn held_as(name: &str) -> String {
-    format!("\u{0}{name}")
+    format!("{EDITS_MARK}{name}")
+}
+
+/// The character [`held_as`] puts first.
+const EDITS_MARK: char = '\u{0}';
+
+/// `held` as the shelf's cell reads it: a preview of edits is of no column, so
+/// the cell keeps the name it has.
+pub(super) fn previewed_column(held: &str) -> &str {
+    if held.starts_with(EDITS_MARK) {
+        ""
+    } else {
+        held
+    }
 }
 
 impl ChartDoc {

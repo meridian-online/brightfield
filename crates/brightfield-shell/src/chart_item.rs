@@ -351,9 +351,10 @@ struct Pan {
 /// The chart pane. See the module docs for what this one type replaces.
 pub struct ChartItem {
     drag: Option<Drag>,
-    /// The axis part a press landed on, until the button comes up. The press
-    /// is the canvas's no longer (no brush starts from it), and the click is
-    /// asked of the window on the release, if the pointer is still on the part.
+    /// The part of the chart a press landed on, until the button comes up. No
+    /// brush starts from a press on an axis, the legend or the title. The click
+    /// is asked of the window on the release, if the pointer is still on the
+    /// part.
     part_press: Option<PartPress>,
     /// Whether the primary button was down over the raster last frame — the
     /// edge detector the drag state machine runs on.
@@ -584,10 +585,10 @@ impl ChartItem {
                     // the selection is left empty — see
                     // `ChartDoc::select_tile`.
                     doc.select_tile(plot);
-                    // **A press on an axis part is a way into that axis's
-                    // settings**, and the canvas under it never hears it: no
-                    // brush starts from a title. Asked before the brush is,
-                    // because a press that opened a row is not also a sweep.
+                    // **A press on an axis, the legend or the title is a way
+                    // into what that part could become**, and the canvas under
+                    // it never hears it: no brush starts from a title. Asked
+                    // before the brush is, because it is not also a sweep.
                     let chrome = chrome_part_under(doc, plot, p);
                     let on_chrome_part = chrome.is_some();
                     self.part_press = chrome.or_else(|| {
@@ -627,12 +628,10 @@ impl ChartItem {
         }
         let released = !down && self.was_down;
         self.was_down = down;
-        // **The click on an axis part is the release**, as a button's is, and
-        // it is asked of the window then rather than on the press: the list it
-        // opens is drawn as a card that backs out
-        // of any click it sees land off it, and a list opened on the press frame
-        // would see this very click's release. The pointer must still be on the
-        // part the press began on.
+        // **The click on a part of the chart is the release**, as a button's
+        // is, and it is asked of the window then rather than on the press: a
+        // press on the marks may be the start of a sweep, which is not a
+        // click. The pointer must still be on the part the press began on.
         if released {
             if let Some(pressed) = self.part_press.take() {
                 if let Some(request) = pointer.and_then(|p| part_clicked(doc, pressed, p)) {

@@ -799,7 +799,7 @@ impl ChartDoc {
     /// their whole page
     /// (`a_page_loaded_again_composes_its_hero_alone_only_on_a_generated_tile_grid`).
     /// The window's own placements replace these at its next reflow.
-    pub(super) fn opening_placements_for(
+    pub(crate) fn opening_placements_for(
         &self,
         spec: &brightfield_spec::ast::Spec,
     ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
@@ -2901,12 +2901,13 @@ impl ChartDoc {
     }
 
     /// The column the shelf's list is drawing and has not kept, and the
-    /// channel it is drawn on.
+    /// channel it is drawn on. The column is empty for a preview of a settings
+    /// row, or of an outcome of the Change section that no row writes.
     #[must_use]
     pub fn shelf_preview(&self) -> Option<(ShelfChannel, &str)> {
         self.shelf_preview
             .as_ref()
-            .map(|p| (p.channel, p.column.as_str()))
+            .map(|p| (p.channel, change::previewed_column(&p.column)))
     }
 }
 

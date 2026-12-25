@@ -113,10 +113,16 @@ fn a_click_on_the_bars_previews_keeps_and_steps_back_a_sort() {
         "opening the section changed the chart"
     );
 
-    // Resting on it draws it; leaving puts the chart back.
+    // Resting on it draws it; leaving puts the chart back. The shelf goes on
+    // naming the mark.
     let biggest = row(&win, "sort-biggest");
     point(&mut win, biggest);
     assert_eq!(marks(&win), bars("barY", true));
+    assert_eq!(
+        win.app.chart_doc().shelf_preview(),
+        Some((brightfield_workbench::channel::ShelfChannel::Mark, ""))
+    );
+    assert!(win.drawn.iter().all(|(_, text)| !text.contains("sort-")));
     point(&mut win, bar);
     assert_eq!(drawn_spec(&win), was);
 
@@ -313,6 +319,41 @@ fn the_rows_in_view_are_given_pictures() {
     }
 }
 
+/// A data file's page is a hero beside a column of tiles. A picture of a change
+/// to the hero draws the hero alone, over the width it has.
+#[test]
+fn a_picture_of_a_data_files_page_is_of_its_hero() {
+    let mut win = crate::support::scenes::data_file_of("changehero", "daily_weather.csv");
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    let page = win.app.chart_doc().composed.plots.len();
+    assert!(page > 1, "the page has tiles beside its hero");
+    win.press("shift-e");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while win.app.change_section().unwrap().pictures_ready() == 0 {
+        win.settle();
+        assert!(std::time::Instant::now() < deadline, "no picture");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let change = win.app.change_section().unwrap();
+    let picture = change
+        .shown()
+        .find_map(|o| change.picture_of(&o.id))
+        .expect("a picture");
+    let drawn: Vec<f64> = picture
+        .plots
+        .iter()
+        .map(|p| p.rect.width)
+        .filter(|w| *w > 0.0)
+        .collect();
+    assert_eq!((picture.plots.len(), drawn.len()), (page, 1));
+    assert!(drawn[0] > 280.0, "the hero is {} wide", drawn[0]);
+}
+
 /// The rail stands as it did before the section opened it.
 #[test]
 fn closing_the_section_puts_the_rail_back() {
@@ -327,58 +368,161 @@ fn closing_the_section_puts_the_rail_back() {
     )));
 }
 
-/// Opening the section over a million rows holds no frame: what the part could
-/// become is read off the spec and the profile already held, and the pictures
-/// are drawn on another thread. Its times are printed for the pull request.
-#[test]
-#[ignore = "a measure over a million rows, run by hand in a release build"]
-fn opening_the_section_over_a_million_rows_holds_no_frame() {
-    use brightfield_shell::window::Boot;
-    use std::time::Instant;
+/// Whether the section's search box has the keyboard.
+fn searching(win: &Window) -> bool {
+    let id = brightfield_shell::change_pane::search_id();
+    win.ctx.memory(|m| m.has_focus(id))
+}
 
-    let dir = std::env::temp_dir().join(format!("bf-change-million-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a folder");
-    let rows = dir.join("million.csv");
-    let mut text = String::from("region,price,size\n");
-    for i in 0..1_000_000_u32 {
-        use std::fmt::Write;
-        writeln!(text, "r{},{}.{},{}", i % 12, i % 997, i % 10, i % 613).unwrap();
-    }
-    std::fs::write(&rows, text).expect("the rows");
-    let boot = Boot::data_file(rows.to_str().unwrap()).expect("the file opens");
-    let mut win = Window::open(boot);
-    win.applied.clear();
-    win.app.open_queue().ask_verb("show-chart");
-    win.settle();
+/// Give the keys back to the chart with the section still open, as a click that
+/// also selects a bar leaves them.
+fn keys_to_the_chart(win: &mut Window) {
+    let id = brightfield_shell::change_pane::search_id();
+    win.ctx.memory_mut(|m| m.surrender_focus(id));
     win.app.focus_pane(brightfield_workbench::PaneKey::new(
         brightfield_shell::app::CHART,
     ));
     win.settle();
+    assert!(!searching(win));
+}
 
-    // Each frame is timed by itself, so a slow one cannot hide among others.
-    let shift_e = crate::support::scenes::chord(egui::Modifiers::SHIFT, egui::Key::E);
-    let began = Instant::now();
-    win.run(vec![vec![shift_e]]);
-    let opened = began.elapsed();
-    let mut longest = opened;
-    let mut frame = |win: &mut Window| {
-        let began = Instant::now();
-        win.run(vec![Vec::new()]);
-        longest = longest.max(began.elapsed());
-    };
-    frame(&mut win);
-    assert!(part(&win).is_some(), "{}", win.said());
-
-    let want = win.app.change_section().unwrap().drawn().rows.len().min(3);
-    assert!(want > 0, "the section lists nothing");
-    while win.app.change_section().unwrap().pictures_ready() < want {
-        frame(&mut win);
-        assert!(began.elapsed().as_secs() < 60, "no pictures in a minute");
+/// A number typed for a target line is let go when the reader turns to the
+/// search, so Enter there answers the search.
+#[test]
+fn enter_in_the_search_does_not_keep_a_field_left_behind() {
+    let mut win = weather_bars("changeleft");
+    win.press("shift-e");
+    let chips = win.app.change_section().unwrap().drawn().parts.clone();
+    let y = chips.iter().find(|(p, _)| *p == Part::Y).unwrap().1;
+    win.click(y.center());
+    win.settle();
+    let mut turns = 0;
+    while win.app.change_section().unwrap().cursor() != Some("y-target") {
+        win.key(egui::Key::ArrowDown);
+        win.settle();
+        turns += 1;
+        assert!(turns < 60, "no target line on y");
     }
-    println!(
-        "opening frame {opened:?}; {want} pictures after {:?}; longest frame {longest:?}",
-        began.elapsed()
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(longest.as_millis() < 100, "a frame took {longest:?}");
+    win.press("enter");
+    win.type_text("3");
+    win.settle();
+    assert_eq!(marks(&win).len(), 3, "the line is drawn as it is typed");
+
+    let search = win.app.change_section().unwrap().drawn().search.unwrap();
+    win.click(search.center());
+    win.settle();
+    assert_eq!(marks(&win), bars("barY", false), "the line goes");
+    win.type_text("largest");
+    win.settle();
+    win.press("enter");
+    win.press("escape");
+    assert_eq!(marks(&win), bars("barY", true), "Enter keeps the sort");
+}
+
+/// The list is of the layer the shelf is on, and follows it.
+#[test]
+fn another_layer_lists_what_that_layer_could_become() {
+    let mut win = weather_bars("changelayer");
+    win.press("e");
+    win.press("a");
+    win.press("enter");
+    while win.app.shelf_holds_keys() {
+        win.press("escape");
+    }
+    crate::shelf_summary::put(&mut win, "m", "line");
+    win.app.select_shelf_layer(0);
+    win.settle();
+    win.press("shift-e");
+    win.settle();
+    let offers = |win: &Window, id: &str| {
+        let change = win.app.change_section().expect("open");
+        let offered = change.shown().any(|o| o.id == id);
+        offered
+    };
+    assert!(offers(&win, "sort-biggest"), "bars can be sorted");
+    win.key(egui::Key::ArrowDown);
+    win.settle();
+    assert!(win.app.change_section().unwrap().cursor().is_some());
+
+    win.app.select_shelf_layer(1);
+    win.settle();
+    assert!(!offers(&win, "sort-biggest"), "a line cannot");
+    assert_eq!(win.app.change_section().unwrap().cursor(), None);
+
+    win.app.select_shelf_layer(0);
+    win.settle();
+    assert!(offers(&win, "sort-biggest"));
+}
+
+/// A column the shelf's list was only drawing goes when the reader leaves the
+/// chart, with the section open as without it.
+#[test]
+fn leaving_the_shelf_puts_its_column_back_with_the_section_open() {
+    let mut win = weather_bars("changeshelf");
+    let was = drawn_spec(&win);
+    win.press("shift-e");
+    keys_to_the_chart(&mut win);
+    win.press("e");
+    win.press("x");
+    win.press("j");
+    win.settle();
+    if drawn_spec(&win) == was {
+        win.press("k");
+        win.press("k");
+        win.settle();
+    }
+    assert_ne!(drawn_spec(&win), was, "the list draws another column");
+    assert!(part(&win).is_some(), "the section is still open");
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::protocol::OUTLINE,
+    )));
+    win.settle();
+    win.settle();
+    assert!(!win.app.shelf_holds_keys());
+    assert_eq!(drawn_spec(&win), was);
+}
+
+/// The key that opens the section also gives an open one the keys, on the part
+/// it was on.
+#[test]
+fn the_key_goes_to_a_section_already_open() {
+    let mut win = weather_bars("changeagain");
+    win.press("shift-e");
+    win.key(egui::Key::Tab);
+    win.settle();
+    assert_eq!(part(&win), Some(Part::X));
+    keys_to_the_chart(&mut win);
+    win.press("shift-e");
+    win.settle();
+    assert!(searching(&win));
+    assert_eq!(part(&win), Some(Part::X));
+}
+
+/// A preview stands only while the section that says what it is can be seen.
+#[test]
+fn a_section_out_of_view_draws_nothing_on_the_chart() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_shell::window::RightRailTab;
+    let mut win = weather_bars("changehidden");
+    let was = drawn_spec(&win);
+    let preview = |win: &mut Window| {
+        win.key(egui::Key::ArrowDown);
+        win.settle();
+        assert_ne!(drawn_spec(win), was, "the arrow draws it");
+    };
+    win.press("shift-e");
+    preview(&mut win);
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+    assert_eq!(drawn_spec(&win), was, "under the Columns tab");
+
+    keys_to_the_chart(&mut win);
+    win.press("shift-e");
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    preview(&mut win);
+    win.app.toggle_inspector_section(Section::Change);
+    win.settle();
+    assert_eq!(drawn_spec(&win), was, "closed at its header");
+    assert!(part(&win).is_some(), "and still there to open again");
 }

@@ -292,8 +292,14 @@ pub(crate) struct CellPicture {
 pub(crate) enum PictureOf {
     /// A spec's text, its tables given as whole paths.
     Text(String),
-    /// A spec already read, with the folder its relative files are under.
-    Spec(Box<brightfield_spec::ast::Spec>, Option<std::path::PathBuf>),
+    /// A spec already read.
+    Spec {
+        spec: Box<brightfield_spec::ast::Spec>,
+        /// The folder its relative files are under.
+        dir: Option<std::path::PathBuf>,
+        /// The plots to draw, as the window places them; every plot without it.
+        placements: Option<Vec<crate::pipeline::PlotPlacement>>,
+    },
 }
 
 /// One cell specification handed to [`FourSquareWorker`].
@@ -493,7 +499,7 @@ fn compose_preview_cell(
     use crate::pipeline::LiveDashboard;
     let mut loaded = match source {
         PictureOf::Text(text) => LiveDashboard::load_str_unsampled(text, None)?,
-        PictureOf::Spec(spec, dir) => LiveDashboard::load_parsed_unsampled(
+        PictureOf::Spec { spec, dir, .. } => LiveDashboard::load_parsed_unsampled(
             brightfield_spec::parse::ParseOutput {
                 spec: (**spec).clone(),
                 warnings: Vec::new(),
@@ -507,6 +513,25 @@ fn compose_preview_cell(
     let mut live = loaded.sampled();
     live.set_viewport(viewport);
     live.set_mode(mode);
+    let PictureOf::Spec {
+        placements: placements @ Some(_),
+        ..
+    } = source
+    else {
+        return live.present();
+    };
+    live.set_plot_placements(placements.clone());
+    let drawn = live.present()?;
+    // The plots left out had a share of the width, which the ones drawn take:
+    // the page is laid out wider by as much, with its rows already read.
+    let share = f64::from(drawn.width) / viewport.width;
+    if share >= 0.99 {
+        return Ok(drawn);
+    }
+    live.set_viewport(brightfield_spec::layout::Rect {
+        width: viewport.width / share,
+        ..viewport
+    });
     live.present()
 }
 

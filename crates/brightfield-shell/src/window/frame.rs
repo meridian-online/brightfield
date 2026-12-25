@@ -1522,6 +1522,12 @@ impl MeridianApp {
                     &self.inspector_open,
                 )
             };
+            let change_in_view = !inspector_collapsed
+                && rail_tab == RightRailTab::Inspector
+                && inspector_sections.contains(&(crate::inspector::Section::Change, true));
+            if !change_in_view {
+                self.rest_change(ui.ctx());
+            }
             let step_section_open = !inspector_collapsed
                 && rail_tab == RightRailTab::Inspector
                 && inspector_sections

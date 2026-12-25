@@ -361,6 +361,34 @@ vocab_enum! {
     }
 }
 
+impl InteractorKind {
+    /// The kind that does on y what this one does on x, or on x what it does
+    /// on y, and `None` for a kind that belongs to neither axis alone.
+    #[must_use]
+    pub const fn on_the_other_axis(self) -> Option<Self> {
+        Some(match self {
+            Self::IntervalX => Self::IntervalY,
+            Self::IntervalY => Self::IntervalX,
+            Self::NearestX => Self::NearestY,
+            Self::NearestY => Self::NearestX,
+            Self::ToggleX => Self::ToggleY,
+            Self::ToggleY => Self::ToggleX,
+            Self::PanX => Self::PanY,
+            Self::PanY => Self::PanX,
+            Self::PanZoomX => Self::PanZoomY,
+            Self::PanZoomY => Self::PanZoomX,
+            Self::IntervalXY
+            | Self::Interval
+            | Self::Nearest
+            | Self::Toggle
+            | Self::Highlight
+            | Self::Region
+            | Self::Pan
+            | Self::PanZoom => return None,
+        })
+    }
+}
+
 vocab_enum! {
     /// Known input widget kinds (the `input:` discriminator).
     pub enum InputKind {

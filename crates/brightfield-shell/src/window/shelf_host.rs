@@ -1081,8 +1081,9 @@ impl MeridianApp {
         let pinned_by_bench = self.charts.doc.bench_preview_pinned();
         #[cfg(not(feature = "bench-hooks"))]
         let pinned_by_bench = false;
-        // …and so does one the Change section is drawing.
-        if !pinned_by_bench && self.charts.change.is_none() {
+        // This runs each frame the chart is not in focus, so what the Change
+        // section is drawing stays; the shelf's own goes while it has the keys.
+        if !pinned_by_bench && (self.charts.change.is_none() || self.charts.shelf.holds) {
             self.charts.doc.drop_shelf_preview();
         }
         if self.charts.shelf.holds {

@@ -15,7 +15,9 @@
 
 use brightfield_engine::ColumnProfile;
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::{Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{
+    Component, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
+};
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
@@ -230,14 +232,15 @@ fn needed_words(text: &str) -> Result<String, String> {
 }
 
 fn number_of(text: &str) -> Result<f64, String> {
-    crate::shelf::end_number(text)
+    crate::shelf::end_number(text).map_err(|_| "Type a number, such as 4.".to_string())
 }
 
 fn ends_of(text: &str) -> Result<Ends, String> {
     let (lo, hi) = text
         .split_once(" to ")
         .ok_or_else(|| "Type two numbers, such as 0 to 100.".to_string())?;
-    Ends::new(number_of(lo.trim())?, number_of(hi.trim())?)
+    let end = crate::shelf::end_number;
+    Ends::new(end(lo)?, end(hi)?)
         .ok_or_else(|| "The first number must be below the second.".to_string())
 }
 
@@ -502,7 +505,8 @@ fn axis_attribute(key: &str) -> Option<(char, &str)> {
 }
 
 /// Bars turned on their side: the two channels change places, with the settings
-/// of the two axes, so a title or a format follows its axis.
+/// of the two axes, so a title or a format follows its axis, and a click on a
+/// bar still selects its category.
 fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
     let Some(plot) = facts.plot() else {
         return;
@@ -599,6 +603,13 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
                 key: key.clone(),
             });
         }
+    }
+    if plot.items.iter().any(
+        |item| matches!(item, Component::Interactor(i) if i.kind.on_the_other_axis().is_some()),
+    ) {
+        edits.push(ChartEdit::TurnSelections {
+            plot: facts.path.clone(),
+        });
     }
     let (label, words) = if turned == MarkKind::BarX {
         (
@@ -854,14 +865,16 @@ fn axis(facts: &Facts<'_>, channel: ShelfChannel, out: &mut Vec<Outcome>) {
             }
         }
     }
-    if facts.row(channel, TICKS_ROW).is_some() {
+    if let Some(r) = facts.row(channel, TICKS_ROW) {
         for (id, label, n) in [("fewer", "Fewer labels", 3), ("more", "More labels", 10)] {
-            push(
-                &format!("ticks-{id}"),
-                format!("{label} on {a}"),
-                "ticks crowded overlap sparse axis labels",
-                row(channel, TICKS_ROW, SettingValue::Count(n)),
-            );
+            if r.value != n.to_string() {
+                push(
+                    &format!("ticks-{id}"),
+                    format!("{label} on {a}"),
+                    "ticks crowded overlap sparse axis labels",
+                    row(channel, TICKS_ROW, SettingValue::Count(n)),
+                );
+            }
         }
     }
     if let Some(r) = facts.row(channel, REVERSE_ROW) {
@@ -980,18 +993,28 @@ fn legend(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
         }
     }
     if let Some(r) = facts.row(ShelfChannel::Colour, SCHEME_ROW) {
-        for scheme in crate::shelf::scheme_strip() {
-            let name = scheme.wire_name();
+        // A diverging scale runs through two hues, so it has schemes of its own.
+        let names: Vec<&str> = if r.colour.as_ref().is_some_and(|c| c.diverging) {
+            crate::shelf::diverging_strip().to_vec()
+        } else {
+            crate::shelf::scheme_strip()
+                .iter()
+                .map(|scheme| scheme.wire_name())
+                .collect()
+        };
+        for name in names {
             if r.value != name {
+                // Brightfield's own pair is what the scale draws by itself.
+                let value = if name == crate::shelf::OWN_PAIR {
+                    SettingValue::Auto
+                } else {
+                    SettingValue::Word(name.to_string())
+                };
                 out.push(Outcome::writes(
                     &format!("scheme-{name}"),
                     &format!("Use the {name} colours"),
                     "color palette scheme ramp",
-                    row(
-                        ShelfChannel::Colour,
-                        SCHEME_ROW,
-                        SettingValue::Word(name.to_string()),
-                    ),
+                    row(ShelfChannel::Colour, SCHEME_ROW, value),
                 ));
             }
         }

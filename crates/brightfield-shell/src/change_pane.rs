@@ -25,7 +25,7 @@ use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
 use crate::four_square::{CellJob, FourSquareWorker, InFlight, Picture, PictureOf};
 use crate::outcomes::{Outcome, Part};
-use crate::pipeline::AxisPart;
+use crate::pipeline::{AxisPart, PlotPlacement};
 use crate::protocol::ui_font;
 
 /// The size a row's picture is drawn at.
@@ -104,6 +104,15 @@ pub struct ChangeDrawn {
     pub field: Option<egui::Rect>,
 }
 
+/// What the outcomes listed were read from: a change to any of it reads them
+/// again.
+struct ReadFrom {
+    spec: Spec,
+    part: Part,
+    /// The layer of the chart the shelf is on, which the outcomes change.
+    layer: usize,
+}
+
 /// The open Change section.
 pub struct ChangePane {
     part: Part,
@@ -116,7 +125,7 @@ pub struct ChangePane {
     /// is typed. Read from [`Self::read_from`].
     listed: Vec<Outcome>,
     everything: Vec<Outcome>,
-    read_from: Option<(Spec, Part)>,
+    read_from: Option<ReadFrom>,
     /// The profile of the table the outcomes were read against.
     table: Vec<ColumnProfile>,
     pictures: BTreeMap<String, Held>,
@@ -231,26 +240,67 @@ impl ChangePane {
         &self.table
     }
 
+    /// The picture of the outcome called `id`, once it is drawn (a test hook).
+    #[must_use]
+    pub fn picture_of(&self, id: &str) -> Option<&crate::pipeline::Composed> {
+        self.pictures.get(id)?.picture.as_ref().ok()
+    }
+
     /// How many outcomes have a picture.
     #[must_use]
     pub fn pictures_ready(&self) -> usize {
         self.pictures.values().filter(|h| h.picture.is_ok()).count()
     }
 
-    /// Whether the list was read from `spec` for the part the section is on.
+    /// Whether the list was read from `layer` of `spec` for the part the
+    /// section is on.
     #[must_use]
-    pub fn reads(&self, spec: &Spec) -> bool {
+    pub fn reads(&self, spec: &Spec, layer: usize) -> bool {
         self.read_from
             .as_ref()
-            .is_some_and(|(held, part)| *part == self.part && held == spec)
+            .is_some_and(|r| r.part == self.part && r.layer == layer && r.spec == *spec)
     }
 
-    /// Take the outcomes read from `spec`: the part's own, and everything for
-    /// the search. A picture is of the chart it was made from, so a changed
-    /// chart's are drawn again.
+    /// Give the section the keys, on the part and the search it is on.
+    pub fn take_keys(&mut self) {
+        self.take_focus = true;
+    }
+
+    /// Let go of the outcome the cursor or an open field is on. Returns whether
+    /// there was one.
+    fn let_go(&mut self) -> bool {
+        let held = self.cursor.take().is_some();
+        self.asking.take().is_some() || held
+    }
+
+    /// Leave the keys alone while the section is out of view, even where they
+    /// were to be taken as it was next drawn.
+    pub fn out_of_view(&mut self, ctx: &egui::Context) -> bool {
+        self.take_focus = false;
+        ctx.memory_mut(|m| {
+            m.surrender_focus(search_id());
+            m.surrender_focus(field_id());
+        });
+        self.let_go()
+    }
+
+    /// Turn the list to another `layer` of the chart. What the reader was on,
+    /// and what was asked for in the last frame, was the old layer's.
+    pub fn on_layer(&mut self, layer: usize) {
+        if self.read_from.as_ref().is_some_and(|r| r.layer != layer) {
+            self.let_go();
+            self.asked.retain(|asked| *asked == Asked::Close);
+            self.read_from = None;
+        }
+    }
+
+    /// Take the outcomes read from `layer` of `spec`: the part's own, and
+    /// everything for the search. A picture is of the chart it was made from, so
+    /// a changed chart's are drawn again.
     pub fn take_outcomes(
         &mut self,
         spec: Spec,
+        layer: usize,
         mut listed: Vec<Outcome>,
         everything: Vec<Outcome>,
         table: Vec<ColumnProfile>,
@@ -261,12 +311,16 @@ impl ChangePane {
         if self
             .read_from
             .as_ref()
-            .is_none_or(|(held, _)| *held != spec)
+            .is_none_or(|r| r.layer != layer || r.spec != spec)
         {
             self.pictures.clear();
             self.in_flight = None;
         }
-        self.read_from = Some((spec, self.part));
+        self.read_from = Some(ReadFrom {
+            spec,
+            part: self.part,
+            layer,
+        });
         self.listed = listed;
         self.everything = everything;
         self.table = table;
@@ -471,11 +525,13 @@ impl ChangePane {
         }
     }
 
-    /// Ask `worker` for the picture of each of `charts`, in order.
+    /// Ask `worker` for the picture of each of `charts`, in order: of the plots
+    /// `placements` names, or the whole page without it, with relative files
+    /// under `dir`.
     pub fn make_pictures(
         &mut self,
         charts: Vec<(String, Option<Spec>)>,
-        dir: Option<PathBuf>,
+        (dir, placements): (Option<PathBuf>, Option<Vec<PlotPlacement>>),
         mode: Mode,
         worker: &FourSquareWorker,
         ctx: &egui::Context,
@@ -497,7 +553,11 @@ impl ChangePane {
             };
             jobs.push(CellJob {
                 index: ids.len(),
-                source: PictureOf::Spec(Box::new(spec), dir.clone()),
+                source: PictureOf::Spec {
+                    spec: Box::new(spec),
+                    dir: dir.clone(),
+                    placements: placements.clone(),
+                },
                 viewport: brightfield_spec::layout::Rect::new(
                     0.0,
                     0.0,
@@ -555,8 +615,10 @@ impl ChangePane {
         );
         hold_keys(&search);
         self.drawn.search = Some(search.rect);
-        if search.changed() {
-            self.cursor = None;
+        // A field left for the search closes: Enter and the arrows are the
+        // search's, and its row may no longer be listed.
+        if search.changed() || (search.gained_focus() && self.asking.is_some()) {
+            self.let_go();
             self.asked.push(Asked::PutBack);
         }
         if self.take_focus && self.asking.is_none() {

@@ -56,23 +56,24 @@ impl MeridianApp {
         if self.overlay.is_some() {
             return;
         }
-        let Some(change) = self.charts.change.as_mut() else {
-            let token = brightfield_keys::registry()
-                .iter()
-                .find(|v| v.longname == CHANGE_CHART)
-                .and_then(brightfield_keys::VerbEntry::primary_key);
-            if !graph_on_canvas
-                && self.hero_has_focus()
-                && !self.charts.shelf.holds
-                && !ctx.egui_wants_keyboard_input()
-                && token.is_some_and(|t| consume_token(ctx, t))
-            {
-                if self.change_chart() {
-                    self.answered(CHANGE_CHART);
-                } else {
-                    self.refuse_key(ctx, CHANGE_CHART);
-                }
+        let token = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == CHANGE_CHART)
+            .and_then(brightfield_keys::VerbEntry::primary_key);
+        if !graph_on_canvas
+            && self.hero_has_focus()
+            && !self.charts.shelf.holds
+            && !ctx.egui_wants_keyboard_input()
+            && token.is_some_and(|t| consume_token(ctx, t))
+        {
+            if self.change_chart() {
+                self.answered(CHANGE_CHART);
+            } else {
+                self.refuse_key(ctx, CHANGE_CHART);
             }
+            return;
+        }
+        let Some(change) = self.charts.change.as_mut() else {
             return;
         };
         change.keys(ctx);
@@ -89,7 +90,8 @@ impl MeridianApp {
         }
     }
 
-    /// Open the Change section on the marks, from the keyboard or a menu.
+    /// Open the Change section on the marks, from the keyboard or a menu, or
+    /// give an open one the keys on the part it is on.
     /// Returns whether there is a chart on the canvas that takes changes.
     pub(super) fn change_chart(&mut self) -> bool {
         if !matches!(
@@ -97,6 +99,11 @@ impl MeridianApp {
             Some(brightfield_keys::Availability::Available)
         ) {
             return false;
+        }
+        if let Some(change) = self.charts.change.as_mut() {
+            change.take_keys();
+            self.open_rail_for_ask(crate::inspector::Section::Change);
+            return true;
         }
         self.open_change(PartRequest {
             part: Part::Marks,
@@ -129,9 +136,11 @@ impl MeridianApp {
     /// was asked for in the last frame, read what the part could become where
     /// the chart or the part changed, and ask for the pictures in view.
     pub(super) fn sync_change(&mut self, ctx: &egui::Context, mode: Mode) {
+        let layer = self.charts.shelf.active_layer;
         let Some(change) = self.charts.change.as_mut() else {
             return;
         };
+        change.on_layer(layer);
         let asked = change.take_asked();
         for asked in asked {
             self.answer_change(asked);
@@ -145,7 +154,7 @@ impl MeridianApp {
             self.close_change();
             return;
         };
-        if !change.reads(live.spec()) {
+        if !change.reads(live.spec(), layer) {
             let read = self.with_change_facts(|facts| {
                 (
                     facts.spec.clone(),
@@ -156,7 +165,7 @@ impl MeridianApp {
             });
             match (read, self.charts.change.as_mut()) {
                 (Some((spec, listed, everything, table)), Some(change)) => {
-                    change.take_outcomes(spec, listed, everything, table);
+                    change.take_outcomes(spec, layer, listed, everything, table);
                 }
                 _ => {
                     self.close_change();
@@ -165,6 +174,16 @@ impl MeridianApp {
             }
         }
         self.picture_changes(ctx, mode);
+    }
+
+    /// Put the chart back when the section that says what it is drawing is no
+    /// longer in view: the rail folded, its other tab picked, the section
+    /// closed at its header. The part stays, for when it is opened again.
+    pub(super) fn rest_change(&mut self, ctx: &egui::Context) {
+        let held = self.charts.change.as_mut();
+        if held.is_some_and(|change| change.out_of_view(ctx)) {
+            self.charts.doc.drop_shelf_preview();
+        }
     }
 
     /// Ask the worker for the pictures of the rows in view that have none.
@@ -191,7 +210,13 @@ impl MeridianApp {
         let dir = doc
             .shelf_kept_page()
             .and_then(|(live, _)| live.base_dir().map(std::path::Path::to_path_buf));
-        change.make_pictures(charts, dir, mode, &self.charts.change_worker, ctx);
+        // A page made for a data file draws its hero and leaves its column tiles
+        // out, and so do its pictures.
+        let placements = doc
+            .shelf_kept_page()
+            .and_then(|(live, _)| doc.opening_placements_for(live.spec()));
+        let page = (dir, placements);
+        change.make_pictures(charts, page, mode, &self.charts.change_worker, ctx);
     }
 
     fn answer_change(&mut self, asked: Asked) {

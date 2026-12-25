@@ -669,9 +669,9 @@ pub struct ChartDoc {
     /// this frame.** Cleared at the head of every frame and on document swaps,
     /// and populated by the chart pane from the exact rects it paints.
     pub axis_chrome: AxisChromeDrawn,
-    /// The axis part a press landed on, waiting for the window, which opens that
-    /// axis's settings on the part's row. Written by the chart pane's gesture
-    /// machine, taken by [`Self::take_part_request`].
+    /// The part of the chart a click landed on, waiting for the window, which
+    /// opens the Inspector's Change section on it. Written by the chart pane's
+    /// gesture machine, taken by [`Self::take_part_request`].
     part_request: Option<PartRequest>,
     /// The rect the raster was presented into last frame, in window-space
     /// logical points — the box the legend must never enter. Recorded for the

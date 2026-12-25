@@ -81,6 +81,47 @@ fn remove(plot: &str, key: &str) -> ChartEdit {
     }
 }
 
+/// Each selection on one axis goes to the other in its own line, whatever
+/// quotes and comment it has, and turning them again gives the text back.
+#[test]
+fn turning_the_selections_rewrites_each_one_in_place() {
+    let text = "\
+params:
+  picked: { select: crossfilter }
+data:
+  t: SELECT 1 AS a, 2 AS b
+plot:
+  - mark: barY
+    data: { from: t }
+    x: a
+    y: b
+  - select: toggleX # a click picks a bar
+    as: $picked
+  - { select: 'intervalY', as: $picked }
+  - select: highlight
+    by: $picked
+width: 300
+";
+    let turn = ChartEdit::TurnSelections {
+        plot: ComponentPath("root".to_string()),
+    };
+    let turned = write_all(text, std::slice::from_ref(&turn));
+    assert_eq!(
+        changed_lines(text, &turned),
+        [
+            (
+                Some("  - select: toggleX # a click picks a bar".to_string()),
+                Some("  - select: toggleY # a click picks a bar".to_string()),
+            ),
+            (
+                Some("  - { select: 'intervalY', as: $picked }".to_string()),
+                Some("  - { select: 'intervalX', as: $picked }".to_string()),
+            ),
+        ]
+    );
+    assert_eq!(write_all(&turned, &[turn]), text);
+}
+
 /// `text` with each of `edits` written into the text the one before it left,
 /// the way Save places the edits since the last Save.
 fn write_all(text: &str, edits: &[ChartEdit]) -> String {

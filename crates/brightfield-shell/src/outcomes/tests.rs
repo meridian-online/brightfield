@@ -19,7 +19,7 @@ const ROWS: &str = "SELECT 'g' || (i % 12) AS region, i % 7 + i / 10.0 AS price,
                     FROM range(60) r(i)";
 
 fn chart(marks: &str) -> String {
-    format!("data:\n  sales: \"{ROWS}\"\nplot:\n{marks}width: 480\nheight: 300\n")
+    format!("params:\n  picked: {{ select: crossfilter }}\ndata:\n  sales: \"{ROWS}\"\nplot:\n{marks}width: 480\nheight: 300\n")
 }
 
 struct Chart {
@@ -142,6 +142,19 @@ fn each_outcome_holds(marks: &str) {
             blank(&after),
             "{id}'s picture is of what keeping it draws"
         );
+        // What is listed next is read from the chart as it now is, so each
+        // outcome with nothing to type still changes something.
+        for next in chart.every().iter().filter(|o| o.ask().is_none()) {
+            let next_change = next.change().expect("it writes");
+            assert!(
+                chart
+                    .doc
+                    .changed_spec(0, 0, next_change, &chart.table)
+                    .is_some(),
+                "after {id}, {} is offered and changes nothing",
+                next.id
+            );
+        }
         let text = chart.saved();
         assert_eq!(
             blank(&read(&text)),
@@ -156,6 +169,7 @@ fn each_outcome_holds(marks: &str) {
 
 const BARS: &str =
     "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { avg: price }\n";
+const CLICKED: &str = "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { avg: price }\n  - select: toggleX\n    as: $picked\n  - select: highlight\n    by: $picked\n";
 const RANKED: &str = "  - mark: barX\n    data: { from: sales }\n    y: region\n    x: { sum: quantity }\n    sort: { y: -x }\n    fill: region\n";
 const DOTS: &str = "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n";
 const LINE: &str = "  - mark: lineY\n    data: { from: sales }\n    x: sold\n    y: price\n";
@@ -163,10 +177,40 @@ const HISTOGRAM: &str =
     "  - mark: rectY\n    data: { from: sales }\n    x: { bin: price }\n    y: { count: }\n";
 const COLOURED: &str =
     "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n    fill: quantity\n  - legend: color\n";
+const DIVERGING: &str =
+    "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n    fill: quantity\n  - legend: color\ncolorScale: diverging\n";
 
 #[test]
 fn each_outcome_of_bars_holds() {
     each_outcome_holds(BARS);
+}
+
+#[test]
+fn each_outcome_of_bars_that_are_clicked_holds() {
+    each_outcome_holds(CLICKED);
+}
+
+/// A click on a bar selects its category whichever way the bars lie.
+#[test]
+fn bars_turned_on_their_side_are_still_selected_by_category() {
+    use brightfield_spec::analysis::BrushKind;
+    let mut chart = Chart::open(CLICKED);
+    let reads = |chart: &Chart| {
+        let hero = &chart.doc.composed.plots[0];
+        let gesture = hero.gesture.as_ref().expect("a click selects");
+        match gesture.kind {
+            BrushKind::PointX => gesture.x_field.as_ref(),
+            BrushKind::PointY => gesture.y_field.as_ref(),
+            other => panic!("{other:?} is not a click"),
+        }
+        .map(|field| field.clause(crate::sql_ident::quote))
+    };
+    let before = reads(&chart);
+    assert!(before.is_some());
+    assert!(chart.keep(&chart.named("turn")));
+    let hero = &chart.doc.composed.plots[0];
+    assert_eq!(hero.gesture.as_ref().unwrap().kind, BrushKind::PointY);
+    assert_eq!(reads(&chart), before);
 }
 
 #[test]
@@ -192,6 +236,16 @@ fn each_outcome_of_a_histogram_holds() {
 #[test]
 fn each_outcome_of_coloured_dots_holds() {
     each_outcome_holds(COLOURED);
+}
+
+/// Dots on a diverging scale are offered the two pairs it can run through, and
+/// not the schemes of one hue.
+#[test]
+fn each_outcome_of_diverging_dots_holds() {
+    each_outcome_holds(DIVERGING);
+    let ids = Chart::open(DIVERGING).ids();
+    let schemes: Vec<&String> = ids.iter().filter(|id| id.starts_with("scheme-")).collect();
+    assert_eq!(schemes, ["scheme-rdbu"]);
 }
 
 /// Bars turned on their side keep their order, their figures and each axis's
@@ -268,6 +322,11 @@ fn a_value_that_cannot_be_read_says_what_to_type() {
             .with_facts(|facts| outcome.answered(facts, text))
             .expect_err("it is refused");
         assert!(refused.ends_with('.'), "{id}: {refused}");
+        assert_eq!(
+            refused.contains("two") || refused.contains("second"),
+            id == "x-ends",
+            "{id}: {refused}"
+        );
     }
 }
 
