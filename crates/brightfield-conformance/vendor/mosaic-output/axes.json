@@ -1,0 +1,55 @@
+{
+  "example": "axes",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "gridY",
+          "class": "Mark",
+          "channels": {"strokeDasharray":{"value":"0.75 2"},"strokeOpacity":{"value":1}}
+        },
+        {
+          "type": "axisY",
+          "class": "Mark",
+          "channels": {
+            "anchor": {"value":"left"},
+            "tickSize": {"value":0},
+            "dx": {"value":38},
+            "dy": {"value":-4},
+            "lineAnchor": {"value":"bottom"}
+          }
+        },
+        {
+          "type": "axisY",
+          "class": "Mark",
+          "channels": {
+            "anchor": {"value":"right"},
+            "tickSize": {"value":0},
+            "tickPadding": {"value":5},
+            "label": {"value":"y-axis"},
+            "labelAnchor": {"column":"center","expression":"\"center\""}
+          }
+        },
+        {
+          "type": "axisX",
+          "class": "Mark",
+          "channels": {"label":{"value":"x-axis"},"labelAnchor":{"column":"center","expression":"\"center\""}}
+        },
+        {"type":"gridX","class":"Mark","channels":{}},
+        {
+          "type": "ruleY",
+          "class": "Mark",
+          "channels": {},
+          "data": {"rows":1,"columns":{"value":{"type":"value","values":[0]}}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[0,100]},
+        "y": {"type":"linear","time":false,"domain":[0,100]}
+      }
+    }
+  ],
+  "inputs": [],
+  "actions": []
+}

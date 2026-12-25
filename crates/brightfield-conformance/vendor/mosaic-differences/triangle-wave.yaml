@@ -1,0 +1,15 @@
+- layer: 3
+  at: plot 1, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column
+- layer: 3
+  at: plot 2, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column
+- layer: 3
+  at: plot 3, mark 1 (lineY), z
+  mosaic: nothing
+  brightfield: not read
+  cause: grouping-column

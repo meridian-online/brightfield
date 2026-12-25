@@ -160,11 +160,36 @@ impl MeridianApp {
         false
     }
 
+    /// Refuse a Save while sources are being added, whose worker is rewriting the files a Save
+    /// writes, and say so. Answers why, when it refused.
+    pub(super) fn refuse_save_while_adding(&mut self, ctx: &egui::Context) -> Option<String> {
+        if !self
+            .open_protocol_dir()
+            .is_some_and(|dir| self.adding_to(&dir))
+        {
+            return None;
+        }
+        let why = "Sources are still being added to this Protocol. Save again once they are in.";
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new("save-protocol"),
+                Severity::Error,
+                "Could not save yet",
+            )
+            .body(why),
+        );
+        ctx.request_repaint();
+        Some(why.to_string())
+    }
+
     /// **Save what the window holds that no file does**: the YAML editor's buffer when it is
     /// edited, whether or not the editor has the keyboard, then the Protocol while work is left
     /// to write ([`Self::anything_to_save`]). With no work pending it writes no file
     /// (`cmd_s_with_nothing_pending_writes_nothing`).
     pub(super) fn save_everything(&mut self, ctx: &egui::Context) {
+        if self.refuse_save_while_adding(ctx).is_some() {
+            return;
+        }
         // An operation or check form being made is kept first, when Enter / Cmd+Enter would
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
@@ -205,10 +230,10 @@ impl MeridianApp {
         {
             self.keep_operator_draft(ctx);
         }
-        // A saved operator step open for editing is written in place by arc,
+        // A saved step open for editing, or its settings, is written in place by arc,
         // apart from the work recorded below. One that cannot be saved stays
         // open, saying why, and nothing else is written by this press.
-        if !self.save_operator_edit(ctx) {
+        if !self.save_operator_edit(ctx) || !self.save_step_settings(ctx) {
             return;
         }
         if !self.save_dirty_step_sql_buffers(ctx) {
@@ -314,6 +339,9 @@ impl MeridianApp {
         ctx: &egui::Context,
         reopen_promoted: PromoteReopen,
     ) -> Option<Result<PathBuf, String>> {
+        if let Some(why) = self.refuse_save_while_adding(ctx) {
+            return Some(Err(why));
+        }
         // A folder deleted or moved in the Finder is not made again by a Save.
         if self.refuse_if_the_folder_is_gone(ctx) {
             return Some(Err(FOLDER_GONE_TITLE.to_string()));
@@ -338,8 +366,9 @@ impl MeridianApp {
         // removal) records into the Protocol manifest against the table in
         // view, while `save_chart_beside_protocol` leaves the opened table's
         // chart untouched.
-        let unsaved_chart_without_file =
-            self.charts.doc.has_unsaved_chart_edit() && !self.chart_has_its_own_file();
+        let unsaved_chart_without_file = (self.charts.doc.has_unsaved_chart_edit()
+            || self.charts.doc.text_saved_behind_draft())
+            && !self.chart_has_its_own_file();
         if unsaved_chart_without_file {
             if let Some(why) = self.moved_save_refusal() {
                 self.notifications.raise(
@@ -1151,15 +1180,31 @@ impl MeridianApp {
         // The chart document holds a node the window moved to or a draft,
         // whose chart would be written as the chart of the table the Protocol
         // opened as: a draft is written to its own file after the Protocol.
-        if self.holds_a_moved_node() || self.charts.draft.is_some() {
+        if self.holds_a_moved_node() {
             return;
         }
         let chart_file = source.chart_file();
         let tables_before = super::draft_save::chart_file_read_tables(&chart_file);
-        let saved = self
-            .charts
-            .doc
-            .save_chart_at(&chart_file, self.history.as_ref());
+        let saved = if self.charts.draft.is_some() {
+            // Behind the draft is the opened table's own chart. It is written
+            // only when the YAML editor has saved text for it since, with the
+            // edits it was set aside with, as any Save of it writes them; those
+            // edits alone are already in Versions.
+            if !self.charts.doc.text_saved_behind_draft() {
+                return;
+            }
+            let Some(stash) = self.charts.draft_stash.as_mut() else {
+                return;
+            };
+            let history = self.history.as_ref();
+            self.charts
+                .doc
+                .with_stashed(stash, |doc| doc.save_chart_at(&chart_file, history))
+        } else {
+            self.charts
+                .doc
+                .save_chart_at(&chart_file, self.history.as_ref())
+        };
         if self.say_chart_saved(saved).is_ok()
             && super::draft_save::chart_file_read_tables(&chart_file) != tables_before
         {

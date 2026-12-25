@@ -207,7 +207,8 @@ fn skipped_sources_are_named() {
         "{expected}"
     );
     let header = &win.pane().drawn().header;
-    assert_eq!(header.get(1), Some(&expected), "{header:?}");
+    // Under the summary and the line saying what the model was found from.
+    assert_eq!(header.get(2), Some(&expected), "{header:?}");
     // A hidden file beside them, as a file manager leaves one, is not named.
     assert!(!expected.contains(".DS_Store"));
 }

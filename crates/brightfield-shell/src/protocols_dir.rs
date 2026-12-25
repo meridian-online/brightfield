@@ -310,12 +310,20 @@ pub const PROPOSED_NAME: &str = "Protocols";
 
 /// The folder the first launch's panel opens on: the analyst's own Documents folder.
 ///
-/// Under App Sandbox the home directory the app is given is its container,
-/// `~/Library/Containers/<bundle id>/Data`, whose Documents folder is not the analyst's own, so the
-/// home directory the container sits in is used instead ([`home_outside_container`]).
+/// Under App Sandbox the Documents folder of the home directory the app is given is not the
+/// analyst's own, so it is the one in [`home`].
 #[must_use]
 pub fn documents() -> PathBuf {
-    home_outside_container(&std::env::home_dir().unwrap_or_default()).join("Documents")
+    home().join("Documents")
+}
+
+/// The analyst's own home folder, which is what `~` means in a path they type or read. Under App
+/// Sandbox the home directory the app is given is its container,
+/// `~/Library/Containers/<bundle id>/Data`, so this is the home directory the container sits in
+/// ([`home_outside_container`]). Empty when there is no home directory.
+#[must_use]
+pub fn home() -> PathBuf {
+    home_outside_container(&std::env::home_dir().unwrap_or_default())
 }
 
 /// The home directory `home` is, or the one its App Sandbox container sits in when `home` is a
@@ -332,6 +340,61 @@ pub fn home_outside_container(home: &Path) -> PathBuf {
         parts[..n - 4].iter().collect()
     } else {
         home.to_path_buf()
+    }
+}
+
+/// The folders of an App Sandbox container's `Data` that macOS makes as links to the analyst's own.
+const LINKED_IN_CONTAINER: [&str; 6] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Movies",
+    "Music",
+    "Pictures",
+];
+
+/// `path` as the analyst knows it: a path through one of a container's links to the analyst's own
+/// folders (`<home>/Library/Containers/<bundle id>/Data/Downloads/x.csv`) is the path in that
+/// folder (`<home>/Downloads/x.csv`), and any other is `path` itself. Case is ignored in the
+/// folder names, as arc records an asset's path in lower case.
+#[must_use]
+pub fn outside_container(path: &Path) -> PathBuf {
+    let parts: Vec<_> = path.components().collect();
+    let named = |at: usize, name: &str| {
+        parts
+            .get(at)
+            .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(name))
+    };
+    let container = (0..parts.len()).find(|&at| {
+        named(at, "Library")
+            && named(at + 1, "Containers")
+            && named(at + 3, "Data")
+            && LINKED_IN_CONTAINER.iter().any(|f| named(at + 4, f))
+    });
+    match container {
+        Some(at) => parts[..at].iter().chain(&parts[at + 4..]).collect(),
+        None => path.to_path_buf(),
+    }
+}
+
+/// `path` as a row shows it: out of a container's links ([`outside_container`]), and from `~`
+/// where it is in the home folder `home`, whose case is ignored.
+#[must_use]
+pub fn shown_from_home(path: &Path, home: &Path) -> String {
+    let path = outside_container(path);
+    let mut rest = path.components();
+    let in_home = !home.as_os_str().is_empty()
+        && home.components().all(|h| {
+            rest.next()
+                .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(h.as_os_str()))
+        });
+    let below = rest.as_path();
+    if !in_home {
+        path.display().to_string()
+    } else if below.as_os_str().is_empty() {
+        "~".to_string()
+    } else {
+        format!("~/{}", below.display())
     }
 }
 
@@ -757,9 +820,47 @@ fn classify(error: &std::io::Error, parent: &Path) -> ClaimError {
     }
 }
 
+/// Run `f` with `HOME` set to `home`, one caller at a time, and put `HOME` back after it.
+#[cfg(test)]
+pub(crate) fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+    static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct PutBack(Option<std::ffi::OsString>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+    let _held = HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _put_back = PutBack(std::env::var_os("HOME"));
+    std::env::set_var("HOME", home);
+    f()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_through_a_containers_link_is_the_analysts_own() {
+        let data = "/Users/ana/Library/Containers/online.example.app/Data";
+        let out = |p: &str| outside_container(Path::new(p));
+        assert_eq!(
+            out(&format!("{data}/Downloads/a/x.csv")),
+            Path::new("/Users/ana/Downloads/a/x.csv")
+        );
+        for own in [
+            format!("{data}/tmp/x.csv"),
+            data.to_string(),
+            "/Users/ana/Downloads/x.csv".to_string(),
+        ] {
+            assert_eq!(out(&own), Path::new(&own), "no link, so as it is");
+        }
+    }
 
     #[test]
     fn a_refused_folder_names_system_settings_only_on_a_mac() {

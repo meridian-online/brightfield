@@ -261,12 +261,13 @@ fn only_the_specs_that_bin_or_count_positionally_are_reported() {
 }
 
 /// The vendored specs that ask for a channel transform brightfield does not
-/// compute — **10** of 54, each drawing a blank or a partial frame, every one
+/// compute — **12** of 57, each drawing a blank or a partial frame, every one
 /// of them silent before this gate.
 ///
-/// It was 18. **Six left when the positional bin+count landed**: `crossfilter`,
-/// `flights-200k`, `flights-10m`, `gaia`, `nyc-taxi-rides` and
-/// `flights-hexbin`, whose two binned rects take both orientations. **Two more
+/// Two of them, `cumulative-precipitation` and `sketch-aggregates`, are new in
+/// Mosaic 0.36.0. The rest were 18. **Six left when the positional bin+count
+/// landed**: `crossfilter`, `flights-200k`, `flights-10m`, `gaia`,
+/// `nyc-taxi-rides` and `flights-hexbin`, whose two binned rects take both orientations. **Two more
 /// left when the positional aggregate over a band channel landed**:
 /// `sorted-bars` and `observable-latency`, whose `barX` marks bind
 /// `x: {sum: col}` over a categorical `y`. Each of those now draws, which is
@@ -290,9 +291,11 @@ fn only_the_specs_that_bin_or_count_positionally_are_reported() {
 const EXPECTED_SPEAKING: &[&str] = &[
     "athlete-birth-waffle.yaml",
     "athlete-height.yaml",
+    "cumulative-precipitation.yaml",
     "moving-average.yaml",
     "protein-design.yaml",
     "seattle-temp.yaml",
+    "sketch-aggregates.yaml",
     "symbols.yaml",
     "us-county-map.yaml",
     "us-state-map.yaml",

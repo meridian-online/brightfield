@@ -27,7 +27,7 @@ A split preserves behaviour. It changes where code lives and nothing else: not w
 
 A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct in place of the run of positional arguments, because a call of nine positional arguments does not say which is which and the lint is right about it.
 
-- **The struct is named for what it carries** (`SideListConfig`, `ChartRowSpec`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
+- **The struct is named for what it carries** (`ComposeInputs`, `HeldTableContext`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
@@ -59,8 +59,10 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
 | `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
+| `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
+| `dashboard_add_sheet.rs` | Add to dashboard: the list of dashboards over the saved chart on the canvas, and adding the chart to the one taken or to a new one. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
@@ -96,6 +98,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
 | `status.rs` | The status band: its leading line, its entries, the command it teaches after a pointer use, and its trailing count. |
 | `step_pane.rs` | `StepPane` (`CanvasHolds::Step`): vertical split SQL editor and live DuckDB preview worker coordinated via `ProtocolDbGate`, CTE cursor/chip switching, multi-output tabs, `op:` values view, `check:`/`measure:` views, two-writer `⌘S` rewrite/record, disk reload, and dirty-buffer retention across in-place reloads. |
+| `step_settings_host.rs` | What the inspector reads from the manifest beside the steps' work: a saved step's settings form, its opening, save and drop, and the parameters a run is given. |
 | `title_band.rs` | The title band: the mark that goes home and opens the menus, the ribbon's tabs, the activity area, Run and Share. |
 | `trust.rs` | Restricted and untrusted Protocols: opening one restricted, the band over its canvas, trusting it or a folder above it, and taking trust away. |
 | `typed.rs` | Statements typed on the chart palette's statement form: what a statement is read against, its rows in the grid, and keeping it as a step. |
@@ -104,7 +107,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 ## The one long function
 
-`MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
+`MeridianApp::draw` lives whole in `frame.rs`. It is the one long function left in the family, and most of `frame.rs`. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
 
 ## The column explorer's modules
 
@@ -273,7 +276,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 ## What is left to split
 
-No source file under `crates/*/src` is over 5,000 lines, and no `#[allow(clippy::too_many_arguments)]` attribute remains under `crates/*/src`.
+To list the source files over 5,000 lines, run `find crates -path '*/src/*' -name '*.rs' -exec wc -l {} + | awk '$1 > 5000 && $2 != "total"' | sort -rn`; to list the attributes, `grep -rn 'allow(clippy::too_many_arguments)' crates/*/src`. Each file or function they name is still to split or to group.
 
 ## Not done in a split
 

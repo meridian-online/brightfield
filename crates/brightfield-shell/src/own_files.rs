@@ -11,7 +11,7 @@
 //! Protocol so nothing later mistakes it for data the analyst gave. The data packages are the
 //! boundary file the model is built from; FineType will write them once it can.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -431,9 +431,9 @@ pub fn add_sources_with(
         let model = if next.sources.tables.len() > 1 {
             // When dovetail's sample pass fails, the tables are still added, each unclear with no
             // joins but those accepted, as an open of several tables does.
-            let mut model = crate::discovery::sample_pass(discovery, &next, None).or_else(|e| {
+            let mut model = crate::discovery::sample_pass(discovery, &next).or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables are added unclear: {e}");
-                crate::discovery::sample_pass(&stand_in, &next, None)
+                crate::discovery::sample_pass(&stand_in, &next)
             })?;
             for join in &joins {
                 model = accept_join(&model, join)?;
@@ -441,7 +441,7 @@ pub fn add_sources_with(
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;
             model
         } else {
-            crate::discovery::sample_pass(&stand_in, &next, None)?
+            crate::discovery::sample_pass(&stand_in, &next)?
         };
         write_silver(&next, &model)?;
         drop_unmade_silver(&next, &model)?;
@@ -1819,22 +1819,75 @@ fn forget_after_loads(p: &OwnProtocol) -> Result<(), String> {
     let _writing = database_lock(&db);
     let mut loads: Vec<String> = load_steps(p).iter().map(|n| literal(n)).collect();
     loads.sort();
-    forget_steps_where(&db, &format!("step_name NOT IN ({})", loads.join(", ")))
+    change_state(
+        &db,
+        &format!(
+            "DELETE FROM _arcform_state WHERE step_name NOT IN ({})",
+            loads.join(", ")
+        ),
+    )
 }
 
-/// Forget arc's record of the steps `names` succeeding, in the database at `db`, whose lock the
+/// Have arc run the steps `names` again on its next run, in the database at `db`, whose lock the
 /// caller holds: a preview that left them out may have changed what they read, and arc would skip
-/// them as unchanged on the next run.
+/// them as unchanged. Their rows stay, with a hash no step has, so [`recorded_steps`] still says
+/// they have run.
 pub(crate) fn forget_steps(db: &Path, names: &BTreeSet<String>) -> Result<(), String> {
     if names.is_empty() {
         return Ok(());
     }
     let names: Vec<String> = names.iter().map(|n| literal(n)).collect();
-    forget_steps_where(db, &format!("step_name IN ({})", names.join(", ")))
+    change_state(
+        db,
+        &format!(
+            "UPDATE _arcform_state SET sql_hash = 'left out of a preview' WHERE step_name IN ({})",
+            names.join(", ")
+        ),
+    )
 }
 
-/// Forget arc's record of the steps `condition` holds for, in the database at `db`.
-fn forget_steps_where(db: &Path, condition: &str) -> Result<(), String> {
+/// The steps arc's record says have run to the end, in the database at `db`, read without holding
+/// it from other readers; none when it is not there or arc has kept no record in it.
+pub(crate) fn recorded_steps(db: &Path) -> Result<BTreeSet<String>, String> {
+    let records = step_records(db)?.into_iter();
+    Ok(records
+        .filter(|(_, (status, _))| status == "success")
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// arc's record of each step in the database at `db`, by the step's name: how it last ended, and
+/// when. Read as [`recorded_steps`] is.
+pub(crate) fn step_records(db: &Path) -> Result<BTreeMap<String, (String, String)>, String> {
+    if !db.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let read = || -> duckdb::Result<BTreeMap<String, (String, String)>> {
+        let conn = duckdb::Connection::open_in_memory()?;
+        conn.execute_batch(&format!(
+            "ATTACH {} AS __run (READ_ONLY)",
+            literal(&db.to_string_lossy())
+        ))?;
+        let state: i64 = conn.query_row(
+            "SELECT count(*) FROM duckdb_tables() WHERE database_name = '__run' AND table_name = \
+             '_arcform_state'",
+            [],
+            |row| row.get(0),
+        )?;
+        if state == 0 {
+            return Ok(BTreeMap::new());
+        }
+        let mut records = conn
+            .prepare("SELECT step_name, status, last_run_at::VARCHAR FROM __run._arcform_state")?;
+        let records = records.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        records.collect()
+    };
+    read().map_err(|e| format!("{}: {e}", db.display()))
+}
+
+/// Run `statement` over arc's record of its steps, `_arcform_state`, in the database at `db`, when
+/// it has one.
+fn change_state(db: &Path, statement: &str) -> Result<(), String> {
     if !db.is_file() {
         return Ok(());
     }
@@ -1849,7 +1902,7 @@ fn forget_steps_where(db: &Path, condition: &str) -> Result<(), String> {
     if state == 0 {
         return Ok(());
     }
-    conn.execute_batch(&format!("DELETE FROM _arcform_state WHERE {condition}"))
+    conn.execute_batch(statement)
         .map_err(|e| format!("{}: {e}", db.display()))
 }
 

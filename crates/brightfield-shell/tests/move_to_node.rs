@@ -177,6 +177,39 @@ fn open_with_nothing_to_chart(stem: &str) -> scenes::Window {
     win
 }
 
+/// A run's table keeps its stored order in the grid when no column of it can be
+/// charted: `kind` holds one value and `id` numbers the rows, highest first.
+#[test]
+fn a_table_with_no_column_to_chart_lists_its_rows_in_stored_order() {
+    let dir = ran_folder("no-chart-order", &[]);
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(
+        "CREATE OR REPLACE TABLE price_bands AS
+         SELECT 'beds' AS kind, range + 7001 AS id FROM range(6) ORDER BY id DESC;",
+    )
+    .expect("the sorted table");
+    drop(conn);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.chart_doc().has_no_charts(),
+        "a column of the table got a chart"
+    );
+    let mut ids: Vec<(f32, String)> = win
+        .drawn
+        .iter()
+        .map(|(at, text)| (at.top(), text.replace(',', "")))
+        .filter(|(_, text)| text.len() == 4 && text.starts_with("700"))
+        .collect();
+    ids.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ids: Vec<&str> = ids.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(
+        ids.ends_with(&["7006", "7005", "7004", "7003", "7002", "7001"]),
+        "{ids:?}"
+    );
+}
+
 #[test]
 fn a_table_with_no_column_to_chart_still_lists_its_rows() {
     let mut win = open_with_nothing_to_chart("no-chart");
@@ -513,6 +546,57 @@ fn rows_read_again_after_a_run_show_what_it_made() {
         !texts.iter().any(|t| t == BANDS_CELL),
         "the old rows stayed"
     );
+}
+
+/// The YAML editor holds the opened table's generated file. Over another table no chart in the
+/// window is drawn from that file, so text saved into it would be lost: the editor lets it go, with
+/// a new chart over that table and without.
+#[test]
+fn the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move() {
+    use brightfield_workbench::{arrangement::LEDGER_RAIL, PaneKey};
+    let show_the_editor = |win: &mut scenes::Window| {
+        assert!(win
+            .app
+            .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR)));
+        win.settle();
+    };
+    let mut win = open("editor-lets-go", &[]);
+    let tab = win
+        .app
+        .rail_name_rect(LEDGER_RAIL, 3)
+        .expect("the ledger rail drew its editor tab")
+        .center();
+    win.click(tab);
+    show_the_editor(&mut win);
+    assert!(
+        win.app.chart_doc().editor_drawn().is_some(),
+        "the editor shows the opened table's generated chart"
+    );
+
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    show_the_editor(&mut win);
+    assert_eq!(win.app.chart_doc().editor_drawn(), None, "over the table");
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, t)| t.contains("No chart file open")),
+        "the empty editor says why it is empty: {:?}",
+        win.drawn
+    );
+
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.open_draft(&ctx, &BANDS.to_string()),
+        "{}",
+        win.said()
+    );
+    show_the_editor(&mut win);
+    assert_eq!(win.app.chart_doc().editor_drawn(), None, "under a draft");
 }
 
 #[test]

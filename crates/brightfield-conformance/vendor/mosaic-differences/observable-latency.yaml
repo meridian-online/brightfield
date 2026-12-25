@@ -1,0 +1,60 @@
+- layer: 3
+  at: plot 1, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (raster), imageRendering
+  mosaic: pixelated
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (raster), x cells
+  mosaic: 300000 wide
+  brightfield: 6045000 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (raster), y cells
+  mosaic: 19.999 wide
+  brightfield: 98.0334 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, x scale
+  mosaic: utc 1706227200000 to 1706832000000
+  brightfield: time 1706227200000 to 1706831700000
+  cause: DEV-0005
+- layer: 3
+  at: plot 1, color scale
+  mosaic: 'ordinal, / first, nothing last, 92 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, 1 empty (#a400a06c)'
+  brightfield: linear 0 to 143
+  cause: grid-colours
+- layer: 3
+  at: plot 1, opacity scale
+  mosaic: linear 0 to 25
+  brightfield: none
+  cause: grid-colours
+- layer: 3
+  at: plot 2, color scale
+  mosaic: 'ordinal, / first, /{redacted} last, 91 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1 (#e03cb0fe)'
+  brightfield: 'ordinal, /@{login}/{slug}.js first, /{redacted} last, 15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#ec0d97de)'
+  cause: category-order
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), x
+  mosaic: 58 values, 1 to 30325, sum 74135
+  brightfield: 15 values, 510 to 30325, sum 71814 (#4a9f45a7)
+  cause: rows-past-a-limit
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), y
+  mosaic: '58 values, 58 different: /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, /@{login}/{slug}@{version}.tgz x1'
+  brightfield: '15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#f4f6b25c)'
+  cause: rows-past-a-limit
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), fill
+  mosaic: '58 values, 58 different: /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, /@{login}/{slug}@{version}.tgz x1'
+  brightfield: '15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#f4f6b25c)'
+  cause: rows-past-a-limit
+- layer: 4
+  at: plot 2, interactor 2, click
+  mosaic: $highlight is [[/]]
+  brightfield: the plot's gesture writes $filter
+  cause: one-gesture-per-plot
