@@ -36,14 +36,13 @@ An option is counted once for each mark that takes it, and those not supported a
 | --- | ---: | ---: | --- |
 | `mark-options` | 26 | 83 | An option written on the mark is not read, such as an opacity, a curve, a tip or a link. |
 | `common-marks` | 18 | 47 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
-| `channel-expressions` | 15 | 77 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
+| `channel-expressions` | 15 | 87 | A channel written as an expression, a date part, a centroid, a window or an aggregate this mark does not take is not calculated. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `inputs` | 13 | 29 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `specialist-marks` | 10 | 17 | The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn. |
 | `cell-size` | 9 | 26 | Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's. |
 | `grid-colours` | 8 | 15 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
-| `gesture-columns` | 4 | 19 | A brush takes its columns from the plot's first mark, so it does nothing when that mark has none. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `interactions` | 4 | 6 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
 | `data-file-options` | 3 | 10 | A data file's `where` and `select` are not read, so every row and column loads. |
@@ -56,9 +55,11 @@ An option is counted once for each mark that takes it, and those not supported a
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
+| `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `parameter-columns` | 1 | 8 | A channel whose column is named by a parameter is not read. |
+| `rows-past-a-limit` | 1 | 3 | The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
 | `written-labels` | 1 | 2 | Labels listed in the spec itself, as `text: ['2019']`, are not drawn. |
@@ -98,18 +99,18 @@ An option is counted once for each mark that takes it, and those not supported a
 | moving-average | 6 | 1 |
 | normalize | 6 | 1 |
 | nyc-taxi-rides | 1 | 1 |
-| observable-latency | 8 | 2 |
+| observable-latency | 8 | 4 |
 | overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |
 | presidential-opinion | 1 | 1 |
-| protein-design | 29 | 17 |
+| protein-design | 29 | 26 |
 | region-tests | 17 | 3 |
 | seattle-temp | 13 | no interaction |
 | seattle-weather-pivot | 1 | no interaction |
 | sketch-aggregates | 11 | 4 |
 | sorted-bars | 4 | 1 |
-| splom | 16 | 16 |
+| splom | 16 | 0 |
 | symbols | 12 | 2 |
 | table | 1 | no interaction |
 | triangle-wave | 3 | 0 |
