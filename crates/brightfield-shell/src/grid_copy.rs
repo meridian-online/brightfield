@@ -69,7 +69,7 @@ fn stored(cell: &CellText) -> &str {
 }
 
 /// Whether `cell` stands for a value the grid cannot print, such as an object
-/// read from a JSON file.
+/// in a Parquet file.
 fn unprinted(cell: &CellText) -> bool {
     cell.ink == CellInk::Muted && cell.text == "?"
 }
