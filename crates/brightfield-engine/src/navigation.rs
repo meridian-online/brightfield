@@ -224,8 +224,8 @@ impl Session {
     /// What `column` of the mark at `index` holds, as DuckDB describes the
     /// mark's own query at full extent. The drawn scale is not asked: it does
     /// not say whether a time carries a zone, and a plot panned past its rows
-    /// draws a plain number axis. A query DuckDB refuses is taken as numbers,
-    /// and says why when it runs.
+    /// draws a plain number axis. A query DuckDB cannot describe is taken as
+    /// numbers for this gesture alone, since a remote file may answer the next.
     fn axis_kind(&self, index: usize, column: &str) -> AxisKind {
         let Ok(query) = brightfield_sql::emit::emit_query_keyed(
             &self.spec,
@@ -254,7 +254,8 @@ impl Session {
             Ok(held) if held == "DATE" || held.starts_with("TIMESTAMP") => AxisKind::Time {
                 zoned: held.contains("TIME ZONE"),
             },
-            _ => AxisKind::Number,
+            Ok(_) | Err(duckdb::Error::QueryReturnedNoRows) => AxisKind::Number,
+            Err(_) => return AxisKind::Number,
         };
         let mut known = self.axis_kinds.borrow_mut();
         // A param moved while a plot is held in view writes a query of its own
@@ -453,6 +454,51 @@ plot:
             })
             .collect();
         assert_eq!(hours, [10, 11, 12, 13, 14]);
+    }
+
+    /// A table that cannot be read for one gesture, as a remote file may not
+    /// be, does not leave its dates compared as numbers from then on.
+    #[test]
+    fn a_pan_that_could_not_ask_what_an_axis_holds_asks_again() {
+        let yaml = "
+data:
+  t:
+    query: SELECT DATE '2024-01-01' + i::INTEGER AS d, i AS v FROM range(10) r(i)
+plot:
+  - { mark: dot, data: { from: t }, x: d, y: v }
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let kind: String = session
+            .conn
+            .query_row(
+                "SELECT table_type FROM information_schema.tables WHERE table_name = 't'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let kind = if kind == "VIEW" { "VIEW" } else { "TABLE" };
+        let day = |d: f64| 1_704_067_200_000_000.0 + d * 86_400_000_000.0;
+        let pan = |session: &mut crate::Session| {
+            session
+                .update_extent(Some(("d", day(2.0), day(4.0))), None)
+                .remove(0)
+                .1
+        };
+        session
+            .conn
+            .execute_batch(&format!("ALTER {kind} t RENAME TO away"))
+            .unwrap();
+        pan(&mut session).expect_err("the table is away");
+        session
+            .conn
+            .execute_batch(&format!("ALTER {kind} away RENAME TO t"))
+            .unwrap();
+        let batches = pan(&mut session).expect("the days draw");
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
     }
 
     #[test]
