@@ -35,7 +35,7 @@ use vello::Scene;
 
 use super::compose::{
     active_marks_for_placements, automatic_sample, compose_from_results, marks_beyond_frame,
-    unsampled_facts, ComposeInputs,
+    rows_without_selection, unsampled_facts, ComposeInputs,
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
@@ -1060,6 +1060,12 @@ impl LiveDashboard {
         self.composes += 1;
         let query_started = std::time::Instant::now();
         let (results, facts, mark_query_ms) = self.execute_for_present();
+        let unselected = rows_without_selection(
+            self.coordinator.session_mut(),
+            &self.spec,
+            &results,
+            self.plot_placements.as_deref(),
+        );
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1085,6 +1091,7 @@ impl LiveDashboard {
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
                 mark_query_ms: &mark_query_ms,
+                unselected: &unselected,
             },
             &mut self.pins,
             &mut self.right_legends,
