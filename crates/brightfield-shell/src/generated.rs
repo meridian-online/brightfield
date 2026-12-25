@@ -1147,6 +1147,23 @@ fn sink_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
     op
 }
 
+/// Cached destination path/URI and [`brightfield_engine::SinkOutputKind`] for a
+/// generated file-writing step, reusing [`sink_op`]'s `(step_name, model)`
+/// cache so UI repaints do not re-run `arc::spec::operation_model`.
+pub(crate) fn sink_destination(
+    step_name: &str,
+    model: &str,
+) -> Option<(String, brightfield_engine::SinkOutputKind)> {
+    match sink_op(step_name, model) {
+        brightfield_engine::PreviewOp::Sink {
+            destination,
+            output_kind,
+            ..
+        } => Some((destination, output_kind)),
+        _ => None,
+    }
+}
+
 /// Table or view name produced by `step`, or `None` for checks, steps that
 /// write a file, and non-producing `manage-ddl` actions (`drop_table`, `drop_view`,
 /// `create_index`, `drop_index`, non-rename `alter_table`, `truncate_table`).
