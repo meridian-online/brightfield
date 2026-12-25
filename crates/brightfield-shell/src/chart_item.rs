@@ -418,8 +418,7 @@ pub struct RegionDrawn {
 }
 
 impl RegionDrawn {
-    /// The rectangle a released region covers, or `None` where it publishes
-    /// nothing.
+    /// The rectangle a released region covers, where [`region_clause`] has one.
     fn of(binding: &GestureBinding, pick: &Pick, plot: &PlotHandle, drag: Drag) -> Option<Self> {
         let (area, clause) = region_clause(binding.kind, pick, plot, drag)?;
         Some(Self {
