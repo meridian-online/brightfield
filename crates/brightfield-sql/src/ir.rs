@@ -64,8 +64,9 @@ pub enum ScalarValue {
     Text(String),
     /// A naive-`TIMESTAMP` microsecond epoch — `make_timestamp(us)`.
     TimestampMicros(i64),
-    /// A `TIMESTAMPTZ` UTC microsecond epoch —
-    /// `make_timestamp(us) AT TIME ZONE 'UTC'`.
+    /// A `TIMESTAMPTZ` UTC microsecond epoch, written as text with its offset:
+    /// `AT TIME ZONE` is a function of an extension, which DuckDB would have to
+    /// download first.
     TimestampTzMicros(i64),
 }
 
@@ -79,7 +80,9 @@ impl ScalarValue {
             Self::Int(i) => i.to_string(),
             Self::Text(s) => format!("'{}'", s.replace('\'', "''")),
             Self::TimestampMicros(us) => format!("make_timestamp({us})"),
-            Self::TimestampTzMicros(us) => format!("make_timestamp({us}) AT TIME ZONE 'UTC'"),
+            Self::TimestampTzMicros(us) => {
+                format!("CAST(make_timestamp({us})::VARCHAR || '+00' AS TIMESTAMPTZ)")
+            }
         }
     }
 }
@@ -1039,7 +1042,7 @@ mod tests {
         );
         assert_eq!(
             ScalarValue::TimestampTzMicros(1_700_000_000_000_000).to_sql_literal(),
-            "make_timestamp(1700000000000000) AT TIME ZONE 'UTC'"
+            "CAST(make_timestamp(1700000000000000)::VARCHAR || '+00' AS TIMESTAMPTZ)"
         );
     }
 

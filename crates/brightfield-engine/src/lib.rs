@@ -315,9 +315,11 @@ pub struct Session {
     /// `Session::bar_sum_marks`.
     bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
     /// What a navigated axis holds, by the mark's query at full extent and the
-    /// axis's column, so a drag describes each query once.
-    axis_kinds:
-        RefCell<HashMap<(String, String), brightfield_sql::navigation_filter_pass::AxisKind>>,
+    /// axis's column, so a drag describes each query once. `None` where DuckDB
+    /// could not say, which holds until the next gesture.
+    axis_kinds: RefCell<
+        HashMap<(String, String), Option<brightfield_sql::navigation_filter_pass::AxisKind>>,
+    >,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///

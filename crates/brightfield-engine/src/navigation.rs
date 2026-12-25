@@ -116,6 +116,7 @@ impl Session {
     /// cannot serve a stale batch, and returning to a previous extent (zoom out
     /// to where you were) is a cache hit rather than a re-scan.
     pub fn set_navigation_extent(&mut self, plot: &str, extent: NavigationExtent) {
+        self.axis_kinds.get_mut().retain(|_, kind| kind.is_some());
         if extent.is_full() {
             self.nav_extents.remove(plot);
         } else {
@@ -225,7 +226,8 @@ impl Session {
     /// mark's own query at full extent. The drawn scale is not asked: it does
     /// not say whether a time carries a zone, and a plot panned past its rows
     /// draws a plain number axis. A query DuckDB cannot describe is taken as
-    /// numbers for this gesture alone, since a remote file may answer the next.
+    /// numbers until the next gesture, which asks again: a remote file may
+    /// answer then, and a repaint in between asks nothing.
     fn axis_kind(&self, index: usize, column: &str) -> AxisKind {
         let Ok(query) = brightfield_sql::emit::emit_query_keyed(
             &self.spec,
@@ -239,8 +241,8 @@ impl Session {
             return AxisKind::Number;
         };
         let key = (query.sql, column.to_string());
-        if let Some(kind) = self.axis_kinds.borrow().get(&key) {
-            return *kind;
+        if let Some(known) = self.axis_kinds.borrow().get(&key) {
+            return known.unwrap_or_default();
         }
         let held = self.conn.query_row(
             &format!(
@@ -251,11 +253,11 @@ impl Session {
             |row| row.get::<_, String>(0),
         );
         let kind = match held {
-            Ok(held) if held == "DATE" || held.starts_with("TIMESTAMP") => AxisKind::Time {
+            Ok(held) if held == "DATE" || held.starts_with("TIMESTAMP") => Some(AxisKind::Time {
                 zoned: held.contains("TIME ZONE"),
-            },
-            Ok(_) | Err(duckdb::Error::QueryReturnedNoRows) => AxisKind::Number,
-            Err(_) => return AxisKind::Number,
+            }),
+            Ok(_) | Err(duckdb::Error::QueryReturnedNoRows) => Some(AxisKind::Number),
+            Err(_) => None,
         };
         let mut known = self.axis_kinds.borrow_mut();
         // A param moved while a plot is held in view writes a query of its own
@@ -264,7 +266,7 @@ impl Session {
             known.clear();
         }
         known.insert(key, kind);
-        kind
+        kind.unwrap_or_default()
     }
 
     /// The marks of `plot` whose navigation extent could not be applied, and
@@ -429,7 +431,7 @@ plot:
         let yaml = "
 data:
   t:
-    query: SELECT TIMESTAMPTZ '2024-01-01 00:00:00+00' + INTERVAL (i) HOUR AS at, i AS v FROM range(48) r(i)
+    query: SELECT CAST((TIMESTAMP '2024-01-01' + INTERVAL (i) HOUR)::VARCHAR || '+00' AS TIMESTAMPTZ) AS at, i AS v FROM range(48) r(i)
 plot:
   - { mark: dot, data: { from: t }, x: at, y: v }
 ";
@@ -493,12 +495,18 @@ plot:
             .execute_batch(&format!("ALTER {kind} t RENAME TO away"))
             .unwrap();
         pan(&mut session).expect_err("the table is away");
+        let unanswered = |session: &crate::Session| {
+            let known = session.axis_kinds.borrow();
+            known.values().filter(|kind| kind.is_none()).count()
+        };
+        assert_eq!(unanswered(&session), 1, "a repaint does not ask again");
         session
             .conn
             .execute_batch(&format!("ALTER {kind} away RENAME TO t"))
             .unwrap();
         let batches = pan(&mut session).expect("the days draw");
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+        assert_eq!(unanswered(&session), 0);
     }
 
     #[test]
