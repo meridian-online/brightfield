@@ -1839,10 +1839,11 @@ fn channel_column(mark: &Mark, channel: &str) -> Option<String> {
     })
 }
 
-/// The channels whose columns the rows `mark` is drawn from are grouped by, and
-/// so the only ones they hold, or `None` where they hold every column.
+/// The channels whose columns the rows `mark` is drawn from are grouped by, or
+/// `None` where the rows are not grouped. Grouped rows keep those columns and
+/// drop the rest (`a_pick_reads_no_column_a_grouped_mark_leaves_out`).
 ///
-/// A `geo` mark is taken to hold every column, because the one its shapes are
+/// A `geo` mark is taken to be ungrouped, because the one its shapes are
 /// grouped by is found in the data and not in the file.
 fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
     let holds = |channel: &str, found: fn(&SpecValue) -> bool| matches!(mark.options.get(channel), Some(ValueOrParamRef::Value(value)) if found(value));
