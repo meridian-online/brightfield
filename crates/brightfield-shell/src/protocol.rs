@@ -76,6 +76,8 @@ use brightfield_workbench::registry::{DockSide, Slot};
 use brightfield_workbench::{Icon, ItemId, ItemRegistry, ItemSpec, PaneKey, Verb};
 use meridian_design::{semantic, spacing};
 
+use brightfield_render::asset_scene::detail::{stage_hulls, GraphDetail, StageHull};
+
 use crate::canvas::{CanvasSlot, EguiCanvasHost};
 use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
@@ -99,8 +101,8 @@ pub use load::{
 };
 pub(crate) use load::{embedded_sources, load_manifest};
 pub use nav::{
-    put_column_channel, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP, PUT_COLUMN_VERBS,
-    REMOVE_STEP,
+    put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
+    PUT_COLUMN_VERBS, REMOVE_STEP,
 };
 pub(crate) use outline_pane::{
     apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
@@ -344,6 +346,10 @@ pub struct ProtocolModel {
     /// Bumps whenever a keyboard move changes the selection — the cue for the
     /// canvas to keep the freshly-selected node in frame (see `request_frame`).
     frame_gen: u64,
+    /// Whether the canvas draws the whole graph inside its pane rather than at
+    /// full size. It holds through folds, flow changes and resizes until it is
+    /// turned off.
+    fit_graph: bool,
     key_table: BTreeMap<String, &'static str>,
     /// The verbs a key performed since the window last took them
     /// ([`Self::take_keys_answered`]).
@@ -472,6 +478,7 @@ impl ProtocolModel {
             layout_gen: 0,
             filter_gen: 0,
             frame_gen: 0,
+            fit_graph: false,
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
@@ -552,6 +559,22 @@ impl ProtocolModel {
             h = h.max(exp_layout.height);
         }
         (w, h)
+    }
+
+    /// Whether the canvas draws the whole graph inside its pane.
+    #[must_use]
+    pub fn fits_graph(&self) -> bool {
+        self.fit_graph
+    }
+
+    /// The box round each stage the canvas draws, for the graph at its smallest.
+    #[must_use]
+    pub fn stage_hulls(&self) -> Vec<StageHull> {
+        stage_hulls(
+            &self.layout,
+            &self.folded.bands,
+            &self.folded.full_to_visible,
+        )
     }
 
     /// Feed the nav the folded graph's rendered geometry at the current flow,
@@ -1289,6 +1312,8 @@ pub struct CanvasKey {
     dev_width: u32,
     dev_height: u32,
     dark: bool,
+    /// Which of the graph's three drawings the raster holds.
+    detail: GraphDetail,
     /// Which view chip draws filled — a raster input like the others, because
     /// leaving the graph for a view and coming back to it changes the fill and
     /// moves no card.
@@ -1707,7 +1732,7 @@ impl ProtocolDoc {
 
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
     /// Protocol folder on disk as the currently open model, preserve the user's
-    /// [`FoldState`] and [`FilterState`] (and when `auto_expand_failures` is
+    /// [`FoldState`], [`FilterState`] and [`FIT_GRAPH`] (and when `auto_expand_failures` is
     /// true, auto-expand any collapsed folds enclosing failed steps). The
     /// filter search keeps the keyboard too, or the letters typed next would
     /// be the graph's keys
@@ -1747,7 +1772,9 @@ impl ProtocolDoc {
         let saved_filter = same_dir.then(|| self.model.filter.clone());
         let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
         let saved_search_focused = same_dir && self.model.filter_search_focused;
+        let saved_fit = same_dir && self.model.fit_graph;
         self.model = ProtocolModel::new(inputs, self.model.flow());
+        self.model.fit_graph = saved_fit;
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
             // while inheriting fresh default open state for newly introduced
@@ -1967,7 +1994,7 @@ impl ProtocolDoc {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from((p.x - rect.min.x) / scale);
                         let ly = f64::from((p.y - rect.min.y) / scale);
-                        hit = hit_test(&layout, lx, ly);
+                        hit = hit_test(&layout, GraphDetail::Cards, lx, ly);
                         double_clicked = true;
                         clicked_rail = true;
                     }
@@ -1975,7 +2002,7 @@ impl ProtocolDoc {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from((p.x - rect.min.x) / scale);
                         let ly = f64::from((p.y - rect.min.y) / scale);
-                        hit = hit_test(&layout, lx, ly);
+                        hit = hit_test(&layout, GraphDetail::Cards, lx, ly);
                         clicked_rail = true;
                     }
                 }
@@ -2225,6 +2252,22 @@ impl ProtocolDoc {
         false
     }
 
+    /// How large the canvas draws the graph, `1.0` being full size.
+    ///
+    /// Under [`FIT_GRAPH`] it is the largest scale that puts the whole graph
+    /// inside the box the pane was last given, capped at full size.
+    #[must_use]
+    pub fn graph_scale(&self) -> f32 {
+        let Some(pane) = self.viewport.filter(|_| self.model.fits_graph()) else {
+            return 1.0;
+        };
+        let l = self.model.layout();
+        // A point short of the pane, so rounding never brings a scroll bar in.
+        let across = (pane.width() - 1.0) / (l.width as f32).max(1.0);
+        let down = (pane.height() - 1.0) / (l.height as f32).max(1.0);
+        across.min(down).clamp(0.01, 1.0)
+    }
+
     /// The identity of the raster this document would present right now.
     fn canvas_key(
         &self,
@@ -2235,9 +2278,10 @@ impl ProtocolDoc {
     ) -> (CanvasKey, PixelSize) {
         let (_, flow) = self.model.layout_key();
         let l = self.model.layout();
+        let scale = self.graph_scale();
         let dev = PixelSize {
-            width: ((l.width as f32) * ppp).round().max(1.0) as u32,
-            height: ((l.height as f32) * ppp).round().max(1.0) as u32,
+            width: ((l.width as f32) * scale * ppp).round().max(1.0) as u32,
+            height: ((l.height as f32) * scale * ppp).round().max(1.0) as u32,
         };
         let picked_step_hash = hash_opt_step(self.model.picked_step());
         (
@@ -2251,6 +2295,7 @@ impl ProtocolDoc {
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
+                detail: GraphDetail::for_scale(scale),
                 showing: match &self.returns_to {
                     Some(crate::window::CanvasHolds::View { node, view }) => self
                         .model
@@ -2297,6 +2342,7 @@ impl ProtocolDoc {
         if self.canvas.presented(&key) {
             return;
         }
+        let scale = self.graph_scale();
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
@@ -2327,11 +2373,13 @@ impl ProtocolDoc {
                 row_counts: Some(&row_counts),
                 warning_badges: Some(&warning_badges),
             };
-            brightfield_render::asset_scene::render_asset_graph_with_marks(
+            brightfield_render::asset_scene::detail::render_asset_graph_at_scale(
                 &mut s,
                 self.model.layout(),
                 self.model.displayed_graph(),
                 &graph_marks,
+                &self.model.stage_hulls(),
+                scale,
                 mode.is_dark(),
             );
             let mut scaled = vello::Scene::new();

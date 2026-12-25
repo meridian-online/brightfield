@@ -147,13 +147,17 @@ fn v_cycles_three_views() {
 #[test]
 fn each_view_has_a_key_of_its_own() {
     let mut win = Window::over_fixture();
-    for (key, view) in [
-        (egui::Key::Num3, ModelView::File),
-        (egui::Key::Num2, ModelView::List),
-        (egui::Key::Num1, ModelView::Diagram),
+    for (digit, key, view) in [
+        ("3", egui::Key::Num3, ModelView::File),
+        ("2", egui::Key::Num2, ModelView::List),
+        ("1", egui::Key::Num1, ModelView::Diagram),
     ] {
-        win.key(key);
-        assert_eq!(win.pane().view, view, "{key:?}");
+        win.frame(vec![
+            press(key, egui::Modifiers::NONE),
+            egui::Event::Text(digit.to_owned()),
+        ]);
+        win.frame(Vec::new());
+        assert_eq!(win.pane().view, view, "{digit}");
         assert_eq!(win.pane().drawn().view, Some(view));
     }
 }

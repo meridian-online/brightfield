@@ -14,6 +14,7 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
+use crate::layout::Insets;
 use crate::scale::{
     apply_colour_override, ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
@@ -422,6 +423,15 @@ pub trait MarkRenderer {
     /// ([`crate::scene::complete_ramps`]).
     fn ramp_channel(&self) -> Option<Channel> {
         None
+    }
+
+    /// How far, in pixels, this mark's drawing reaches past the place its row
+    /// stands at, on each side it is moved towards. The plot's inset keeps that
+    /// room at each end of a continuous axis, so the figure over the tallest bar
+    /// is inside the frame the marks are clipped at. Zero for a mark drawn where
+    /// its row stands, which the default inset has room for.
+    fn reach(&self, _batch: &RecordBatch, _channel_map: &ChannelMap) -> Insets {
+        Insets::default()
     }
 
     /// Contribute positional scales this mark needs but that generic column
@@ -1562,6 +1572,10 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn ramp_channel(&self) -> Option<Channel> {
         self.inner.ramp_channel()
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        self.inner.reach(batch, channel_map)
     }
 
     fn augment_scales(

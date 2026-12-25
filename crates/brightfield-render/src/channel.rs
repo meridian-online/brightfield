@@ -25,6 +25,11 @@ use peniko::Color;
 /// channel is read from this column, not a user column.
 const AGGREGATE_COUNT_COL: &str = "__bf_count";
 
+/// Reserved output column a summarised `text` mark's label comes back under.
+/// Must match `brightfield-sql`'s `LABEL_COL`. It has a name of its own because
+/// a label may summarise the very column its axis does, by another function.
+pub(crate) const AGGREGATE_LABEL_COL: &str = "__bf_label";
+
 /// Reserved HIGH bin-edge columns a binned rect's lowerer emits, one per axis.
 /// Must match `brightfield-sql`'s `BIN_HI_X_COL` / `BIN_HI_Y_COL`. The LOW edge
 /// carries the source column's own name, so it needs no reserved name here.
@@ -903,6 +908,7 @@ impl ChannelMap {
                     // renderer then reads it like any numeric fill column.
                     ValueOrParamRef::Value(SpecValue::Aggregate { func, column }) => {
                         let col = match func {
+                            _ if *ch == Channel::Text => AGGREGATE_LABEL_COL.to_string(),
                             AggregateFunc::Count => AGGREGATE_COUNT_COL.to_string(),
                             AggregateFunc::Sum
                             | AggregateFunc::Avg

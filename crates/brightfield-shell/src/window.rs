@@ -67,7 +67,6 @@ use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_keys::Frecency;
 use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
-use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{
     chrome, DirtyTracker, ItemId, ItemMap, PaneKey, RunState, SavedLayout, StatusEntry, Subject,
@@ -1151,6 +1150,11 @@ pub struct MeridianApp {
     rename_chart_binding: Option<&'static str>,
     /// The registry's `add-chart-to-dashboard` keystroke, read once.
     add_to_dashboard_binding: Option<&'static str>,
+    /// The registry's `paste-table` keystroke, read once.
+    paste_table_binding: Option<&'static str>,
+    /// How many more frames to wait for the clipboard text a click asked for;
+    /// `None` when no paste is awaited.
+    paste_awaited: Option<u8>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -1981,6 +1985,11 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == dashboard_add_sheet::ADD_TO_DASHBOARD)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_table_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == crate::paste_table::PASTE_TABLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            paste_awaited: None,
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
@@ -3523,9 +3532,12 @@ impl MeridianApp {
             }
         }
         if let Some(band) = &self.charts.shelf.drawn {
-            controls.extend(ShelfChannel::ALL.iter().map(|channel| {
-                chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
-            }));
+            controls.extend(
+                band.channels
+                    .iter()
+                    .zip(&band.cells)
+                    .map(|(channel, cell)| chrome::NamedControl::labelled(*cell, channel.word())),
+            );
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {
@@ -3747,6 +3759,7 @@ mod column_profiles;
 mod credentials_state;
 mod dashboard_add_sheet;
 mod destination;
+mod paste_sheet;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3764,6 +3777,7 @@ mod grants;
 mod grid_pane;
 mod join_workbench;
 mod keys;
+mod marks_sheet;
 mod menus;
 mod model_pane;
 mod node_move;

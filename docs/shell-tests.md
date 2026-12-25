@@ -98,7 +98,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 199 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 202 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -203,6 +203,9 @@ Things the audit saw and left alone:
 | `gallery_vertical_tab_light` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The vertical tab specimen in this theme. (judged as class, PNG not opened) |
 | `geo_quantile_dark` | `geo_quantile_baseline.rs::the_quartile_choropleth_dark_baseline` | keep | The same choropleth and legend in dark. |
 | `geo_quantile_light` | `geo_quantile_baseline.rs::the_quartile_choropleth_light_baseline` | keep | Whole window at 1032x660 over `examples/geo-quantile.yaml`: four region fills in the quantile ramp and the stepped legend with five edge labels. |
+| `graph_fit_names_dark` | `graph_fit_baseline.rs::a_fitted_graph_names_its_nodes_in_dark` | keep | Whole window at 1440x900 with the `edgar_gleif` graph fully open, fitted and flowing down, over a run in which one step failed: each node as its name on a plane tinted by how its step ran, names on two lines or cut in the middle. |
+| `graph_fit_names_light` | `graph_fit_baseline.rs::a_fitted_graph_names_its_nodes_in_light` | keep | The same graph and run in light, flowing across. |
+| `graph_fit_stages_light` | `graph_fit_baseline.rs::a_fitted_graph_too_small_for_names_shows_its_stages` | keep | The same graph and run in a 900x700 window: one tinted shape per stage, every stage name drawn over the shapes it overlaps, and the ring round the selected node's stage. |
 | `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
 | `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
 | `legend_hero_diverging_dark` | `legend_baseline.rs::the_diverging_hero_legend_dark_baseline` | keep | The same in dark, where the ramp's midpoint ink differs (dark middle rather than white). |
