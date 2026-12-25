@@ -916,7 +916,8 @@ fn a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads() {
     win.show_chart();
     assert_eq!(win.app.chart_doc().composed.plots.len(), 3);
 
-    win.click(0, 0.5);
+    // The middle of one of the 90 bars, and not the gap beside it.
+    win.click(0, 45.5 / 90.0);
 
     let held = win
         .app
@@ -969,7 +970,8 @@ east,4
     win.app.open_data_file(&ctx, &plain.to_string_lossy());
     win.settle();
     win.show_chart();
-    win.click(0, 0.5);
+    // Inside even the shortest of the bars, which lie across.
+    win.click(0, 0.2);
     let held = win
         .app
         .chart_doc()

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Point;
+use kurbo::{BezPath, Point};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
@@ -104,6 +104,76 @@ pub(crate) fn stacked_area_extent(
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
+/// One band of an area mark.
+pub(super) struct AreaShape {
+    /// The row at the start of the band, whose colour it is drawn in.
+    pub(super) row: usize,
+    /// The first of the band's rows in the batch.
+    pub(super) first: usize,
+    pub(super) path: BezPath,
+}
+
+/// The bands an area mark fills, in drawing order. `None` for a mark with no
+/// place on an axis, or with a band scale on one.
+pub(super) fn area_shapes(
+    axis: AreaAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<AreaShape>> {
+    let (x_col, y_col) = (channel_map.get(Channel::X)?, channel_map.get(Channel::Y)?);
+    let (x_scale, y_scale) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    if matches!(x_scale, Scale::Band { .. }) || matches!(y_scale, Scale::Band { .. }) {
+        return None;
+    }
+    let (x_vals, y_vals) = (column_as_f64(batch, x_col)?, column_as_f64(batch, y_col)?);
+
+    // Each row's place along the area, and the values its band runs
+    // between. A mark that splits its rows stacks one series on another.
+    let (along, values, along_scale, value_scale) = match axis {
+        AreaAxis::Y => (x_vals, y_vals, x_scale, y_scale),
+        AreaAxis::X => (y_vals, x_vals, y_scale, x_scale),
+    };
+    let colour = colour_channel(channel_map);
+    let spans = area_spans(batch, channel_map, &along, &values);
+    let placed = (0..batch.num_rows()).filter_map(|i| {
+        let (from, to) = spans[i]?;
+        Some((
+            i,
+            (
+                along_scale.map_f64(along[i]?),
+                value_scale.map_f64(from),
+                value_scale.map_f64(to),
+            ),
+        ))
+    });
+    let point = |along: f64, value: f64| match axis {
+        AreaAxis::Y => Point::new(along, value),
+        AreaAxis::X => Point::new(value, along),
+    };
+    let mut shapes = Vec::new();
+    for mut rows in split_into_series(batch, channel_map, colour, placed) {
+        // Order along the position axis (the scale is monotonic, so pixel
+        // order matches data order): x for areaY, y for areaX.
+        rows.sort_by(|(_, a), (_, b)| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if rows.len() < 2 {
+            continue;
+        }
+        let top: Vec<Point> = rows.iter().map(|(_, (a, _, to))| point(*a, *to)).collect();
+        let base: Vec<Point> = rows
+            .iter()
+            .map(|(_, (a, from, _))| point(*a, *from))
+            .collect();
+        let path = area_path(&top, &base, curve_of(channel_map));
+        shapes.push(AreaShape {
+            row: rows[0].0,
+            first: rows.iter().map(|(row, _)| *row).min().unwrap_or(rows[0].0),
+            path,
+        });
+    }
+    Some(shapes)
+}
+
 impl MarkRenderer for AreaRenderer {
     fn render(
         &self,
@@ -113,54 +183,8 @@ impl MarkRenderer for AreaRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
-        let x_col = match channel_map.get(Channel::X) {
-            Some(c) => c,
-            None => return,
-        };
-        let y_col = match channel_map.get(Channel::Y) {
-            Some(c) => c,
-            None => return,
-        };
-        let x_scale = match scales.get(Channel::X) {
-            Some(s) => s,
-            None => return,
-        };
-        let y_scale = match scales.get(Channel::Y) {
-            Some(s) => s,
-            None => return,
-        };
-
-        if matches!(x_scale, Scale::Band { .. }) || matches!(y_scale, Scale::Band { .. }) {
+        let Some(shapes) = area_shapes(self.axis, batch, channel_map, scales) else {
             return;
-        }
-
-        let (x_vals, y_vals) = match (column_as_f64(batch, x_col), column_as_f64(batch, y_col)) {
-            (Some(x), Some(y)) => (x, y),
-            _ => return,
-        };
-
-        // Each row's place along the area, and the values its band runs
-        // between. A mark that splits its rows stacks one series on another.
-        let (along, values, along_scale, value_scale) = match self.axis {
-            AreaAxis::Y => (x_vals, y_vals, x_scale, y_scale),
-            AreaAxis::X => (y_vals, x_vals, y_scale, x_scale),
-        };
-        let colour = colour_channel(channel_map);
-        let spans = area_spans(batch, channel_map, &along, &values);
-        let placed = (0..batch.num_rows()).filter_map(|i| {
-            let (from, to) = spans[i]?;
-            Some((
-                i,
-                (
-                    along_scale.map_f64(along[i]?),
-                    value_scale.map_f64(from),
-                    value_scale.map_f64(to),
-                ),
-            ))
-        });
-        let point = |along: f64, value: f64| match self.axis {
-            AreaAxis::Y => Point::new(along, value),
-            AreaAxis::X => Point::new(value, along),
         };
 
         let paint = Paint::of(
@@ -177,22 +201,7 @@ impl MarkRenderer for AreaRenderer {
         let filled = is_filled(channel_map, scales);
         let fill_colour = FillColour::of(scales, channel_map, batch);
         let outline = Outline::of(scales, channel_map, batch);
-        for mut rows in split_into_series(batch, channel_map, colour, placed) {
-            // Order along the position axis (the scale is monotonic, so pixel
-            // order matches data order): x for areaY, y for areaX.
-            rows.sort_by(|(_, a), (_, b)| {
-                a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            if rows.len() < 2 {
-                continue;
-            }
-            let top: Vec<Point> = rows.iter().map(|(_, (a, _, to))| point(*a, *to)).collect();
-            let base: Vec<Point> = rows
-                .iter()
-                .map(|(_, (a, from, _))| point(*a, *from))
-                .collect();
-            let path = area_path(&top, &base, curve_of(channel_map));
-            let row = rows[0].0;
+        for AreaShape { row, path, .. } in shapes {
             paint.draw(
                 scene,
                 row,

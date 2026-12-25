@@ -587,7 +587,33 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 3
 
-## DEV-0022 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target
+## DEV-0022 — nearest interactors — when a hovered row is published
+
+**Mosaic behaviour.** Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
+
+
+**Brightfield behaviour.** `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+
+
+**Rationale.** A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+
+
+**Conformance layers suppressed:** 4
+
+## DEV-0023 — toggle interactors — a click on a mark drawn behind
+
+**Mosaic behaviour.** Mosaic's toggle answers a click on an element of its own mark. A click on another mark of the plot is a click on empty space and clears the selection.
+
+
+**Brightfield behaviour.** A click on an earlier mark of the same plot that draws the same columns chooses that element's value. A click on any other mark, or on empty space, clears as Mosaic's does.
+
+
+**Rationale.** A filtered bar drawn over the whole one is one bar to a reader, and the part of the whole bar that shows is where they click to choose it.
+
+
+**Conformance layers suppressed:** 4
+
+## DEV-0024 — settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target
 
 **Mosaic behaviour.** Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link.
 
@@ -598,7 +624,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** Brightfield draws a chart in its own window, where a mark is not an element a browser can label or link. Opening a web address from a chart file somebody else wrote is a question of safety that a drawing option should not settle.
 
 
-## DEV-0023 — settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering
+## DEV-0025 — settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering
 
 **Mosaic behaviour.** `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
 
@@ -609,7 +635,7 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 **Rationale.** CSS needs a browser's style engine, and the hints are about a browser's rasteriser. Brightfield draws with neither. What charts set through `style` most, a font size, has an option of its own on a text mark.
 
 
-## DEV-0024 — typefaces: fontFamily and fontVariant
+## DEV-0026 — typefaces: fontFamily and fontVariant
 
 **Mosaic behaviour.** `fontFamily` names any typeface the reader's machine has, and `fontVariant`, with an axis's own forms such as `xFontVariant`, picks a variant of it, such as figures of equal width.
 

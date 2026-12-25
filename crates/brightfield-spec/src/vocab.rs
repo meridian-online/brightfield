@@ -235,6 +235,27 @@ impl MarkKind {
         matches!(self, Self::RectX | Self::RectY)
     }
 
+    /// Whether this kind draws a summary of its rows (a density, a grid of
+    /// counts, a fitted line) and so nothing that stands for one of them. A
+    /// click or a region has no element of it to pick.
+    #[must_use]
+    pub fn draws_a_summary(self) -> bool {
+        matches!(
+            self,
+            Self::Density
+                | Self::DensityX
+                | Self::DensityY
+                | Self::DenseLine
+                | Self::Heatmap
+                | Self::Contour
+                | Self::Raster
+                | Self::Hexbin
+                | Self::Hexgrid
+                | Self::RegressionX
+                | Self::RegressionY
+        )
+    }
+
     /// The channels a mark of this kind draws as bands of categories: a bar's
     /// band axis and both of a cell's axes, by wire name.
     ///
@@ -336,23 +357,19 @@ vocab_enum! {
         IntervalY => ("intervalY", Implemented),
         IntervalXY => ("intervalXY", Implemented),
         Interval => ("interval", Unimplemented),
-        // Demoted to Unimplemented (harden, 2026-07-02): parsed but unwired —
-        // `find_nearest` has no production caller and hover resolves `nearest:
-        // None`. See 2026-07-02-interactor-status-demotion.md.
-        Nearest => ("nearest", Unimplemented),
-        NearestX => ("nearestX", Unimplemented),
-        NearestY => ("nearestY", Unimplemented),
-        // toggleX/toggleY wired end-to-end (2026-07-03): each becomes
-        // a single-channel point selection (BrushKind::PointX/PointY) that drives
-        // an equality predicate through propagate_selection. `toggle` on a plot
-        // holding a `geo` mark is a click on a shape, which the parser lets
-        // through without a warning; on any other plot it stays Unimplemented
-        // until its value-pair producer lands.
-        Toggle => ("toggle", Unimplemented),
+        // A pointer at rest picks the row nearest it.
+        Nearest => ("nearest", Implemented),
+        NearestX => ("nearestX", Implemented),
+        NearestY => ("nearestY", Implemented),
+        // A click on a drawn element picks its values. A `toggle` that names no
+        // `channels`, on a plot holding a `geo` mark, is a click on a shape.
+        Toggle => ("toggle", Implemented),
         ToggleX => ("toggleX", Implemented),
         ToggleY => ("toggleY", Implemented),
+        ToggleZ => ("toggleZ", Implemented),
+        ToggleColor => ("toggleColor", Implemented),
         Highlight => ("highlight", Implemented),
-        Region => ("region", Unimplemented),
+        Region => ("region", Implemented),
         // Demoted to Unimplemented (harden, 2026-07-02): parsed but unwired —
         // apply_pan/apply_zoom/ChartState::set_navigation have no production
         // caller (no scroll/wheel handler; NavigationState is always None).
@@ -1185,31 +1202,6 @@ mod tests {
         }
     }
 
-    /// (ifb) — REVISED (harden, 2026-07-02). `Highlight` stays
-    /// `Implemented` (the renderer's `HighlightState` dim/emphasis is wired), but
-    /// `Nearest`/`NearestX`/`NearestY` are demoted to `Unimplemented`: parsed but
-    /// unwired (`find_nearest` has no production caller; hover resolves
-    /// `nearest: None`). See the demotion memo.
-    #[test]
-    fn feedback_variant_statuses_after_demotion() {
-        assert_eq!(
-            InteractorKind::Highlight.status(),
-            ImplStatus::Implemented,
-            "Highlight stays Implemented — its renderer HighlightState is wired"
-        );
-        for variant in [
-            InteractorKind::Nearest,
-            InteractorKind::NearestX,
-            InteractorKind::NearestY,
-        ] {
-            assert_eq!(
-                variant.status(),
-                ImplStatus::Unimplemented,
-                "{variant:?} is parsed but unwired — demoted until a hover handler consumes it"
-            );
-        }
-    }
-
     /// Input-widget status (recorded 2026-07-03; updated 2026-07-17).
     /// `InputKind::Slider` is Implemented (a hosted SliderElement drives its
     /// param through commit_slider → propagate_param → re-render) AND
@@ -1238,23 +1230,6 @@ mod tests {
             implemented,
             vec![InputKind::Menu, InputKind::Slider],
             "exactly Menu + Slider are implemented; Search/Table remain Unimplemented"
-        );
-    }
-
-    /// cfs point-selection (2026-07-03). `toggleX`/`toggleY` are
-    /// Implemented: each maps to a single-channel point selection
-    /// (BrushKind::PointX/PointY) that drives an equality predicate through
-    /// propagate_selection. `toggle` stays Unimplemented as a kind: only on a
-    /// plot holding a `geo` mark does the parser let it through, as a click on
-    /// a shape.
-    #[test]
-    fn toggle_x_y_implemented_toggle_deferred() {
-        assert_eq!(InteractorKind::ToggleX.status(), ImplStatus::Implemented);
-        assert_eq!(InteractorKind::ToggleY.status(), ImplStatus::Implemented);
-        assert_eq!(
-            InteractorKind::Toggle.status(),
-            ImplStatus::Unimplemented,
-            "toggle (both axes) stays deferred until its value-pair producer lands"
         );
     }
 

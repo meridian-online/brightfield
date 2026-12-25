@@ -900,6 +900,65 @@ pub(crate) fn operation_record_args(
     parsed.get("arguments")?.as_object().cloned()
 }
 
+/// What arc was asked to record for `model`, read from its `-- operation:`
+/// line: the operation, the tables it reads and its values, each as the
+/// command line takes it. A list is given as JSON, which arc reads back as the
+/// list it was. `None` for a model with no such line.
+#[must_use]
+pub fn recorded_request(model: &str) -> Option<crate::operation::StepRequest> {
+    let record = model
+        .lines()
+        .nth(1)?
+        .trim_start()
+        .strip_prefix(OPERATION_RECORD)?
+        .trim();
+    let record: serde_json::Value = serde_json::from_str(record).ok()?;
+    let on = record
+        .get("on")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let mut reads = Vec::new();
+    for (role, tables) in record
+        .get("reads")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let tables = match tables {
+            serde_json::Value::String(table) => vec![table.as_str()],
+            serde_json::Value::Array(tables) => tables.iter().filter_map(|t| t.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            // The table a step is on is its `table` role, written once.
+            if role == "table" && on.as_deref() == Some(table) {
+                continue;
+            }
+            reads.push((role.clone(), table.to_string()));
+        }
+    }
+    let args = record
+        .get("arguments")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let text = match value {
+                serde_json::Value::Null => return None,
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            Some((key.clone(), text))
+        })
+        .collect();
+    Some(crate::operation::StepRequest {
+        long_name: record.get("operation")?.as_str()?.to_string(),
+        on,
+        reads,
+        args,
+    })
+}
+
 /// Whether `model` is a step that writes a file, a folder or a remote address
 /// and makes no table: one `COPY ... TO`, after any `LOAD` and `SET VARIABLE`
 /// statements.
@@ -939,6 +998,11 @@ pub fn no_table_to(step: &str, act: &str) -> String {
 /// What a step that writes a file says in place of its rows when its model is
 /// no longer the one arc wrote for its record.
 pub const SINK_EDITED: &str = "This export step was edited by hand; Run writes its output.";
+
+/// What **Edit step** says of a step that writes a file and was edited by hand:
+/// arc will not write over SQL it did not write, so no form opens on it.
+pub const SINK_NOT_IN_A_FORM: &str =
+    "This step's SQL was edited by hand, so it is changed in the SQL editor and not in a form.";
 
 /// What a step that writes a file says in place of its rows when arc cannot
 /// give them: this build holds no operation of its name, or refuses its record.

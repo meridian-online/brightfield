@@ -69,11 +69,11 @@ pub struct BarRenderer {
 /// Where one row of a bar's batch is drawn along the value axis, in the value's
 /// own units.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct BarSpan {
+pub(super) struct BarSpan {
     /// The end nearer the baseline: zero for a row that is not stacked.
-    from: f64,
+    pub(super) from: f64,
     /// The end away from it.
-    to: f64,
+    pub(super) to: f64,
     /// Whether this is the outermost row of its stack, which is where the
     /// stack's label goes.
     outermost: bool,
@@ -85,7 +85,7 @@ struct BarSpan {
 /// order the batch holds them, those below zero downwards from the baseline and
 /// the rest upwards, as Observable Plot's `stackY` lays them. Without it each
 /// row runs from zero.
-fn bar_spans(
+pub(super) fn bar_spans(
     bands: &[Option<String>],
     values: &[Option<f64>],
     stacked: bool,

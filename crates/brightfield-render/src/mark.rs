@@ -26,6 +26,7 @@ mod cell;
 mod contour;
 mod density;
 mod dot;
+mod drawn;
 mod geo;
 mod heatmap;
 mod hexbin;
@@ -48,6 +49,7 @@ pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
+pub use drawn::{band_keys, elements, row_points};
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,

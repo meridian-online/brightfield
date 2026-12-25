@@ -538,6 +538,26 @@ deviations:
       - facet-interval.yaml
     conformance_layers_suppressed: [3]
   - id: DEV-0022
+    surface: "nearest interactors — when a hovered row is published"
+    mosaic_behaviour: |
+      Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
+    brightfield_behaviour: |
+      `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+    rationale: |
+      A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+    affected_specs: []
+    conformance_layers_suppressed: [4]
+  - id: DEV-0023
+    surface: "toggle interactors — a click on a mark drawn behind"
+    mosaic_behaviour: |
+      Mosaic's toggle answers a click on an element of its own mark. A click on another mark of the plot is a click on empty space and clears the selection.
+    brightfield_behaviour: |
+      A click on an earlier mark of the same plot that draws the same columns chooses that element's value. A click on any other mark, or on empty space, clears as Mosaic's does.
+    rationale: |
+      A filtered bar drawn over the whole one is one bar to a reader, and the part of the whole bar that shows is where they click to choose it.
+    affected_specs: []
+    conformance_layers_suppressed: [4]
+  - id: DEV-0024
     surface: "settings for a web page: ariaLabel, ariaDescription, ariaHidden, pointerEvents, href and target"
     mosaic_behaviour: |
       Mosaic hands these to Observable Plot, which writes them on the SVG elements it makes. `ariaLabel`, `ariaDescription` and `ariaHidden`, and an axis's own forms such as `xAriaLabel`, tell a screen reader about an element. `pointerEvents` tells the browser whether an element takes a click. `href` and `target` wrap a mark in a link.
@@ -547,7 +567,7 @@ deviations:
       Brightfield draws a chart in its own window, where a mark is not an element a browser can label or link. Opening a web address from a chart file somebody else wrote is a question of safety that a drawing option should not settle.
     affected_specs: []
     conformance_layers_suppressed: []
-  - id: DEV-0023
+  - id: DEV-0025
     surface: "settings for a browser's drawing: style, imageFilter, shapeRendering and imageRendering"
     mosaic_behaviour: |
       `style` puts CSS on the whole plot and `imageFilter` a CSS filter on a mark. `shapeRendering` and `imageRendering` are hints to the browser about smoothing edges and enlarged pictures.
@@ -557,7 +577,7 @@ deviations:
       CSS needs a browser's style engine, and the hints are about a browser's rasteriser. Brightfield draws with neither. What charts set through `style` most, a font size, has an option of its own on a text mark.
     affected_specs: []
     conformance_layers_suppressed: []
-  - id: DEV-0024
+  - id: DEV-0026
     surface: "typefaces: fontFamily and fontVariant"
     mosaic_behaviour: |
       `fontFamily` names any typeface the reader's machine has, and `fontVariant`, with an axis's own forms such as `xFontVariant`, picks a variant of it, such as figures of equal width.

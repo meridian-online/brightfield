@@ -138,6 +138,7 @@ impl AdvisoryKind {
             | ParseWarning::ParamTypeMismatch { .. }
             | ParseWarning::InteractorBindingMissing { .. }
             | ParseWarning::InteractorBindingNonSelection { .. }
+            | ParseWarning::InteractorChannelMissing { .. }
             | ParseWarning::LegendBindingMissing { .. }
             | ParseWarning::LegendBindingNonSelection { .. }
             | ParseWarning::LegendBindingNonCrossfilter { .. }
@@ -539,6 +540,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::MarkCannotProject { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
         ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
+        | ParseWarning::InteractorChannelMissing { interactor, .. }
         | ParseWarning::BrushOnSplitPlot { interactor } => interactor.clone(),
         // The widget the author asked for by name, so the banner names
         // something they can search their own file for.
@@ -562,6 +564,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::HighlightOnNonAdditiveAggregate { .. } => "mark",
         ParseWarning::InteractorBindingMissing { .. }
         | ParseWarning::InteractorBindingNonSelection { .. }
+        | ParseWarning::InteractorChannelMissing { .. }
         | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
         | ParseWarning::BrushOnSplitPlot { .. }
         | ParseWarning::HighlightBindingMissing { .. }

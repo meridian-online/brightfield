@@ -23,7 +23,7 @@ use super::{
 /// read as numbers or has no `Channel::R` scale (for example a text column, a
 /// missing column, or an unaggregated `{count:}`), falls back to `DOT_RADIUS`
 /// so the layer still draws instead of disappearing.
-enum DotRadius<'a> {
+pub(super) enum DotRadius<'a> {
     Constant(f64),
     Scaled {
         values: Vec<Option<f64>>,
@@ -32,7 +32,7 @@ enum DotRadius<'a> {
 }
 
 impl<'a> DotRadius<'a> {
-    fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(super) fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(col) = channel_map.get(Channel::R) {
             if let (Some(values), Some(scale)) = (column_as_f64(batch, col), scales.get(Channel::R))
             {
@@ -46,7 +46,7 @@ impl<'a> DotRadius<'a> {
         Self::Constant(DOT_RADIUS)
     }
 
-    fn radius(&self, row: usize) -> Option<f64> {
+    pub(super) fn radius(&self, row: usize) -> Option<f64> {
         let r = match self {
             Self::Constant(r) => *r,
             Self::Scaled { values, scale } => {
@@ -60,7 +60,7 @@ impl<'a> DotRadius<'a> {
         (r.is_finite() && r > 0.0).then_some(r)
     }
 
-    fn is_channel(&self) -> bool {
+    pub(super) fn is_channel(&self) -> bool {
         matches!(self, Self::Scaled { .. })
     }
 }
@@ -77,7 +77,7 @@ impl<'a> DotRadius<'a> {
 /// has no work to do on a projected axis. `None` means the row does not draw —
 /// either a coordinate is missing, or the projection has no position for it (see
 /// [`Projection::project`]).
-fn dot_position(
+pub(super) fn dot_position(
     projection: Option<Projection>,
     x_scale: &Scale,
     y_scale: &Scale,

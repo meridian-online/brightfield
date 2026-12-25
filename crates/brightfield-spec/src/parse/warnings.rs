@@ -115,6 +115,18 @@ pub enum ParseWarning {
         name: String,
     },
 
+    /// A click, a hover or a region publishes the value of a channel that no
+    /// mark of its plot it can pick from draws a column on, so it has nothing
+    /// to publish. A click and a region cannot pick from a mark that draws a
+    /// summary of its rows.
+    /// `channel` is `channels` when the file names none and has to.
+    InteractorChannelMissing {
+        /// The interactor kind's wire name.
+        interactor: String,
+        /// The channel, or `channels`.
+        channel: String,
+    },
+
     /// A legend's `as:` references a param name that is not declared in
     /// `params:`. The legend stays display-only — unlike
     /// interactors, a legend producer binding requires a declared selection
@@ -908,6 +920,22 @@ impl fmt::Display for ParseWarning {
                 "An interactive selection references `{name}`, which `params:` declares as a \
                  value, not a selection."
             ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } if channel == "channels" => write!(
+                f,
+                "The interaction `{interactor}` needs `channels:` to say which columns it \
+                 filters by, so it does nothing."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } => write!(
+                f,
+                "The interaction `{interactor}` filters by `{channel}`, which no mark it can \
+                 pick from sets to a column, so it does nothing."
+            ),
             Self::LegendBindingMissing { name } => write!(
                 f,
                 "The legend references `{name}`, which is not declared under `params:`, so \
@@ -1278,6 +1306,10 @@ mod tests {
             },
             W::InteractorBindingMissing { name: s("brush") },
             W::InteractorBindingNonSelection { name: s("brush") },
+            W::InteractorChannelMissing {
+                interactor: s("region"),
+                channel: s("z"),
+            },
             W::LegendBindingMissing { name: s("brush") },
             W::LegendBindingNonSelection { name: s("brush") },
             W::UnknownAggregate {
@@ -1433,20 +1465,27 @@ mod tests {
     /// standard retires, and stays short enough for a tile's note band.
     #[test]
     fn every_warning_is_a_plain_sentence() {
-        let all = one_of_each();
+        let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 50, "one of each variant");
-        // A setting left out has a sentence for each reason.
-        let other_reasons = [
-            ("imageFilter", ExceptionReason::BrowserDrawing),
-            ("fontFamily", ExceptionReason::Typeface),
-        ]
-        .map(|(setting, reason)| ParseWarning::SettingLeftOut {
-            setting: setting.to_string(),
-            reason,
+        assert_eq!(all.len(), 51, "one of each variant");
+        // Said in other words when it is `channels:` itself that is missing.
+        all.push(ParseWarning::InteractorChannelMissing {
+            interactor: "toggle".to_string(),
+            channel: "channels".to_string(),
         });
-        for warning in all.iter().chain(&other_reasons) {
+        // A setting left out has a sentence for each reason.
+        all.extend(
+            [
+                ("imageFilter", ExceptionReason::BrowserDrawing),
+                ("fontFamily", ExceptionReason::Typeface),
+            ]
+            .map(|(setting, reason)| ParseWarning::SettingLeftOut {
+                setting: setting.to_string(),
+                reason,
+            }),
+        );
+        for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");
             assert!(

@@ -44,9 +44,9 @@ impl ExceptionReason {
     #[must_use]
     pub fn deviation_id(self) -> &'static str {
         match self {
-            Self::WebPage => "DEV-0022",
-            Self::BrowserDrawing => "DEV-0023",
-            Self::Typeface => "DEV-0024",
+            Self::WebPage => "DEV-0024",
+            Self::BrowserDrawing => "DEV-0025",
+            Self::Typeface => "DEV-0026",
         }
     }
 }

@@ -36,6 +36,59 @@ pub struct LineRenderer {
     pub scheme: SequentialScheme,
 }
 
+/// The points of each line a mark draws, with the row each came from, in the
+/// order they are joined. `None` for a mark with no place on an axis.
+pub(super) fn line_series(
+    axis: LineAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Vec<(usize, Point)>>> {
+    let (x_col, y_col) = (channel_map.get(Channel::X)?, channel_map.get(Channel::Y)?);
+    let (x_scale, y_scale) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    // A position is a number (or microsecond instant) on a continuous or
+    // time scale, and a category on a band one (for example when a line
+    // shares a `DATE` or category band with a bar).
+    let (x_f64, x_str) = (
+        column_as_f64(batch, x_col),
+        position_keys(batch, x_col, x_scale),
+    );
+    let (y_f64, y_str) = (
+        column_as_f64(batch, y_col),
+        position_keys(batch, y_col, y_scale),
+    );
+    let position = |scale: &Scale,
+                    nums: &Option<Vec<Option<f64>>>,
+                    strs: &Option<Vec<Option<String>>>,
+                    i: usize| {
+        resolve_position(
+            scale,
+            nums.as_ref().and_then(|v| v[i]),
+            strs.as_ref().and_then(|v| v[i].as_deref()),
+        )
+    };
+
+    // A row with no place on an axis is left out of its line.
+    let placed = (0..batch.num_rows()).filter_map(|i| {
+        let x = position(x_scale, &x_f64, &x_str, i)?;
+        let y = position(y_scale, &y_f64, &y_str, i)?;
+        Some((i, Point::new(x, y)))
+    });
+    let mut series = split_into_series(batch, channel_map, Channel::Stroke, placed);
+    for points in &mut series {
+        // Sort along the position axis (pixel order matches data order
+        // since the scale is monotonic): x for line and lineY, y for lineX.
+        points.sort_by(|(_, a), (_, b)| {
+            match axis {
+                LineAxis::Y => a.x.partial_cmp(&b.x),
+                LineAxis::X => a.y.partial_cmp(&b.y),
+            }
+            .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    Some(series)
+}
+
 impl MarkRenderer for LineRenderer {
     fn ramp_channels(&self) -> &'static [Channel] {
         &[Channel::Stroke]
@@ -63,64 +116,9 @@ impl MarkRenderer for LineRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
-        let x_col = match channel_map.get(Channel::X) {
-            Some(c) => c,
-            None => return,
+        let Some(series) = line_series(self.axis, batch, channel_map, scales) else {
+            return;
         };
-        let y_col = match channel_map.get(Channel::Y) {
-            Some(c) => c,
-            None => return,
-        };
-        let x_scale = match scales.get(Channel::X) {
-            Some(s) => s,
-            None => return,
-        };
-        let y_scale = match scales.get(Channel::Y) {
-            Some(s) => s,
-            None => return,
-        };
-
-        // A position is a number (or microsecond instant) on a continuous or
-        // time scale, and a category on a band one (for example when a line
-        // shares a `DATE` or category band with a bar).
-        let (x_f64, x_str) = (
-            column_as_f64(batch, x_col),
-            position_keys(batch, x_col, x_scale),
-        );
-        let (y_f64, y_str) = (
-            column_as_f64(batch, y_col),
-            position_keys(batch, y_col, y_scale),
-        );
-        let position = |scale: &Scale,
-                        nums: &Option<Vec<Option<f64>>>,
-                        strs: &Option<Vec<Option<String>>>,
-                        i: usize| {
-            resolve_position(
-                scale,
-                nums.as_ref().and_then(|v| v[i]),
-                strs.as_ref().and_then(|v| v[i].as_deref()),
-            )
-        };
-
-        // A row with no place on an axis is left out of its line.
-        let placed = (0..batch.num_rows()).filter_map(|i| {
-            let x = position(x_scale, &x_f64, &x_str, i)?;
-            let y = position(y_scale, &y_f64, &y_str, i)?;
-            Some((i, Point::new(x, y)))
-        });
-        let mut series = split_into_series(batch, channel_map, Channel::Stroke, placed);
-        for points in &mut series {
-            // Sort along the position axis (pixel order matches data order
-            // since the scale is monotonic): x for line and lineY, y for lineX.
-            points.sort_by(|(_, a), (_, b)| {
-                match self.axis {
-                    LineAxis::Y => a.x.partial_cmp(&b.x),
-                    LineAxis::X => a.y.partial_cmp(&b.y),
-                }
-                .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
-
         let painter = LinePainter::of(batch, channel_map, scales, LINE_STROKE_WIDTH);
         for points in &series {
             painter.draw(scene, points);

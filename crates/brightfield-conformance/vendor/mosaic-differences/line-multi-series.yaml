@@ -33,8 +33,3 @@
   mosaic: linear 0 to 17
   brightfield: linear 2.1 to 17
   cause: common-marks
-- layer: 4
-  at: plot 1, interactor 1, point at
-  mosaic: $curr is Bethesda-Rockville-Frederick, MD Met Div
-  brightfield: no gesture on the plot
-  cause: interactions

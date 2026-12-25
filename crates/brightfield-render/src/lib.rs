@@ -28,6 +28,7 @@ pub mod model_scene;
 pub mod nearest;
 pub(crate) mod paint;
 pub mod past_ends;
+pub mod pick;
 pub mod regions;
 pub mod sample_notice;
 pub mod sample_policy;

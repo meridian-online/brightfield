@@ -12,7 +12,7 @@
   at: plot 1, mark 3 (geo), target
   mosaic: _blank
   brightfield: not read
-  cause: DEV-0022
+  cause: DEV-0024
 - layer: 3
   at: plot 1, mark 3 (geo), r
   mosaic: 352 values, 281.838 to 10000000, sum 30534500
@@ -27,7 +27,7 @@
   at: plot 1, mark 3 (geo), href
   mosaic: '352 values, 352 different: https://earthquake.usgs.gov/earthquakes/eventpage/ak02410h1tlw x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410mid1x x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovazu x1'
   brightfield: not read
-  cause: DEV-0022
+  cause: DEV-0024
 - layer: 3
   at: plot 1, r scale
   mosaic: pow 0 to 10000000
