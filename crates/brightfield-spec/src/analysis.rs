@@ -2058,9 +2058,11 @@ impl From<&BinOperand> for ChannelField {
 /// expression. The private `positional_column` in this module states why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelColumns {
-    /// Field for the x channel (the first child mark whose `x:` names one).
+    /// Field for the x channel, from the mark nearest before the interactor
+    /// whose `x:` names one, or else from the marks after it.
     pub x: Option<ChannelField>,
-    /// Field for the y channel (the first child mark whose `y:` names one).
+    /// Field for the y channel, from the mark nearest before the interactor
+    /// whose `y:` names one, or else from the marks after it.
     pub y: Option<ChannelField>,
 }
 
