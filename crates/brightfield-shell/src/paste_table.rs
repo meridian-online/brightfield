@@ -125,14 +125,16 @@ fn split(text: &str, separator: Separator) -> Vec<Vec<String>> {
 ///
 /// Ditto marks come in runs, and one would close at the next with the cells
 /// between them inside it. So among tabs a quote with nothing after it in its
-/// cell opens no value that holds a tab.
+/// cell opens no value that holds a tab, or line breaks alone.
 fn closes(mut rest: std::iter::Peekable<std::str::Chars<'_>>, sep: char) -> bool {
     let alone = sep == '\t' && matches!(rest.peek(), Some('\t' | '\n' | '\r'));
+    let mut blank = true;
     while let Some(c) = rest.next() {
-        if alone && c == '\t' {
+        if alone && (c == '\t' || (c == '"' && blank)) {
             return false;
         }
         if c != '"' {
+            blank &= matches!(c, '\n' | '\r');
             continue;
         }
         match rest.peek() {
@@ -460,6 +462,15 @@ mod tests {
         assert_eq!(table.rows(), [["Bolt", "1"], ["\"", "2"], ["\"", "3"]]);
         let table = read("n\titem\n1\tBolt\n2\t\"\n3\t\"\n");
         assert_eq!(table.rows(), [["1", "Bolt"], ["2", "\""], ["3", "\""]]);
+        for end in ["\n", "\r\n"] {
+            let text = ["item\tcolour", "Bolt\tred", "\"\t\"", "\"\t\""].join(end);
+            let table = read(&text);
+            assert_eq!(table.columns(), ["item", "colour"]);
+            assert_eq!(table.rows(), [["Bolt", "red"], ["\"", "\""], ["\"", "\""]]);
+        }
+        // A cell that starts with a line break is still one cell.
+        let table = read("a\tb\n\"\nfoo\"\t1");
+        assert_eq!(table.rows(), [["\nfoo", "1"]]);
         let table = read("a\tb\n\"\"\t\"x\"\n");
         assert_eq!(table.rows(), [["", "x"]]);
     }
