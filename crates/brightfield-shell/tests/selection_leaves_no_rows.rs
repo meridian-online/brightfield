@@ -199,6 +199,28 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
 ",
         ),
         (
+            "one dot at the medians",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: { median: temp }
+        y: { median: load }
+",
+        ),
+        (
+            "dots under their medians",
+            r"
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: temp
+        y: load
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: { median: temp }
+        y: { median: load }
+",
+        ),
+        (
             "hexagons over their mesh",
             r"
       - mark: hexbin

@@ -1947,23 +1947,27 @@ const LABEL_COL: &str = "__bf_label";
 /// The aggregate a summarised `text` mark writes as its label, returned as
 /// [`LABEL_COL`].
 pub(crate) fn label_aggregate(mark: &Mark) -> Option<AggregateExpr> {
-    (mark.kind == MarkKind::Text)
-        .then(|| opt_aggregate(&mark.options, "text"))
-        .flatten()
-        .map(|agg| match hex_aggregate_expr(&agg) {
-            // The smallest or largest of a column is one of its own values, so
-            // it keeps the column's type: a label may be a date or a word,
-            // which no cast makes a number.
-            AggregateExpr::Call(call) => AggregateExpr::Call(AggregateCall {
-                cast: match agg.0 {
-                    AggregateFunc::Min | AggregateFunc::Max => None,
-                    _ => call.cast,
-                },
-                alias: Some(LABEL_COL.to_string()),
-                ..call
-            }),
-            raw @ AggregateExpr::Raw(_) => raw,
-        })
+    let ValueOrParamRef::Value(SpecValue::Aggregate { func, column }) = mark.options.get("text")?
+    else {
+        return None;
+    };
+    if mark.kind != MarkKind::Text {
+        return None;
+    }
+    Some(match hex_aggregate_expr(&(*func, column.clone())) {
+        // The smallest or largest of a column is one of its own values, so
+        // it keeps the column's type: a label may be a date or a word,
+        // which no cast makes a number.
+        AggregateExpr::Call(call) => AggregateExpr::Call(AggregateCall {
+            cast: match func {
+                AggregateFunc::Min | AggregateFunc::Max => None,
+                _ => call.cast,
+            },
+            alias: Some(LABEL_COL.to_string()),
+            ..call
+        }),
+        raw @ AggregateExpr::Raw(_) => raw,
+    })
 }
 
 impl MarkLower for SummaryLowerer {

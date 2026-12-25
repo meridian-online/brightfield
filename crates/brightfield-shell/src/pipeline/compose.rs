@@ -287,11 +287,21 @@ pub(super) struct Unselected {
 /// source rows. A fitted line answers one row whatever it is fitted to, and
 /// over no rows the extents in it are null
 /// (the fitted line in
-/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`). So does
+/// a mark with an aggregate on each axis, whose place is then null.
 fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     let fitted = matches!(kind, MarkKind::RegressionX | MarkKind::RegressionY);
+    let unplaced = |batch: &RecordBatch| {
+        batch.num_rows() == 1
+            && ["x", "y"].iter().any(|axis| {
+                batch
+                    .column_by_name(&brightfield_spec::transform::computed_column(axis))
+                    .is_some_and(|at| at.null_count() == 1)
+            })
+    };
     batches.iter().all(|batch| {
         batch.num_rows() == 0
+            || unplaced(batch)
             || fitted
                 && batch
                     .column_by_name("x_min")
