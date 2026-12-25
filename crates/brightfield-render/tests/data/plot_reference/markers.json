@@ -1,0 +1,827 @@
+{
+ "arrow": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-1"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-2"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-1)",
+    "marker-mid": "url(#plot-marker-2)",
+    "marker-end": "url(#plot-marker-3)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "arrow-reverse": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto-start-reverse",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-4"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto-start-reverse",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-5"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "orient": "auto-start-reverse",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "id": "plot-marker-6"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M-1.5,-3l3,3l-3,3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-4)",
+    "marker-mid": "url(#plot-marker-5)",
+    "marker-end": "url(#plot-marker-6)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "dot": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "fill": "red",
+    "stroke": "none",
+    "id": "plot-marker-7"
+   }
+  },
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "r": "2.5"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-7)",
+    "marker-mid": "url(#plot-marker-7)",
+    "marker-end": "url(#plot-marker-7)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "circle": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "fill": "red",
+    "stroke": "var(--plot-background)",
+    "stroke-width": "1.5",
+    "id": "plot-marker-8"
+   }
+  },
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "r": "3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-8)",
+    "marker-mid": "url(#plot-marker-8)",
+    "marker-end": "url(#plot-marker-8)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "circle-fill": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "fill": "red",
+    "stroke": "var(--plot-background)",
+    "stroke-width": "1.5",
+    "id": "plot-marker-9"
+   }
+  },
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "r": "3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-9)",
+    "marker-mid": "url(#plot-marker-9)",
+    "marker-end": "url(#plot-marker-9)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "circle-stroke": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-5 -5 10 10",
+    "markerWidth": "6.67",
+    "markerHeight": "6.67",
+    "fill": "var(--plot-background)",
+    "stroke": "red",
+    "stroke-width": "1.5",
+    "id": "plot-marker-10"
+   }
+  },
+  {
+   "tag": "circle",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "r": "3"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-10)",
+    "marker-mid": "url(#plot-marker-10)",
+    "marker-end": "url(#plot-marker-10)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "tick": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "auto",
+    "stroke": "red",
+    "id": "plot-marker-11"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "auto",
+    "stroke": "red",
+    "id": "plot-marker-12"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "auto",
+    "stroke": "red",
+    "id": "plot-marker-13"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-11)",
+    "marker-mid": "url(#plot-marker-12)",
+    "marker-end": "url(#plot-marker-13)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "tick-x": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "90",
+    "stroke": "red",
+    "id": "plot-marker-14"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "90",
+    "stroke": "red",
+    "id": "plot-marker-15"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "90",
+    "stroke": "red",
+    "id": "plot-marker-16"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-14)",
+    "marker-mid": "url(#plot-marker-15)",
+    "marker-end": "url(#plot-marker-16)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ],
+ "tick-y": [
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "0",
+    "stroke": "red",
+    "id": "plot-marker-17"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "0",
+    "stroke": "red",
+    "id": "plot-marker-18"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "marker",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "viewBox": "-3 -3 6 6",
+    "markerWidth": "6",
+    "markerHeight": "6",
+    "orient": "0",
+    "stroke": "red",
+    "id": "plot-marker-19"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "d": "M0,-3v6"
+   }
+  },
+  {
+   "tag": "path",
+   "group": {
+    "aria-label": "line",
+    "fill": "none",
+    "stroke": "red",
+    "stroke-width": "2",
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round"
+   },
+   "attrs": {
+    "marker-start": "url(#plot-marker-17)",
+    "marker-mid": "url(#plot-marker-18)",
+    "marker-end": "url(#plot-marker-19)",
+    "d": "M64,140L112,50L136,125L208,80L256,155"
+   }
+  }
+ ]
+}

@@ -14,6 +14,7 @@ use crate::ast::{
 };
 use crate::contributor::{contributor, Spares};
 use crate::error::ParseError;
+use crate::layout::Series;
 use crate::parse::ParseWarning;
 use crate::vocab::{InputKind, InteractorKind, MarkKind};
 
@@ -2586,13 +2587,72 @@ pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     }
 }
 
-/// The columns of a bar that stacks its rows.
+/// The columns of a mark that stacks its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StackedBar {
-    /// The column whose values are the bars' categories.
+pub struct StackedRows {
+    /// The column whose values each have a stack: a bar's categories, or the
+    /// places along an area.
     pub band: String,
     /// The column whose values are stacked.
     pub value: String,
+    /// The channel `value` is on, `x` or `y`.
+    pub value_key: &'static str,
+}
+
+/// The plain column `mark` writes under `key`.
+fn plain_column(mark: &Mark, key: &str) -> Option<String> {
+    match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
+        _ => None,
+    }
+}
+
+/// The columns of a mark that stacks its rows: [`stacked_bar`] or
+/// [`stacked_area`].
+#[must_use]
+pub fn stacked_rows(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    stacked_bar(mark).or_else(|| stacked_area(mark, params))
+}
+
+/// The columns of an `areaY` or `areaX` that a column splits into series, which
+/// stack one on another, or `None` for any other mark.
+///
+/// The column is the one `z` names, or without a `z` the one `fill` names, or
+/// `stroke`. `z: null` keeps the rows one area, which does not stack. `params`
+/// are the values the params hold now, which a `z: $param` is read through.
+#[must_use]
+pub fn stacked_area(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    let (value_key, band_key) = match mark.kind {
+        MarkKind::AreaY => ("y", "x"),
+        MarkKind::AreaX => ("x", "y"),
+        _ => return None,
+    };
+    let z = match mark.options.get("z") {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
+        None => None,
+    };
+    let splits = match Series::read(z) {
+        Series::One => false,
+        Series::Column(_) => true,
+        Series::ByColour => ["fill", "stroke"].into_iter().any(|key| {
+            plain_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))
+        }),
+    };
+    if !splits {
+        return None;
+    }
+    Some(StackedRows {
+        band: plain_column(mark, band_key)?,
+        value: plain_column(mark, value_key)?,
+        value_key,
+    })
 }
 
 /// The columns of a `barY` or `barX` that draws its rows as they come, one
@@ -2603,21 +2663,18 @@ pub struct StackedBar {
 /// bar that aggregates has one row a category and nothing to stack, and one
 /// that writes an end (`y1`, `y2`) has said where each row goes.
 #[must_use]
-pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
+pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    let column = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
-        _ => None,
-    };
     let writes_an_end = ["1", "2"]
         .iter()
         .any(|end| mark.options.contains_key(&format!("{value_key}{end}")));
     if writes_an_end {
         return None;
     }
-    Some(StackedBar {
-        band: column(band_key)?,
-        value: column(value_key)?,
+    Some(StackedRows {
+        band: plain_column(mark, band_key)?,
+        value: plain_column(mark, value_key)?,
+        value_key,
     })
 }
 

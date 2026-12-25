@@ -11,8 +11,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::layout::{
     plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
-    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
-    StackOffset,
+    resolve_plot_stack_offset, FixedDomains, MarkFacets, MarkStyle, NumberOrColumn, PlotAxis,
+    PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -207,14 +207,13 @@ pub struct ChannelMap {
     param_bound: Vec<Channel>,
     label: Option<LabelForm>,
     equal_aspect: bool,
-    stroke_width: Option<f64>,
     dx: Option<f64>,
     dy: Option<f64>,
     font_size: Option<f32>,
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
-    opacity_range: Option<(f64, f64)>,
+    opacity_ranges: OpacityRanges,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -224,7 +223,21 @@ pub struct ChannelMap {
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
     bar_stack: Option<BarStack>,
+    area_stack: Option<BarStack>,
     facets: MarkFacets,
+    style: MarkStyle,
+}
+
+/// The range each opacity option's column is held to, clear at the first end and
+/// solid at the second. `None` for one that is not held.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OpacityRanges {
+    /// `opacity:`.
+    pub all: Option<(f64, f64)>,
+    /// `fillOpacity:`.
+    pub fill: Option<(f64, f64)>,
+    /// `strokeOpacity:`.
+    pub stroke: Option<(f64, f64)>,
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -580,15 +593,7 @@ impl ChannelMap {
     /// Set the outline width this mark asked for (the `strokeWidth:` mark
     /// option), in pixels.
     pub fn set_stroke_width(&mut self, width: f64) {
-        self.stroke_width = Some(width);
-    }
-
-    /// The outline width this mark wrote, when it wrote a positive number.
-    /// `crate::mark::GeoRenderer` is the one reader: it strokes each shape at
-    /// this width when the mark names a stroke colour.
-    #[must_use]
-    pub fn stroke_width(&self) -> Option<f64> {
-        self.stroke_width
+        self.style.stroke_width = Some(NumberOrColumn::Number(width));
     }
 
     /// Set the horizontal pixel offset (`dx:` mark option).
@@ -644,6 +649,18 @@ impl ChannelMap {
         self.inset
     }
 
+    /// The paint options the mark sets: its opacities, stroke, dashes, blending
+    /// and offsets, drawn by the renderers through one painter.
+    #[must_use]
+    pub fn style(&self) -> &MarkStyle {
+        &self.style
+    }
+
+    /// Set the paint options, for a map built without a mark behind it.
+    pub fn set_style(&mut self, style: MarkStyle) {
+        self.style = style;
+    }
+
     /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
     pub fn set_opacity(&mut self, opacity: f64) {
         self.opacity = Some(opacity.clamp(0.0, 1.0));
@@ -670,17 +687,17 @@ impl ChannelMap {
         self.opacity_column.as_deref()
     }
 
-    /// Hold a column's opacities to `range` (clear at its first end, solid at
-    /// its second) in place of the range of the rows drawn. A layer drawn a
-    /// panel at a time sets it, so a value looks the same in each.
-    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
-        self.opacity_range = Some(range);
+    /// Hold the opacity columns to `ranges` in place of the ranges of the rows
+    /// drawn. A layer drawn a panel at a time sets them, so a value looks the
+    /// same in each.
+    pub fn set_opacity_ranges(&mut self, ranges: OpacityRanges) {
+        self.opacity_ranges = ranges;
     }
 
-    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    /// The ranges [`ChannelMap::set_opacity_ranges`] held.
     #[must_use]
-    pub fn opacity_range(&self) -> Option<(f64, f64)> {
-        self.opacity_range
+    pub fn opacity_ranges(&self) -> OpacityRanges {
+        self.opacity_ranges
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
@@ -998,16 +1015,6 @@ impl ChannelMap {
         if asks_equal_aspect {
             cm.set_equal_aspect(true);
         }
-        // `strokeWidth:` as a plain positive number. Anything else (a column,
-        // a `$param`) is not a width this renderer draws, and is left unbound.
-        let stroke_width = match mark.options.get("strokeWidth") {
-            Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => Some(*i as f64),
-            Some(ValueOrParamRef::Value(SpecValue::Float(f))) => Some(*f),
-            _ => None,
-        };
-        if let Some(width) = stroke_width.filter(|w| w.is_finite() && *w > 0.0) {
-            cm.set_stroke_width(width);
-        }
         // `dx:` / `dy:` pixel offsets (read by TextRenderer).
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("dx") {
             if let Some(dx) = spec_number(v) {
@@ -1036,6 +1043,7 @@ impl ChannelMap {
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, v);
         }
+        cm.style = MarkStyle::of(mark, &IndexMap::new());
         cm.bind_stacked_value_axis(mark, false);
         // A band channel bound to a plain column. A transform there (a bin, an
         // aggregate) is the lowerer's to shape, and is left as it was.
@@ -1059,6 +1067,12 @@ impl ChannelMap {
                 .any(|end| mark.options.contains_key(end.wire_name()))
         })
         .map(|(band, value, _)| BarStack { band, value });
+        cm.area_stack = match mark.kind {
+            MarkKind::AreaY => Some((Channel::X, Channel::Y)),
+            MarkKind::AreaX => Some((Channel::Y, Channel::X)),
+            _ => None,
+        }
+        .map(|(band, value)| BarStack { band, value });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1083,6 +1097,14 @@ impl ChannelMap {
     #[must_use]
     pub fn bar_stack(&self) -> Option<BarStack> {
         self.bar_stack
+    }
+
+    /// The axes of an area whose series, when a column splits it into them, are
+    /// stacked one on another: the one it runs along and the one it stacks on.
+    /// `None` for any other mark.
+    #[must_use]
+    pub fn area_stack(&self) -> Option<BarStack> {
+        self.area_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number
@@ -1258,6 +1280,7 @@ impl ChannelMap {
                 }
             }
         }
+        cm.style = MarkStyle::of(mark, params);
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot
             .map(|plot| resolve_mark_facets(mark, plot))

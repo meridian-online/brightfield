@@ -4,20 +4,23 @@
 //! `each_list_is_the_paths_the_mark_drew` holds the two to the same paths, so a
 //! click lands on what is on screen.
 
-use std::collections::HashMap;
-
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
-use kurbo::{BezPath, Circle, Point, Rect};
+use kurbo::{BezPath, Circle, Point, Rect, Stroke, Vec2};
 
 use crate::channel::{Channel, ChannelMap};
+use crate::curve::line_path;
+use crate::paint::Paint;
 use crate::pick::{Element, Outline};
 use crate::scale::{Scale, ScaleSet};
 use crate::text::measure_width;
 
+use super::area::{area_shapes, AreaAxis};
 use super::bar::bar_spans;
 use super::dot::{dot_position, DotRadius};
-use super::text::{column_as_labels, printed, TEXT_MARK_SIZE};
+use super::line::line_series;
+use super::series::curve_of;
+use super::text::{printed, TEXT_MARK_SIZE};
 use super::{
     column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
     RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
@@ -48,8 +51,8 @@ pub fn elements(
         MarkKind::Cell => cells(batch, channel_map, scales),
         MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
         MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
-        MarkKind::AreaY => area(LineAxis::Y, batch, channel_map, scales),
-        MarkKind::AreaX => area(LineAxis::X, batch, channel_map, scales),
+        MarkKind::AreaY => areas(AreaAxis::Y, batch, channel_map, scales),
+        MarkKind::AreaX => areas(AreaAxis::X, batch, channel_map, scales),
         MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::Text => labels(batch, channel_map, scales),
@@ -62,7 +65,15 @@ pub fn elements(
             None
         }
     };
-    found.unwrap_or_default()
+    let mut found = found.unwrap_or_default();
+    // A label's box is worked out where `dx` and `dy` have moved it to.
+    let moved = Vec2::new(channel_map.style().dx, channel_map.style().dy);
+    if kind != MarkKind::Text && moved != Vec2::ZERO {
+        for element in &mut found {
+            element.outline.shift(moved);
+        }
+    }
+    found
 }
 
 /// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
@@ -273,41 +284,21 @@ fn lines(
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let groups = map
-        .get(Channel::Stroke)
-        .filter(|_| map.colour(Channel::Stroke).is_none())
-        .and_then(|column| column_as_labels(batch, column));
-    let mut series: Vec<(usize, Vec<Point>)> = Vec::new();
-    let mut seen: HashMap<Option<&str>, usize> = HashMap::new();
-    for row in 0..batch.num_rows() {
-        let (Some(px), Some(py)) = (x.at(xs, row), y.at(ys, row)) else {
-            continue;
-        };
-        let key = groups.as_ref().and_then(|g| g[row].as_deref());
-        let slot = *seen.entry(key).or_insert_with(|| {
-            series.push((row, Vec::new()));
-            series.len() - 1
-        });
-        series[slot].1.push(Point::new(px, py));
-    }
+    let width = stroke_width(batch, map);
+    let curve = curve_of(map);
     Some(
-        series
+        line_series(axis, batch, map, scales)?
             .into_iter()
-            .filter_map(|(row, points)| {
+            .filter(|points| points.len() >= 2)
+            .filter_map(|points| {
+                let width = width(points[0].0);
+                let row = points.iter().map(|(row, _)| *row).min()?;
+                let points: Vec<Point> = points.into_iter().map(|(_, p)| p).collect();
                 Some(Element {
                     row,
                     outline: Outline::Stroke {
-                        path: BezPath::from_vec(
-                            along(axis, points)?
-                                .enumerate()
-                                .map(|(i, p)| match i {
-                                    0 => kurbo::PathEl::MoveTo(p),
-                                    _ => kurbo::PathEl::LineTo(p),
-                                })
-                                .collect(),
-                        ),
-                        width: LINE_STROKE_WIDTH,
+                        path: line_path(&points, curve),
+                        width,
                     },
                 })
             })
@@ -315,53 +306,28 @@ fn lines(
     )
 }
 
-/// `points` in order along the axis the mark is drawn over, or `None` for fewer
-/// than the two a line needs.
-fn along(axis: LineAxis, mut points: Vec<Point>) -> Option<impl Iterator<Item = Point>> {
-    points.sort_by(|a, b| {
-        match axis {
-            LineAxis::Y => a.x.partial_cmp(&b.x),
-            LineAxis::X => a.y.partial_cmp(&b.y),
-        }
-        .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    (points.len() >= 2).then(|| points.into_iter())
+/// How wide a line or a rule is drawn at each row.
+fn stroke_width(batch: &RecordBatch, map: &ChannelMap) -> impl Fn(usize) -> f64 {
+    let paint = Paint::of(map, batch, Stroke::new(LINE_STROKE_WIDTH));
+    move |row| paint.width(row)
 }
 
-fn area(
-    axis: LineAxis,
+/// One element for each band, which carries the first row the band holds.
+fn areas(
+    axis: AreaAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    if [xs, ys].iter().any(|s| matches!(s, Scale::Band { .. })) {
-        return None;
-    }
-    let mut first = None;
-    let mut points = Vec::new();
-    for row in 0..batch.num_rows() {
-        if let (Some(xv), Some(yv)) = (x.number(row), y.number(row)) {
-            first.get_or_insert(row);
-            points.push(Point::new(xs.map_f64(xv), ys.map_f64(yv)));
-        }
-    }
-    let points: Vec<Point> = along(axis, points)?.collect();
-    let foot = |p: Point| match axis {
-        LineAxis::Y => Point::new(p.x, ys.map_f64(0.0)),
-        LineAxis::X => Point::new(xs.map_f64(0.0), p.y),
-    };
-    let mut path = BezPath::new();
-    path.move_to(foot(points[0]));
-    for &p in &points {
-        path.line_to(p);
-    }
-    path.line_to(foot(points[points.len() - 1]));
-    path.close_path();
-    Some(vec![Element {
-        row: first?,
-        outline: Outline::Filled(path),
-    }])
+    Some(
+        area_shapes(axis, batch, map, scales)?
+            .into_iter()
+            .map(|shape| Element {
+                row: shape.first,
+                outline: Outline::Filled(shape.path),
+            })
+            .collect(),
+    )
 }
 
 fn rules(
@@ -380,6 +346,7 @@ fn rules(
         None => column_as_f64(batch, map.get(position)?)?,
     };
     let (from, to) = (across.range_start(), across.range_end());
+    let width = stroke_width(batch, map);
     Some(
         values
             .into_iter()
@@ -401,7 +368,7 @@ fn rules(
                     row,
                     outline: Outline::Stroke {
                         path,
-                        width: LINE_STROKE_WIDTH,
+                        width: width(row),
                     },
                 })
             })
@@ -444,7 +411,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::{ArrayRef, Float64Array, StringArray};
-    use kurbo::{Affine, Shape, Stroke};
+    use brightfield_spec::layout::{Curve, MarkStyle, NumberOrColumn, Series};
+    use kurbo::{Affine, Shape};
     use peniko::{Color, Fill};
     use vello::Scene;
 
@@ -515,6 +483,7 @@ mod tests {
         kind: MarkKind,
         columns: Vec<(&str, ArrayRef)>,
         channels: &[(Channel, &str)],
+        style: MarkStyle,
     ) -> (Vec<Element>, Vec<u32>, Vec<u32>) {
         let batch = RecordBatch::try_from_iter_with_nullable(
             columns
@@ -526,6 +495,7 @@ mod tests {
         for (channel, column) in channels {
             map.insert(*channel, (*column).to_string());
         }
+        map.set_style(style);
         let registry = default_renderers();
         let renderer = find_renderer(&registry, kind).expect("the mark is drawn");
         let mut scales = infer_scales(&batch, &map, X, Y);
@@ -549,12 +519,7 @@ mod tests {
                     fill(&|s| s.fill(Fill::NonZero, Affine::IDENTITY, ink, None, p));
                 }
                 Outline::Stroke { path, width } => {
-                    for piece in path.segments() {
-                        let piece = piece.to_path(0.1);
-                        fill(&|s| {
-                            s.stroke(&Stroke::new(*width), Affine::IDENTITY, ink, None, &piece);
-                        });
-                    }
+                    fill(&|s| s.stroke(&Stroke::new(*width), Affine::IDENTITY, ink, None, path));
                 }
             }
         }
@@ -663,12 +628,73 @@ mod tests {
             ),
         ];
         for (kind, columns, channels, rows) in cases {
-            let (found, drawn, again) = paths(kind, columns, channels);
+            let (found, drawn, again) = paths(kind, columns, channels, MarkStyle::default());
             let found: Vec<usize> = found.iter().map(|e| e.row).collect();
             assert_eq!(found, rows, "{kind:?}");
             assert!(!drawn.is_empty(), "{kind:?} drew nothing");
             assert_eq!(drawn, again, "{kind:?}");
         }
+    }
+
+    /// A line's curve and series and an area's stacked bands are what a click is
+    /// tested against, and each is reached at the width it is drawn.
+    #[test]
+    fn a_styled_line_or_area_is_picked_by_the_paths_it_drew() {
+        let style = || MarkStyle {
+            curve: Curve::MonotoneX,
+            series: Series::Column("s".to_string()),
+            stroke_width: Some(NumberOrColumn::Number(9.0)),
+            ..MarkStyle::default()
+        };
+        let columns = || {
+            vec![
+                (
+                    "x",
+                    numbers(&[Some(2.0), Some(1.0), Some(3.0), Some(1.0), Some(2.0)]),
+                ),
+                (
+                    "y",
+                    numbers(&[Some(4.0), Some(2.0), Some(7.0), Some(5.0), Some(6.0)]),
+                ),
+                ("s", words(&["p", "p", "p", "q", "q"])),
+            ]
+        };
+        let xy = [(Channel::X, "x"), (Channel::Y, "y")];
+        for kind in [MarkKind::LineY, MarkKind::AreaY] {
+            let (found, drawn, again) = paths(kind, columns(), &xy, style());
+            let rows: Vec<usize> = found.iter().map(|e| e.row).collect();
+            assert_eq!(rows, [0, 3], "{kind:?}");
+            assert_eq!(drawn, again, "{kind:?}");
+            if let Outline::Stroke { width, .. } = found[0].outline {
+                assert_eq!(width, 9.0);
+            }
+        }
+    }
+
+    /// `dx` and `dy` move what is drawn, so they move what a click lands on.
+    #[test]
+    fn a_mark_moved_by_dx_and_dy_is_picked_where_it_is_drawn() {
+        let at = |style| {
+            let (found, ..) = paths(
+                MarkKind::Dot,
+                vec![
+                    ("x", numbers(&[Some(1.0), Some(2.0)])),
+                    ("y", numbers(&[Some(1.0), Some(2.0)])),
+                ],
+                &[(Channel::X, "x"), (Channel::Y, "y")],
+                style,
+            );
+            match found[0].outline {
+                Outline::Circle(circle) => circle.center,
+                _ => panic!("a dot is a circle"),
+            }
+        };
+        let moved = MarkStyle {
+            dx: 30.0,
+            dy: -12.0,
+            ..MarkStyle::default()
+        };
+        assert_eq!(at(moved) - at(MarkStyle::default()), Vec2::new(30.0, -12.0));
     }
 
     #[test]
@@ -681,6 +707,7 @@ mod tests {
                 ("t", words(&["i", "a long label"])),
             ],
             &[(Channel::X, "x"), (Channel::Y, "y"), (Channel::Text, "t")],
+            MarkStyle::default(),
         );
         let boxes: Vec<Rect> = found
             .iter()
@@ -699,6 +726,7 @@ mod tests {
             MarkKind::RegressionY,
             vec![("x", numbers(&[Some(1.0)])), ("y", numbers(&[Some(1.0)]))],
             &[(Channel::X, "x"), (Channel::Y, "y")],
+            MarkStyle::default(),
         );
         assert_eq!(found, []);
     }

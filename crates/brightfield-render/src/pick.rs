@@ -9,7 +9,7 @@
 //! a pointer ([`nearest`]).
 
 pub use brightfield_spec::analysis::Along;
-use kurbo::{BezPath, Circle, Line, ParamCurveNearest, PathSeg, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, Circle, Line, ParamCurveNearest, PathSeg, Point, Rect, Shape, Vec2};
 
 /// The outline of one drawn element.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +39,17 @@ const STROKE_REACH: f64 = 2.0;
 const FLATTEN: f64 = 0.25;
 
 impl Outline {
+    /// Move the shape by `by` pixels.
+    pub(crate) fn shift(&mut self, by: Vec2) {
+        match self {
+            Self::Circle(circle) => circle.center += by,
+            Self::Box(rect) => *rect = *rect + by,
+            Self::Stroke { path, .. } | Self::Filled(path) => {
+                path.apply_affine(Affine::translate(by));
+            }
+        }
+    }
+
     fn contains(&self, p: Point) -> bool {
         match self {
             Self::Circle(circle) => circle.contains(p),

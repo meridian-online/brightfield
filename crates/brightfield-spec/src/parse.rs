@@ -59,6 +59,9 @@ pub const LIFT_SURFACE_FIELDS: &[&str] = &[
     "strokeLinecap",
     "strokeLinejoin",
     "strokeMiterlimit",
+    "strokeDashoffset",
+    "mixBlendMode",
+    "paintOrder",
     "symbol",
     "text",
     "title",
@@ -267,7 +270,11 @@ fn resolve_unread_axis_origins(
     warnings: &mut [ParseWarning],
 ) {
     for (index, path) in pending {
-        if let Some(ParseWarning::UnreadAxisAttribute { plot, .. }) = warnings.get_mut(*index) {
+        if let Some(
+            ParseWarning::UnreadAxisAttribute { plot, .. }
+            | ParseWarning::UnreadPlotSetting { plot, .. },
+        ) = warnings.get_mut(*index)
+        {
             *plot = ChartRef::of_chart(crate::layout::chart_label_at(spec, path));
         }
     }

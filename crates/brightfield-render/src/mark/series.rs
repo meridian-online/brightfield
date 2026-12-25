@@ -1,0 +1,239 @@
+//! Splits a mark's rows into the lines or areas they make, and draws a line
+//! whose colour or width may change along it.
+
+use std::collections::HashMap;
+
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::Series;
+use kurbo::{Point, Stroke};
+use peniko::Color;
+use vello::Scene;
+
+use crate::channel::{Channel, ChannelMap};
+use crate::curve::{line_path, CurveStyle};
+use crate::marker::{MarkerInk, Markers};
+use crate::paint::Paint;
+use crate::scale::ScaleSet;
+
+use super::outline::Outline;
+use super::{column_as_labels, constant_ink};
+
+/// The column whose values split the mark's rows into series: the one `z`
+/// names, or the one its `colour` channel is read from.
+pub(super) fn series_column(channel_map: &ChannelMap, colour: Channel) -> Option<&str> {
+    match &channel_map.style().series {
+        Series::ByColour => channel_map
+            .get(colour)
+            .filter(|_| channel_map.colour(colour).is_none()),
+        Series::One => None,
+        Series::Column(column) => Some(column),
+    }
+}
+
+/// `rows` split into one list for each series, in the order the series first
+/// appear.
+///
+/// A number column is keyed by its values written out, so `stroke: year` makes
+/// a line for each year.
+pub(super) fn split_into_series<T>(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    colour: Channel,
+    rows: impl Iterator<Item = (usize, T)>,
+) -> Vec<Vec<(usize, T)>> {
+    let keys =
+        series_column(channel_map, colour).and_then(|column| column_as_labels(batch, column));
+    let mut series: Vec<Vec<(usize, T)>> = Vec::new();
+    let mut seen: HashMap<Option<String>, usize> = HashMap::new();
+    for (row, item) in rows {
+        let key = keys.as_ref().and_then(|keys| keys[row].clone());
+        let slot = *seen.entry(key).or_insert_with(|| {
+            series.push(Vec::new());
+            series.len() - 1
+        });
+        series[slot].push((row, item));
+    }
+    series
+}
+
+/// The curve a mark's options ask for.
+pub(super) fn curve_of(channel_map: &ChannelMap) -> CurveStyle {
+    let style = channel_map.style();
+    CurveStyle {
+        curve: style.curve,
+        tension: style.tension,
+    }
+}
+
+/// Draws a mark's lines.
+pub(super) struct LinePainter<'a> {
+    paint: Paint,
+    by_row: Option<Outline<'a>>,
+    constant: Color,
+    page: Color,
+    curve: CurveStyle,
+    markers: Markers,
+    /// Whether a column says which rows make a line.
+    in_series: bool,
+}
+
+/// The markers one stretch of a line wears, where the line changes its look
+/// part way along. `start` is the stretch's first point, `end` its last, and
+/// `count` how many the line has.
+///
+/// These are Observable Plot 0.6.17's rules. A line that is one of a series
+/// starts at its first stretch of two points or more and ends at its last, and
+/// the point a later stretch begins at wears the middle marker. With no series
+/// each stretch is a line of its own.
+fn stretch_markers(
+    markers: Markers,
+    in_series: bool,
+    start: usize,
+    end: usize,
+    count: usize,
+) -> Markers {
+    if !in_series {
+        return markers;
+    }
+    let is_line = end > start;
+    Markers {
+        start: if is_line && start == 0 {
+            markers.start
+        } else {
+            markers.mid
+        },
+        mid: markers.mid,
+        end: markers.end.filter(|_| is_line && end + 1 == count),
+    }
+}
+
+impl<'a> LinePainter<'a> {
+    /// The painter for `channel_map`'s lines, `width` wide unless they set their own.
+    pub(super) fn of(
+        batch: &'a RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &'a ScaleSet,
+        width: f64,
+    ) -> Self {
+        let style = channel_map.style();
+        Self {
+            paint: Paint::of(channel_map, batch, Stroke::new(width)),
+            by_row: channel_map
+                .has(Channel::Stroke)
+                .then(|| Outline::or_fill(scales, channel_map, batch)),
+            constant: constant_ink(channel_map, scales.ink()),
+            page: scales.ink().background,
+            curve: curve_of(channel_map),
+            markers: Markers {
+                start: style.marker_start,
+                mid: style.marker_mid,
+                end: style.marker_end,
+            },
+            in_series: series_column(channel_map, Channel::Stroke).is_some(),
+        }
+    }
+
+    fn colour(&self, row: usize) -> Color {
+        self.by_row
+            .as_ref()
+            .map_or(self.constant, |stroke| stroke.colour(row))
+    }
+
+    /// Draw the line through `points`, each with the row it came from. Where
+    /// the rows change colour, opacity or width the line does too, from the
+    /// point that changes it, as Observable Plot's does.
+    pub(super) fn draw(&self, scene: &mut Scene, points: &[(usize, Point)]) {
+        // One point makes no line, and shows only as a marker.
+        if points.len() < 2 && self.markers.is_empty() {
+            return;
+        }
+        let ink = |row: usize| {
+            (
+                self.paint.stroke_colour(self.colour(row), row),
+                self.paint.width(row),
+            )
+        };
+        let mut start = 0;
+        while start < points.len() {
+            let look = ink(points[start].0);
+            // The point that changes the look is this stretch's last and the
+            // next one's first, so the line has no gap.
+            let end = (start + 1..points.len())
+                .find(|&i| ink(points[i].0) != look)
+                .unwrap_or(points.len() - 1);
+            let last = end == points.len() - 1 && ink(points[end].0) == look;
+            let stretch: Vec<Point> = points[start..=end].iter().map(|(_, p)| *p).collect();
+            if stretch.len() > 1 || !self.markers.is_empty() {
+                let markers =
+                    stretch_markers(self.markers, self.in_series, start, end, points.len());
+                self.draw_stretch(scene, points[start].0, &stretch, look, markers);
+            }
+            if last {
+                break;
+            }
+            start = end;
+        }
+    }
+
+    fn draw_stretch(
+        &self,
+        scene: &mut Scene,
+        row: usize,
+        points: &[Point],
+        look: (Color, f64),
+        markers: Markers,
+    ) {
+        let path = line_path(points, self.curve);
+        self.paint.draw_inked(scene, &path, None, Some(look));
+        let line = self.paint.marker_colour(self.colour(row), row);
+        let page = self.paint.marker_colour(self.page, row);
+        let of = |ink| match ink {
+            MarkerInk::Line => line,
+            MarkerInk::Page => page,
+        };
+        for marker in markers.shapes(&path, look.1) {
+            self.paint.draw_marker(
+                scene,
+                &marker,
+                marker.fill.map(of),
+                marker.stroke.map(|(ink, _)| of(ink)),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_spec::layout::Marker;
+
+    use super::*;
+
+    const WORN: Markers = Markers {
+        start: Some(Marker::Dot),
+        mid: Some(Marker::Tick),
+        end: Some(Marker::Arrow),
+    };
+
+    /// Three points whose last changes colour are a stretch of three and one of
+    /// a single point. Observable Plot 0.6.17 ends the line on the first, and
+    /// puts the middle marker on the second.
+    #[test]
+    fn a_line_that_changes_at_its_last_point_ends_on_its_last_segment() {
+        assert_eq!(stretch_markers(WORN, true, 0, 2, 3), WORN);
+        let after = Markers {
+            start: WORN.mid,
+            mid: WORN.mid,
+            end: None,
+        };
+        assert_eq!(stretch_markers(WORN, true, 2, 2, 3), after);
+        // A series of one point wears the middle marker there too.
+        assert_eq!(stretch_markers(WORN, true, 0, 0, 1), after);
+    }
+
+    /// Without a series, Plot marks both ends of each stretch.
+    #[test]
+    fn each_stretch_of_a_line_in_no_series_wears_every_marker() {
+        assert_eq!(stretch_markers(WORN, false, 0, 1, 3), WORN);
+        assert_eq!(stretch_markers(WORN, false, 1, 2, 3), WORN);
+    }
+}

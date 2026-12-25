@@ -1,19 +1,21 @@
 //! Dot mark renderer (`dot`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{Affine, Circle};
-use peniko::{Color, Fill};
+use kurbo::Circle;
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::paint::Paint;
 use crate::scale::{
     anchor_scale, diverging_scale, diverging_stops, merge_linear_scale, ColourScale, Scale,
     ScaleSet, SequentialScheme,
 };
 
+use super::outline::{augment_stroke_ramp, is_filled, ring_stroke, Outline};
 use super::{
     apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_position,
-    FillColour, HighlightState, Interpolation, MarkOpacity, MarkRenderer, Projection, DOT_RADIUS,
+    FillColour, HighlightState, Interpolation, MarkRenderer, Projection, DOT_RADIUS,
 };
 
 /// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
@@ -293,8 +295,8 @@ pub struct DotRenderer {
 }
 
 impl MarkRenderer for DotRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Fill)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
     }
 
     /// Build the fill ramp a number-column fill paints along
@@ -323,6 +325,7 @@ impl MarkRenderer for DotRenderer {
         y_range: (f64, f64),
     ) {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
+        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
         // A projected mark aspect-fits for the same reason an equal-aspect one
         // does, and by the same arithmetic: the difference is the UNITS its
         // domains are already in, which `infer_scales` decided — degrees for an
@@ -399,7 +402,9 @@ impl MarkRenderer for DotRenderer {
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, ring_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let n = batch.num_rows();
         let mut draw_order: Vec<(usize, f64)> = (0..n)
             .filter_map(|i| Some((i, radius.radius(i)?)))
@@ -423,9 +428,16 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
+            paint.draw(
+                scene,
+                i,
+                &circle,
+                filled.then(|| apply_highlight(colour, i, highlight)),
+                outline
+                    .as_ref()
+                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+            );
         }
     }
 
@@ -477,7 +489,9 @@ impl MarkRenderer for DotRenderer {
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
-        let opacity = MarkOpacity::of(channel_map, batch);
+        let paint = Paint::of(channel_map, batch, ring_stroke());
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
         let n = batch.num_rows();
         let mut draw_order: Vec<(usize, f64)> = (0..n)
             .filter_map(|i| Some((i, radius.radius(i)?)))
@@ -510,9 +524,16 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
+            paint.draw(
+                scene,
+                i,
+                &circle,
+                filled.then(|| apply_highlight(colour, i, highlight)),
+                outline
+                    .as_ref()
+                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+            );
         }
     }
 }

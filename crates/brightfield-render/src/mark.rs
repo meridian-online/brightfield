@@ -7,12 +7,13 @@
 use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::NumberOrColumn;
 use brightfield_spec::vocab::MarkKind;
 use kurbo::{Line, Rect};
 use peniko::Color;
 use vello::Scene;
 
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{Channel, ChannelMap, OpacityRanges};
 use crate::ink::ChartInk;
 use crate::layout::Insets;
 use crate::scale::{
@@ -31,13 +32,16 @@ mod heatmap;
 mod hexbin;
 mod hexgrid;
 mod line;
+mod outline;
 mod projection;
 mod raster;
 mod rect;
 mod regression;
 mod rule;
+mod series;
 mod text;
 
+pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
@@ -64,6 +68,7 @@ pub use text::TextRenderer;
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
+use outline::RampedStroke;
 pub(crate) use text::{column_as_labels, number_labels};
 
 /// The `otherwise` override a highlight applies to its NON-matching
@@ -416,15 +421,15 @@ pub trait MarkRenderer {
         None
     }
 
-    /// The colour channel this mark builds a ramp under when the channel names
-    /// a number column: `fill` for a dot, `stroke` for a line. `None` for a mark
-    /// that takes no ramp from its own column, whose numbers therefore do not
-    /// move the ends of a ramp it shares a plot with.
+    /// The colour channels this mark builds a ramp under when the channel names
+    /// a number column: `stroke` for a line, and `fill` and `stroke` for a dot.
+    /// Empty for a mark that takes no ramp from its own columns, whose numbers
+    /// therefore do not move the ends of a ramp it shares a plot with.
     ///
     /// A sampled plot asks it to know which ramps its sampled marks feed
     /// ([`crate::scene::complete_ramps`]).
-    fn ramp_channel(&self) -> Option<Channel> {
-        None
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[]
     }
 
     /// How far, in pixels, this mark's drawing reaches past the place its row
@@ -1053,8 +1058,7 @@ impl<'a> FillColour<'a> {
 /// `fill`, then [`ChartInk::mark_default`].
 ///
 /// This is the *whole* colour story for the marks that draw one shape in one
-/// colour and have no per-row colour path at all: line, rule, contour, the 1-D
-/// density band. Each of those hard-coded [`ChartInk::mark_default`] before, which is
+/// colour and have no per-row colour path at all: line, rule and contour. Each of those hard-coded [`ChartInk::mark_default`] before, which is
 /// correct only for a spec that names no colour — and silently wrong for one
 /// that does.
 ///
@@ -1120,7 +1124,7 @@ fn deemphasise(colour: Color, style: &HighlightStyle) -> Color {
 }
 
 /// Multiply a colour's alpha channel by `factor` (clamped to `[0, 1]`).
-fn scale_alpha(colour: Color, factor: f32) -> Color {
+pub(crate) fn scale_alpha(colour: Color, factor: f32) -> Color {
     let [r, g, b, a] = colour.components;
     Color::new([r, g, b, a * factor.clamp(0.0, 1.0)])
 }
@@ -1143,40 +1147,58 @@ fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
     })
 }
 
-/// `channel_map` with the range of its opacity column over `batch` held, for a
+/// `channel_map` with the range of each opacity column over `batch` held, for a
 /// layer whose rows are drawn a panel at a time.
-pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+pub(crate) fn hold_opacity_ranges(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+    let range = |column: Option<&str>| opacity_range(&column_as_f64(batch, column?)?);
+    let option = |option: &Option<NumberOrColumn>| range(option.as_ref()?.column());
+    let style = channel_map.style();
     let mut held = channel_map.clone();
-    if let Some(range) = channel_map
-        .opacity_column()
-        .and_then(|col| column_as_f64(batch, col))
-        .and_then(|raw| opacity_range(&raw))
-    {
-        held.set_opacity_range(range);
-    }
+    held.set_opacity_ranges(OpacityRanges {
+        all: range(channel_map.opacity_column()),
+        fill: option(&style.fill_opacity),
+        stroke: option(&style.stroke_opacity),
+    });
     held
 }
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
 /// per-row numeric data column mapped to `[0, 1]`.
-enum MarkOpacity {
+pub(crate) enum MarkOpacity {
     None,
     Constant(f32),
     Column(Vec<Option<f32>>),
 }
 
 impl MarkOpacity {
-    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(crate) fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(op) = channel_map.opacity() {
             return Self::Constant(op.clamp(0.0, 1.0) as f32);
         }
-        let Some(col) = channel_map.opacity_column() else {
-            return Self::None;
-        };
+        channel_map.opacity_column().map_or(Self::None, |col| {
+            Self::of_column(col, channel_map.opacity_ranges().all, batch)
+        })
+    }
+
+    /// [`Self::of`] for `fillOpacity:` or `strokeOpacity:`. `range` is the one
+    /// its column is held to, if it is held to one.
+    pub(crate) fn of_option(
+        option: Option<&NumberOrColumn>,
+        range: Option<(f64, f64)>,
+        batch: &RecordBatch,
+    ) -> Self {
+        match option {
+            None => Self::None,
+            Some(NumberOrColumn::Number(op)) => Self::Constant(op.clamp(0.0, 1.0) as f32),
+            Some(NumberOrColumn::Column(col)) => Self::of_column(col, range, batch),
+        }
+    }
+
+    fn of_column(col: &str, range: Option<(f64, f64)>, batch: &RecordBatch) -> Self {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
+        let Some((lo, hi)) = range.or_else(|| opacity_range(&raw)) else {
             return Self::Column(vec![None; raw.len()]);
         };
         let span = hi - lo;
@@ -1195,23 +1217,12 @@ impl MarkOpacity {
         )
     }
 
-    fn apply(&self, colour: Color, row: usize) -> Color {
+    pub(crate) fn apply(&self, colour: Color, row: usize) -> Color {
         match self {
             Self::None => colour,
             Self::Constant(op) => scale_alpha(colour, *op),
             Self::Column(vals) => {
                 let op = vals.get(row).copied().flatten().unwrap_or(0.0);
-                scale_alpha(colour, op)
-            }
-        }
-    }
-
-    fn apply_uniform(&self, colour: Color) -> Color {
-        match self {
-            Self::None => colour,
-            Self::Constant(op) => scale_alpha(colour, *op),
-            Self::Column(vals) => {
-                let op = vals.first().copied().flatten().unwrap_or(1.0);
                 scale_alpha(colour, op)
             }
         }
@@ -1305,13 +1316,11 @@ impl<'a> StrokeColour<'a> {
 /// TODO(card-runtime-reactivity): downstream registry will own per-mark
 /// lifecycle and re-render policy; for now this is a stateless lookup.
 pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
-    vec![
+    let mut renderers: Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> = vec![
         (MarkKind::Dot, Box::new(DotRenderer::default())),
         (MarkKind::DotX, Box::new(DotRenderer::default())),
         (MarkKind::DotY, Box::new(DotRenderer::default())),
         (MarkKind::Circle, Box::new(DotRenderer::default())),
-        (MarkKind::BarX, Box::new(BarRenderer { axis: BarAxis::X })),
-        (MarkKind::BarY, Box::new(BarRenderer { axis: BarAxis::Y })),
         (
             MarkKind::Line,
             Box::new(LineRenderer {
@@ -1332,34 +1341,6 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
                 axis: LineAxis::Y,
                 scheme: Default::default(),
             }),
-        ),
-        (
-            MarkKind::AreaY,
-            Box::new(AreaRenderer { axis: AreaAxis::Y }),
-        ),
-        (
-            MarkKind::AreaX,
-            Box::new(AreaRenderer { axis: AreaAxis::X }),
-        ),
-        (
-            MarkKind::RuleX,
-            Box::new(RuleRenderer { axis: RuleAxis::X }),
-        ),
-        (
-            MarkKind::RuleY,
-            Box::new(RuleRenderer { axis: RuleAxis::Y }),
-        ),
-        (
-            MarkKind::Rect,
-            Box::new(RectRenderer { kind: RectKind::Xy }),
-        ),
-        (
-            MarkKind::RectX,
-            Box::new(RectRenderer { kind: RectKind::X }),
-        ),
-        (
-            MarkKind::RectY,
-            Box::new(RectRenderer { kind: RectKind::Y }),
         ),
         (MarkKind::Text, Box::new(TextRenderer)),
         (
@@ -1393,7 +1374,48 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         // the mark's `ChannelMap`, so the registry default carries that
         // behaviour and the colour scheme is what `configured_renderer` adds.
         (MarkKind::Geo, Box::new(GeoRenderer::default())),
-    ]
+    ];
+    renderers.extend(SHAPES.into_iter().filter_map(|kind| {
+        shape_renderer(kind, SequentialScheme::default()).map(|renderer| (kind, renderer))
+    }));
+    renderers
+}
+
+/// The marks [`shape_renderer`] draws.
+const SHAPES: [MarkKind; 9] = [
+    MarkKind::BarX,
+    MarkKind::BarY,
+    MarkKind::AreaY,
+    MarkKind::AreaX,
+    MarkKind::RuleX,
+    MarkKind::RuleY,
+    MarkKind::Rect,
+    MarkKind::RectX,
+    MarkKind::RectY,
+];
+
+/// The renderer of a bar, an area, a rule or a rect, whose number `stroke`
+/// column is coloured on a ramp in `scheme`. `None` for any other mark.
+fn shape_renderer(
+    kind: MarkKind,
+    scheme: SequentialScheme,
+) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
+    let bar = |axis| RampedStroke::boxed(BarRenderer { axis }, scheme);
+    let area = |axis| RampedStroke::boxed(AreaRenderer { axis }, scheme);
+    let rule = |axis| RampedStroke::boxed(RuleRenderer { axis }, scheme);
+    let rect = |kind| RampedStroke::boxed(RectRenderer { kind }, scheme);
+    Some(match kind {
+        MarkKind::BarX => bar(BarAxis::X),
+        MarkKind::BarY => bar(BarAxis::Y),
+        MarkKind::AreaY => area(AreaAxis::Y),
+        MarkKind::AreaX => area(AreaAxis::X),
+        MarkKind::RuleX => rule(RuleAxis::X),
+        MarkKind::RuleY => rule(RuleAxis::Y),
+        MarkKind::Rect => rect(RectKind::Xy),
+        MarkKind::RectX => rect(RectKind::X),
+        MarkKind::RectY => rect(RectKind::Y),
+        _ => return None,
+    })
 }
 
 /// Build the scheme/attribute-configured renderer for a ramp-fill or contour
@@ -1402,8 +1424,8 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
 ///
 /// The ONE construction site both the app's first render and the cross-filter
 /// coordinator's live rebuild dispatch through (renderer seam):
-/// raster/heatmap/cell/hexbin and the dot family carry the plot's
-/// `colorScheme`, heatmap/contour
+/// raster/heatmap/cell/hexbin, the dot and line families, and the
+/// bars, areas, rules and rects carry the plot's `colorScheme`, heatmap/contour
 /// carry the mark's `bandwidth`, contour carries its iso-level `thresholds`,
 /// hexgrid carries its `binWidth`, and geo carries the `colorScheme` for a
 /// choropleth ramp. A mark rebuilt through the same configured renderer its
@@ -1455,7 +1477,7 @@ pub fn configured_renderer(
             scheme,
             colour_scale: ColourScale::Linear,
         })),
-        _ => None,
+        _ => shape_renderer(kind, scheme),
     }
 }
 
@@ -1572,8 +1594,8 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.zero_baseline_channel()
     }
 
-    fn ramp_channel(&self) -> Option<Channel> {
-        self.inner.ramp_channel()
+    fn ramp_channels(&self) -> &'static [Channel] {
+        self.inner.ramp_channels()
     }
 
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
@@ -1770,7 +1792,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_y, &date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_y, &proportional, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
@@ -1804,7 +1826,7 @@ mod tests {
             scheme: Default::default(),
         };
         let (n, got) = draw(&line_x, &date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
-        assert_eq!(n, 3);
+        assert_eq!(n, 1);
         assert_eq!(
             got,
             draw(&line_x, &proportional, &cm_x, (0.0, 200.0), (500.0, 0.0)).1
@@ -2266,7 +2288,7 @@ mod tests {
     /// other does: a sampled plot restores and judges ramps by the answer, so a
     /// mark left out would draw colours a sample had moved.
     #[test]
-    fn a_renderer_names_the_channel_it_builds_a_ramp_under() {
+    fn a_renderer_names_the_channels_it_builds_a_ramp_under() {
         let schema = Arc::new(Schema::new(
             ["x", "y", "v"]
                 .map(|name| Field::new(name, DataType::Float64, false))
@@ -2286,7 +2308,7 @@ mod tests {
                 let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
                 assert_eq!(
                     built,
-                    renderer.ramp_channel() == Some(channel),
+                    renderer.ramp_channels().contains(&channel),
                     "{kind:?} on {channel:?}"
                 );
                 named += usize::from(built);

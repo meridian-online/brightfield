@@ -4,11 +4,6 @@
   brightfield: not read
   cause: channel-expressions
 - layer: 3
-  at: plot 1, mark 2 (lineY), curve
-  mosaic: monotone-x
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 2 (lineY), stroke
   mosaic: currentColor
   brightfield: the mark's default colour

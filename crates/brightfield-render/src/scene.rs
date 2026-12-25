@@ -3,6 +3,7 @@
 
 mod facet;
 
+use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
@@ -449,8 +450,8 @@ impl RampDomain {
 
 /// The ramps a plot's complete render draws, for [`UnsampledDomains::ramps`].
 ///
-/// `measured` runs beside `entries`: for a sampled mark that names a number
-/// column on a colour channel, the channel and the column's unsampled ends.
+/// `measured` runs beside `entries`: for a sampled mark, each colour channel it
+/// names a number column on, with the column's unsampled ends.
 ///
 /// The plot's own scale inference is run again with each such mark's rows
 /// replaced by their ends. Layers join, keep or replace a ramp by their order
@@ -462,7 +463,7 @@ impl RampDomain {
 #[must_use]
 pub fn complete_ramps(
     entries: &[ChartData<'_>],
-    measured: &[Option<(Channel, Option<RampExtent>)>],
+    measured: &[Vec<(Channel, Option<RampExtent>)>],
 ) -> Vec<(Channel, Option<RampDomain>)> {
     let mut fed: Vec<(Channel, bool)> = Vec::new();
     for (channel, extent) in measured.iter().flatten() {
@@ -478,16 +479,23 @@ pub fn complete_ramps(
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let (channel, extent) = measured.get(i).copied().flatten()?;
-            let column = entry.channel_map.get(channel)?;
-            let kind = entry
-                .batch
-                .schema()
-                .field_with_name(column)
-                .ok()?
-                .data_type()
-                .clone();
-            extent?.as_rows(column, &kind)
+            let schema = entry.batch.schema();
+            let mut columns: Vec<(&str, ArrayRef)> = Vec::new();
+            for (channel, extent) in measured.get(i)? {
+                let Some((column, extent)) = entry.channel_map.get(*channel).zip(*extent) else {
+                    continue;
+                };
+                // A fill and a stroke may name one column.
+                if columns.iter().any(|(name, _)| *name == column) {
+                    continue;
+                }
+                let kind = schema.field_with_name(column).ok()?.data_type();
+                columns.push((column, extent.as_rows(kind)));
+            }
+            if columns.is_empty() {
+                return None;
+            }
+            RecordBatch::try_from_iter(columns).ok()
         })
         .collect();
     let stand_ins: Vec<ChartData<'_>> = entries
@@ -514,27 +522,26 @@ pub fn complete_ramps(
 }
 
 impl RampExtent {
-    /// The ends as the rows of a number column named `column`, standing in for
-    /// one of type `kind`.
+    /// The ends as three rows of a number column, standing in for one of type
+    /// `kind`.
     ///
     /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
     /// mark still draws a ramp from one. A raster listed before that mark finds
     /// the channel empty and puts its counts in the ramp. So those columns' ends
     /// stay in a type inference does not read either. Each conversion is exact,
     /// since the ends are values of the column.
-    fn as_rows(self, column: &str, kind: &DataType) -> Option<RecordBatch> {
-        use arrow::array::{ArrayRef, Float32Array, Float64Array, Int8Array, UInt64Array};
+    fn as_rows(self, kind: &DataType) -> ArrayRef {
+        use arrow::array::{Float32Array, Float64Array, Int8Array, UInt64Array};
         use std::sync::Arc;
-        let ends = [self.min, self.max].into_iter().chain(self.least_positive);
-        let rows: ArrayRef = match kind {
+        let ends = [self.min, self.max, self.least_positive.unwrap_or(self.max)].into_iter();
+        match kind {
             DataType::Float32 => Arc::new(Float32Array::from_iter_values(ends.map(|v| v as f32))),
             DataType::Int8 => Arc::new(Int8Array::from_iter_values(ends.map(|v| v as i8))),
             DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
                 Arc::new(UInt64Array::from_iter_values(ends.map(|v| v as u64)))
             }
             _ => Arc::new(Float64Array::from_iter_values(ends)),
-        };
-        RecordBatch::try_from_iter([(column, rows)]).ok()
+        }
     }
 }
 
@@ -1370,6 +1377,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         x_written: extent.x.is_none() && pins.x_written,
         y_written: extent.y.is_none() && pins.y_written,
         colour: pins.colour.clone(),
+        stroke: pins.stroke.clone(),
     }
 }
 
@@ -4325,7 +4333,7 @@ mod tests {
                 ..Default::default()
             };
             let layers = [(); 2].map(|()| layer(&drawn, &map, &dot, None));
-            let ramps = complete_ramps(&layers, &measured.map(|m| Some((Channel::Fill, m))));
+            let ramps = complete_ramps(&layers, &measured.map(|m| vec![(Channel::Fill, m)]));
             assert_eq!(ramps.len(), 1);
             ramps[0].1
         };
@@ -4359,6 +4367,48 @@ mod tests {
                 if (domain_min, domain_max) == (1.0, 9.0)
         ));
         assert_eq!(UnsampledDomains::default().ramp_for(Channel::Fill), None);
+    }
+
+    /// Dots with a number on `fill` and another on `stroke` feed two ramps, each
+    /// found from its own column's ends, and one whose ends were not measured
+    /// does not hide the other.
+    #[test]
+    fn a_marks_fill_and_stroke_ramps_are_each_found_from_their_own_ends() {
+        let column =
+            |rows: Vec<f64>| std::sync::Arc::new(arrow::array::Float64Array::from(rows)) as _;
+        let drawn = RecordBatch::try_from_iter([
+            ("v", column(vec![4.0, 5.0])),
+            ("w", column(vec![40.0, 50.0])),
+        ])
+        .unwrap();
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Fill, "v".to_string());
+        map.insert(Channel::Stroke, "w".to_string());
+        let dot = crate::mark::DotRenderer::default();
+        let ends = |min, max, least_positive| RampExtent {
+            min,
+            max,
+            least_positive,
+        };
+        let (fill, stroke) = (ends(-2.0, -1.0, None), ends(10.0, 90.0, Some(10.0)));
+        let ramps = |stroke| {
+            complete_ramps(
+                &[layer(&drawn, &map, &dot, None)],
+                &[vec![(Channel::Fill, Some(fill)), (Channel::Stroke, stroke)]],
+            )
+        };
+        let linear = |min, max| Some(RampDomain::Linear { min, max });
+        assert_eq!(
+            ramps(Some(stroke)),
+            [
+                (Channel::Fill, linear(-2.0, -1.0)),
+                (Channel::Stroke, linear(10.0, 90.0))
+            ]
+        );
+        assert_eq!(
+            ramps(None),
+            [(Channel::Fill, linear(-2.0, -1.0)), (Channel::Stroke, None)]
+        );
     }
 
     /// A raster listed before dots leaves their ramp alone on a plot at rest and
@@ -4412,7 +4462,7 @@ mod tests {
                 assert_eq!(
                     complete_ramps(
                         &layers(&sampled),
-                        &[None, Some((Channel::Fill, Some(ends)))]
+                        &[vec![], vec![(Channel::Fill, Some(ends))]]
                     ),
                     vec![(Channel::Fill, drawn)],
                     "{kind}"

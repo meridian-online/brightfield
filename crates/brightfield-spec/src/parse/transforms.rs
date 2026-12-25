@@ -2,7 +2,8 @@
 //! banded aggregates, ranked bar sorts, inline schema harvesting, and
 //! shadowed-colour detection.
 
-use crate::ast::{AggregateFunc, BinOperand};
+use crate::ast::{AggregateFunc, BinOperand, SpecValue};
+use crate::layout::NumberOrColumn;
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -579,6 +580,14 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
     })
 }
 
+/// Whether `val` asks a mark for what it draws without being asked: a raster
+/// or a heatmap filled by how many rows are in each cell. A summary of another
+/// kind has a diagnostic of its own, and is not named here either.
+pub(super) fn is_drawn_unasked(mark_name: &str, key: &str, val: &serde_yaml::Value) -> bool {
+    matches!((mark_name, key), ("raster" | "heatmap", "fill"))
+        && (val.is_mapping() || val.as_str() == Some("density"))
+}
+
 /// If `v` is a lift-shaped form, return the lifted ParamRef.
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
@@ -622,6 +631,48 @@ pub(super) fn consumed_option_shape_is_readable(
     if maybe_lift(val).is_some() {
         return true;
     }
+    // A paint or line option has one reader, which says what it takes. `text`
+    // reads its own offsets, below.
+    if mark_name != "text" {
+        let written = match val {
+            serde_yaml::Value::Null => SpecValue::Null,
+            serde_yaml::Value::Bool(on) => SpecValue::Bool(*on),
+            serde_yaml::Value::Number(n) => match n.as_i64() {
+                Some(whole) => SpecValue::Integer(whole),
+                None => SpecValue::Float(n.as_f64().unwrap_or(f64::NAN)),
+            },
+            serde_yaml::Value::String(text) => SpecValue::String(text.clone()),
+            // No option of either kind takes a list or a map.
+            _ => SpecValue::Array(Vec::new()),
+        };
+        // These draw bins or a fit, whose rows have no such column.
+        let summarises = matches!(
+            mark_name,
+            "regressionX"
+                | "regressionY"
+                | "density"
+                | "densityX"
+                | "densityY"
+                | "contour"
+                | "heatmap"
+                | "raster"
+                | "hexbin"
+                | "hexgrid"
+        );
+        let takes_a_column = matches!(
+            key,
+            "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
+        );
+        if summarises
+            && takes_a_column
+            && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some())
+        {
+            return false;
+        }
+        if let Some(reads) = crate::layout::paint_option_reads(key, &written) {
+            return reads;
+        }
+    }
     let is_finite_number = |v: &serde_yaml::Value| match v {
         serde_yaml::Value::Number(n) => {
             n.as_i64().is_some() || n.as_u64().is_some() || n.as_f64().is_some_and(f64::is_finite)
@@ -632,6 +683,9 @@ pub(super) fn consumed_option_shape_is_readable(
         ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        // A hexbin is coloured by a summary of each hexagon's rows, and not by
+        // one colour or by a column that splits them.
+        ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
         ("text", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {

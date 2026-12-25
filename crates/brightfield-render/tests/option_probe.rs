@@ -1,0 +1,366 @@
+//! **A mark option said to be read changes what is drawn or what is asked of
+//! the data.**
+//!
+//! For each drawn mark, a small chart is run through DuckDB and drawn with and
+//! without each option `mark_option_support` calls read. When the scene does
+//! not differ, the option is being passed over in silence and the test fails,
+//! so a name cannot be marked as read to quieten a warning. The options that
+//! split a chart into panels are drawn as a whole plot, panels and all.
+//!
+//! The readout under the pointer is the window's, so the options it alone reads
+//! are named in `WINDOW_OPTIONS`, which `brightfield-shell`'s own probe covers.
+
+use std::collections::BTreeSet;
+
+use brightfield_engine::{concat_batches, Engine, RecordBatch};
+use brightfield_render::channel::ChannelMap;
+use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
+use brightfield_render::ink::ChartInk;
+use brightfield_render::layout::ChartLayout;
+use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer};
+use brightfield_render::scale::{infer_scales_multi, ColourOverride, PinnedDomains};
+use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
+use brightfield_render::title::ResolvedTitles;
+use brightfield_spec::analysis::analyse_spec;
+use brightfield_spec::layout::{
+    AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats, FACET_OPTION_KEYS,
+};
+use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
+use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::{parse_spec, Format, ImplStatus};
+use brightfield_sql::{collect_marks, plot_of_each_mark};
+use vello::Scene;
+
+/// Options only the window reads, by mark.
+const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
+
+/// Options with nothing to act on, on a mark that has no such part. Observable
+/// Plot takes them there and draws no difference either.
+fn acts_on_nothing(mark: &str, key: &str) -> bool {
+    let strokes_only = matches!(mark, "ruleX" | "ruleY" | "hexgrid");
+    // Drawn as one picture, which has no edge to stroke.
+    let picture = matches!(mark, "heatmap" | "raster");
+    let regression = matches!(mark, "regressionX" | "regressionY");
+    // A line's ends and corners show only where it has some.
+    let no_corners = matches!(mark, "ruleX" | "ruleY" | "dot" | "dotX" | "dotY" | "circle");
+    let closed = !matches!(
+        mark,
+        "ruleX" | "ruleY" | "line" | "lineX" | "lineY" | "contour" | "regressionX" | "regressionY"
+    );
+    match key {
+        "fill" | "fillOpacity" if strokes_only => true,
+        // The column makes the axis a rule crosses from end to end, so another
+        // column there leaves the rule where it was.
+        "y" => mark == "ruleX",
+        "x" => mark == "ruleY",
+        // A fill and a stroke on one shape are what the order is about.
+        "paintOrder" => {
+            strokes_only
+                || picture
+                || regression
+                || matches!(mark, "line" | "lineX" | "lineY" | "contour")
+        }
+        // Mosaic colours a regression's line and its band by `stroke`.
+        "fill" if regression => true,
+        "stroke" if picture => true,
+        key if picture && key.starts_with("stroke") => true,
+        "strokeLinejoin" | "strokeMiterlimit" => no_corners || regression,
+        "strokeLinecap" => closed,
+        _ => false,
+    }
+}
+
+const DATA: &str = "data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2 }
+    - { a: 2, b: 7, c: q, d: u, n: 2, m: 0.9 }
+    - { a: 3, b: 5, c: p, d: v, n: 3, m: 0.4 }
+    - { a: 5, b: 9, c: q, d: v, n: 4, m: 0.6 }
+    - { a: 6, b: 2, c: p, d: w, n: 5, m: 0.8 }
+    - { a: 8, b: 6, c: q, d: w, n: 6, m: 0.3 }
+";
+
+/// The channels a mark needs to draw something, or `None` for a mark whose
+/// chart needs a file this test does not make.
+fn channels(mark: &str) -> Option<&'static str> {
+    Some(match mark {
+        "barX" => "x: b, y: c",
+        "barY" => "x: c, y: b",
+        "cell" => "x: c, y: d",
+        "rect" => "x1: a, x2: n, y1: b, y2: m",
+        "rectX" => "x: b, y1: a, y2: n",
+        "rectY" => "y: b, x1: a, x2: n",
+        "ruleX" => "x: a, y: b",
+        "ruleY" => "x: a, y: b",
+        "text" => "x: a, y: b, text: c",
+        "densityX" => "x: a",
+        "densityY" => "y: a",
+        "geo" => return None,
+        _ => "x: a, y: b",
+    })
+}
+
+/// What an option needs beside it before it can show.
+fn beside(key: &str) -> &'static str {
+    match key {
+        "strokeDashoffset" => "strokeDasharray: '6 4', strokeWidth: 3",
+        "strokeMiterlimit" => "strokeLinejoin: miter, strokeWidth: 6",
+        "strokeLinejoin" | "strokeLinecap" | "paintOrder" => "strokeWidth: 6",
+        "tension" => "curve: cardinal",
+        "markerStart" | "markerMid" | "markerEnd" => "marker: dot",
+        "facet" => "fx: d",
+        _ => "",
+    }
+}
+
+/// Values to try an option at. One that shows is enough.
+fn values(key: &str) -> &'static [&'static str] {
+    match key {
+        "fill" | "stroke" => &["orange", "c", "n", "{ avg: m }"],
+        "opacity" | "fillOpacity" | "strokeOpacity" => &["0.4"],
+        "strokeWidth" => &["5"],
+        "strokeDasharray" => &["'5 3'"],
+        "strokeDashoffset" => &["3"],
+        "strokeLinecap" => &["square", "butt"],
+        "strokeLinejoin" => &["bevel", "round"],
+        "strokeMiterlimit" => &["1", "9"],
+        "mixBlendMode" => &["multiply"],
+        "paintOrder" => &["stroke"],
+        "dx" | "dy" | "inset" => &["4"],
+        "curve" => &["step"],
+        "tension" => &["0.8"],
+        "marker" | "markerStart" | "markerMid" | "markerEnd" => &["arrow", "none"],
+        "z" => &["c"],
+        "r" => &["9", "n"],
+        "fontSize" => &["20"],
+        "x" | "y" => &["n", "d"],
+        "x1" | "y1" | "x2" | "y2" => &["m", "a"],
+        "text" => &["d"],
+        "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }"],
+        "filterBy" => &["$p"],
+        "thresholds" => &["3"],
+        "bins" => &["4"],
+        "binWidth" => &["50"],
+        "type" => &["pointy"],
+        "label" => &["value", "percent"],
+        "fx" | "fy" => &["d"],
+        "facet" => &["null"],
+        _ => &["3", "n", "true"],
+    }
+}
+
+/// A mark's rows, what its channels read and what draws it.
+type Layer<'a> = (&'a RecordBatch, &'a ChannelMap, &'a dyn MarkRenderer);
+
+fn marks_alone(layers: &[Layer], layout: ChartLayout) -> Scene {
+    let entries: Vec<_> = layers.iter().map(|&(batch, map, _)| (batch, map)).collect();
+    let (across, down) = (layout.x_range(), layout.y_range());
+    let mut scales = infer_scales_multi(&entries, across, down);
+    let mut scene = Scene::new();
+    for &(batch, map, renderer) in layers {
+        renderer.augment_scales(&mut scales, batch, map, across, down);
+        renderer.render(&mut scene, batch, map, &scales, None);
+    }
+    scene
+}
+
+fn whole_plot(layers: &[Layer], layout: ChartLayout) -> Scene {
+    let columns = layers.iter().map(|&(batch, map, _)| (batch, map.facets()));
+    let grid = FacetValues::of(columns, &MeasuredFacets::default())
+        .map(|values| FacetGrid::new(values, layout));
+    let panel = grid.as_ref().map_or(layout, |grid| grid.panel_layout(0, 0));
+    let entries: Vec<ChartData> = layers
+        .iter()
+        .map(|&(batch, channel_map, renderer)| ChartData {
+            batch,
+            channel_map,
+            renderer,
+            layout: panel,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        })
+        .collect();
+    let options = PlotOptions {
+        draw_inline_legend: false,
+        titles: &ResolvedTitles::default(),
+        domains: &UnsampledDomains::default(),
+        pins: &PinnedDomains::default(),
+        tick_counts: TickCounts::default(),
+        tick_formats: &TickFormats::default(),
+        grid: GridLines::default(),
+        axis_ends: AxisEnds::default(),
+        axis_reverse: AxisReverse::default(),
+        colour_override: &ColourOverride::default(),
+        colour_reverse: false,
+        ink: ChartInk::default(),
+        strip_chrome: true,
+        facets: grid.as_ref(),
+    };
+    draw_plot(&entries.iter().collect::<Vec<_>>(), &options).scene
+}
+
+/// What a chart drew: its mark alone, or with `split` the whole plot in the
+/// panels its facet columns split it into.
+fn drawn(spec: &str, split: bool) -> Option<String> {
+    let parsed = parse_spec(spec, Format::Yaml).ok()?;
+    let analysis = analyse_spec(&parsed.spec).ok()?;
+    let engine = Engine::new();
+    let mut session = engine
+        .load_spec(parsed.spec.clone(), analysis, None)
+        .ok()?
+        .session;
+    let batches: Vec<RecordBatch> = session
+        .execute_all()
+        .into_iter()
+        .map(|result| result.ok().and_then(concat_batches))
+        .collect::<Option<_>>()?;
+    let marks = collect_marks(&parsed.spec);
+    let plots = plot_of_each_mark(&parsed.spec);
+    let maps: Vec<ChannelMap> = marks
+        .iter()
+        .zip(&plots)
+        .map(|(mark, plot)| ChannelMap::from_mark_in_spec(mark, *plot, &parsed.spec.params))
+        .collect();
+    let layout = ChartLayout::new(320.0, 240.0);
+    let registry = default_renderers();
+    let renderers: Vec<&dyn MarkRenderer> = marks
+        .iter()
+        .map(|mark| Some(find_renderer(&registry, mark.kind)? as &dyn MarkRenderer))
+        .collect::<Option<_>>()?;
+    let layers: Vec<Layer> = batches
+        .iter()
+        .zip(&maps)
+        .zip(renderers)
+        .map(|((batch, map), renderer)| (batch, map, renderer))
+        .collect();
+    let scene = if split {
+        whole_plot(&layers, layout)
+    } else {
+        marks_alone(&layers, layout)
+    };
+    let encoding = scene.encoding();
+    let glyphs: Vec<_> = encoding
+        .resources
+        .glyphs
+        .iter()
+        .map(|g| (g.id, g.x.to_bits(), g.y.to_bits()))
+        .collect();
+    let runs: Vec<_> = encoding
+        .resources
+        .glyph_runs
+        .iter()
+        .map(|run| format!("{} {:?}", run.font_size, run.transform))
+        .collect();
+    Some(format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {glyphs:?} {runs:?}",
+        encoding.path_tags.iter().map(|t| t.0).collect::<Vec<_>>(),
+        encoding.path_data,
+        encoding.draw_tags.iter().map(|t| t.0).collect::<Vec<_>>(),
+        encoding.draw_data,
+        encoding.transforms,
+        encoding.styles,
+    ))
+}
+
+/// A chart of one `mark` with `options`, each written as `key: value`. A later
+/// one takes the place of an earlier one with its key.
+fn chart(mark: &str, options: &[(&str, &str)]) -> String {
+    let mut kept: Vec<(&str, &str)> = Vec::new();
+    for &(key, value) in options {
+        match kept.iter_mut().find(|(k, _)| *k == key) {
+            Some(earlier) => earlier.1 = value,
+            None => kept.push((key, value)),
+        }
+    }
+    let written: String = kept
+        .iter()
+        .map(|(key, value)| format!("    {key}: {value}\n"))
+        .collect();
+    format!("params:\n  p: {{ select: single }}\n{DATA}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}")
+}
+
+fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
+    written
+        .split(", ")
+        .filter_map(|pair| pair.split_once(": "))
+        .collect()
+}
+
+/// The options on `mark` that change nothing.
+fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
+    let Some(channels) = channels(mark) else {
+        return Vec::new();
+    };
+    let mut base = pairs(channels);
+    base.extend([("fill", "steelblue"), ("stroke", "black")]);
+    assert!(
+        drawn(&chart(mark, &base), false).is_some(),
+        "`{mark}` does not draw"
+    );
+    options
+        .iter()
+        .copied()
+        .filter(|key| mark_option_support(mark, key) == Support::Read)
+        .filter(|key| !WINDOW_OPTIONS.contains(&(mark, *key)) && !acts_on_nothing(mark, key))
+        .filter(|&key| {
+            let mut with = base.clone();
+            // A line named a fill and no stroke is drawn in the fill's colour.
+            if key == "fill" {
+                with.retain(|(name, _)| *name != "stroke");
+            }
+            with.extend(pairs(beside(key)));
+            let split = FACET_OPTION_KEYS.contains(&key);
+            let without = drawn(&chart(mark, &with), split).unwrap_or_default();
+            !values(key).iter().any(|&value| {
+                let mut set = with.clone();
+                set.push((key, value));
+                drawn(&chart(mark, &set), split).is_some_and(|scene| scene != without)
+            })
+        })
+        .map(|key| format!("{mark}: {key}"))
+        .collect()
+}
+
+#[test]
+fn each_option_said_to_be_read_changes_the_chart() {
+    let drawn_marks: Vec<_> = SCHEMA_MARK_OPTIONS
+        .iter()
+        .filter(|(mark, _)| {
+            MarkKind::from_wire(mark).is_some_and(|k| k.status() == ImplStatus::Implemented)
+        })
+        .collect();
+    assert!(drawn_marks.len() >= 23, "{} marks", drawn_marks.len());
+    let silent: BTreeSet<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = drawn_marks
+            .chunks(drawn_marks.len().div_ceil(4))
+            .map(|marks| {
+                scope.spawn(move || {
+                    marks
+                        .iter()
+                        .flat_map(|(mark, options)| passed_over(mark, options))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("a probe panicked"))
+            .collect()
+    });
+    assert!(
+        silent.is_empty(),
+        "said to be read, and changing nothing:\n{}",
+        silent.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// The probe can fail: an option nothing reads leaves the chart as it was.
+#[test]
+fn an_option_nothing_reads_leaves_the_chart_as_it_was() {
+    let mut options = pairs("x: a, y: b, fill: steelblue");
+    let plain = drawn(&chart("dot", &options), false).expect("it draws");
+    options.push(("bend", "40"));
+    assert_eq!(drawn(&chart("dot", &options), false), Some(plain));
+}

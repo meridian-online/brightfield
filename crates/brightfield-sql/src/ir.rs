@@ -658,6 +658,10 @@ pub enum QueryPlan {
         input: Box<QueryPlan>,
         /// The power-of-two modulus; one row in `modulus` survives.
         modulus: u32,
+        /// The column whose rows are kept or left out together, for an area
+        /// whose series stack: `hash(_s."<column>")` stands in for `hash(_s)`,
+        /// so one value in `modulus` survives, with the rows that hold it.
+        whole: Option<String>,
     },
 
     /// Each row of a table of shapes, with the grouped rows that match it

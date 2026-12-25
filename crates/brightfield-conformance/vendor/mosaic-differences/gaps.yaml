@@ -8,7 +8,7 @@
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as an opacity, a curve, a tip or a link.
+  missing: An option written on the mark is not read, such as an inset on one side, a title, a tip or a clip.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
 - id: written-labels

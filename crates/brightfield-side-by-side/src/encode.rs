@@ -11,10 +11,14 @@ use brightfield_engine::RecordBatch;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
-use brightfield_spec::ast::{SpecValue, ValueOrParamRef};
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{paint_option_reads, MarkStyle, NumberOrColumn, Series};
+use brightfield_spec::vocab::{
+    mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
+};
 use brightfield_spec::Spec;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
+use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use crate::output::Scale;
@@ -84,8 +88,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
         ..Encoded::default()
     };
     if matches!(kind, MarkKind::Hexbin | MarkKind::Hexgrid) {
-        // Both read a number written here and use twenty for anything else.
+        // Both use twenty for want of a number. A hexgrid takes one from a
+        // parameter too.
         let width = match marks[index].options.get("binWidth") {
+            _ if kind == MarkKind::Hexgrid => map.style().bin_width.unwrap_or(20.0),
             Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => *i as f64,
             Some(ValueOrParamRef::Value(SpecValue::Float(f))) => *f,
             _ => 20.0,
@@ -97,6 +103,7 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
         return out;
     }
     constants(&map, &mut out);
+    painted(marks[index], &spec.params, &mut out);
     let batches = match dash.coordinator().chart_rows(index) {
         Ok(b) => b,
         Err(e) => {
@@ -129,6 +136,11 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     names.extend(
         map.opacity_column()
             .map(|c| ("opacity".to_string(), c.to_string())),
+    );
+    names.extend(
+        painted_columns(kind, map.style())
+            .into_iter()
+            .map(|(option, column)| (option.to_string(), column.to_string())),
     );
     names.extend(
         map.facets()
@@ -184,7 +196,6 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
         }
     }
     let options = [
-        ("strokeWidth", map.stroke_width()),
         ("dx", map.dx()),
         ("dy", map.dy()),
         ("fontSize", map.font_size().map(f64::from)),
@@ -196,6 +207,72 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             out.constants.insert(name.to_string(), json!(v));
         }
     }
+}
+
+/// The paint and line options `mark` sets to one value, where its renderer
+/// reads them. `brightfield-render`'s option probe holds each to changing what
+/// is drawn, so what is reported here is the value the mark was given.
+fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded) {
+    for key in PAINT_OPTION_KEYS.iter().chain(LINE_OPTION_KEYS) {
+        let written = match mark.options.get(*key) {
+            Some(ValueOrParamRef::Value(value)) => value,
+            Some(ValueOrParamRef::Param(param)) => match params.get(&param.0) {
+                Some(ParamNode::Value(value)) => value,
+                _ => continue,
+            },
+            None => continue,
+        };
+        if !mark_option_is_consumed_by(mark.kind.wire_name(), key)
+            || paint_option_reads(key, written) != Some(true)
+        {
+            continue;
+        }
+        let takes_a_column = matches!(*key, "fillOpacity" | "strokeOpacity" | "strokeWidth");
+        let value = match written {
+            _ if takes_a_column => match NumberOrColumn::read(written) {
+                Some(NumberOrColumn::Number(number)) => json!(number),
+                _ => continue,
+            },
+            SpecValue::Null => Value::Null,
+            SpecValue::Bool(on) => json!(on),
+            SpecValue::Integer(number) => json!(number),
+            SpecValue::Float(number) => json!(number),
+            // A word after `z` is a column.
+            SpecValue::String(word) if *key != "z" => json!(word),
+            _ => continue,
+        };
+        out.constants.insert((*key).to_string(), value);
+    }
+}
+
+/// The paint and line options read from a column, with the column.
+fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str)> {
+    let series = match &style.series {
+        Series::Column(column) => Some(column.as_str()),
+        _ => None,
+    };
+    [
+        (
+            "fillOpacity",
+            style.fill_opacity.as_ref().and_then(NumberOrColumn::column),
+        ),
+        (
+            "strokeOpacity",
+            style
+                .stroke_opacity
+                .as_ref()
+                .and_then(NumberOrColumn::column),
+        ),
+        (
+            "strokeWidth",
+            style.stroke_width.as_ref().and_then(NumberOrColumn::column),
+        ),
+        ("z", series),
+    ]
+    .into_iter()
+    .filter(|(option, _)| mark_option_is_consumed_by(kind.wire_name(), option))
+    .filter_map(|(option, column)| Some((option, column?)))
+    .collect()
 }
 
 /// A colour as `#rrggbb`, with its opacity when it is not solid.

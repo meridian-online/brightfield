@@ -50,20 +50,16 @@ fn sorted_bars_sort_and_limit_are_no_longer_named() {
 }
 
 /// `seattle-temp.yaml` asks for monotone-interpolated areas at a quarter
-/// opacity. Brightfield draws straight-edged areas at full opacity.
+/// opacity over a dashed rule, and Brightfield draws all three, so none is
+/// named.
 #[test]
-fn seattle_temp_curve_and_fill_opacity_are_named() {
+fn seattle_temp_curve_opacity_and_dashes_are_no_longer_named() {
     let found = unconsumed(include_str!(
         "../vendor/mosaic-specs/yaml/seattle-temp.yaml"
     ));
-    assert!(
-        found.contains("areaY:curve"),
-        "the ignored `curve` option must be named: {found:?}"
-    );
-    assert!(
-        found.contains("areaY:fillOpacity"),
-        "the ignored `fillOpacity` option must be named: {found:?}"
-    );
+    for read in ["areaY:curve", "areaY:fillOpacity", "ruleY:strokeDasharray"] {
+        assert!(!found.contains(read), "{read} is drawn: {found:?}");
+    }
 }
 
 /// The diagnostic names the MARK as well as the key — a dashboard with six
@@ -71,7 +67,8 @@ fn seattle_temp_curve_and_fill_opacity_are_named() {
 #[test]
 fn the_diagnostic_names_the_mark_it_came_from() {
     let out = parse_spec(
-        include_str!("../vendor/mosaic-specs/yaml/seattle-temp.yaml"),
+        "plot:\n  - { mark: dot, data: { from: t }, x: a, y: b }\n  \
+         - { mark: ruleY, data: [0], bend: 4 }\n",
         Format::Yaml,
     )
     .expect("spec parses");
@@ -84,9 +81,9 @@ fn the_diagnostic_names_the_mark_it_came_from() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("ruleY") && line.contains("strokeDasharray")),
-        "the rule mark's dash pattern is ignored and the line must say which \
-         mark asked for it: {rendered:?}"
+            .any(|line| line.contains("ruleY") && line.contains("bend")),
+        "a rule has no `bend`, and the line must say which mark asked for \
+         it: {rendered:?}"
     );
 }
 
@@ -130,7 +127,7 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 /// **Absence from the consumed list is the whole cause of the diagnostic**,
 /// which is why omitting a key that IS read produces a *false* one.
 ///
-/// One mark, two options, both real knobs on a density mark. `bandwidth` is
+/// One mark, two options, both real knobs on a density mark. `bins` is
 /// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `curve` is not named
 /// and warns. Nothing else about them differs — so a reader who reaches for
 /// "when in doubt, leave it off and let it warn" is choosing to tell an author
@@ -140,12 +137,12 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 #[test]
 fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     let found = unconsumed(
-        "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bandwidth: 20\n    \
+        "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bins: 20\n    \
          curve: monotone-x\n",
     );
     assert!(
-        !found.contains("densityY:bandwidth"),
-        "`bandwidth` is a listed reader and must stay silent: {found:?}"
+        !found.contains("densityY:bins"),
+        "`bins` is a listed reader and must stay silent: {found:?}"
     );
     assert!(
         found.contains("densityY:curve"),
@@ -255,4 +252,38 @@ fn dot_channels_mapping_stays_silent_while_unreadable_shapes_warn() {
         non_string.contains("dot:channels"),
         "non-string channel value on dot must warn: {non_string:?}"
     );
+}
+
+/// An option other marks read is named on the ones that pass over it, and what
+/// a raster draws without being asked is not.
+#[test]
+fn an_option_a_mark_passes_over_is_named_on_that_mark() {
+    let on = |mark: &str, options: &str| {
+        unconsumed(&format!(
+            "plot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, {options} }}\n"
+        ))
+    };
+    assert!(on("areaY", "y1: c, y2: d").is_superset(&BTreeSet::from([
+        "areaY:y1".to_string(),
+        "areaY:y2".to_string()
+    ])));
+    assert!(on("densityX", "fill: red").contains("densityX:y"));
+    assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
+    assert!(on("raster", "fill: red").contains("raster:fill"));
+    assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
+    assert!(on("contour", "opacity: n").contains("contour:opacity"));
+    assert!(on("regressionY", "opacity: n").contains("regressionY:opacity"));
+    assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
+    for (mark, options) in [
+        ("raster", "fill: density"),
+        ("hexbin", "fill: { count: }"),
+        ("rect", "x1: c, y1: d"),
+        ("contour", "thresholds: 5"),
+        ("contour", "strokeWidth: 2"),
+        ("dot", "strokeWidth: n"),
+        ("contour", "opacity: '0.5'"),
+        ("dot", "opacity: n"),
+    ] {
+        assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
+    }
 }

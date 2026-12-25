@@ -4,21 +4,6 @@
   brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
   cause: common-marks
 - layer: 3
-  at: plot 1, mark 2 (lineY), strokeOpacity
-  mosaic: '0.9'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (lineY), curve
-  mosaic: monotone-x
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (lineY), z
-  mosaic: '7470 values, 45 different: Bethesda-Rockville-Frederick, MD Met Div x166, Boston-Cambridge-Quincy, MA NECTA Div x166, Boston-Cambridge-Quincy, MA-NH Met NECTA x166'
-  brightfield: not read
-  cause: grouping-column
-- layer: 3
   at: plot 1, y scale
   mosaic: linear 0 to 17
   brightfield: linear 2.1 to 17
@@ -29,25 +14,15 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
-  at: plot 2, mark 1 (geo), fillOpacity
-  mosaic: '0.2'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 2, mark 2 (sphere)
   mosaic: drawn
   brightfield: 'not drawn: emit failed: unsupported mark kind: sphere'
   cause: specialist-marks
 - layer: 3
-  at: plot 2, mark 3 (geo), fillOpacity
-  mosaic: '0.2'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 2, mark 3 (geo), target
   mosaic: _blank
   brightfield: not read
-  cause: mark-options
+  cause: DEV-0024
 - layer: 3
   at: plot 2, mark 3 (geo), id
   mosaic: '352 values, 352 different: ak02410h1tlw x1, ak02410mid1x x1, ak02410ovazu x1'
@@ -67,7 +42,7 @@
   at: plot 2, mark 3 (geo), href
   mosaic: '352 values, 352 different: https://earthquake.usgs.gov/earthquakes/eventpage/ak02410h1tlw x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410mid1x x1, https://earthquake.usgs.gov/earthquakes/eventpage/ak02410ovazu x1'
   brightfield: not read
-  cause: mark-options
+  cause: DEV-0024
 - layer: 3
   at: plot 2, r scale
   mosaic: pow 0 to 10000000

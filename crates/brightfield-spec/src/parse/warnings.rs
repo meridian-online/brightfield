@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::NameSurface;
+use crate::support::ExceptionReason;
 use crate::vocab::ImplStatus;
 
 /// Where a plot attribute a warning names was written.
@@ -332,6 +333,27 @@ pub enum ParseWarning {
         /// Where the key was written: under `plotDefaults:`, which is named
         /// once there and not at each plot that inherits it, or on one chart.
         plot: ChartRef,
+    },
+
+    /// A plot attribute Mosaic's schema declares, that is not an axis's and
+    /// that no resolver reads: `opacityClamp`, `facetMargin`. The plot draws as
+    /// a file without it. [`crate::support::is_unread_plot_setting`] is the
+    /// judge.
+    UnreadPlotSetting {
+        /// The attribute key, as written.
+        attribute: String,
+        /// Where the key was written, as [`Self::UnreadAxisAttribute`] says it.
+        plot: ChartRef,
+    },
+
+    /// A plot attribute or a mark option that is left undrawn on purpose
+    /// ([`crate::support::exception_for`]). Said once in a file for each name,
+    /// however many marks set it.
+    SettingLeftOut {
+        /// The name, as written.
+        setting: String,
+        /// Why it is left out.
+        reason: ExceptionReason,
     },
 
     /// A plot-level tick-format attribute (`xTickFormat`, `yTickFormat`) carried
@@ -1011,6 +1033,37 @@ impl fmt::Display for ParseWarning {
             // Three origins, three wordings: a key under `plotDefaults:` is
             // every chart's, and a key on the one unnamed chart is that
             // chart's own.
+            Self::UnreadPlotSetting { attribute, plot } => {
+                let (under, target) = match plot {
+                    ChartRef::PlotDefaults => {
+                        (" under `plotDefaults:`", "every chart in this file")
+                    }
+                    ChartRef::ThisChart | ChartRef::Named(_) => ("", "this chart"),
+                };
+                write!(
+                    f,
+                    "{}The chart setting `{attribute}`{under} is not supported yet, so \
+                     Brightfield drew {target} without it.",
+                    chart_prefix(plot.label())
+                )
+            }
+            Self::SettingLeftOut { setting, reason } => match reason {
+                ExceptionReason::WebPage => write!(
+                    f,
+                    "The setting `{setting}` is for charts on a web page, so it changes nothing \
+                     here."
+                ),
+                ExceptionReason::BrowserDrawing => write!(
+                    f,
+                    "The setting `{setting}` tells a web browser how to draw, so it changes \
+                     nothing here."
+                ),
+                ExceptionReason::Typeface => write!(
+                    f,
+                    "The setting `{setting}` picks a typeface. Brightfield drew the text in its \
+                     own."
+                ),
+            },
             Self::UnreadAxisAttribute { attribute, plot } => {
                 let (under, target) = match plot {
                     ChartRef::PlotDefaults => {
@@ -1302,6 +1355,14 @@ mod tests {
                 attribute: s("xTickRotate"),
                 plot: ChartRef::Named(s("Chart 2")),
             },
+            W::UnreadPlotSetting {
+                attribute: s("opacityClamp"),
+                plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::SettingLeftOut {
+                setting: s("ariaLabel"),
+                reason: ExceptionReason::WebPage,
+            },
             W::InvalidTickFormat {
                 attribute: s("xTickFormat"),
                 value: s("~~"),
@@ -1407,12 +1468,23 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 49, "one of each variant");
+        assert_eq!(all.len(), 51, "one of each variant");
         // Said in other words when it is `channels:` itself that is missing.
         all.push(ParseWarning::InteractorChannelMissing {
             interactor: "toggle".to_string(),
             channel: "channels".to_string(),
         });
+        // A setting left out has a sentence for each reason.
+        all.extend(
+            [
+                ("imageFilter", ExceptionReason::BrowserDrawing),
+                ("fontFamily", ExceptionReason::Typeface),
+            ]
+            .map(|(setting, reason)| ParseWarning::SettingLeftOut {
+                setting: setting.to_string(),
+                reason,
+            }),
+        );
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

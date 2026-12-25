@@ -208,16 +208,17 @@ impl Session {
         .map_err(|cause| EngineError::EmitFailed { cause })
     }
 
-    /// The pass that adds up the rows of the bar at `index`, or `None` when
-    /// the mark is not a bar that stacks its rows.
+    /// The pass that adds up the rows of the bar or area at `index`, or `None`
+    /// when the mark does not stack its rows.
     fn bar_sum_pass(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumPass> {
         let marks = brightfield_sql::emit::collect_marks(&self.spec);
         let facets = brightfield_sql::emit::enclosing_plot_facets(&self.spec, index);
         BarSumPass::for_mark(marks.get(index)?, params, &facets)
     }
 
-    /// Whether the bar at `index` has its rows added up in SQL, rather than
-    /// drawn one by one or sampled.
+    /// Whether the bar or area at `index` has its rows added up in SQL, rather
+    /// than drawn one by one or sampled. What holds for a bar here holds for the
+    /// places along an area whose series stack.
     ///
     /// A stacked bar ends at the total of its rows, so a bar over one row in
     /// sixteen ends at about a sixteenth of it, and nothing on the chart says
@@ -307,7 +308,7 @@ impl Session {
                     return Err(self.classify_query_failure(index, &mark_kind, sql, e));
                 }
                 Err(e) => {
-                    eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
+                    eprintln!("warning: cannot add up the rows of mark {index}: {e}");
                     None
                 }
             };
@@ -443,22 +444,33 @@ impl Session {
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
         }
-        // Already measured over this exact statement. The lookup sits AFTER the
-        // rate comparison above rather than before it, so a mark the rate stops
-        // reaching still returns `None` from the one place that decides it —
-        // an entry left over from when the mark was sampled cannot answer for a
-        // mark that no longer is.
-        if let Some((_, facts)) = self
-            .facts_cache
-            .get(&kept_as)
-            .filter(|(statement, _)| *statement == unsampled.sql)
-        {
-            return Some(Ok(facts.clone()));
-        }
         let (x_col, y_col) = positional_columns(&self.spec, index);
+        // An area whose series stack reaches their totals, not its rows' values.
+        // Rows with no place are not drawn, so they are no part of a total.
+        let stacked = brightfield_sql::emit::collect_marks(&self.spec)
+            .get(index)
+            .and_then(|mark| brightfield_spec::analysis::stacked_area(mark, params))
+            .map(|area| usize::from(area.value_key == "y"));
         let mut projections = vec!["count(*) AS \"__bf_rows\"".to_string()];
         for (i, col) in [&x_col, &y_col].into_iter().enumerate() {
-            if let Some(col) = col {
+            let place = if i == 0 { &y_col } else { &x_col };
+            if let (Some(value), Some(place), true) = (col, place, stacked == Some(i)) {
+                let keys: String = facet_columns(&self.spec, index)
+                    .into_iter()
+                    .map(|(_, facet)| format!(", {facet}"))
+                    .collect();
+                let totals = format!(
+                    "(SELECT sum(__bf_v) FILTER (WHERE isfinite(__bf_v)) AS total FROM \
+                     (SELECT *, TRY_CAST({value} AS DOUBLE) AS __bf_v FROM ({}) AS __bf_stack \
+                      WHERE {place} IS NOT NULL) \
+                     GROUP BY {place}{keys}, __bf_v < 0)",
+                    unsampled.sql
+                );
+                projections.push(format!(
+                    "(SELECT min(total) FROM {totals}) AS \"__bf_lo{i}\", \
+                     (SELECT max(total) FROM {totals}) AS \"__bf_hi{i}\""
+                ));
+            } else if let Some(col) = col {
                 // TRY_CAST, not CAST: a categorical positional column is a
                 // perfectly ordinary thing to plot, and its min/max are not
                 // numbers. Nulls here mean "no continuous domain to restore",
@@ -474,6 +486,19 @@ impl Session {
             projections.join(", "),
             unsampled.sql
         );
+        // Already measured by this exact statement, which holds the mark's own and
+        // says whether its values are measured as totals. The lookup sits AFTER the
+        // rate comparison above rather than before it, so a mark the rate stops
+        // reaching still returns `None` from the one place that decides it —
+        // an entry left over from when the mark was sampled cannot answer for a
+        // mark that no longer is.
+        if let Some((_, facts)) = self
+            .facts_cache
+            .get(&kept_as)
+            .filter(|(statement, _)| *statement == sql)
+        {
+            return Some(Ok(facts.clone()));
+        }
         self.preagg.log_sql(&sql);
         self.record_scan(&sql);
         let mut out =
@@ -591,8 +616,7 @@ impl Session {
         // the fact set is cached with that gap in it. That is the same answer
         // the next call would compute, and re-running a statement DuckDB has
         // just refused would spend the whole measurement to arrive back here.
-        self.facts_cache
-            .insert(kept_as, (unsampled.sql, out.clone()));
+        self.facts_cache.insert(kept_as, (sql, out.clone()));
         Some(Ok(out))
     }
 
@@ -1551,6 +1575,183 @@ plot:
         // Verify we got actual data.
         let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(total_rows, 2, "expected 2 rows from inline data");
+    }
+
+    // --- a stacked area under a rate and under a zoom ---
+
+    /// `times` rows for each of 512 places and two series, one unit each.
+    fn area_session(times: usize) -> Session {
+        bar_session(&format!(
+            "data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range({}) AS t(i)
+plot:
+  - mark: areaY
+    data: {{ from: t }}
+    x: k
+    y: v
+    fill: c
+",
+            times * 1024
+        ))
+    }
+
+    /// The total at each place mark 0 is drawn at.
+    fn place_totals(session: &mut Session) -> std::collections::BTreeMap<i64, f64> {
+        use duckdb::arrow::array::{AsArray, Float64Array};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::{DataType, Float64Type};
+        let mut out = std::collections::BTreeMap::new();
+        for batch in session.execute_mark(0).expect("the area's rows") {
+            let numbers = |name: &str| -> Float64Array {
+                let column = batch.column_by_name(name).expect("the column");
+                cast(column, &DataType::Float64)
+                    .expect("numbers")
+                    .as_primitive::<Float64Type>()
+                    .clone()
+            };
+            let (k, v) = (numbers("k"), numbers("v"));
+            for i in 0..batch.num_rows() {
+                *out.entry(k.value(i) as i64).or_insert(0.0) += v.value(i);
+            }
+        }
+        out
+    }
+
+    /// Where many rows share a place and a series, the area is drawn from their
+    /// sums and claims no sample.
+    #[test]
+    fn a_stacked_area_over_repeated_places_is_summed_under_a_rate() {
+        let mut session = area_session(4);
+        session.set_sample(SampleRate::from_exponent(4));
+        let totals = place_totals(&mut session);
+        assert_eq!(totals.len(), 512);
+        assert!(totals.values().all(|total| *total == 8.0), "{totals:?}");
+        assert!(session.unsampled_mark_facts(0).is_none());
+    }
+
+    /// With one row for each place and series there is nothing to add up. The
+    /// places are sampled, each kept with both its series, and the axis reaches
+    /// the stack's total.
+    #[test]
+    fn a_sampled_stacked_area_keeps_each_place_whole() {
+        let mut session = area_session(1);
+        session.set_sample(SampleRate::from_exponent(2));
+        let totals = place_totals(&mut session);
+        assert!(
+            (32..=300).contains(&totals.len()),
+            "{} places",
+            totals.len()
+        );
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+        let facts = session
+            .unsampled_mark_facts(0)
+            .expect("it is sampled")
+            .expect("measured");
+        assert_eq!((facts.rows, facts.y_domain), (1024, Some((2.0, 2.0))));
+    }
+
+    /// Rows with no place along the area are not drawn, so their values are no
+    /// part of what the axis reaches.
+    #[test]
+    fn rows_with_no_place_do_not_stretch_a_sampled_areas_axis() {
+        let mut session = bar_session(
+            "data:
+  t:
+    query: |
+      SELECT CASE WHEN i < 1024 THEN i % 512 END AS k,
+        's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1500) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    fill: c
+",
+        );
+        session.set_sample(SampleRate::from_exponent(2));
+        let facts = session
+            .unsampled_mark_facts(0)
+            .expect("it is sampled")
+            .expect("measured");
+        assert_eq!((facts.rows, facts.y_domain), (1500, Some((2.0, 2.0))));
+    }
+
+    /// An area split by the column a param names is sampled and measured as one
+    /// split by that column, and as one plain area once the param holds `null`.
+    #[test]
+    fn an_area_split_through_a_param_stacks_while_the_param_names_a_column() {
+        let mut session = bar_session(
+            "params: { series: c }
+data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    z: $series
+",
+        );
+        session.set_sample(SampleRate::from_exponent(2));
+        let y_domain = |session: &mut Session| {
+            session
+                .unsampled_mark_facts(0)
+                .expect("it is sampled")
+                .expect("measured")
+                .y_domain
+        };
+        let totals = place_totals(&mut session);
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+        assert_eq!(y_domain(&mut session), Some((2.0, 2.0)));
+
+        session.set_param_state("series", brightfield_spec::ast::SpecValue::Null);
+        let totals = place_totals(&mut session);
+        assert!(totals.values().any(|total| *total == 1.0), "{totals:?}");
+        assert_eq!(y_domain(&mut session), Some((1.0, 1.0)));
+    }
+
+    /// A zoom along the totals of an area split through a param takes no row out
+    /// of its stack, and filters the rows of the one area a `null` param leaves.
+    #[test]
+    fn a_zoom_on_the_value_axis_keeps_a_stack_split_through_a_param() {
+        let mut session = bar_session(
+            "params: { series: c }
+data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    z: $series
+",
+        );
+        let plot = session.mark_plot_path(0).expect("the area is in a plot");
+        let totals_only = NavigationExtent {
+            x: None,
+            y: Some(AxisExtent {
+                column: "v".to_string(),
+                min: 1.5,
+                max: 2.5,
+            }),
+        };
+        session.navigate(&plot, totals_only);
+        let totals = place_totals(&mut session);
+        assert_eq!(totals.len(), 512);
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+
+        session.set_param_state("series", brightfield_spec::ast::SpecValue::Null);
+        assert!(place_totals(&mut session).is_empty());
     }
 
     // --- a stacked bar under a rate and under a zoom ---

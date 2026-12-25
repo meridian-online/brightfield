@@ -7,7 +7,7 @@
   at: plot 1, mark 2 (raster), imageRendering
   mosaic: pixelated
   brightfield: not read
-  cause: mark-options
+  cause: DEV-0025
 - layer: 3
   at: plot 1, mark 2 (raster), x cells
   mosaic: 300000 wide

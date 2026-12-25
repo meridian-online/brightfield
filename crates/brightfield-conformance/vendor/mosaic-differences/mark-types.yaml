@@ -29,11 +29,6 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
-  at: plot 7, mark 1 (hexgrid), strokeOpacity
-  mosaic: '0.5'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 7, mark 2 (hexbin), r
   mosaic: '10'
   brightfield: nothing written, nothing set
