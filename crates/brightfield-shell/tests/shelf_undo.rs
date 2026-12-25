@@ -403,8 +403,15 @@ fn the_band_names_the_column_u_took_back_to() {
         .filter(|t| cell.contains_rect(t.visible) && t.visible.is_positive())
         .map(|t| t.text.as_str())
         .collect();
+    // The cell cuts a name longer than its room and ends it in an ellipsis.
+    let reads = |column: &str| {
+        named.iter().any(|t| {
+            let kept = t.trim_end_matches('\u{2026}');
+            kept.len() >= 3 && column.starts_with(kept)
+        })
+    };
     assert!(
-        named.contains(&LON) && !named.contains(&INCOME),
+        reads(LON) && !reads(INCOME),
         "x's cell drew {named:?} after u, not longitude alone"
     );
 }

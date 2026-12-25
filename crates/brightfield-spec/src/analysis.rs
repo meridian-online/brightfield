@@ -2363,6 +2363,18 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         && crate::parse::PER_ROW_FIELDS
             .iter()
             .any(|key| match mark.options.get(*key) {
+                // A `text` mark's label has one value a group where it is the
+                // group's own name or an aggregate.
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                    if mark.kind == MarkKind::Text && *key == "text" =>
+                {
+                    false
+                }
+                Some(ValueOrParamRef::Value(SpecValue::String(s)))
+                    if mark.kind == MarkKind::Text && *key == "text" && s == group_column =>
+                {
+                    false
+                }
                 Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                     s.trim().parse::<f64>().is_err()
                 }
@@ -2380,7 +2392,7 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 }
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
-/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// `line`, `area` or `text` with an aggregate on one axis. Its rows are groups, so it
 /// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
     mark.kind.band_aggregate_axes().is_none()

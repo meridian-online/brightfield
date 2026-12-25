@@ -67,7 +67,6 @@ use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_keys::Frecency;
 use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
-use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{
     chrome, DirtyTracker, ItemId, ItemMap, PaneKey, RunState, SavedLayout, StatusEntry, Subject,
@@ -3527,9 +3526,12 @@ impl MeridianApp {
             }
         }
         if let Some(band) = &self.charts.shelf.drawn {
-            controls.extend(ShelfChannel::ALL.iter().map(|channel| {
-                chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
-            }));
+            controls.extend(
+                band.channels
+                    .iter()
+                    .zip(&band.cells)
+                    .map(|(channel, cell)| chrome::NamedControl::labelled(*cell, channel.word())),
+            );
         }
         if let Some(foot) = doc.foot_drawn() {
             if foot.where_rect.is_positive() {

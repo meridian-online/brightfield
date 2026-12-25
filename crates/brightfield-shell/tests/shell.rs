@@ -299,6 +299,7 @@ mod shelf_column_formats;
 mod shelf_column_route;
 mod shelf_edit_scheme;
 mod shelf_edit_written;
+mod shelf_label_and_size;
 mod shelf_mark_list;
 mod shelf_own_table_layer;
 mod shelf_page_worker;
