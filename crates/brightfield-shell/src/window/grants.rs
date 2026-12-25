@@ -127,6 +127,16 @@ pub(super) enum GrantThen {
     /// The folder a step's destination is in, picked in the Destination modal: the modal
     /// already holds the path, so nothing more is done.
     Destination,
+    /// A Run held for the folders its steps write to: the run of the Protocol named, in
+    /// this folder, started as it was asked for ([`MeridianApp::hold_run_for_destinations`]).
+    Run {
+        /// The Protocol's folder.
+        dir: PathBuf,
+        /// Its name.
+        protocol: String,
+        /// How it was asked for.
+        kind: super::asset_gate::RunKind,
+    },
 }
 
 impl MeridianApp {
@@ -551,7 +561,10 @@ impl MeridianApp {
                         ProtocolOpenTelemetry::Internal => None,
                     },
                 )),
-                GrantThen::Move(_) | GrantThen::Browse | GrantThen::Destination => None,
+                GrantThen::Move(_)
+                | GrantThen::Browse
+                | GrantThen::Destination
+                | GrantThen::Run { .. } => None,
             };
             match request {
                 Some(entry) => self.held_for_question.push(entry),
@@ -694,6 +707,10 @@ impl MeridianApp {
                     // What waited on this ask may be tried again now.
                     self.notifications
                         .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
+                    // A run held for the folder did not start, and its banner says why.
+                    if matches!(ask.then, GrantThen::Run { .. }) {
+                        self.note_run_not_started();
+                    }
                     return;
                 }
             }
@@ -721,6 +738,24 @@ impl MeridianApp {
             }
             GrantThen::Move(to) => self.move_when_granted(ctx, to),
             GrantThen::Destination => {}
+            GrantThen::Run {
+                dir,
+                protocol,
+                kind,
+            } => {
+                // The panel takes any folder, so what the run writes to is read again:
+                // one still out of reach leaves the run unstarted under its banner, and
+                // the next Run asks again.
+                let still = crate::grants::store()
+                    .needs(&crate::destination_picker::local_writes_outside(&dir));
+                if still.is_empty() {
+                    self.notifications
+                        .dismiss(NotificationId::new("run-protocol"));
+                    self.gate_run_with_access(ctx, dir, protocol, kind);
+                } else {
+                    self.note_run_not_started();
+                }
+            }
             GrantThen::Browse => {
                 if let (Some(Overlay::SourcesBrowser(open)), Some(folder)) =
                     (self.overlay.as_mut(), granted.first())

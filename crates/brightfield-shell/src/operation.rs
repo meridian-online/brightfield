@@ -785,7 +785,32 @@ pub fn record_step_with_metadata(
     request: &StepRequest,
     metadata: &StepMetadata<'_>,
 ) -> Result<Recorded, String> {
-    record_step_with_history_and_metadata(runner, dir, name, request, None, metadata)
+    record_step_with_history_and_metadata(runner, dir, name, request, None, metadata, &[])
+}
+
+/// [`record_step`], naming each top-level secret the step reads when it runs
+/// (`--secret <name>`), which arc writes on the step under `secrets:`. arc
+/// refuses a name the Protocol file does not declare under its own `secrets:`.
+///
+/// # Errors
+///
+/// As [`record_step`].
+pub fn record_step_with_secrets(
+    runner: &Runner,
+    dir: &Path,
+    name: &str,
+    request: &StepRequest,
+    secrets: &[String],
+) -> Result<Recorded, String> {
+    record_step_with_history_and_metadata(
+        runner,
+        dir,
+        name,
+        request,
+        None,
+        &StepMetadata::default(),
+        secrets,
+    )
 }
 
 /// The variable arc reads the folder of its history snapshots from, in place
@@ -817,6 +842,7 @@ pub fn record_step_with_history(
         request,
         history,
         &StepMetadata::default(),
+        &[],
     )
 }
 
@@ -827,6 +853,7 @@ fn record_step_with_history_and_metadata(
     request: &StepRequest,
     history: Option<&Path>,
     metadata: &StepMetadata<'_>,
+    secrets: &[String],
 ) -> Result<Recorded, String> {
     let reads: Vec<String> = request
         .reads
@@ -854,6 +881,10 @@ fn record_step_with_history_and_metadata(
         argv.push(pair);
     }
     metadata.push_args(&mut argv);
+    for secret in secrets {
+        argv.push("--secret");
+        argv.push(secret);
+    }
     // No `--dir`: the child stands in `dir`, and arc's default is its working
     // directory. Passing `dir` too would resolve a relative one twice.
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
@@ -1097,6 +1128,109 @@ pub fn update_operator_with_history(
         DescriptionUpdate::Clear => {
             argv.push("--clear-description");
         }
+    }
+    let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
+    let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
+    if out.succeeded {
+        Ok(Recorded {
+            said: out.stdout.trim().to_string(),
+            notes: notes_in(&out.stderr),
+        })
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
+
+/// What [`update_step`] does with the `secrets:` of the step it rewrites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretsUpdate<'a> {
+    /// Leave the step's `secrets:` as they are.
+    Keep,
+    /// Name these top-level secrets in place of any the step names
+    /// (`--secret`).
+    Set(&'a [String]),
+    /// Name none (`--clear-secrets`). The Protocol file's own `secrets:` are
+    /// left as they are, since another step may read them.
+    Clear,
+}
+
+/// Rewrite the saved step `step`, one an operation made, as `request` asks:
+/// `arc operation update --step <step> --operation <long name> [--on <table>]
+/// [--read <role>=<table>]… [--arg <key>=<value>]…`. The step keeps its name,
+/// its place in the Protocol file and its model's file, and the comments
+/// round it are kept. Naming the operation makes `request` the whole of what
+/// the step records, so a value `request` leaves out is one the step no longer
+/// holds. arc runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses, with the folder
+/// untouched: a step whose SQL is no longer what arc wrote for it is one, or
+/// why the runner could not be started.
+pub fn update_step(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    request: &StepRequest,
+    secrets: SecretsUpdate<'_>,
+) -> Result<Recorded, String> {
+    update_step_with_history(runner, dir, step, request, secrets, None)
+}
+
+/// [`update_step`], directing arc's history snapshots into `history` when
+/// given.
+///
+/// # Errors
+///
+/// As [`update_step`].
+#[doc(hidden)]
+pub fn update_step_with_history(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    request: &StepRequest,
+    secrets: SecretsUpdate<'_>,
+    history: Option<&Path>,
+) -> Result<Recorded, String> {
+    let reads: Vec<String> = request
+        .reads
+        .iter()
+        .map(|(role, table)| format!("{role}={table}"))
+        .collect();
+    let pairs: Vec<String> = request
+        .args
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut argv: Vec<&str> = vec![
+        "operation",
+        "update",
+        "--step",
+        step,
+        "--operation",
+        &request.long_name,
+    ];
+    if let Some(on) = &request.on {
+        argv.push("--on");
+        argv.push(on);
+    }
+    for read in &reads {
+        argv.push("--read");
+        argv.push(read);
+    }
+    for pair in &pairs {
+        argv.push("--arg");
+        argv.push(pair);
+    }
+    match secrets {
+        SecretsUpdate::Keep => {}
+        SecretsUpdate::Set(names) => {
+            for name in names {
+                argv.push("--secret");
+                argv.push(name);
+            }
+        }
+        SecretsUpdate::Clear => argv.push("--clear-secrets"),
     }
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);

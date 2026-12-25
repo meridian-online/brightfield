@@ -330,6 +330,7 @@ mod shelf_undo;
 mod shipped_protocol_start;
 mod short_tile_names;
 mod sink_preview_and_generated;
+mod sink_save_update_and_secrets;
 mod sources_browser_view;
 mod spine_beside_the_model;
 mod spine_names_in_full;
