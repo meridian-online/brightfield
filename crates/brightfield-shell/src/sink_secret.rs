@@ -27,8 +27,16 @@ use arc::spec::{Manifest, ServiceSecret, ServiceSecretType};
 use crate::destination_picker::RemoteService;
 use crate::secrets::{CredentialKind, CredentialsVault, SecretBinding};
 
-/// The banner that says a step's credentials were not declared, or not bound.
-pub const NOT_DECLARED_BANNER: &str = "sink-credentials";
+/// The banner that says the step `step` was saved without its credentials. Each
+/// step has its own, so one step's credentials being declared takes down no
+/// other step's warning.
+#[must_use]
+pub fn not_declared_banner(step: &str) -> String {
+    format!("sink-credentials:{step}")
+}
+
+/// The banner that says an entry's variables could not be bound on this computer.
+pub const NOT_BOUND_BANNER: &str = "sink-credentials-unbound";
 
 /// The headline when a step was saved without its credentials.
 pub const NOT_DECLARED_TITLE: &str = "Saved the step without its credentials";

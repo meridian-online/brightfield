@@ -309,6 +309,14 @@ impl MeridianApp {
             self.say_operation(ctx, format!("Could not save {step}: {why}"));
             return false;
         }
+        // Saved with a set, or to where it needs none, the step's own warning that it
+        // was saved without its credentials no longer holds.
+        if declared.is_some() || store.is_none() {
+            self.notifications
+                .dismiss(meridian_egui::NotificationId::new(
+                    crate::sink_secret::not_declared_banner(&step),
+                ));
+        }
         self.drop_making(ctx);
         self.adopt_edited_step();
         self.say_operation(ctx, format!("Saved {step} \u{b7} Run to write it again"));

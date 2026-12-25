@@ -334,6 +334,49 @@ fn hand_edited_saved_sink_opens_read_only_in_operation_panel() {
 }
 
 #[test]
+fn a_step_saved_without_credentials_keeps_its_warning_when_another_step_is_saved() {
+    // An R2 set with an endpoint and no account ID lists a bucket, and cannot be
+    // written down for a run.
+    let (mut vault, good) = vault_with_s3();
+    let slots = BTreeMap::from([
+        ("key_id".to_string(), "k".to_string()),
+        ("secret".to_string(), SECRET_VALUE.to_string()),
+        ("endpoint".to_string(), "https://r2.example".to_string()),
+    ]);
+    let lacking = vault
+        .add_group("Half R2", GroupTemplate::S3R2, &slots)
+        .expect("the set is saved")
+        .id;
+    let mut win = OpWindow::on_copy_of("with_nulls.csv");
+    win.app = win
+        .app
+        .with_descriptions(sink::descriptions())
+        .with_operation_slot(&WRITE_DELIMITED_FORM)
+        .with_credentials_vault(vault);
+    win.settle();
+
+    keep_remote(&mut win, "r2://bucket/exports/", "orders.csv", &lacking);
+    cmd_s(&mut win);
+    let first = writers(&win).pop().expect("the step is saved all the same");
+    assert!(step_secrets(&win, &first).is_empty());
+    assert!(manifest(&win).secrets.is_empty());
+    let banners = win.banners();
+    assert!(banners.contains(NOT_DECLARED_TITLE), "{banners}");
+    assert!(banners.contains(&first), "{banners}");
+
+    // Another step saved with its credentials takes down no warning but its own.
+    let table = win.table();
+    win.show_grid_of(&table);
+    keep_remote(&mut win, "s3://bucket/exports/", "again.csv", &good);
+    cmd_s(&mut win);
+    assert_eq!(writers(&win).len(), 2, "{:?}", win.said());
+    assert_eq!(manifest(&win).secrets.len(), 1);
+    let banners = win.banners();
+    assert!(banners.contains(NOT_DECLARED_TITLE), "{banners}");
+    assert!(banners.contains(&first), "{banners}");
+}
+
+#[test]
 fn a_refused_edit_leaves_no_entry_or_binding_behind() {
     let (mut win, id) = window();
     start_local(&mut win);

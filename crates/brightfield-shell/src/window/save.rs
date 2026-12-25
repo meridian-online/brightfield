@@ -774,24 +774,42 @@ impl MeridianApp {
                             );
                         }
                     } else if let Some(request) = &step.operation {
-                        let (secrets, undeclared) = self.sink_secrets(&dir, &step);
-                        crate::operation::record_step_with_secrets(
+                        let (declared, undeclared) = self.sink_secrets(&dir, &step);
+                        let secrets: Vec<String> =
+                            declared.iter().map(|entry| entry.name.clone()).collect();
+                        if let Err(why) = crate::operation::record_step_with_secrets(
                             &runner, &dir, &step.name, request, &secrets,
-                        )?;
-                        // Said once the step is saved, since it says that it is.
-                        if let Some(why) = undeclared {
-                            self.notifications.raise(
-                                Notification::new(
-                                    NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
-                                    Severity::Warning,
-                                    crate::sink_secret::NOT_DECLARED_TITLE,
-                                )
-                                .body(format!(
+                        ) {
+                            // An entry written for a step arc then refused is taken back,
+                            // so a refused Save leaves the Protocol file as it was.
+                            if let Some(entry) = &declared {
+                                self.withdraw_sink_secret(&dir, entry);
+                            }
+                            return Err(why);
+                        }
+                        // Said once the step is saved, since it says that it is; and a
+                        // step saved with its credentials takes its own warning down.
+                        let banner = NotificationId::new(crate::sink_secret::not_declared_banner(
+                            &step.name,
+                        ));
+                        match undeclared {
+                            Some(why) => {
+                                self.notifications.raise(
+                                    Notification::new(
+                                        banner,
+                                        Severity::Warning,
+                                        crate::sink_secret::NOT_DECLARED_TITLE,
+                                    )
+                                    .body(format!(
                                     "{} is saved, but a run cannot sign in to where it writes: \
                                      {why}",
                                     step.name
                                 )),
-                            );
+                                );
+                            }
+                            None => {
+                                self.notifications.dismiss(banner);
+                            }
                         }
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
@@ -931,10 +949,10 @@ impl MeridianApp {
         Ok(recorded)
     }
 
-    /// **The entries of the Protocol file's `secrets:` the kept step `step` names**
-    /// when it is recorded: the one its saved credential set is declared under, written
+    /// **The entry of the Protocol file's `secrets:` the kept step `step` names** when
+    /// it is recorded: the one its saved credential set is declared under, written
     /// now when the file lacks one that stands for it
-    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and an empty list for
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and no entry for
     /// a step with no set picked. A set that cannot be declared leaves the step to be saved
     /// without it, with why as the second answer for a banner to say once it is saved:
     /// the step and its destination are still the reader's work, and a run asks for
@@ -943,25 +961,24 @@ impl MeridianApp {
         &mut self,
         dir: &std::path::Path,
         step: &crate::typed_sql::TypedStep,
-    ) -> (Vec<String>, Option<String>) {
+    ) -> (Option<crate::sink_secret::SinkSecret>, Option<String>) {
         let Some((entry, service)) = step.destination.as_ref().and_then(|chosen| {
             Some((
                 chosen.credential.as_deref()?,
                 crate::destination_picker::RemoteService::of_address(&chosen.path)?,
             ))
         }) else {
-            return (Vec::new(), None);
+            return (None, None);
         };
         match self.declare_sink_secret(dir, entry, service) {
-            Ok(declared) => (vec![declared.name], None),
-            Err(why) => (Vec::new(), Some(why)),
+            Ok(declared) => (Some(declared), None),
+            Err(why) => (None, Some(why)),
         }
     }
 
     /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
     /// writes to `service`, and answer the entry. A variable that could not be bound on this
-    /// computer is said in a banner, with the entry kept; with every one bound, an earlier
-    /// banner about a step's credentials is taken down.
+    /// computer is said in a banner, with the entry kept.
     ///
     /// # Errors
     ///
@@ -985,13 +1002,10 @@ impl MeridianApp {
         )?;
         self.refresh_credentials_protocol_context();
         self.check_secrets_on_open();
-        if declared.unbound.is_empty() {
-            self.notifications
-                .dismiss(NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER));
-        } else {
+        if !declared.unbound.is_empty() {
             self.notifications.raise(
                 Notification::new(
-                    NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
+                    NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER),
                     Severity::Warning,
                     crate::sink_secret::NOT_BOUND_TITLE,
                 )
