@@ -524,8 +524,8 @@ impl TypedSource {
         )
     }
 
-    /// How many of the first steps of a chain [`Self::read_over`] answers only load the file:
-    /// the casts' step, where there is one.
+    /// How many steps [`Self::read_over`] puts ahead of a chain to load the file: the casts'
+    /// step, where there is one.
     pub(crate) fn load_steps(&self) -> usize {
         usize::from(!self.casts.is_empty())
     }
