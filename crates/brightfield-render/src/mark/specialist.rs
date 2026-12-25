@@ -563,6 +563,9 @@ pub struct Colouring {
 }
 
 impl Colouring {
+    /// The channels [`Self::augment`] builds a ramp under.
+    pub(super) const RAMPS: &'static [Channel] = &[Channel::Fill, Channel::Stroke];
+
     /// Build the ramps a number column on `fill` or `stroke` is painted along,
     /// and fit a projected plot's axes to the shape of its frame, as a dot's
     /// are.

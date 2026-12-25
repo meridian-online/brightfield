@@ -1050,6 +1050,19 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened the console on the wrong tab"
                 );
             }
+            "paste-table" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                // What the platform hands back once the clipboard is asked for.
+                at.run(vec![egui::Event::Paste("id\tname\n1\tAda\n".to_owned())]);
+                at.settle();
+                assert_eq!(
+                    at.app.open_overlay(),
+                    Some("paste-table"),
+                    "{verb} showed no table"
+                );
+            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);

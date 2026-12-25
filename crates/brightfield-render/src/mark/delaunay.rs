@@ -60,6 +60,10 @@ impl DelaunayRenderer {
 }
 
 impl MarkRenderer for DelaunayRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        Colouring::RAMPS
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,

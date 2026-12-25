@@ -119,6 +119,10 @@ fn pixels_per_unit(scale: &Scale) -> Option<f64> {
 }
 
 impl MarkRenderer for WaffleRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        Colouring::RAMPS
+    }
+
     fn zero_baseline_channel(&self) -> Option<Channel> {
         Some(match self.axis {
             BarAxis::Y => Channel::Y,

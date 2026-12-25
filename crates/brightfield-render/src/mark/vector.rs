@@ -111,6 +111,10 @@ pub struct VectorRenderer {
 }
 
 impl MarkRenderer for VectorRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        Colouring::RAMPS
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -213,6 +217,10 @@ pub struct HexagonRenderer {
 const HEXAGON_RADIUS: f64 = 3.0;
 
 impl MarkRenderer for HexagonRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        Colouring::RAMPS
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,

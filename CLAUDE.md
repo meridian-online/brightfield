@@ -87,6 +87,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/grid-columns.md` says what the grid draws (its rows under the column header band), the Stored values view, how a scroll reads its rows ahead, the header band's range row, its valid share and FineType glyph rules, the compact band's type title row, the band under a `where` and over typed SQL, how refused typed SQL fades the last rows, how typed SQL previews the CTE or subquery at the cursor, the ran-step and unrun-step table paths, keeping a brush as a filter, and the design rulings behind them; read it before changing the grid pane, what Stored values shows, the header band's range, valid share, type glyph or type title, how the grid reads its rows as it scrolls, Keep as filter, or what typed SQL previews at the cursor.
 
+`docs/copy-paste-marks.md` says how the grid's cells are copied, how a table is pasted in as a source, how rows are marked, and what a mark is kept against and where; read it before changing `grid_copy.rs`, `paste_table.rs` or `row_marks.rs`.
+
 `docs/column-formats.md` says how a column's FineType type chooses the number and date format its tiles, the grid and the tooltip print it in, the column record kept on `datapackage.json` fields and what it holds, and the inspector's format drop-down that sets a column's preferred format; read it before changing the representation rule, the column record, or that drop-down.
 
 `docs/column-profiles.md` says how a column's profile is measured and kept, and how the Columns tab orders its columns; read it before changing the profiler or that tab's figures.

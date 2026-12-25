@@ -35,6 +35,9 @@ pub enum OpenRequest {
     /// What the sources browser adds to the Protocol open now: these files and folders, with the
     /// joins the analyst accepted on a folder's canvas written into its model.
     AddJoined(Vec<PathBuf>, Vec<crate::own_files::AcceptedJoin>),
+    /// A table read from the clipboard, to write into the Protocol open now under this name and
+    /// add as a source.
+    AddPasted(Arc<crate::paste_table::PastedTable>, String),
 }
 
 /// Where a path goes when it is opened.
