@@ -307,8 +307,8 @@ impl ChartDoc {
         }
         match held.as_slice() {
             [] => None,
-            [clause] => Some(clause.to_string()),
-            _ => Some(brightfield_engine::SqlPredicate::And(held).to_string()),
+            [clause] => Some(live.clause_sql(clause)),
+            _ => Some(live.clause_sql(&brightfield_engine::SqlPredicate::And(held))),
         }
     }
 

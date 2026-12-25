@@ -10,10 +10,11 @@ use brightfield_engine::coordinator::Interaction;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale;
 use brightfield_render::title::resolve_titles;
+use brightfield_shell::app::ChartDoc;
 use brightfield_shell::legend::legend_name;
 use brightfield_shell::pipeline::{compose_spec_str, Composed, LiveDashboard};
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::Component;
+use brightfield_spec::ast::{Component, SpecValue};
 use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::ir::{Predicate, ScalarValue};
 
@@ -186,4 +187,58 @@ hconcat:
     assert_ne!(read, "FALSE");
     assert!(live.rows_narrowed());
     assert!(live.rows_selected_on_a_chart());
+}
+
+/// A brush over an expression names its params, so the charts it filters
+/// follow them. The text the grid reads and `Keep as filter` keeps runs away
+/// from the page, so it holds their present values.
+#[test]
+fn a_brush_that_leaves_the_page_holds_the_present_value_of_its_params() {
+    let page = "params:
+  picked: { select: crossfilter }
+  k: 10
+data:
+  t:
+    - { v: 1 }
+    - { v: 2 }
+    - { v: 3 }
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $picked }, x: v, y: v }
+  - plot:
+      - { mark: dot, data: { from: t }, x: { sql: 'v * $k' }, y: v }
+      - { select: intervalX, as: $picked }
+";
+    let mut live = LiveDashboard::load_str(page, None).expect("the page loads");
+    let composed = live.present().expect("the page draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    assert!(doc.apply_interaction(Interaction::Select {
+        name: "picked".to_string(),
+        contributor: ComponentPath("root/hconcat[1]".to_string()),
+        predicate: Predicate::Interval {
+            column: "(v * $k)".to_string(),
+            lo: ScalarValue::Float(15.0),
+            hi: ScalarValue::Float(25.0),
+            meta: None,
+        },
+    }));
+    let texts = |doc: &ChartDoc| {
+        let live = doc.live_dashboard().expect("the page is live");
+        [
+            doc.brush_filter_sql().expect("the brush can be kept"),
+            live.rows_selection_sql(&[]).expect("the rows are narrowed"),
+        ]
+    };
+    for text in texts(&doc) {
+        assert!(text.contains("(v * 10)"), "{text}");
+        assert!(!text.contains('$'), "{text}");
+    }
+    assert!(doc.apply_interaction(Interaction::SetParam {
+        name: "k".to_string(),
+        value: SpecValue::Integer(20),
+    }));
+    for text in texts(&doc) {
+        assert!(text.contains("(v * 20)"), "{text}");
+    }
 }

@@ -26,7 +26,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::selection_node;
+use brightfield_sql::emit::{interpolate_params, selection_node};
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -1775,7 +1775,19 @@ impl LiveDashboard {
     pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
         let by = self.rows_selection()?;
         self.clause_apart_from(&by, skip)
-            .map(|clause| clause.to_string())
+            .map(|clause| self.clause_sql(&clause))
+    }
+
+    /// `clause` as SQL that runs by itself. A brush over an expression holds
+    /// the expression with its params still named, so that the charts it
+    /// filters follow them; text that leaves the page holds their present
+    /// values instead.
+    #[must_use]
+    pub fn clause_sql(&self, clause: &Predicate) -> String {
+        interpolate_params(
+            &clause.to_string(),
+            self.coordinator.session().current_params(),
+        )
     }
 
     /// [`Self::selection_clauses`] without the clauses of the contributors
