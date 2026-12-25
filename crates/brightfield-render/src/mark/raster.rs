@@ -6,7 +6,7 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
-use crate::scale::{merge_linear_scale, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
 use super::outline::outline_stroke;
 use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
@@ -204,7 +204,7 @@ impl MarkRenderer for RasterRenderer {
             if let (Some(step), Some(&lo), Some(&hi)) =
                 (bin_step(&centres), centres.first(), centres.last())
             {
-                merge_linear_scale(scales, channel, lo - step / 2.0, hi + step / 2.0, range);
+                merge_cell_extent(scales, channel, lo - step / 2.0, hi + step / 2.0, range);
             }
         }
 

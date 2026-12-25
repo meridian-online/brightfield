@@ -63,6 +63,39 @@ pub struct LowerCtx<'a> {
     /// is the slow part of a choropleth. Empty when nothing declares a key;
     /// the layer then groups by the geometry, which any Mosaic reader does.
     pub geometry_keys: &'a IndexMap<String, GeometryKey>,
+    /// See [`SourceFacts::dates`].
+    pub dates: &'a std::collections::BTreeSet<(String, String)>,
+    /// See [`SourceFacts::zoned`].
+    pub zoned: &'a std::collections::BTreeSet<(String, String)>,
+}
+
+/// What a spec's tables hold that its text does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceFacts {
+    /// See [`LowerCtx::geometry_keys`].
+    pub geometry_keys: IndexMap<String, GeometryKey>,
+    /// The binned values that are dates or times, each as the table it is read
+    /// from and its SQL ([`grid_operands`]). A value missing from here is cut
+    /// as a number.
+    pub dates: std::collections::BTreeSet<(String, String)>,
+    /// Those of [`SourceFacts::dates`] that carry a time zone.
+    pub zoned: std::collections::BTreeSet<(String, String)>,
+    /// The table each parameter a mark reads from (`from: $param`) names now.
+    /// One missing from here has the value the file gives it.
+    pub tables: std::collections::BTreeMap<String, String>,
+}
+
+impl SourceFacts {
+    /// The table a mark's `from` reads now.
+    #[must_use]
+    pub fn table<'a>(&'a self, from: &'a str, params: &'a IndexMap<String, ParamNode>) -> &'a str {
+        brightfield_spec::ast::table_param(from)
+            .and_then(|name| self.tables.get(name))
+            .map_or_else(
+                || brightfield_spec::ast::declared_table(from, params),
+                String::as_str,
+            )
+    }
 }
 
 /// How a table takes its geometry from another table: `key`, a column of the
@@ -516,8 +549,9 @@ fn opt_f64(options: &IndexMap<String, ValueOrParamRef<SpecValue>>, key: &str) ->
 /// Lowerer for regression marks (regressionY, regressionX).
 ///
 /// Emits a one-row AggregateScalar with regr_* aggregates. When `stroke`
-/// resolves to a column name, wraps in an Aggregation with that grouping
-/// (one row per category). The lowerer rejects polynomial/exponential
+/// names a column, wraps in an Aggregation with that grouping (one row per
+/// category). A colour written out (`stroke: steelblue`) is the ink of one
+/// line. The lowerer rejects polynomial/exponential
 /// regression upfront.
 pub struct RegressionLowerer;
 
@@ -602,12 +636,12 @@ impl MarkLower for RegressionLowerer {
             extent(AggregateFunction::Max, y_col, "y_max"),
         ];
 
-        // Group by the stroke column when present; a colour is no column. (The Aggregation IR variant
+        // Group by the stroke column when there is one. (The Aggregation IR variant
         // places group_by columns first via render_query, so the group key
         // appears in the projection without duplicating it here.)
-        let stroke = opt_string(&mark.options, "stroke")
-            .filter(|name| !brightfield_spec::vocab::is_colour_literal(name));
-        if let Some(stroke_col) = stroke {
+        if let Some(stroke_col) = opt_string(&mark.options, "stroke")
+            .filter(|stroke| !brightfield_spec::vocab::is_colour_literal(stroke))
+        {
             return Ok(QueryPlan::Aggregation {
                 input: Box::new(filtered),
                 group_by: vec![quoted_name(stroke_col)],
@@ -650,8 +684,68 @@ pub enum DensityLowerKind {
     TwoD,
 }
 
+/// Each column a density, raster, heatmap or contour cuts into a grid, as the
+/// table it is read from and its SQL. The engine asks DuckDB which are dates
+/// and hands the answer back as [`SourceFacts::dates`].
+#[must_use]
+pub fn grid_operands(
+    spec: &brightfield_spec::ast::Spec,
+    facts: &SourceFacts,
+) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for mark in crate::emit::collect_marks(spec) {
+        let cuts_a_grid = matches!(
+            mark.kind,
+            MarkKind::Density
+                | MarkKind::DensityX
+                | MarkKind::DensityY
+                | MarkKind::Raster
+                | MarkKind::Heatmap
+                | MarkKind::Contour
+        );
+        let Some(MarkData::From { source, .. }) = mark.data.as_ref().filter(|_| cuts_a_grid) else {
+            continue;
+        };
+        for channel in ["x", "y"] {
+            if let Some(column) = opt_string(&mark.options, channel) {
+                let operand = (
+                    facts.table(source, &spec.params).to_string(),
+                    quoted_name(column),
+                );
+                if !found.contains(&operand) {
+                    found.push(operand);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// How a grid's axis measures its column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GridAxis {
+    /// By the number itself.
+    Number,
+    /// By its time in microseconds, since DuckDB cannot divide one span of
+    /// time by another. A cell's centre is given back as a time.
+    Time { zoned: bool },
+}
+
+impl GridAxis {
+    fn of(ctx: &LowerCtx<'_>, table: &str, column: &str) -> Self {
+        let operand = (table.to_string(), quoted_name(column));
+        if ctx.dates.contains(&operand) {
+            Self::Time {
+                zoned: ctx.zoned.contains(&operand),
+            }
+        } else {
+            Self::Number
+        }
+    }
+}
+
 impl MarkLower for DensityLowerer {
-    fn lower(&self, mark: &Mark, _ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         let source = match &mark.data {
             Some(MarkData::From { source, .. }) => source.clone(),
             _ => {
@@ -675,13 +769,23 @@ impl MarkLower for DensityLowerer {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
                     kind: "densityX (missing x)".to_string(),
                 })?;
-                Ok(build_density_1d(&source, x, bin_count))
+                Ok(build_density_1d(
+                    &source,
+                    x,
+                    GridAxis::of(ctx, &source, x),
+                    bin_count,
+                ))
             }
             DensityLowerKind::OneDY => {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
                     kind: "densityY (missing y)".to_string(),
                 })?;
-                Ok(build_density_1d(&source, y, bin_count))
+                Ok(build_density_1d(
+                    &source,
+                    y,
+                    GridAxis::of(ctx, &source, y),
+                    bin_count,
+                ))
             }
             DensityLowerKind::TwoD => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
@@ -690,7 +794,12 @@ impl MarkLower for DensityLowerer {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
                     kind: "density (missing y)".to_string(),
                 })?;
-                Ok(build_density_2d(&source, x, y, bin_count))
+                Ok(build_density_2d(
+                    &source,
+                    (x, GridAxis::of(ctx, &source, x)),
+                    (y, GridAxis::of(ctx, &source, y)),
+                    bin_count,
+                ))
             }
         }
     }
@@ -713,13 +822,27 @@ impl MarkLower for DensityLowerer {
 /// the all-equal (`hi == lo`) degenerate case. `least(b, bins - 1)` folds the
 /// maximum value (where `(v - lo)/(hi - lo) == 1` ⇒ `floor == bins`) into the top
 /// legitimate bucket instead of a phantom bucket centred half a bin past `hi`.
-fn equiwidth_bin_centre(table: &str, col: &str, bins: i64) -> String {
+///
+/// Over dates and times the same sum is done in microseconds and the centre is
+/// a timestamp, so the axis is a time axis and a brush on it compares times.
+fn equiwidth_bin_centre(table: &str, col: &str, axis: GridAxis, bins: i64) -> String {
     let col_q = quoted_name(col);
     let table_q = quoted_name(table);
-    let lo = format!("(SELECT min({col_q}) FROM {table_q})");
-    let hi = format!("(SELECT max({col_q}) FROM {table_q})");
-    let index = equiwidth_bin_index(&col_q, &lo, &hi, bins);
-    format!("CAST({lo} + ({index} + 0.5) * ({hi} - {lo}) / {bins} AS DOUBLE)")
+    let measured = |value: String| match axis {
+        GridAxis::Number => value,
+        GridAxis::Time { .. } => format!("epoch_us({value})"),
+    };
+    let lo = measured(format!("(SELECT min({col_q}) FROM {table_q})"));
+    let hi = measured(format!("(SELECT max({col_q}) FROM {table_q})"));
+    let index = equiwidth_bin_index(&measured(col_q), &lo, &hi, bins);
+    let centre = format!("{lo} + ({index} + 0.5) * ({hi} - {lo}) / {bins}");
+    match axis {
+        GridAxis::Number => format!("CAST({centre} AS DOUBLE)"),
+        GridAxis::Time { zoned: false } => format!("make_timestamp(CAST({centre} AS BIGINT))"),
+        GridAxis::Time { zoned: true } => {
+            format!("make_timestamp(CAST({centre} AS BIGINT)) AT TIME ZONE 'UTC'")
+        }
+    }
 }
 
 /// The 0-based equiwidth bucket of `value` over `[lo, hi]` split into `bins`
@@ -753,9 +876,12 @@ fn density_count_expr() -> AggregateExpr {
 /// and emit the bucket **centre aliased to the channel column name** (so generic
 /// scale inference and `ChannelMap::get` treat it like any positional column)
 /// alongside the per-bucket `count`.
-fn build_density_1d(table: &str, col: &str, bins: i64) -> QueryPlan {
+fn build_density_1d(table: &str, col: &str, axis: GridAxis, bins: i64) -> QueryPlan {
     let col_q = quoted_name(col);
-    let centre_expr = format!("{} AS {col_q}", equiwidth_bin_centre(table, col, bins));
+    let centre_expr = format!(
+        "{} AS {col_q}",
+        equiwidth_bin_centre(table, col, axis, bins)
+    );
     // Occupancy is aliased to the reserved `__bf_count` (not `count`) so it can't
     // collide with the bin centre when a density channel is bound to a column
     // literally named `count`. The renderer reads it as `DENSITY_COUNT_COL`.
@@ -782,11 +908,22 @@ fn build_density_1d(table: &str, col: &str, bins: i64) -> QueryPlan {
 
 /// Build a 2D density plan: equiwidth-bin both x and y, group by both, and emit
 /// each axis's bucket centre aliased to its channel column name (plus `count`).
-fn build_density_2d(table: &str, x_col: &str, y_col: &str, bins: i64) -> QueryPlan {
+fn build_density_2d(
+    table: &str,
+    (x_col, x_axis): (&str, GridAxis),
+    (y_col, y_axis): (&str, GridAxis),
+    bins: i64,
+) -> QueryPlan {
     let x_q = quoted_name(x_col);
     let y_q = quoted_name(y_col);
-    let x_centre = format!("{} AS {x_q}", equiwidth_bin_centre(table, x_col, bins));
-    let y_centre = format!("{} AS {y_q}", equiwidth_bin_centre(table, y_col, bins));
+    let x_centre = format!(
+        "{} AS {x_q}",
+        equiwidth_bin_centre(table, x_col, x_axis, bins)
+    );
+    let y_centre = format!(
+        "{} AS {y_q}",
+        equiwidth_bin_centre(table, y_col, y_axis, bins)
+    );
     // Reserved occupancy alias — see build_density_1d.
     let count_expr = density_count_expr();
 
@@ -2280,6 +2417,8 @@ mod tests {
             stack_offset: StackOffset::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
+            dates: Box::leak(Box::default()),
+            zoned: Box::leak(Box::default()),
         }
     }
 
@@ -2327,6 +2466,8 @@ mod tests {
             stack_offset: StackOffset::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
+            dates: Box::leak(Box::default()),
+            zoned: Box::leak(Box::default()),
         }
     }
 

@@ -544,7 +544,10 @@ impl LiveDashboard {
         match marks.get(self.rows_mark())?.data.as_ref()? {
             MarkData::From {
                 source, filter_by, ..
-            } => Some((source, filter_by.as_ref().map(|by| by.0.as_str()))),
+            } => Some((
+                self.coordinator.session().table_read(source),
+                filter_by.as_ref().map(|by| by.0.as_str()),
+            )),
             MarkData::Inline(_) => None,
         }
     }

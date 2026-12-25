@@ -136,6 +136,36 @@ pub fn merge_linear_scale(
     );
 }
 
+/// [`merge_linear_scale`] for a mark whose cells reach past the values it
+/// holds, on an axis that may be one of time: a time scale widens to
+/// `[min, max]`, in microseconds. Only a mark that measured `min` and `max` in
+/// the axis's own column may call it, since a number is not a time.
+pub(crate) fn merge_cell_extent(
+    set: &mut ScaleSet,
+    channel: Channel,
+    min: f64,
+    max: f64,
+    range: (f64, f64),
+) {
+    match set.get(channel) {
+        Some(Scale::Time {
+            domain_min_us,
+            domain_max_us,
+            range_start,
+            range_end,
+        }) => {
+            let widened = Scale::Time {
+                domain_min_us: (*domain_min_us).min(min.floor() as i64),
+                domain_max_us: (*domain_max_us).max(max.ceil() as i64),
+                range_start: *range_start,
+                range_end: *range_end,
+            };
+            set.insert(channel, widened);
+        }
+        _ => merge_linear_scale(set, channel, min, max, range),
+    }
+}
+
 /// Re-cast a freshly inferred scale into the transform its plot asked for.
 ///
 /// A [`Scale::Linear`] converts; a band, time or colour scale is left exactly
@@ -1406,7 +1436,8 @@ mod tests {
     use super::super::{date32_to_micros, Scale, ScaleSet};
     use super::{
         decimal128_as_f64, decimal_twin_batch, infer_column_scale, infer_scales,
-        infer_scales_multi, merge_linear_scale, positional_axis_class, union_scales, AxisClass,
+        infer_scales_multi, merge_cell_extent, merge_linear_scale, positional_axis_class,
+        union_scales, AxisClass,
     };
 
     fn make_numeric_batch() -> RecordBatch {
@@ -2118,6 +2149,35 @@ mod tests {
         let mx = multi.get(Channel::X).unwrap();
         assert!((sx.domain_min().unwrap() - mx.domain_min().unwrap()).abs() < f64::EPSILON);
         assert!((sx.domain_max().unwrap() - mx.domain_max().unwrap()).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn cells_past_the_first_and_last_time_widen_a_time_axis() {
+        let range = (0.0, 100.0);
+        let mut set = ScaleSet::new();
+        set.insert(
+            Channel::X,
+            Scale::Time {
+                domain_min_us: 1_000,
+                domain_max_us: 9_000,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        merge_cell_extent(&mut set, Channel::X, 499.5, 9_500.5, range);
+        assert!(matches!(
+            set.get(Channel::X),
+            Some(Scale::Time {
+                domain_min_us: 499,
+                domain_max_us: 9_501,
+                ..
+            })
+        ));
+        // Narrower cells leave it, and a number axis widens as ever.
+        merge_cell_extent(&mut set, Channel::X, 2_000.0, 3_000.0, range);
+        assert_eq!(set.get(Channel::X).unwrap().domain_min(), Some(499.0));
+        merge_cell_extent(&mut set, Channel::Y, 2.0, 8.0, range);
+        assert_eq!(set.get(Channel::Y).unwrap().domain_max(), Some(8.0));
     }
 
     #[test]
