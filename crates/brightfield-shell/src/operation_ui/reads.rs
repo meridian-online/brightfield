@@ -708,22 +708,14 @@ fn read(
         rows: Vec::new(),
     };
     let hidden = source.raw_columns();
-    let answer_page = |page: brightfield_engine::WarmPage| {
+    let answer_page = |page: brightfield_engine::WarmPage,
+                       sources: brightfield_engine::ColumnSources| {
         let missing = page
             .missing
             .into_iter()
             .filter(|(column, _)| !hidden.contains(column))
             .collect();
-        let mut chain = source.chain_reading(upstream_of);
-        // A cleaned join reads tables its prelude makes, ahead of the model.
-        let op = model.sink_op().unwrap_or_else(|| {
-            PreviewOp::Model(match &ask.prelude {
-                Some(prelude) => format!("{prelude}\n{}", model.model),
-                None => model.model.clone(),
-            })
-        });
-        chain.push((ask.name.clone(), op));
-        let shown = source.shown_over(&chain, &page.batches);
+        let shown = source.shown_by(&sources, &page.batches);
         answer(
             crate::data_grid::page_of_hiding(&page.batches, &shown, &hidden),
             page.rows,
@@ -798,7 +790,7 @@ fn read(
             },
         )?;
         return match result {
-            Ok(page) => answer_page(page),
+            Ok(page) => answer_page(page, Default::default()),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
                 answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
@@ -836,7 +828,7 @@ fn read(
             },
         )?;
         return match result {
-            Ok(Some(page)) => answer_page(page),
+            Ok(Some(page)) => answer_page(page, Default::default()),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -940,7 +932,7 @@ fn read(
             }
         };
         return match result {
-            Ok(Some(page)) => answer_page(page),
+            Ok(Some(page)) => answer_page(page, Default::default()),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), Some(summary)),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -995,7 +987,13 @@ fn read(
         )
     })?;
     let mut out = match read_result {
-        Ok(page) => answer_page(page)?,
+        Ok(page) => {
+            // Asked while the tables this read made are still there.
+            let mut chain = upstream_chain.clone();
+            chain.push((ask.name.clone(), op.clone()));
+            let sources = warm.column_sources(&source.root_table, &chain);
+            answer_page(page, sources)?
+        }
         Err(PreviewRefusal::Superseded) => return None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
             answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))?

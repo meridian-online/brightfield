@@ -554,9 +554,9 @@ impl MeridianApp {
                     if !inputs.draws {
                         return (table, ExplorerFeed::Counted(profiles.len()));
                     }
-                    // The band's own facts for these rows: a column the loaded
-                    // table also has keeps its type and invalid rate, as the
-                    // grid's header band draws it.
+                    // The band's own facts for these rows: a column taken from
+                    // one of the loaded table's keeps its type and invalid
+                    // rate, as the grid's header band draws it.
                     let band = crate::data_grid::PreviewStatistics::of(
                         profile,
                         &self.charts.doc.column_facts(),

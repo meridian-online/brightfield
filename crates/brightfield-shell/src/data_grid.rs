@@ -3734,11 +3734,12 @@ fn read_preview(
         Some(detached),
         on_status,
         |preview_exts| {
-            brightfield_engine::preview_first_page_stoppable(
+            brightfield_engine::preview_first_page_traced(
                 &request.data,
                 reader,
                 &request.root_table,
                 &request.chain,
+                (&request.root_table, 0),
                 PREVIEW_ROWS,
                 brightfield_engine::PreviewBounds {
                     file_limit_bytes: limit,
@@ -3750,14 +3751,8 @@ fn read_preview(
         },
     ) {
         crate::extensions_ensure::GatedEnsure::Done(batches) => {
-            crate::extensions_ensure::GatedEnsure::Done(batches.map(|batches| {
-                let shown = shown_by_source(
-                    &request.shown,
-                    &request.root_table,
-                    &request.root_table,
-                    &request.chain,
-                    &batches,
-                );
+            crate::extensions_ensure::GatedEnsure::Done(batches.map(|(batches, sources)| {
+                let shown = shown_by_source(&request.shown, &sources, &batches);
                 page_of(&batches, &shown)
             }))
         }
@@ -3770,22 +3765,14 @@ fn read_preview(
     }
 }
 
-/// The formats of `shown`, which are the columns of `table`, for the columns of `batches`,
-/// the result of `chain` read from `root`, keyed by the column each result column is taken
-/// from rather than by its name ([`brightfield_engine::columns_by_source`]).
+/// The formats of `shown`, which are the loaded table's columns, for the columns of
+/// `batches`, keyed by the column each result column is taken from
+/// ([`brightfield_engine::ColumnSources`]) rather than by its name.
 pub(crate) fn shown_by_source(
     shown: &Shown,
-    table: &str,
-    root: &str,
-    chain: &[(String, brightfield_engine::PreviewOp)],
+    sources: &brightfield_engine::ColumnSources,
     batches: &[RecordBatch],
 ) -> Shown {
-    let formatted: Shown = shown
-        .iter()
-        .filter(|(_, rep)| **rep != Representation::default())
-        .map(|(name, rep)| (name.clone(), rep.clone()))
-        .collect();
-    let carried = brightfield_engine::columns_by_source(table, &formatted, root, chain);
     let Some(first) = batches.first() else {
         return Shown::new();
     };
@@ -3794,8 +3781,8 @@ pub(crate) fn shown_by_source(
         .fields()
         .iter()
         .filter_map(|field| {
-            let rep = carried.get(&field.name().to_lowercase())?;
-            Some((field.name().clone(), rep.clone()))
+            let rep = shown.get(sources.get(&field.name().to_lowercase())?)?;
+            (*rep != Representation::default()).then(|| (field.name().clone(), rep.clone()))
         })
         .collect()
 }
@@ -5590,9 +5577,9 @@ mod tests {
     }
 
     /// The band of typed rows takes its counts from their profile, and keeps
-    /// the loaded table's label for a column of the same name and storage
-    /// type; a column the statement made, or one whose type it changed, is
-    /// named by its storage type.
+    /// the loaded table's label for a column taken from one of its columns,
+    /// with its storage type; a column the statement made, or one whose type
+    /// it changed, is named by its storage type.
     #[test]
     fn typed_rows_band_counts_its_own_rows_and_keeps_a_known_columns_label() {
         use crate::typed_sql::TypedProfile;
@@ -5608,11 +5595,13 @@ mod tests {
                 column("age", "BIGINT", 12, 1),
                 column("price", "VARCHAR", 12, 0),
                 column("n", "BIGINT", 12, 0),
+                column("years", "BIGINT", 12, 0),
+                column("made", "BIGINT", 12, 0),
             ]
             .into(),
             Vec::new().into(),
             std::sync::Arc::new(
-                [("age", "age"), ("price", "price")]
+                [("age", "age"), ("price", "price"), ("years", "age")]
                     .map(|(column, source)| (column.to_string(), source.to_string()))
                     .into(),
             ),
@@ -5629,6 +5618,12 @@ mod tests {
         assert_eq!(facts.get("price").expect("price").label, None);
         assert_eq!(facts.get("price").expect("price").leaf, "VARCHAR");
         assert_eq!(facts.get("n").expect("n").rows, 12);
+        assert_eq!(
+            facts.get("years").expect("years").leaf,
+            "integer_number",
+            "a column taken from `age` under another name keeps its label"
+        );
+        assert_eq!(facts.get("made").expect("made").label, None);
         assert_eq!(statistics.line(), PREVIEW_STATISTICS);
         assert!(matches!(
             statistics.header(Some(GridDensity::Full)),

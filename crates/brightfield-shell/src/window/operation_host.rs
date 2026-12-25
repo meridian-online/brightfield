@@ -291,19 +291,20 @@ impl ByExampleSampleRead {
                     &worker_stop,
                     &mut |_| {},
                     |preview_exts| {
-                        brightfield_engine::preview_first_page_stoppable(
+                        brightfield_engine::preview_first_page_traced(
                             &source.data,
                             source.reader,
                             &root,
                             &chain,
+                            (&source.root_table, source.load_steps()),
                             crate::by_example::MAX_SAMPLE_ROWS as u64,
                             bounds,
                             preview_exts,
                         )
                     },
                 ) {
-                    Ok(batches) => {
-                        let shown = source.shown_for(&chain, &batches);
+                    Ok((batches, sources)) => {
+                        let shown = source.shown_by(&sources, &batches);
                         let page = crate::data_grid::page_of(&batches, &shown);
                         Ok(crate::app::ChartDoc::sample_from_grid_page(
                             &page,

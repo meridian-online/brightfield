@@ -154,7 +154,7 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 
 ## The engine crate's modules
 
-`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its nine private child modules under `crates/brightfield-engine/src/` hold:
+`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its ten private child modules under `crates/brightfield-engine/src/` hold:
 
 | Module | Holds |
 | --- | --- |
@@ -166,7 +166,7 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 | `reactive.rs` | Reactive parameter and crossfilter selection state, `propagate_param`, `update_param`, `propagate_selection`, `clear_selection`, and contributor predicates. |
 | `rows.rs` | `DistinctValues`, `Unmatched`, `UNMATCHED_BLANK`, `RegionReader`, `RowsView`, `CellLiteral`, step row queries and windowed grid reads, `cell_literal`, `nearest_row`, `bin_at`, `unmatched`, and `distinct_values`. |
 | `sql_gate.rs` | `condition_statement_count`, `order_statement_count`, `read_only_statement`, `PlainSelect`, `plain_select`, `StatementReading`, `statement_reading`, AST inspection helpers, and windowed SQL builders. |
-| `column_sources.rs` | `columns_by_source`: which column each column of a previewed step is taken from, read from DuckDB's parse tree. |
+| `column_sources.rs` | `ColumnSources`: which column of the loaded table each column of a previewed result is taken from, read from DuckDB's bound plan. |
 | `step_preview.rs` | `ProtocolDbGate`, `ProtocolRunGuard`, `ProtocolPreviewOpen`, `PrefixStatement`, `StepPreviewResult`, `WarmSchema`, `WarmPreview::open_from_protocol_db`, `WarmPreview::preview_step_script`, `WarmPreview::introspect_schema`, `WarmPreview::snapshot_revision`, `WarmPreview::loaded_tables`, `WarmPreview::attached_databases`, pre-lock local file pre-loading (with `excel` loaded first when the step reads a workbook), the leading statements a preview runs, passes over or refuses, `ARC_PARAM_*` substitution, prefix replay caching with base-table shadowing, and in-place mutation checks. |
 
 In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.

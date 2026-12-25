@@ -601,7 +601,8 @@ fn evaluate_check_with(
                 .collect();
             let mut chain = source.chain_reading(&combined);
             chain.push((PREVIEW_TABLE_NAME.to_string(), op.clone()));
-            let shown = source.shown_over(&chain, &page.batches);
+            let sources = preview.column_sources(&source.root_table, &chain);
+            let shown = source.shown_by(&sources, &page.batches);
             Some(Ok(Box::new(CheckPreviewAnswer {
                 sql: ask.sql.clone(),
                 reads,

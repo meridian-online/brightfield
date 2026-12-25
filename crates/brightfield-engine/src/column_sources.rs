@@ -1,816 +1,543 @@
-//! Which column each column of a previewed step is taken from, so that what is
-//! known about a column of a table (how it is shown) follows the column into a
-//! step's result rather than its name.
+//! Which column of the loaded table each column of a preview's result is taken
+//! from.
 //!
-//! A column is carried only where DuckDB's parse tree shows it taken as it is:
-//! a column reference, under its own name or another, or a `*` over relations
-//! whose columns are carried. It is read through `WITH`, subqueries, joins,
-//! set operations and the steps before it in the chain, and through the column
-//! renames a step's model makes after its `CREATE`. A computed column, and
-//! a column out of a form this reading does not follow (a table function,
-//! `PIVOT`, a `COLUMNS(…)` other than a relation's `*`, a column alias list), is not carried: a column that
-//! loses its format shows the stored value, while one that keeps a format it
-//! should not shows a wrong one.
+//! A column's representation (percent, currency, a date format) is recorded on
+//! the column it was typed on, and a statement or a step is free to put another
+//! value under that name. So a result column takes a representation from the
+//! column it is read from, whatever either is called.
+//!
+//! DuckDB answers this itself. Each step's query is bound, on the connection
+//! that ran it, by `json_serialize_plan`, and the bound plan is walked from its
+//! result down to the tables it scans, position by position. Names are read from
+//! the tables the steps made, so `*`, `RENAME`, `BY NAME` and names given twice
+//! come out as DuckDB made them. A column that is computed, and a plan with an
+//! operator this walk does not know, carry nothing: a column that loses its
+//! format shows the stored value, while one that keeps a format it should not
+//! shows a wrong one.
+//!
+//! The plan's JSON is DuckDB's own and may change between releases; the tests
+//! below run it on the pinned one.
 
 use std::collections::BTreeMap;
 
+use duckdb::Connection;
 use serde_json::Value;
 
 use crate::preview::PreviewOp;
 use crate::sql_ast::{lex_sql, split_statements, SqlTokenKind};
-use crate::sql_gate::serialized_sql;
 
-/// A relation's columns by lowercase name: `Some` for one carried from a
-/// source column, `None` for one known to be made some other way, which keeps
-/// a same-named source column elsewhere in the relation from being assumed.
-type Columns<T> = BTreeMap<String, Option<T>>;
+/// For each result column that is taken from a column of the loaded table, the
+/// result column's lowercase name and that column's name.
+pub type ColumnSources = BTreeMap<String, String>;
 
-/// A relation's columns in the order it gives them, each with its lowercase
-/// name, or `None` for a computed column that has no alias.
-type Order<T> = Vec<(Option<String>, Option<T>)>;
+/// A plan operator's output columns, by position.
+type Positions = Vec<Option<String>>;
 
-/// What is known of a relation: its columns by name, their order when each of
-/// them is listed, and whether it may hold columns this reading has not seen.
-/// The columns of a source table are known by name alone.
-#[derive(Clone)]
-struct Relation<T> {
-    columns: Columns<T>,
-    order: Option<Order<T>>,
-    complete: bool,
-}
+/// The tables the steps have made, by lowercase name.
+type Tables = BTreeMap<String, ColumnSources>;
 
-impl<T> Default for Relation<T> {
-    fn default() -> Self {
-        Self {
-            columns: Columns::new(),
-            order: None,
-            complete: false,
-        }
-    }
-}
-
-/// The tables and `WITH` names a statement can read, by lowercase name.
-type Tables<T> = BTreeMap<String, Relation<T>>;
-
-/// The entries of `values`, which are per column of the table `table`, that
-/// reach the result of the last step of `chain`, keyed by the result column's
-/// lowercase name. `root` is the table the first step reads; it is `table`
-/// except when a chain starts from another file, whose columns carry nothing.
-///
-/// It parses on a fresh in-memory database, and nothing is bound or run.
-#[must_use]
-pub fn columns_by_source<T: Clone + PartialEq>(
-    table: &str,
-    values: &BTreeMap<String, T>,
+/// Where the columns of the last step of `chain` come from, the steps having
+/// been run on `conn` over the loaded table `root`: the steps after the load,
+/// without the casts' step a load may begin with. With no step, or only
+/// conditions and orders, that is the loaded table's own columns. A step that
+/// cannot be bound carries nothing.
+pub(crate) fn column_sources(
+    conn: &Connection,
     root: &str,
     chain: &[(String, PreviewOp)],
-) -> BTreeMap<String, T> {
-    if values.is_empty() {
-        return BTreeMap::new();
-    }
-    let Ok(conn) = duckdb::Connection::open_in_memory() else {
-        return BTreeMap::new();
-    };
-    let source = Relation {
-        columns: values
-            .iter()
-            .map(|(name, v)| (name.to_lowercase(), Some(v.clone())))
-            .collect(),
-        order: None,
-        complete: true,
-    };
-    let mut tables: Tables<T> = BTreeMap::from([(table.to_lowercase(), source)]);
-    let mut last = tables
-        .get(&root.to_lowercase())
-        .cloned()
-        .unwrap_or_default();
-    let read = |sql: &str, tables: &Tables<T>| -> Option<Relation<T>> {
-        let tree = serialized_sql(&conn, sql).ok()?;
-        match tree.get("statements")?.as_array()?.as_slice() {
-            [statement] => Some(query(&statement["node"], tables)),
-            _ => None,
-        }
-    };
+) -> ColumnSources {
+    let loaded = column_names(conn, root)
+        .into_iter()
+        .flatten()
+        .map(|name| (name.to_lowercase(), name))
+        .collect();
+    let mut previous = root.to_lowercase();
+    let mut last = previous.clone();
+    let mut tables: Tables = BTreeMap::from([(previous.clone(), loaded)]);
     for (name, op) in chain {
-        last = match op {
-            PreviewOp::Where(_) | PreviewOp::OrderBy(_) => last,
-            PreviewOp::Statement(sql) => read(sql, &tables).unwrap_or_default(),
-            PreviewOp::Model(text) => model(text, name, &tables, read),
-            PreviewOp::Sink { preview_sql, .. } => read(preview_sql, &tables).unwrap_or_default(),
-            // It alters tables where they are, and which columns of which
-            // are as they were is not read here.
+        let name = name.to_lowercase();
+        let made = match op {
+            PreviewOp::Where(_) | PreviewOp::OrderBy(_) => {
+                tables.get(&previous).cloned().unwrap_or_default()
+            }
+            PreviewOp::Statement(sql) => {
+                let traced = trace(conn, sql, &tables, &name);
+                named(traced, column_names(conn, &name))
+            }
+            PreviewOp::Sink { preview_sql, .. } => sink(conn, preview_sql, &tables),
+            PreviewOp::Model(text) => model(conn, text, &name, &mut tables),
+            // It alters tables where they are, which no query here shows.
             PreviewOp::Ddl { .. } => {
                 tables.clear();
-                Relation::default()
+                ColumnSources::new()
             }
-            _ => Relation::default(),
+            _ => ColumnSources::new(),
         };
-        tables.insert(name.to_lowercase(), last.clone());
+        tables.insert(name.clone(), made);
+        last.clone_from(&name);
+        // A sink makes no table for the step after it to read.
+        if !matches!(op, PreviewOp::Sink { .. }) {
+            previous = name;
+        }
     }
-    last.columns
+    tables.remove(&last).unwrap_or_default()
+}
+
+/// The columns of the table `table`, in order.
+fn column_names(conn: &Connection, table: &str) -> Option<Vec<String>> {
+    let sql = format!(
+        "SELECT column_name FROM (DESCRIBE SELECT * FROM \"{}\")",
+        table.replace('"', "\"\"")
+    );
+    let mut statement = conn.prepare(&sql).ok()?;
+    let names = statement.query_map([], |r| r.get::<_, String>(0)).ok()?;
+    names.collect::<Result<_, _>>().ok()
+}
+
+/// `traced` under the names of the table made from it. Nothing is carried
+/// unless there is a position for each name.
+fn named(traced: Option<Positions>, names: Option<Vec<String>>) -> ColumnSources {
+    let (Some(traced), Some(names)) = (traced, names) else {
+        return ColumnSources::new();
+    };
+    if traced.len() != names.len() {
+        return ColumnSources::new();
+    }
+    names
         .into_iter()
-        .filter_map(|(name, v)| Some((name, v?)))
+        .zip(traced)
+        .filter_map(|(name, source)| Some((name.to_lowercase(), source?)))
         .collect()
 }
 
-/// What arc's model for `step` makes: a `CREATE OR REPLACE TABLE "<step>" AS`
-/// over one query, then any `ALTER TABLE .. RENAME COLUMN` of that table, as
-/// arc's rename and derive steps are written. A model that holds another kind
-/// of statement after the `CREATE`, or lacks the `CREATE`, is not read. The
-/// tables it creates ahead of that one, as an unsaved cleaned join does, are
-/// read first.
-fn model<T: Clone + PartialEq>(
-    text: &str,
-    step: &str,
-    tables: &Tables<T>,
-    read: impl Fn(&str, &Tables<T>) -> Option<Relation<T>>,
-) -> Relation<T> {
-    let table = format!("\"{}\"", step.replace('"', "\"\""));
-    let create = format!("CREATE OR REPLACE TABLE {table} AS");
-    let mut tables = tables.clone();
-    let mut statements = split_statements(text).into_iter().map(|range| &text[range]);
-    let mut made = loop {
-        let Some(statement) = statements.next() else {
-            return Relation::default();
-        };
-        if let Some(query) = statement.strip_prefix(&create) {
-            match read(query, &tables) {
-                Some(made) => break made,
-                None => return Relation::default(),
-            }
-        }
-        if let Some((name, query)) = statement
+/// What a sink's query returns, named as the view its rows are read through
+/// names them.
+fn sink(conn: &Connection, query: &str, tables: &Tables) -> ColumnSources {
+    const VIEW: &str = "__bf_traced";
+    if crate::read_only_statement(query).is_err()
+        || conn
+            .execute_batch(&format!("CREATE OR REPLACE TEMP VIEW {VIEW} AS\n{query}"))
+            .is_err()
+    {
+        return ColumnSources::new();
+    }
+    let names = column_names(conn, VIEW);
+    let _ = conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.{VIEW};"));
+    named(trace(conn, query, tables, VIEW), names)
+}
+
+/// What a model makes under `step`: each `CREATE OR REPLACE TABLE .. AS` in it
+/// is traced in turn. A column is matched by its position, so a later
+/// `ALTER TABLE .. RENAME COLUMN` of the step's table needs no reading; a model
+/// that does anything else after making it carries nothing.
+fn model(conn: &Connection, text: &str, step: &str, tables: &mut Tables) -> ColumnSources {
+    let mut made = None;
+    for range in split_statements(text) {
+        let statement = &text[range];
+        let created = statement
             .strip_prefix("CREATE OR REPLACE TABLE \"")
-            .and_then(|rest| rest.split_once("\" AS"))
-        {
-            let relation = read(query, &tables).unwrap_or_default();
-            tables.insert(name.replace("\"\"", "\"").to_lowercase(), relation);
-        }
-    };
-    for statement in statements {
-        let words: Vec<&str> = lex_sql(statement)
-            .into_iter()
-            .filter(|t| {
-                !matches!(
-                    t.kind,
-                    SqlTokenKind::LineComment | SqlTokenKind::BlockComment
-                )
-            })
-            .map(|t| &statement[t.span])
-            .collect();
-        let is = |word: &str, keyword: &str| word.eq_ignore_ascii_case(keyword);
-        match words.as_slice() {
-            [commit] if is(commit, "COMMIT") => {}
-            [alter, table_word, altered, rename, column, from, to_word, to]
-                if is(alter, "ALTER")
-                    && is(table_word, "TABLE")
-                    && is(altered, &table)
-                    && is(rename, "RENAME")
-                    && is(column, "COLUMN")
-                    && is(to_word, "TO") =>
-            {
-                let (from, to) = (unquoted(from), unquoted(to));
-                let source = made.columns.remove(&from).flatten();
-                made.columns.insert(to.clone(), source);
-                for (name, _) in made.order.iter_mut().flatten() {
-                    if name.as_ref() == Some(&from) {
-                        *name = Some(to.clone());
-                    }
-                }
+            .and_then(|rest| rest.split_once("\" AS"));
+        if let Some((table, query)) = created {
+            let table = table.replace("\"\"", "\"");
+            let lower = table.to_lowercase();
+            let traced = trace(conn, query, tables, &lower);
+            let columns = named(traced, column_names(conn, &table));
+            if lower == step {
+                made = Some(columns.clone());
             }
-            _ => return Relation::default(),
+            tables.insert(lower, columns);
+        } else if made.is_some() && !keeps_positions(statement) {
+            return ColumnSources::new();
         }
     }
-    made
+    made.unwrap_or_default()
 }
 
-/// The name an identifier stands for, lowercased.
-fn unquoted(identifier: &str) -> String {
-    identifier
-        .strip_prefix('"')
-        .and_then(|i| i.strip_suffix('"'))
-        .map_or_else(|| identifier.to_owned(), |i| i.replace("\"\"", "\""))
-        .to_lowercase()
-}
-
-/// Add column `name`, taken from `source`. Two that disagree under one name
-/// leave it carried from neither.
-fn add<T: PartialEq>(columns: &mut Columns<T>, name: String, source: Option<T>) {
-    match columns.entry(name) {
-        std::collections::btree_map::Entry::Vacant(entry) => {
-            entry.insert(source);
-        }
-        std::collections::btree_map::Entry::Occupied(mut entry) => {
-            if *entry.get() != source {
-                entry.insert(None);
-            }
-        }
-    }
-}
-
-/// The columns a query node returns, reading `tables`.
-fn query<T: Clone + PartialEq>(node: &Value, tables: &Tables<T>) -> Relation<T> {
-    let mut tables = tables.clone();
-    for entry in node["cte_map"]["map"].as_array().into_iter().flatten() {
-        let Some(name) = entry["key"].as_str() else {
-            continue;
-        };
-        let listed = entry["value"]["aliases"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty());
-        let relation = if listed {
-            Relation::default()
-        } else {
-            query(&entry["value"]["query_node"], &tables)
-        };
-        tables.insert(name.to_lowercase(), relation);
-    }
-    match node["type"].as_str() {
-        Some("SELECT_NODE") => select(node, &tables),
-        Some("SET_OPERATION_NODE") => set_operation(node, &tables),
-        _ => Relation::default(),
-    }
-}
-
-/// The columns of a `UNION`, `INTERSECT` or `EXCEPT`. It puts its sides
-/// together by position, and `BY NAME` by name; a column is carried where each
-/// side takes it from the same source.
-fn set_operation<T: Clone + PartialEq>(node: &Value, tables: &Tables<T>) -> Relation<T> {
-    let nodes: Vec<&Value> = node["children"].as_array().into_iter().flatten().collect();
-    let children: Vec<Relation<T>> = nodes.iter().map(|child| query(child, tables)).collect();
-    let Some((first, rest)) = children.split_first() else {
-        return Relation::default();
-    };
-    let complete = children.iter().all(|child| child.complete);
-    if node["setop_type"] == "UNION_BY_NAME" {
-        let columns = first
-            .columns
-            .iter()
-            .map(|(name, source)| {
-                let agreed = rest
-                    .iter()
-                    .all(|other| other.columns.get(name) == Some(source));
-                (name.clone(), source.clone().filter(|_| agreed))
-            })
-            .collect();
-        return Relation {
-            columns,
-            order: None,
-            complete,
-        };
-    }
-    let orders: Option<Vec<&Order<T>>> = children.iter().map(|c| c.order.as_ref()).collect();
-    if let Some(orders) = orders {
-        let width = orders[0].len();
-        if orders.iter().all(|o| o.len() == width) {
-            let mut columns = Columns::new();
-            let order: Order<T> = (0..width)
-                .map(|at| {
-                    let (name, source) = &orders[0][at];
-                    let agreed = orders.iter().all(|o| o[at].1 == *source);
-                    (name.clone(), source.clone().filter(|_| agreed))
-                })
-                .collect();
-            for (name, source) in &order {
-                if let Some(name) = name {
-                    add(&mut columns, name.clone(), source.clone());
-                }
-            }
-            return Relation {
-                columns,
-                order: Some(order),
-                complete,
-            };
-        }
-    }
-    // Where a side's positions are not known, as under `*` over a source
-    // table, sides that choose the same columns in the same way still line up.
-    let chosen: Vec<Value> = nodes.iter().map(|child| chosen(child)).collect();
-    if chosen.windows(2).all(|pair| pair[0] == pair[1]) {
-        return Relation {
-            complete,
-            ..first.clone()
-        };
-    }
-    Relation::default()
-}
-
-/// What of a query node decides which columns it returns, and in what order:
-/// not its conditions, nor where in the text it was written.
-fn chosen(node: &Value) -> Value {
-    fn placeless(value: &Value) -> Value {
-        match value {
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .filter(|(key, _)| *key != "query_location")
-                    .map(|(key, v)| (key.clone(), placeless(v)))
-                    .collect(),
-            ),
-            Value::Array(items) => Value::Array(items.iter().map(placeless).collect()),
-            other => other.clone(),
-        }
-    }
-    [
-        "type",
-        "select_list",
-        "from_table",
-        "cte_map",
-        "children",
-        "setop_type",
-    ]
-    .iter()
-    .map(|key| placeless(&node[*key]))
-    .collect()
-}
-
-/// The relations a `FROM` names, each with the name a reference qualifies it
-/// by.
-fn relations<T: Clone + PartialEq>(
-    from: &Value,
-    tables: &Tables<T>,
-    out: &mut Vec<(String, Relation<T>)>,
-) {
-    let alias = from["alias"].as_str().filter(|a| !a.is_empty());
-    let renamed: Vec<String> = from["column_name_alias"]
-        .as_array()
+/// Whether `statement` leaves a table's columns where they are: a `COMMIT`, or
+/// an `ALTER TABLE .. RENAME COLUMN`.
+fn keeps_positions(statement: &str) -> bool {
+    let words: Vec<String> = lex_sql(statement)
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_lowercase)
+        .filter(|t| {
+            !matches!(
+                t.kind,
+                SqlTokenKind::LineComment | SqlTokenKind::BlockComment
+            )
+        })
+        .map(|t| statement[t.span].to_ascii_uppercase())
         .collect();
-    let (name, mut relation) = match from["type"].as_str() {
-        Some("JOIN") => {
-            relations(&from["left"], tables, out);
-            relations(&from["right"], tables, out);
-            return;
-        }
-        Some("BASE_TABLE") => {
-            let table = from["table_name"].as_str().unwrap_or("").to_lowercase();
-            let relation = tables.get(&table).cloned().unwrap_or_default();
-            (alias.map_or(table, str::to_lowercase), relation)
-        }
-        Some("SUBQUERY") => (
-            alias.unwrap_or("").to_lowercase(),
-            query(&from["subquery"]["node"], tables),
-        ),
-        // A table function, a `PIVOT` or a list of values: its columns are
-        // not known here.
-        _ => (alias.unwrap_or("").to_lowercase(), Relation::default()),
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["COMMIT"] | ["ALTER", "TABLE", _, "RENAME", "COLUMN", _, "TO", _]
+    )
+}
+
+/// Where each column of `query`'s result comes from, by position, or `None`
+/// where DuckDB does not bind it or the plan is one this walk does not know.
+/// `target` is the table the query's rows are made into: a scan of that name
+/// read what stood there before, which is no longer known.
+fn trace(conn: &Connection, query: &str, tables: &Tables, target: &str) -> Option<Positions> {
+    let sql = format!(
+        "SELECT CAST(json_serialize_plan('{}', optimize := false) AS VARCHAR)",
+        query.replace('\'', "''")
+    );
+    let json: String = conn.query_row(&sql, [], |r| r.get(0)).ok()?;
+    let tree: Value = serde_json::from_str(&json).ok()?;
+    let [plan] = tree.get("plans")?.as_array()?.as_slice() else {
+        return None;
     };
-    // An alias list renames by position, which is not followed.
-    if !renamed.is_empty() {
-        relation = Relation {
-            columns: renamed.into_iter().map(|name| (name, None)).collect(),
-            ..Relation::default()
-        };
+    Walk {
+        tables,
+        target,
+        ctes: BTreeMap::new(),
     }
-    out.push((name, relation));
+    .operator(plan)
 }
 
-/// The columns a `SELECT` returns, reading `tables`.
-fn select<T: Clone + PartialEq>(node: &Value, tables: &Tables<T>) -> Relation<T> {
-    let mut from = Vec::new();
-    relations(&node["from_table"], tables, &mut from);
-    let mut columns = Columns::new();
-    let mut order = Some(Order::new());
-    // Set once a `*` may have given columns that are not known here.
-    let mut unseen = false;
-    for item in node["select_list"].as_array().into_iter().flatten() {
-        let alias = item["alias"]
+/// One walk of a bound plan.
+struct Walk<'a> {
+    tables: &'a Tables,
+    target: &'a str,
+    /// The columns of each `WITH` query, by the plan's index for it.
+    ctes: BTreeMap<u64, Positions>,
+}
+
+impl Walk<'_> {
+    /// The output columns of the plan operator `node`.
+    fn operator(&mut self, node: &Value) -> Option<Positions> {
+        let kind = node["type"].as_str()?;
+        match kind {
+            "LOGICAL_GET" => Some(self.scan(node)),
+            "LOGICAL_DUMMY_SCAN" => Some(vec![None]),
+            "LOGICAL_EMPTY_RESULT" => Some(vec![None; node["chunk_types"].as_array()?.len()]),
+            "LOGICAL_PROJECTION" => {
+                let below = self.child(node, 0)?;
+                Some(taken(&node["expressions"], &below))
+            }
+            "LOGICAL_FILTER" | "LOGICAL_ORDER_BY" => {
+                let below = self.child(node, 0)?;
+                Some(projected(below, &node["projection_map"]))
+            }
+            "LOGICAL_LIMIT" | "LOGICAL_TOP_N" | "LOGICAL_DISTINCT" | "LOGICAL_SAMPLE" => {
+                self.child(node, 0)
+            }
+            "LOGICAL_WINDOW" | "LOGICAL_UNNEST" => {
+                let mut columns = self.child(node, 0)?;
+                let added = node["expressions"].as_array()?.len();
+                columns.extend(std::iter::repeat_n(None, added));
+                Some(columns)
+            }
+            "LOGICAL_AGGREGATE_AND_GROUP_BY" => {
+                let below = self.child(node, 0)?;
+                let mut columns = taken(&node["groups"], &below);
+                let added = ["expressions", "grouping_functions"]
+                    .iter()
+                    .map(|key| node[*key].as_array().map_or(0, Vec::len))
+                    .sum();
+                columns.extend(std::iter::repeat_n(None, added));
+                Some(columns)
+            }
+            "LOGICAL_CROSS_PRODUCT" | "LOGICAL_POSITIONAL_JOIN" => {
+                let mut columns = self.child(node, 0)?;
+                columns.extend(self.child(node, 1)?);
+                Some(columns)
+            }
+            "LOGICAL_COMPARISON_JOIN" | "LOGICAL_ANY_JOIN" | "LOGICAL_ASOF_JOIN" => self.join(node),
+            "LOGICAL_UNION" | "LOGICAL_EXCEPT" | "LOGICAL_INTERSECT" => self.set_operation(node),
+            "LOGICAL_MATERIALIZED_CTE" => {
+                let held = self.child(node, 0)?;
+                self.ctes.insert(node["table_index"].as_u64()?, held);
+                self.child(node, 1)
+            }
+            "LOGICAL_CTE_REF" => {
+                let width = node["chunk_types"].as_array()?.len();
+                let held = self.ctes.get(&node["cte_index"].as_u64()?)?;
+                (held.len() >= width).then(|| held[..width].to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    fn child(&mut self, node: &Value, at: usize) -> Option<Positions> {
+        self.operator(node["children"].as_array()?.get(at)?)
+    }
+
+    /// The columns a scan reads of a table a step made or the loaded one.
+    fn scan(&self, node: &Value) -> Positions {
+        let table = node["function_data"]["table"]
             .as_str()
-            .filter(|a| !a.is_empty())
-            .map(str::to_lowercase);
-        match item["class"].as_str() {
-            Some("STAR") if alias.is_none() || prefixes(item) => {
-                let given = star(item, &from, &mut columns, &mut unseen);
-                order = order.zip(given).map(|(mut order, given)| {
-                    order.extend(given);
-                    order
-                });
+            .map(str::to_lowercase)
+            .filter(|table| table != self.target);
+        let held = table.and_then(|table| self.tables.get(&table));
+        let columns = node["column_indexes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|column| {
+                let at = usize::try_from(column["index"].as_u64()?).ok()?;
+                let name = node["names"].get(at)?.as_str()?;
+                held?.get(&name.to_lowercase()).cloned()
+            })
+            .collect();
+        projected(columns, &node["projection_ids"])
+    }
+
+    fn join(&mut self, node: &Value) -> Option<Positions> {
+        let mut left = projected(self.child(node, 0)?, &node["left_projection_map"]);
+        let right = projected(self.child(node, 1)?, &node["right_projection_map"]);
+        match node["join_type"].as_str()? {
+            "INNER" | "LEFT" | "RIGHT" | "OUTER" | "SINGLE" => left.extend(right),
+            "SEMI" | "ANTI" => {}
+            "RIGHT_SEMI" | "RIGHT_ANTI" => return Some(right),
+            "MARK" => left.push(None),
+            _ => return None,
+        }
+        Some(left)
+    }
+
+    /// A column is carried where each side takes that position from the same
+    /// source. DuckDB has put the sides of a `BY NAME` in one order already.
+    fn set_operation(&mut self, node: &Value) -> Option<Positions> {
+        let mut sides = node["children"].as_array()?.iter();
+        let mut columns = self.operator(sides.next()?)?;
+        for side in sides {
+            let side = self.operator(side)?;
+            if side.len() != columns.len() {
+                return None;
             }
-            Some("COLUMN_REF") => {
-                let parts = parts(item);
-                let source = referenced(&parts, &from);
-                let name = alias.or_else(|| parts.last().cloned());
-                if let Some(order) = &mut order {
-                    order.push((name.clone(), source.clone()));
-                }
-                if let Some(name) = name {
-                    add(&mut columns, name, source);
-                }
-            }
-            // A computed column with no alias is named by its own text, which
-            // no source column is.
-            _ => {
-                if several(item) {
-                    unseen = true;
-                    order = None;
-                } else if let Some(order) = &mut order {
-                    order.push((alias.clone(), None));
-                }
-                if let Some(name) = alias {
-                    add(&mut columns, name, None);
+            for (column, other) in columns.iter_mut().zip(side) {
+                if *column != other {
+                    *column = None;
                 }
             }
         }
-    }
-    Relation {
-        columns,
-        order,
-        complete: !unseen,
+        Some(columns)
     }
 }
 
-/// Whether an item of a select list may stand for other than one column: it
-/// holds a `*` or `COLUMNS(…)`, or unnests a struct.
-fn several(item: &Value) -> bool {
-    match item {
-        Value::Object(map) => {
-            item["class"] == "STAR"
-                || item["function_name"] == "unnest"
-                || map.values().any(several)
-        }
-        Value::Array(items) => items.iter().any(several),
-        _ => false,
-    }
-}
-
-/// A column reference's name parts, lowercased.
-fn parts(reference: &Value) -> Vec<String> {
-    reference["column_names"]
+/// What each of `expressions` is taken from, over the columns `below`: only a
+/// bare reference is taken from anything.
+fn taken(expressions: &Value, below: &[Option<String>]) -> Positions {
+    expressions
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_lowercase)
+        .map(|expression| {
+            if expression["expression_class"] != "BOUND_REF" {
+                return None;
+            }
+            let at = usize::try_from(expression["index"].as_u64()?).ok()?;
+            below.get(at)?.clone()
+        })
         .collect()
 }
 
-/// What the column reference `parts` is carried from, among the relations of
-/// `from`. A qualifier that names none of them (a struct's field) is carried
-/// from nothing.
-fn referenced<T: Clone + PartialEq>(parts: &[String], from: &[(String, Relation<T>)]) -> Option<T> {
-    let (qualifier, column) = match parts {
-        [column] => (None, column),
-        [qualifier, column] => (Some(qualifier), column),
-        _ => return None,
-    };
-    let mut found = Columns::new();
-    for (name, relation) in from {
-        if qualifier.is_some_and(|q| q != name) {
-            continue;
-        }
-        if let Some(source) = relation.columns.get(column) {
-            add(&mut found, column.clone(), source.clone());
-        }
+/// `columns` as the positions in `map` pick them, or each of them when `map`
+/// is empty.
+fn projected(columns: Positions, map: &Value) -> Positions {
+    match map.as_array() {
+        Some(map) if !map.is_empty() => map
+            .iter()
+            .map(|at| {
+                let at = usize::try_from(at.as_u64()?).ok()?;
+                columns.get(at)?.clone()
+            })
+            .collect(),
+        _ => columns,
     }
-    found.remove(column).flatten()
-}
-
-/// Whether `item` is a `COLUMNS(…) AS 'prefix\0'`, which names each column it
-/// stands for by the column's own name after the prefix.
-fn prefixes(item: &Value) -> bool {
-    item["columns"].as_bool() == Some(true)
-        && item["alias"].as_str().is_some_and(|a| a.ends_with("\\0"))
-}
-
-/// Add the columns `*` or `relation.*` stands for, after its `EXCLUDE`,
-/// `REPLACE` and `RENAME`, and answer their order where it is known.
-///
-/// Where `unseen` is set, a column not known here may already hold a name, so a
-/// column given without a prefix carries nothing.
-fn star<T: Clone + PartialEq>(
-    item: &Value,
-    from: &[(String, Relation<T>)],
-    out: &mut Columns<T>,
-    unseen: &mut bool,
-) -> Option<Order<T>> {
-    let relation = item["relation_name"]
-        .as_str()
-        .filter(|r| !r.is_empty())
-        .map(str::to_lowercase);
-    // `COLUMNS(relation.*)` stands for what `relation.*` does. A `COLUMNS(…)`
-    // that chooses by a pattern or a lambda, or names no relation, is not read.
-    if item["columns"].as_bool() == Some(true) && (!item["expr"].is_null() || relation.is_none()) {
-        *unseen = true;
-        return None;
-    }
-    let prefix = item["alias"]
-        .as_str()
-        .filter(|_| prefixes(item))
-        .and_then(|a| a.strip_suffix("\\0"))
-        .unwrap_or("")
-        .to_lowercase();
-    let chosen: Vec<&Relation<T>> = from
-        .iter()
-        .filter(|(name, _)| relation.as_ref().is_none_or(|r| r == name))
-        .map(|(_, held)| held)
-        .collect();
-    let mut columns = Columns::new();
-    let mut claimed = *unseen && prefix.is_empty();
-    for held in &chosen {
-        for (column, source) in &held.columns {
-            let source = source.clone().filter(|_| !claimed);
-            add(&mut columns, column.clone(), source);
-        }
-        claimed |= !held.complete && prefix.is_empty();
-        *unseen |= !held.complete;
-    }
-    // A qualifier that names none of them is a struct's field.
-    *unseen |= chosen.is_empty();
-    // A join by `USING` gives its shared column once, so the order of more
-    // than one relation's columns is not put together here.
-    let mut order = match chosen.as_slice() {
-        [one] => one.order.clone(),
-        _ => None,
-    };
-    let excluded = item["exclude_list"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    let qualified = item["qualified_exclude_list"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e["column"].as_str());
-    for name in excluded.chain(qualified).map(str::to_lowercase) {
-        columns.remove(&name);
-        if let Some(order) = &mut order {
-            order.retain(|(column, _)| column.as_ref() != Some(&name));
-        }
-    }
-    for replaced in item["replace_list"].as_array().into_iter().flatten() {
-        let Some(name) = replaced["key"].as_str().map(str::to_lowercase) else {
-            continue;
-        };
-        let value = &replaced["value"];
-        let source = (value["class"] == "COLUMN_REF")
-            .then(|| referenced(&parts(value), from))
-            .flatten();
-        for (column, held) in order.iter_mut().flatten() {
-            if column.as_ref() == Some(&name) {
-                held.clone_from(&source);
-            }
-        }
-        columns.insert(name, source);
-    }
-    // `RENAME` names each column as it was before any of them moved.
-    let renames: Vec<(String, String)> = item["rename_list"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            let (old, new) = (r["key"]["column"].as_str()?, r["value"].as_str()?);
-            Some((old.to_lowercase(), new.to_lowercase()))
-        })
-        .collect();
-    let moved: Vec<(String, Option<T>)> = renames
-        .iter()
-        .filter_map(|(old, new)| Some((new.clone(), columns.remove(old)?)))
-        .collect();
-    for (name, source) in moved {
-        add(&mut columns, name, source);
-    }
-    for (column, _) in order.iter_mut().flatten() {
-        let renamed = renames.iter().find(|(old, _)| column.as_ref() == Some(old));
-        if let Some((_, new)) = renamed {
-            *column = Some(new.clone());
-        }
-    }
-    for (name, source) in columns {
-        add(out, format!("{prefix}{name}"), source);
-    }
-    for (name, held) in order.iter_mut().flatten() {
-        if claimed {
-            *held = None;
-        }
-        if let Some(name) = name {
-            name.insert_str(0, &prefix);
-        }
-    }
-    order
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// What a one-statement chain over `t` carries, where `t` has `share` and
-    /// `price` to carry and `town`, which is not among them.
-    fn carried(sql: &str) -> Vec<(String, &'static str)> {
-        chain_of(&[("s", PreviewOp::Statement(sql.to_owned()))])
-    }
-
-    fn chain_of(steps: &[(&str, PreviewOp)]) -> Vec<(String, &'static str)> {
-        let values = BTreeMap::from([
-            ("share".to_owned(), "percent"),
-            ("price".to_owned(), "money"),
-        ]);
-        let chain: Vec<(String, PreviewOp)> = steps
+    /// Runs `chain` over `t`, which has `share`, `price` and `town`, beside
+    /// `other`, which has its own `share`, and traces it.
+    fn traced(chain: &[(&str, PreviewOp)]) -> Vec<(String, String)> {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE t(share DOUBLE, price DOUBLE, town VARCHAR);\
+             CREATE TABLE other(share DOUBLE, id BIGINT);",
+        )
+        .expect("tables");
+        for (name, op) in chain {
+            let sql = match op {
+                PreviewOp::Statement(sql) => format!("CREATE TABLE \"{name}\" AS {sql}"),
+                PreviewOp::Model(text) => text.clone(),
+                _ => continue,
+            };
+            conn.execute_batch(&sql)
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let chain: Vec<_> = chain
             .iter()
             .map(|(name, op)| ((*name).to_owned(), op.clone()))
             .collect();
-        columns_by_source("t", &values, "t", &chain)
+        column_sources(&conn, "t", &chain).into_iter().collect()
+    }
+
+    fn carried(sql: &str) -> Vec<(String, String)> {
+        traced(&[("s", PreviewOp::Statement(sql.to_owned()))])
+    }
+
+    /// `pairs` in the order a map by column gives them.
+    fn of(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(column, source)| ((*column).to_owned(), (*source).to_owned()))
+            .collect::<BTreeMap<_, _>>()
             .into_iter()
             .collect()
     }
 
-    fn of(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
-        pairs.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect()
-    }
+    const ALL: [(&str, &str); 3] = [("price", "price"), ("share", "share"), ("town", "town")];
 
     #[test]
-    fn a_computed_column_under_a_source_name_carries_nothing() {
+    fn a_computed_column_is_taken_from_nothing() {
+        assert_eq!(carried("SELECT share * 100 AS share FROM t"), of(&[]));
+        assert_eq!(
+            carried("SELECT share * 100 AS share, share AS part FROM t"),
+            of(&[("part", "share")])
+        );
         for sql in [
-            "SELECT share * 100 AS share FROM t",
-            "SELECT CAST(share AS VARCHAR) AS share FROM t",
-            "SELECT sum(price) AS price FROM t",
-            "SELECT t.share.field AS share FROM t",
-            "SELECT * REPLACE (share * 100 AS share) EXCLUDE (price) FROM t",
-            "WITH c AS (SELECT share * 100 AS share FROM t) SELECT share FROM c",
-            "SELECT * FROM (SELECT share * 100 AS share FROM t)",
-            "SELECT share FROM t UNION ALL SELECT share * 100 AS share FROM t",
-            "SELECT * FROM (SELECT town AS share FROM t)",
-            "SELECT share FROM elsewhere",
-            "SELECT share FROM t AS x(share)",
-            "SELECT COLUMNS(*) * 100 FROM t",
+            "SELECT coalesce(a.share, b.share) AS share FROM t a, t b",
+            "SELECT max(share) AS share FROM t",
+            "SELECT share + 0 AS share FROM t",
+            "SELECT lag(share) OVER () AS share FROM t",
+            "SELECT share FROM other",
         ] {
             assert_eq!(carried(sql), of(&[]), "{sql}");
         }
     }
 
     #[test]
-    fn a_column_taken_as_it_is_carries_from_its_source() {
-        assert_eq!(
-            carried("SELECT price AS share, share AS part, town FROM t"),
-            of(&[("part", "percent"), ("share", "money")])
-        );
-        assert_eq!(
-            carried("FROM t"),
-            of(&[("price", "money"), ("share", "percent")])
-        );
+    fn a_column_is_followed_through_the_ways_of_reading_it() {
         for sql in [
-            "SELECT * EXCLUDE (price) FROM t",
-            "SELECT \"SHARE\" FROM T",
-            "SELECT x.share FROM t AS x WHERE x.share > 0",
-            "WITH c AS (SELECT share FROM t) SELECT * FROM c",
-            "SELECT share FROM (SELECT * FROM t) AS u",
-            "SELECT share FROM t UNION ALL SELECT share FROM t",
+            "SELECT * FROM t",
+            "SELECT * FROM t WHERE share > 0 ORDER BY price LIMIT 5",
+            "SELECT DISTINCT * FROM t",
+            "WITH c AS (SELECT * FROM t) SELECT * FROM c",
+            "WITH c AS MATERIALIZED (SELECT * FROM t) SELECT * FROM c",
+            "SELECT * FROM (SELECT * FROM t) AS u",
+            "SELECT * FROM t UNION ALL SELECT * FROM t",
+            "SELECT * FROM t EXCEPT SELECT * FROM t WHERE share > 0",
+            "SELECT t.* FROM t SEMI JOIN other USING (share)",
         ] {
-            assert_eq!(carried(sql), of(&[("share", "percent")]), "{sql}");
+            assert_eq!(carried(sql), of(&ALL), "{sql}");
         }
         assert_eq!(
-            carried("SELECT * RENAME (price AS cost), share * 2 AS twice FROM t"),
-            of(&[("cost", "money"), ("share", "percent")])
+            carried("SELECT share AS rate, count(*) AS n FROM t GROUP BY share"),
+            of(&[("rate", "share")])
+        );
+        assert_eq!(
+            carried("SELECT town, price FROM t WHERE share IN (SELECT share FROM other)"),
+            of(&[("price", "price"), ("town", "town")])
         );
     }
 
-    /// Two columns of one name from the two sides of a join cannot be told
-    /// apart in the result, so a computed one takes the format from both.
+    /// Names two sides both give are told apart as the made table tells them.
     #[test]
-    fn a_name_two_sides_disagree_on_carries_nothing() {
+    fn a_name_given_twice_keeps_each_columns_source() {
+        assert_eq!(
+            carried("SELECT o.*, t.share FROM other o, t"),
+            of(&[("share_1", "share")])
+        );
+        assert_eq!(
+            carried("SELECT o.*, t.* REPLACE (t.share AS price) FROM other o, t"),
+            of(&[("price", "share"), ("share_1", "share"), ("town", "town")])
+        );
+        assert_eq!(
+            carried("SELECT *, share AS town FROM t"),
+            of(&[
+                ("price", "price"),
+                ("share", "share"),
+                ("town", "town"),
+                ("town_1", "share")
+            ])
+        );
         assert_eq!(
             carried(
-                "SELECT * EXCLUDE (price) FROM t \
-                 JOIN (SELECT town, share * 100 AS share FROM t) AS u USING (town)"
+                "SELECT * FROM (SELECT price FROM t UNION BY NAME \
+                 SELECT share * 100 AS share FROM t LIMIT 1) AS u, t"
             ),
-            of(&[])
-        );
-    }
-
-    /// The select list Brightfield writes for a join whose keys share a name.
-    #[test]
-    fn a_relations_columns_are_followed_under_their_prefix() {
-        let joined = "SELECT coalesce(t.share, o.share) AS share, COLUMNS(t.* EXCLUDE (share)), \
-                      COLUMNS(o.* EXCLUDE (share)) AS 'o_\\0' \
-                      FROM t LEFT JOIN t AS o ON t.share = o.share";
-        assert_eq!(
-            carried(joined),
-            of(&[("o_price", "money"), ("price", "money")])
+            of(&[("price_1", "price"), ("share_1", "share"), ("town", "town")])
         );
     }
 
     #[test]
-    fn a_star_after_columns_not_seen_carries_nothing_without_a_prefix() {
-        for sql in [
-            "SELECT * FROM other, t",
-            "SELECT * FROM range(5) AS r(share), t",
-            "SELECT * FROM t AS x(price, share), t",
-            "SELECT o.*, t.* FROM other AS o, t",
-        ] {
-            assert_eq!(carried(sql), of(&[]), "{sql}");
-        }
-        assert_eq!(
-            carried("SELECT t.*, COLUMNS(o.*) AS 'o_\\0' FROM t, other AS o"),
-            of(&[("price", "money"), ("share", "percent")])
-        );
-        assert_eq!(
-            carried("SELECT o.*, COLUMNS(t.*) AS 't_\\0' FROM other AS o, t"),
-            of(&[("t_price", "money"), ("t_share", "percent")])
-        );
-    }
-
-    #[test]
-    fn a_rename_reads_the_names_from_before_it() {
+    fn renames_and_alias_lists_are_duckdbs_to_work_out() {
         assert_eq!(
             carried("SELECT * RENAME (share AS price, price AS share) FROM t"),
-            of(&[("price", "percent"), ("share", "money")])
+            of(&[("price", "share"), ("share", "price"), ("town", "town")])
         );
         assert_eq!(
-            carried("SELECT * RENAME (share AS price, price AS cost) FROM t"),
-            of(&[("cost", "money"), ("price", "percent")])
-        );
-        assert_eq!(carried("SELECT * RENAME (price AS share) FROM t"), of(&[]));
-    }
-
-    /// The shape of an unsaved cleaned join: its clean step, then its join.
-    #[test]
-    fn a_model_reads_the_tables_it_creates_first() {
-        let kept = PreviewOp::Model(
-            "-- cleaned\nCREATE OR REPLACE TABLE \"l\" AS\nSELECT * FROM t;\n\
-             CREATE OR REPLACE TABLE \"s\" AS\nSELECT * FROM l;\n"
-                .to_owned(),
-        );
-        assert_eq!(
-            chain_of(&[("s", kept)]),
-            of(&[("price", "money"), ("share", "percent")])
+            carried("SELECT * FROM t AS x(a, b)"),
+            of(&[("a", "share"), ("b", "price"), ("town", "town")])
         );
     }
 
     #[test]
-    fn a_set_operation_lines_its_sides_up_by_position() {
-        for sql in [
-            "SELECT share, price FROM t UNION ALL SELECT price, share FROM t",
-            "SELECT share, price FROM t EXCEPT SELECT price, share FROM t",
-            "SELECT * FROM t UNION ALL SELECT price, share FROM t",
-        ] {
-            assert_eq!(carried(sql), of(&[]), "{sql}");
-        }
+    fn a_set_operation_carries_where_its_sides_agree() {
         assert_eq!(
-            carried("SELECT share AS rate FROM t UNION ALL SELECT share FROM t"),
-            of(&[("rate", "percent")])
-        );
-        assert_eq!(
-            carried("SELECT * FROM t UNION ALL SELECT * FROM t WHERE share > 0"),
-            of(&[("price", "money"), ("share", "percent")])
+            carried("SELECT share, price FROM t UNION ALL SELECT price, share FROM t"),
+            of(&[])
         );
         assert_eq!(
             carried("SELECT share, price FROM t UNION BY NAME SELECT price, share FROM t"),
-            of(&[("price", "money"), ("share", "percent")])
+            of(&[("price", "price"), ("share", "share")])
         );
     }
 
-    /// The text of arc's rename, then of its derive, as it records them.
+    /// The text of arc's rename, as it records it, then the shape of an unsaved
+    /// cleaned join.
     #[test]
-    fn a_models_renames_are_followed() {
+    fn a_models_statements_are_followed() {
         let renamed = PreviewOp::Model(
             "BEGIN TRANSACTION;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM t;\n\
              ALTER TABLE \"a\" RENAME COLUMN share TO \"part\";\nCOMMIT;\n"
                 .to_owned(),
         );
         assert_eq!(
-            chain_of(&[("a", renamed.clone())]),
-            of(&[("part", "percent"), ("price", "money")])
+            traced(&[("a", renamed.clone())]),
+            of(&[("part", "share"), ("price", "price"), ("town", "town")])
         );
-        let derived = PreviewOp::Model(
-            "BEGIN TRANSACTION;\nCREATE OR REPLACE TABLE \"b\" AS\n\
-             SELECT *, part * 100 AS __arc_derived\nFROM a;\n\
-             ALTER TABLE \"b\" RENAME COLUMN __arc_derived TO share;\nCOMMIT;\n"
-                .to_owned(),
-        );
+        let after = PreviewOp::Statement("SELECT part AS rate FROM a".to_owned());
         assert_eq!(
-            chain_of(&[("a", renamed), ("b", derived)]),
-            of(&[("part", "percent"), ("price", "money")])
+            traced(&[("a", renamed), ("b", after)]),
+            of(&[("rate", "share")])
         );
-        let altered = PreviewOp::Model(
-            "CREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM t;\n\
-             UPDATE \"a\" SET share = share * 100;\n"
+        let cleaned = PreviewOp::Model(
+            "-- cleaned\nCREATE OR REPLACE TABLE \"l\" AS\nSELECT * FROM t;\n\
+             CREATE OR REPLACE TABLE \"s\" AS\nSELECT * FROM l;\n"
                 .to_owned(),
         );
-        assert_eq!(chain_of(&[("a", altered)]), of(&[]));
+        assert_eq!(traced(&[("s", cleaned)]), of(&ALL));
+        let dropped = PreviewOp::Model(
+            "CREATE OR REPLACE TABLE \"d\" AS SELECT * FROM t;\n\
+             ALTER TABLE \"d\" DROP COLUMN share;\n"
+                .to_owned(),
+        );
+        assert_eq!(traced(&[("d", dropped)]), of(&[]));
     }
 
     #[test]
-    fn a_column_is_followed_through_the_steps_before_it() {
-        let made = PreviewOp::Statement("SELECT share * 100 AS share, price FROM t".to_owned());
-        let read = PreviewOp::Statement("SELECT * FROM a".to_owned());
+    fn a_plan_the_walk_does_not_know_carries_nothing() {
         assert_eq!(
-            chain_of(&[("a", made.clone()), ("b", read)]),
-            of(&[("price", "money")])
+            carried(
+                "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) \
+                 SELECT * FROM r, t"
+            ),
+            of(&[])
         );
+    }
+
+    #[test]
+    fn a_condition_and_no_step_keep_the_loaded_columns() {
+        assert_eq!(traced(&[]), of(&ALL));
         assert_eq!(
-            chain_of(&[
-                ("a", made),
-                ("b", PreviewOp::Where("price > 0".to_owned())),
-                ("c", PreviewOp::OrderBy("price".to_owned())),
-            ]),
-            of(&[("price", "money")])
+            traced(&[("f", PreviewOp::Where("share > 0".to_owned()))]),
+            of(&ALL)
         );
-        let model = PreviewOp::Model(
-            "-- generated\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT share * 100 AS share FROM t;\n"
-                .to_owned(),
-        );
-        assert_eq!(chain_of(&[("a", model)]), of(&[]));
     }
 }

@@ -72,6 +72,7 @@
 //! `tests/preview_sink.rs`). The step makes no table, so a step after it in the
 //! chain reads what the sink read.
 
+use crate::column_sources::{column_sources, ColumnSources};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -525,6 +526,38 @@ pub fn preview_first_page_stoppable(
     bounds: PreviewBounds<'_>,
     extensions: PreviewExtensions<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    preview_first_page_traced(
+        data,
+        reader,
+        root_table,
+        chain,
+        (root_table, 0),
+        limit,
+        bounds,
+        extensions,
+    )
+    .map(|(batches, _)| batches)
+}
+
+/// [`preview_first_page_stoppable`] that also says which column of a loaded
+/// table each result column is taken from. `loaded` names that table and how
+/// many of `chain`'s first steps only load it, such as the casts it is read
+/// through.
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+#[allow(clippy::too_many_arguments)]
+pub fn preview_first_page_traced(
+    data: &Path,
+    reader: FileReader,
+    root_table: &str,
+    chain: &[(String, PreviewOp)],
+    loaded: (&str, usize),
+    limit: u64,
+    bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
+) -> Result<(Vec<RecordBatch>, ColumnSources), PreviewRefusal> {
     with_chain(
         ChainInput {
             data,
@@ -536,7 +569,10 @@ pub fn preview_first_page_stoppable(
         },
         bounds,
         |conn, last, refused, _| {
-            first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
+            let batches = first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)?;
+            let (table, loads) = loaded;
+            let steps = chain.get(loads..).unwrap_or_default();
+            Ok((batches, column_sources(conn, table, steps)))
         },
     )
 }
@@ -1864,6 +1900,14 @@ impl WarmPreview {
                 count_rows(conn, table, refused)
             })
         })
+    }
+
+    /// Which column of the loaded table `loaded` each column of the last of
+    /// `steps` is taken from, asked after the read that made them. `steps` are
+    /// those after the load.
+    #[must_use]
+    pub fn column_sources(&self, loaded: &str, steps: &[(String, PreviewOp)]) -> ColumnSources {
+        column_sources(&self.conn, loaded, steps)
     }
 
     /// **The profile of `table`**, a table the open or `steps` makes, with

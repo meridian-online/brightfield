@@ -524,32 +524,20 @@ impl TypedSource {
         )
     }
 
-    /// The formats of [`Self::shown`] for the columns of `batches`, the result of `chain`, each
-    /// by the column it is taken from. [`Self::read_over`] puts the casts ahead of a chain: the
-    /// step they make is the table the formats are of, so the columns are followed from after it.
-    pub(crate) fn shown_for(
-        &self,
-        chain: &[(String, PreviewOp)],
-        batches: &[brightfield_engine::RecordBatch],
-    ) -> crate::data_grid::Shown {
-        let made = usize::from(!self.casts.is_empty());
-        self.shown_over(&chain[made..], batches)
+    /// How many of the first steps of a chain [`Self::read_over`] answers only load the file:
+    /// the casts' step, where there is one.
+    pub(crate) fn load_steps(&self) -> usize {
+        usize::from(!self.casts.is_empty())
     }
 
-    /// [`Self::shown_for`] for a chain without the casts' step: one read over the root table as
-    /// it is already loaded, such as [`Self::chain_reading`] answers.
-    pub(crate) fn shown_over(
+    /// [`Self::shown`] for the columns of `batches`, each taken from the loaded column
+    /// `sources` names for it.
+    pub(crate) fn shown_by(
         &self,
-        chain: &[(String, PreviewOp)],
+        sources: &brightfield_engine::ColumnSources,
         batches: &[brightfield_engine::RecordBatch],
     ) -> crate::data_grid::Shown {
-        crate::data_grid::shown_by_source(
-            &self.shown,
-            &self.root_table,
-            &self.root_table,
-            chain,
-            batches,
-        )
+        crate::data_grid::shown_by_source(&self.shown, sources, batches)
     }
 
     /// Context passed to [`crate::extensions_ensure::ExtensionEnsureCoordinator`]
@@ -720,7 +708,7 @@ pub enum TypedProfile {
     Read(
         Arc<[ColumnFacts]>,
         Arc<[brightfield_engine::ColumnProfile]>,
-        Arc<std::collections::BTreeMap<String, String>>,
+        Arc<brightfield_engine::ColumnSources>,
     ),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
@@ -1599,25 +1587,17 @@ fn profile_rows(
             only_if_empty: false,
             file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
-        |preview| preview.chain_profile(statement, &of.table, stop),
+        |preview| {
+            let (_, columns) = preview.chain_profile(statement, &of.table, stop)?;
+            let after = &of.chain[source.load_steps()..];
+            Ok((columns, preview.column_sources(&source.root_table, after)))
+        },
     ) {
-        Ok((_, columns)) => {
+        Ok((columns, taken)) => {
             let shown: Arc<[brightfield_engine::ColumnProfile]> = columns
                 .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
                 .collect();
-            let made = usize::from(!source.casts.is_empty());
-            let loaded = source
-                .shown
-                .keys()
-                .map(|name| (name.clone(), name.clone()))
-                .collect();
-            let taken = brightfield_engine::columns_by_source(
-                &source.root_table,
-                &loaded,
-                &source.root_table,
-                &of.chain[made..],
-            );
             Some(TypedProfile::Read(
                 shown.iter().map(crate::one_step::facts_of_column).collect(),
                 shown,
@@ -1675,10 +1655,14 @@ fn read_typed(
             only_if_empty: false,
             file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
-        |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
+        |preview| {
+            let batches = preview.chain_page(statement, PREVIEW_ROWS, stop)?;
+            let after = &of.chain[source.load_steps()..];
+            Ok((batches, preview.column_sources(&source.root_table, after)))
+        },
     ) {
-        Ok(batches) => {
-            let shown = source.shown_for(&of.chain, &batches);
+        Ok((batches, sources)) => {
+            let shown = source.shown_by(&sources, &batches);
             crate::data_grid::page_of_hiding(&batches, &shown, &source.raw_columns())
         }
         Err(PreviewRefusal::Superseded) => return None,
