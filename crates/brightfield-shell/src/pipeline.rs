@@ -51,7 +51,8 @@ use vello::Scene;
 use crate::design::Mode;
 pub(crate) use compose::page_has_no_charts;
 use compose::{
-    compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
+    compose_from_results, marks_beyond_frame, resolved_sample, rows_without_selection,
+    unsampled_facts, ComposeInputs,
 };
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
@@ -99,10 +100,11 @@ pub struct GestureBinding {
     pub contributor: ComponentPath,
     /// Which gesture the interactor declared (interval axes / point toggle).
     pub kind: BrushKind,
-    /// The x channel's field — a column, or a binned expression — when the
-    /// first mark names one.
+    /// The x channel's field — a column, or a binned expression — from the
+    /// plot's first mark that names one on x, `geo` marks aside.
     pub x_field: Option<ChannelField>,
-    /// The y channel's field, when the first mark names one.
+    /// The y channel's field, from the plot's first mark that names one on y,
+    /// `geo` marks aside.
     pub y_field: Option<ChannelField>,
 }
 
@@ -782,6 +784,7 @@ fn compose_with(
     let results = session.execute_all();
     let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
+    let unselected = rows_without_selection(&mut session, &spec, &results, None);
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
     let beyond = marks_beyond_frame(&session, &spec, results.len());
@@ -804,6 +807,7 @@ fn compose_with(
             session: Some(&session),
             plot_placements: None,
             mark_query_ms: &mark_query_ms,
+            unselected: &unselected,
         },
         &mut PlotPins::new(),
         &mut None,

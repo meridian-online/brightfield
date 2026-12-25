@@ -1069,9 +1069,9 @@ impl Drop for RegionsWorker {
 /// the cells of the region drawn under it, over the extent that region was
 /// found on, or `None` where no region is drawn.
 ///
-/// The clause names the columns the plot's brush names, which are the
-/// columns of the plot's first layer, so a click and a sweep on one plot
-/// filter the same columns (`a_click_names_the_columns_the_brush_does` in
+/// The clause names the columns the plot's brush names, each from the plot's
+/// first mark that names one on that axis (`geo` marks aside), so a click and a
+/// sweep on one plot filter the same columns (`a_click_names_the_columns_the_brush_does` in
 /// `tests/regions_select.rs`). A plot whose brush names other columns than
 /// its regions layer reads, or an expression, has no click: the cells are
 /// cells of the regions layer's columns, and say nothing about others.
