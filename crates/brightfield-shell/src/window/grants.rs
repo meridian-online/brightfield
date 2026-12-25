@@ -743,9 +743,18 @@ impl MeridianApp {
                 protocol,
                 kind,
             } => {
-                self.notifications
-                    .dismiss(NotificationId::new("run-protocol"));
-                self.gate_run_with_access(ctx, dir, protocol, kind);
+                // The panel takes any folder, so what the run writes to is read again:
+                // one still out of reach leaves the run unstarted under its banner, and
+                // the next Run asks again.
+                let still = crate::grants::store()
+                    .needs(&crate::destination_picker::local_writes_outside(&dir));
+                if still.is_empty() {
+                    self.notifications
+                        .dismiss(NotificationId::new("run-protocol"));
+                    self.gate_run_with_access(ctx, dir, protocol, kind);
+                } else {
+                    self.note_run_not_started();
+                }
             }
             GrantThen::Browse => {
                 if let (Some(Overlay::SourcesBrowser(open)), Some(folder)) =

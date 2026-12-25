@@ -275,14 +275,16 @@ impl MeridianApp {
         let same_store = store == RemoteService::of_address(&edit.destination);
         let picked = making.credential_for(&path).map(str::to_string);
         let named;
+        let mut declared = None;
         let secrets = match (picked, store) {
             // The set it was saved with, in the store it was saved to.
             (Some(id), Some(_)) if same_store && edit.credential.as_deref() == Some(&id) => {
                 SecretsUpdate::Keep
             }
             (Some(id), Some(store)) => match self.declare_sink_secret(&dir, &id, store) {
-                Ok(name) => {
-                    named = [name];
+                Ok(entry) => {
+                    named = [entry.name.clone()];
+                    declared = Some(entry);
                     SecretsUpdate::Set(&named)
                 }
                 Err(why) => {
@@ -299,6 +301,11 @@ impl MeridianApp {
         if let Err(why) =
             crate::operation::update_step(&runner, &dir, &step, &making.draft.request(), secrets)
         {
+            // An entry written for this save is taken back, so a refused save changes
+            // no file.
+            if let Some(entry) = &declared {
+                self.withdraw_sink_secret(&dir, entry);
+            }
             self.say_operation(ctx, format!("Could not save {step}: {why}"));
             return false;
         }

@@ -46,6 +46,37 @@ pub struct SinkSecret {
     /// sentence for each that could not. The entry is in the file all the
     /// same, and a run asks for what is not bound.
     pub unbound: Vec<String>,
+    /// What this call added, when it wrote a new entry and did not find one:
+    /// what [`withdraw`] takes back.
+    pub added: Option<Added>,
+}
+
+/// What writing a new entry changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    /// The Protocol file's text before the entry was written.
+    manifest_before: String,
+    /// The variables bound for the entry.
+    variables: Vec<String>,
+}
+
+/// **Take back an entry [`ensure_remote_sink_secret_binding`] wrote**, for a
+/// step that was then not saved with it: the Protocol file is put back as it
+/// was and the entry's variables are unbound. An entry that was found, and not
+/// written, is left alone, since another step reads it.
+pub fn withdraw(dir: &Path, vault: &mut CredentialsVault, declared: &SinkSecret) {
+    let Some(added) = &declared.added else {
+        return;
+    };
+    // Best effort: an entry left behind names variables and no value, and the
+    // next save of a step with the same set uses it.
+    let _ = std::fs::write(
+        dir.join(arc::spec::MANIFEST_FILENAME),
+        &added.manifest_before,
+    );
+    for variable in &added.variables {
+        let _ = vault.unbind_protocol_var(dir, variable);
+    }
 }
 
 impl RemoteService {
@@ -61,7 +92,9 @@ impl RemoteService {
 
     /// The values of a set holding `has` that an entry for this store names,
     /// in the store's order. Azure signs in one way at a time, so a set that
-    /// holds a connection string is declared by it and not by its key.
+    /// holds a connection string is declared by it alone: not by its key, and
+    /// not with an endpoint, which the string carries and arc takes only
+    /// beside a key.
     fn declared_slots(self, has: impl Fn(&str) -> bool) -> Vec<&'static str> {
         let by_connection = self == Self::Azure && has("connection_string");
         self.slots()
@@ -69,7 +102,7 @@ impl RemoteService {
             .copied()
             .filter(|slot| has(slot))
             .filter(|slot| match (self, *slot) {
-                (Self::Azure, "account_name" | "account_key") => !by_connection,
+                (Self::Azure, "account_name" | "account_key" | "endpoint") => !by_connection,
                 _ => true,
             })
             .collect()
@@ -78,8 +111,8 @@ impl RemoteService {
 
 /// `label` as the name of an entry under `secrets:`, which arc holds to
 /// `[a-z][a-z0-9_]*`: its letters and digits in lower case with `_` between
-/// the runs of them, behind `kind` when that leaves nothing or opens on a
-/// digit.
+/// the runs of them, behind `kind` when that leaves it empty or opening on a
+/// digit (`a_label_becomes_a_name_arc_takes`).
 fn slug(label: &str, kind: &str) -> String {
     let mut out = String::new();
     for c in label.chars() {
@@ -178,6 +211,7 @@ pub fn ensure_remote_sink_secret_binding(
         return Ok(SinkSecret {
             name: name.clone(),
             unbound: Vec::new(),
+            added: None,
         });
     }
 
@@ -223,17 +257,26 @@ pub fn ensure_remote_sink_secret_binding(
             .map(|slot| ((*slot).to_string(), variable(&name, slot)))
             .collect(),
     };
+    let manifest_before = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+        .map_err(|why| format!("Could not read the Protocol file: {why}"))?;
     arc::spec::ensure_manifest_secret(dir, &name, &decl).map_err(|e| e.to_string())?;
     let mut unbound = Vec::new();
+    let mut variables = Vec::new();
     for slot in &slots {
         let variable = variable(&name, slot);
-        if let Err(why) =
-            vault.bind_protocol_var(dir, &variable, entry_id, Some((*slot).to_string()))
-        {
-            unbound.push(format!("{variable}: {why}"));
+        match vault.bind_protocol_var(dir, &variable, entry_id, Some((*slot).to_string())) {
+            Ok(()) => variables.push(variable),
+            Err(why) => unbound.push(format!("{variable}: {why}")),
         }
     }
-    Ok(SinkSecret { name, unbound })
+    Ok(SinkSecret {
+        name,
+        unbound,
+        added: Some(Added {
+            manifest_before,
+            variables,
+        }),
+    })
 }
 
 /// **The saved set a step's `secrets` stand for** on this computer: the one
@@ -276,14 +319,85 @@ mod tests {
         assert_eq!(variable("prod_s3", "key_id"), "PROD_S3_KEY_ID");
     }
 
+    /// Each shape an entry is declared in is one arc takes: arc's own check
+    /// reads it, on a Protocol file in a temporary folder.
+    #[test]
+    fn arc_takes_each_declared_shape() {
+        use crate::secrets::{GroupTemplate, MemorySecretStore};
+        let sets: [(RemoteService, GroupTemplate, &[&str]); 6] = [
+            (
+                RemoteService::S3,
+                GroupTemplate::S3R2,
+                &["key_id", "secret"],
+            ),
+            (
+                RemoteService::S3,
+                GroupTemplate::S3R2,
+                &["key_id", "secret", "session_token", "region", "endpoint"],
+            ),
+            (
+                RemoteService::R2,
+                GroupTemplate::S3R2,
+                &["key_id", "secret", "account_id"],
+            ),
+            (
+                RemoteService::Gcs,
+                GroupTemplate::Custom,
+                &["key_id", "secret"],
+            ),
+            (
+                RemoteService::Azure,
+                GroupTemplate::AzureBlob,
+                &["connection_string", "endpoint"],
+            ),
+            (
+                RemoteService::Azure,
+                GroupTemplate::AzureBlob,
+                &["account_name", "account_key", "endpoint"],
+            ),
+        ];
+        for (service, template, held) in sets {
+            let dir = tempfile::tempdir().expect("a temp folder");
+            std::fs::write(
+                dir.path().join(arc::spec::MANIFEST_FILENAME),
+                "name: t\nsteps:\n  - name: a\n    sql: models/a.sql\n",
+            )
+            .expect("the Protocol file writes");
+            let mut vault =
+                CredentialsVault::in_memory(std::sync::Arc::new(MemorySecretStore::new()));
+            let slots = held
+                .iter()
+                .map(|slot| ((*slot).to_string(), "v".to_string()))
+                .collect();
+            let entry = vault.add_group("Team", template, &slots).expect("a set");
+            let id = entry.id;
+            let declared = ensure_remote_sink_secret_binding(dir.path(), &mut vault, &id, service)
+                .unwrap_or_else(|why| panic!("{service:?} {held:?}: {why}"));
+            assert!(declared.unbound.is_empty(), "{:?}", declared.unbound);
+            let manifest = Manifest::load(dir.path()).expect("the file still reads");
+            assert!(manifest.secrets.contains_key(&declared.name));
+
+            // Asked again, the entry is found and nothing is added.
+            let again = ensure_remote_sink_secret_binding(dir.path(), &mut vault, &id, service)
+                .expect("found again");
+            assert_eq!(again.name, declared.name);
+            assert!(again.added.is_none());
+
+            // Taken back, the file and the bindings are as they were.
+            withdraw(dir.path(), &mut vault, &declared);
+            let manifest = Manifest::load(dir.path()).expect("the file reads");
+            assert!(manifest.secrets.is_empty());
+            assert!(vault
+                .bindings_for_protocol(dir.path())
+                .is_none_or(BTreeMap::is_empty));
+        }
+    }
+
     #[test]
     fn azure_is_declared_one_way() {
         let service = RemoteService::Azure;
         let all = |_: &str| true;
-        assert_eq!(
-            service.declared_slots(all),
-            ["connection_string", "endpoint"]
-        );
+        assert_eq!(service.declared_slots(all), ["connection_string"]);
         let by_key = |slot: &str| slot != "connection_string";
         assert_eq!(
             service.declared_slots(by_key),

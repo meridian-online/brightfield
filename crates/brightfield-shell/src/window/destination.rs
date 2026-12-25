@@ -369,8 +369,9 @@ impl MeridianApp {
     /// **Hold a Run for the folders its steps write to**, in an edition that needs access
     /// to them: a Protocol opened again, or written elsewhere, may hold a step whose
     /// destination outside its folder no ask has covered, and DuckDB's refusal part way
-    /// through a run says less than the ask does. `None` when every such folder is
-    /// allowed, which is always so in an edition that reads any path. `Some(true)` when
+    /// through a run says less than the ask does. `None` when no such folder is
+    /// still to be allowed, which is so in an edition that reads any path
+    /// (`store_pre_run_check_asks_grant_for_ungranted_outside_local_sink`). `Some(true)` when
     /// the run waits on the ask, to start once each folder is allowed
     /// ([`GrantThen::Run`]); a folder not allowed leaves the run unstarted with the
     /// banner raised here. `Some(false)` when another folder is already being asked for.

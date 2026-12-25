@@ -129,8 +129,11 @@ fn store_pre_run_check_asks_grant_for_ungranted_outside_local_sink() {
     );
     let asked = Asked::default();
     let keep = asked.clone();
-    // The pick's ask and the first Run's are cancelled, and the second Run's allowed.
-    let answers = Mutex::new(vec![true, false, false]);
+    // The pick's ask and the first Run's are cancelled, the second Run's is answered
+    // with another folder, and the third's allowed.
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a folder");
+    let answers = Mutex::new(vec![Some(outside.clone()), Some(elsewhere), None, None]);
     let pick = outside.join("orders.csv");
     let picked = pick.clone();
     let mut win = OpWindow::on_copy_of("with_nulls.csv");
@@ -143,8 +146,7 @@ fn store_pre_run_check_asks_grant_for_ungranted_outside_local_sink() {
             keep.lock()
                 .unwrap()
                 .push((folder.to_path_buf(), why.to_string()));
-            let allow = answers.lock().unwrap().pop().unwrap_or(false);
-            allow.then(|| folder.to_path_buf())
+            answers.lock().unwrap().pop().flatten()
         }));
     win.settle();
     let count = || asked.lock().unwrap().len();
@@ -207,12 +209,28 @@ fn store_pre_run_check_asks_grant_for_ungranted_outside_local_sink() {
             assert_eq!(folder, &outside);
             assert!(why.contains("allow access"), "{why}");
         }
+
+        // The panel takes any folder. One that does not hold the file leaves the run
+        // unstarted all the same.
+        win.app.run_protocol(&win.ctx);
+        land(&mut win);
+        assert_eq!(count(), 3);
+        assert!(
+            !picked.exists(),
+            "the run started with another folder allowed"
+        );
+        assert!(
+            win.banners()
+                .contains(brightfield_shell::window::RUN_NEEDS_FOLDER),
+            "{}",
+            win.banners()
+        );
     }
 
     // Allowed, or in an edition that needs no asking, the run goes on and writes the file.
     win.app.run_protocol(&win.ctx);
     land(&mut win);
-    assert_eq!(count(), if managed { 3 } else { 0 });
+    assert_eq!(count(), if managed { 4 } else { 0 });
     assert!(picked.is_file(), "{}", win.banners());
     assert!(
         !win.banners()
@@ -224,7 +242,7 @@ fn store_pre_run_check_asks_grant_for_ungranted_outside_local_sink() {
     // Allowed once, a later Run does not ask.
     win.app.run_protocol(&win.ctx);
     land(&mut win);
-    assert_eq!(count(), if managed { 3 } else { 0 });
+    assert_eq!(count(), if managed { 4 } else { 0 });
 }
 
 #[test]

@@ -774,10 +774,25 @@ impl MeridianApp {
                             );
                         }
                     } else if let Some(request) = &step.operation {
-                        let secrets = self.sink_secrets(&dir, &step);
+                        let (secrets, undeclared) = self.sink_secrets(&dir, &step);
                         crate::operation::record_step_with_secrets(
                             &runner, &dir, &step.name, request, &secrets,
                         )?;
+                        // Said once the step is saved, since it says that it is.
+                        if let Some(why) = undeclared {
+                            self.notifications.raise(
+                                Notification::new(
+                                    NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
+                                    Severity::Warning,
+                                    crate::sink_secret::NOT_DECLARED_TITLE,
+                                )
+                                .body(format!(
+                                    "{} is saved, but a run cannot sign in to where it writes: \
+                                     {why}",
+                                    step.name
+                                )),
+                            );
+                        }
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
@@ -918,46 +933,35 @@ impl MeridianApp {
 
     /// **The entries of the Protocol file's `secrets:` the kept step `step` names**
     /// when it is recorded: the one its saved credential set is declared under, written
-    /// now when the file holds none that stands for it
-    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and none for a step
-    /// with no set picked. A set that cannot be declared leaves the step to be saved
-    /// without it, and a banner says so: the step and its destination are still the
-    /// reader's work, and a run asks for what it lacks.
+    /// now when the file lacks one that stands for it
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and an empty list for
+    /// a step with no set picked. A set that cannot be declared leaves the step to be saved
+    /// without it, with why as the second answer for a banner to say once it is saved:
+    /// the step and its destination are still the reader's work, and a run asks for
+    /// what it lacks.
     fn sink_secrets(
         &mut self,
         dir: &std::path::Path,
         step: &crate::typed_sql::TypedStep,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Option<String>) {
         let Some((entry, service)) = step.destination.as_ref().and_then(|chosen| {
             Some((
                 chosen.credential.as_deref()?,
                 crate::destination_picker::RemoteService::of_address(&chosen.path)?,
             ))
         }) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         match self.declare_sink_secret(dir, entry, service) {
-            Ok(name) => vec![name],
-            Err(why) => {
-                self.notifications.raise(
-                    Notification::new(
-                        NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
-                        Severity::Warning,
-                        crate::sink_secret::NOT_DECLARED_TITLE,
-                    )
-                    .body(format!(
-                        "{} is saved, but a run cannot sign in to where it writes: {why}",
-                        step.name
-                    )),
-                );
-                Vec::new()
-            }
+            Ok(declared) => (vec![declared.name], None),
+            Err(why) => (Vec::new(), Some(why)),
         }
     }
 
     /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
-    /// writes to `service`, and answer the entry's name. A variable that could not be bound
-    /// on this computer is said in a banner, with the entry kept.
+    /// writes to `service`, and answer the entry. A variable that could not be bound on this
+    /// computer is said in a banner, with the entry kept; with every one bound, an earlier
+    /// banner about a step's credentials is taken down.
     ///
     /// # Errors
     ///
@@ -967,7 +971,7 @@ impl MeridianApp {
         dir: &std::path::Path,
         entry: &str,
         service: crate::destination_picker::RemoteService,
-    ) -> Result<String, String> {
+    ) -> Result<crate::sink_secret::SinkSecret, String> {
         if let Some(why) = self.credentials_load_error.clone() {
             return Err(format!(
                 "your saved credentials could not be read on this computer ({why})."
@@ -981,7 +985,10 @@ impl MeridianApp {
         )?;
         self.refresh_credentials_protocol_context();
         self.check_secrets_on_open();
-        if !declared.unbound.is_empty() {
+        if declared.unbound.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER));
+        } else {
             self.notifications.raise(
                 Notification::new(
                     NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
@@ -995,7 +1002,19 @@ impl MeridianApp {
                 )),
             );
         }
-        Ok(declared.name)
+        Ok(declared)
+    }
+
+    /// Take back an entry [`Self::declare_sink_secret`] wrote for a step that was then
+    /// not saved with it ([`crate::sink_secret::withdraw`]).
+    pub(super) fn withdraw_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        declared: &crate::sink_secret::SinkSecret,
+    ) {
+        crate::sink_secret::withdraw(dir, &mut self.credentials_vault, declared);
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
     }
 
     /// **Record the applied grid view through arc as generated steps**: the

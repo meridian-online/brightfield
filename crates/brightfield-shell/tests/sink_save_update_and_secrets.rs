@@ -332,3 +332,44 @@ fn hand_edited_saved_sink_opens_read_only_in_operation_panel() {
     assert_eq!(win.said().as_deref(), Some(SINK_NOT_IN_A_FORM));
     assert_eq!(win.snapshot(), before);
 }
+
+#[test]
+fn a_refused_edit_leaves_no_entry_or_binding_behind() {
+    let (mut win, id) = window();
+    start_local(&mut win);
+    cmd_s(&mut win);
+    let step = writers(&win).pop().expect("the step is saved");
+
+    // The form is opened on the step and sent to a store with a saved set.
+    edit(&mut win, &step);
+    win.click_text(picker::BROWSE_REMOTE);
+    win.settle();
+    let modal = win.app.destination_modal_mut().expect("the modal");
+    modal.set_remote("s3://bucket/exports/", "orders.csv");
+    modal.pick_credential(Some(id));
+    win.settle();
+    win.click_text(picker::CONTINUE);
+    win.settle();
+
+    // Its SQL is then changed by hand, so arc refuses to write over it.
+    let file = manifest(&win)
+        .steps
+        .iter()
+        .find(|held| held.name == step)
+        .and_then(|held| held.sql.clone())
+        .expect("a SQL step");
+    let path = win.dir().join(file);
+    let edited = std::fs::read_to_string(&path).expect("the model reads") + "\n-- by hand\n";
+    std::fs::write(&path, edited.replace("COPY", "copy")).expect("the model writes");
+    let before = win.snapshot();
+
+    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
+    win.settle();
+    assert!(win.making().is_some(), "the form stays open");
+    let said = win.said().unwrap_or_default();
+    assert!(said.starts_with("Could not save"), "{said}");
+    assert_eq!(win.snapshot(), before, "a refused save changed a file");
+    assert!(manifest(&win).secrets.is_empty());
+    let bindings = win.app.credentials_vault().bindings_for_protocol(win.dir());
+    assert!(bindings.is_none_or(BTreeMap::is_empty), "{bindings:?}");
+}
