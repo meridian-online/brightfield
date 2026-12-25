@@ -17,7 +17,8 @@ use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
-    default_renderers_scaled, find_renderer, zero_baseline_channel_for, MarkRenderer,
+    default_renderers_scaled, feeds_colour_ramp, find_renderer, zero_baseline_channel_for,
+    MarkRenderer,
 };
 use brightfield_render::past_ends::{
     mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
@@ -30,9 +31,9 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot_with_counting,
+    colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
     plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions,
+    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
@@ -652,6 +653,9 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
+            // Index for index with `chart_data`: the colour channel a sampled
+            // mark names a number column on, and that column's unsampled ends.
+            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
@@ -720,6 +724,8 @@ pub(super) fn compose_from_results(
                     },
                     of: f.rows,
                 });
+                let at = ramp_ends.len();
+                ramp_ends.push(None);
                 if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
@@ -762,6 +768,30 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
+                    // The number column this mark puts on a colour ramp, with
+                    // its unsampled ends when they were measured. A text or
+                    // boolean column feeds no ramp, whatever ramp a sibling put
+                    // on the channel.
+                    ramp_ends[at] = renderer
+                        .ramp_channel()
+                        .filter(|&c| {
+                            channel_maps[mi].colour(c).is_none()
+                                && channel_maps[mi]
+                                    .get(c)
+                                    .is_some_and(|column| feeds_colour_ramp(batch, column))
+                        })
+                        .map(|channel| {
+                            let ends = f
+                                .ramp_extents
+                                .iter()
+                                .find(|(wire, _)| wire == channel.wire_name())
+                                .map(|(_, extent)| RampExtent {
+                                    min: extent.min,
+                                    max: extent.max,
+                                    least_positive: extent.least_positive,
+                                });
+                            (channel, ends)
+                        });
                 }
                 frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
@@ -885,6 +915,8 @@ pub(super) fn compose_from_results(
                     continue;
                 }
             }
+
+            plot_domains.ramps = complete_ramps(&chart_data, &ramp_ends);
 
             // Axis + plot titles, then grow the margins to reserve their band.
             // Mini-map previews strip titles, axes, and notice bands in favour
