@@ -1839,31 +1839,39 @@ fn channel_column(mark: &Mark, channel: &str) -> Option<String> {
     })
 }
 
+/// The channels whose columns the rows `mark` is drawn from are grouped by, and
+/// so the only ones they hold, or `None` where they hold every column.
+///
+/// A `geo` mark is taken to hold every column, because the one its shapes are
+/// grouped by is found in the data and not in the file.
+fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
+    let holds = |channel: &str, found: fn(&SpecValue) -> bool| matches!(mark.options.get(channel), Some(ValueOrParamRef::Value(value)) if found(value));
+    let summed = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Aggregate { .. }));
+    let binned = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Bin { .. }));
+    match mark.kind {
+        MarkKind::RegressionX | MarkKind::RegressionY => Some(&["stroke"]),
+        kind if kind.draws_a_summary() => Some(&["x", "y"]),
+        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
+            (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
+        }
+        MarkKind::Cell => summed("fill").then_some(&["x", "y"]),
+        kind => kind
+            .summary_axes()
+            .iter()
+            .any(|(value, _)| summed(value))
+            .then_some(&["x", "y"]),
+    }
+}
+
 /// The column a click, hover or region reads for `channel` off a row of `mark`'s
 /// drawn rows, or `None` where those rows do not hold one.
-///
-/// A mark whose rows are grouped before it is drawn, such as a bar of sums or a
-/// histogram, keeps the columns it is grouped by and no other. A `geo` mark is
-/// taken at its word, because the column its shapes are grouped by is found in
-/// the data and not in the file.
 pub(crate) fn picked_column(mark: &Mark, channel: &str) -> Option<String> {
     let column = channel_column(mark, channel)?;
-    let holds = |found: fn(&SpecValue) -> bool| {
-        mark.options
-            .values()
-            .any(|v| matches!(v, ValueOrParamRef::Value(value) if found(value)))
-    };
-    let binned = holds(|v| matches!(v, SpecValue::Bin { .. }));
-    let grouped = binned || holds(|v| matches!(v, SpecValue::Aggregate { .. }));
-    if !grouped || mark.kind == MarkKind::Geo {
+    let Some(channels) = grouping_channels(mark) else {
         return Some(column);
-    }
-    let keys: &[&str] = if binned {
-        &["x", "y", "fill"]
-    } else {
-        &["x", "y"]
     };
-    keys.iter()
+    channels
+        .iter()
         .any(|key| {
             matches!(
                 mark.options.get(*key),
@@ -5608,7 +5616,7 @@ plot:
         let dot = "- { mark: dot, data: { from: t }, x: a, y: b, z: shop }\n";
         let by_z = "- { select: region, channels: [z], as: $sel }\n";
         for grouped in [
-            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind, z: shop }\n",
+            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind, channels: { z: shop } }\n",
             "- { mark: cell, data: { from: t }, x: a, y: b, fill: { count: }, z: shop }\n",
             "- { mark: barX, data: { from: t }, x: { sum: a }, y: kind, channels: { z: shop } }\n",
         ] {
@@ -5624,6 +5632,24 @@ plot:
                 "{grouped}: {warnings:?}"
             );
         }
+        // A fitted line has no row to be nearest to, and a hover takes the dots.
+        let line = "- { mark: regressionY, data: { from: t }, x: a, y: b }\n";
+        let hover = "- { select: nearestX, as: $sel }\n";
+        let (found, _) = picks(&format!("{dot}{line}{hover}"));
+        assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]");
+        let (found, warnings) = picks(&format!("{line}{hover}"));
+        assert!(found.is_empty(), "{found:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+            "{warnings:?}"
+        );
+        // A count of a dot's size does not group its rows.
+        let (found, _) = picks(&format!(
+            "- {{ mark: dot, data: {{ from: t }}, x: a, y: b, r: {{ count: }}, z: shop }}\n{by_z}"
+        ));
+        assert_eq!(columns(&found[0].1), ["shop"]);
         // The columns it is grouped by are there to read.
         let (found, _) = picks(
             "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind }\n\

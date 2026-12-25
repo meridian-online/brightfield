@@ -173,6 +173,19 @@ impl ChartDoc {
         self.live.as_ref()?.held_clause(name, contributor).cloned()
     }
 
+    /// Keep the rectangle a region was drawn as with the session that holds its
+    /// clause.
+    pub(crate) fn keep_region(&mut self, region: crate::chart_item::RegionDrawn) {
+        if let Some(live) = self.live.as_mut() {
+            live.keep_region(region);
+        }
+    }
+
+    /// The rectangles of the regions drawn on this document's session.
+    pub(crate) fn regions_drawn(&self) -> &[crate::chart_item::RegionDrawn] {
+        self.live.as_ref().map_or(&[], |live| live.regions_drawn())
+    }
+
     /// The clause a click on `contributor`'s marks adds to or takes from, see
     /// [`LiveDashboard::standing_clause`].
     #[must_use]

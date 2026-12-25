@@ -40,6 +40,7 @@ use super::compose::{
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
 use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed, GestureBinding};
+use crate::chart_item::RegionDrawn;
 use crate::design::Mode;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 
@@ -106,6 +107,10 @@ pub struct LiveDashboard {
     /// to outlive the composition that produced it. The one-shot compose path
     /// holds no equivalent and needs none.
     pins: PlotPins,
+    /// The rectangle each region was drawn as, one for each selection and
+    /// contributor. Its clause does not say it, and the clause is held in this
+    /// session, so the two are set aside and put back together.
+    regions_drawn: Vec<RegionDrawn>,
     /// The plots the last composition drew a legend at the right of, by path,
     /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
@@ -353,6 +358,7 @@ impl LiveDashboard {
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
                 pins: PlotPins::new(),
+                regions_drawn: Vec::new(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -464,6 +470,7 @@ impl LiveDashboard {
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
                 pins: PlotPins::new(),
+                regions_drawn: Vec::new(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -1804,6 +1811,17 @@ impl LiveDashboard {
         self.coordinator
             .session()
             .contributor_predicate(name, &contributor.0)
+    }
+
+    /// Keep the rectangle a region was drawn as, in place of its last one.
+    pub(crate) fn keep_region(&mut self, region: RegionDrawn) {
+        self.regions_drawn.retain(|r| !r.replaced_by(&region));
+        self.regions_drawn.push(region);
+    }
+
+    /// The rectangles [`Self::keep_region`] kept.
+    pub(crate) fn regions_drawn(&self) -> &[RegionDrawn] {
+        &self.regions_drawn
     }
 
     /// The clause a click adds to or takes from: `contributor`'s own, or under

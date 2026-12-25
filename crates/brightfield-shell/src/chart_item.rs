@@ -409,7 +409,7 @@ pub struct ChartItem {
 /// The rectangle a region was drawn as, kept for as long as the clause it
 /// published is the one its contributor holds.
 #[derive(Clone, Debug)]
-pub struct RegionDrawn {
+pub(crate) struct RegionDrawn {
     selection: String,
     contributor: brightfield_spec::analysis::ComponentPath,
     clause: SqlPredicate,
@@ -418,6 +418,11 @@ pub struct RegionDrawn {
 }
 
 impl RegionDrawn {
+    /// Whether `other` is a later rectangle of the same interaction.
+    pub(crate) fn replaced_by(&self, other: &Self) -> bool {
+        (&self.selection, &self.contributor) == (&other.selection, &other.contributor)
+    }
+
     /// The rectangle a released region covers, where [`region_clause`] has one.
     fn of(binding: &GestureBinding, pick: &Pick, plot: &PlotHandle, drag: Drag) -> Option<Self> {
         let (area, clause) = region_clause(binding.kind, pick, plot, drag)?;
@@ -625,13 +630,12 @@ impl ChartItem {
     /// The rectangle `binding`'s region stands as on `plot`, while the clause it
     /// published is still held.
     fn region_on(
-        &self,
         doc: &ChartDoc,
         binding: &GestureBinding,
         plot: &PlotHandle,
     ) -> Option<kurbo::Rect> {
         let held = doc.held_clause(&binding.selection, &binding.contributor)?;
-        doc.regions_drawn
+        doc.regions_drawn()
             .iter()
             .find(|r| {
                 r.contributor == binding.contributor
@@ -835,7 +839,7 @@ impl ChartItem {
                         // ordinary draw path below unchanged.
                         let move_from = brush_of(handle)
                             .and_then(|brush| match gesture_for(brush.kind) {
-                                GestureClass::Region => self.region_on(doc, brush, handle),
+                                GestureClass::Region => Self::region_on(doc, brush, handle),
                                 _ => handle.committed_rect.map(surface_rect_corners),
                             })
                             .filter(|r| holds(*r, p));
@@ -1051,10 +1055,7 @@ impl ChartItem {
                     resolved.extend(interaction.filter(|_| !idle));
                 }
                 for region in drawn {
-                    doc.regions_drawn.retain(|r| {
-                        (&r.selection, &r.contributor) != (&region.selection, &region.contributor)
-                    });
-                    doc.regions_drawn.push(region);
+                    doc.keep_region(region);
                 }
                 for interaction in clears_first(resolved) {
                     doc.apply_interaction(interaction);
@@ -2426,7 +2427,7 @@ impl Item<ChartDoc> for ChartItem {
                 .filter(|(i, _)| self.drag.is_none_or(|d| d.plot != *i))
                 .flat_map(|(_, plot)| plot.gestures.iter().map(move |g| (plot, g)))
                 .filter_map(|(plot, g)| {
-                    let rect = self.region_on(doc, g, plot)?;
+                    let rect = Self::region_on(doc, g, plot)?;
                     let brush = g.pick.as_ref()?.source.brush.as_ref();
                     Some((rect, RegionStyle::of(brush, mode)))
                 })
