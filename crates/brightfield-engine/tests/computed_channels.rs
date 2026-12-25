@@ -591,10 +591,7 @@ plot:
         numbers(&drawn, "__bf_label")
     };
     assert_eq!(labels(""), [2.0, 4.0, 6.0]);
-    assert_eq!(
-        labels("    fill: { sql: 'month(day::DATE)' }\n"),
-        [2.0, 4.0, 6.0]
-    );
+    assert_eq!(labels("    rotate: { median: v }\n"), [2.0, 4.0, 6.0]);
 }
 
 /// A histogram keeps its bins when another channel measures them too. Its

@@ -208,6 +208,17 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
 ",
         ),
         (
+            "a box around the rows",
+            r"
+      - mark: rect
+        data: { from: readings, filterBy: $brush }
+        x1: { min: temp }
+        x2: { max: temp }
+        y1: { min: load }
+        y2: { max: load }
+",
+        ),
+        (
             "dots under their medians",
             r"
       - mark: dot

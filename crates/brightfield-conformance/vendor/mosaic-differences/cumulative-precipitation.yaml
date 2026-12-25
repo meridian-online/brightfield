@@ -1,25 +1,5 @@
 - layer: 3
-  at: plot 1, mark 1 (barY), y
-  mosaic: 12 values, 2.3 to 284.5, sum 1139.2 (#77630ceb)
-  brightfield: 12 values, 48.2 to 642.5, sum 4426 (#5ad43b0b)
-  cause: data-file-options
-- layer: 3
-  at: plot 1, y scale
-  mosaic: linear 0 to 284.5
-  brightfield: linear 0 to 642.5
-  cause: data-file-options
-- layer: 3
   at: plot 2, mark 1 (lineY), marker
   mosaic: circle
   brightfield: not read
   cause: mark-options
-- layer: 3
-  at: plot 2, mark 1 (lineY), y
-  mosaic: 12 values, 93 to 1139.2, sum 5942.9 (#5be4779a)
-  brightfield: 12 values, 466 to 4426, sum 27732.5 (#bb256231)
-  cause: data-file-options
-- layer: 3
-  at: plot 2, y scale
-  mosaic: linear 0 to 1139.2
-  brightfield: linear 0 to 4426
-  cause: data-file-options

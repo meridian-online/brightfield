@@ -1393,7 +1393,7 @@ mod tests {
         let all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 48, "one of each variant");
+        assert_eq!(all.len(), 49, "one of each variant");
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

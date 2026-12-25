@@ -9,11 +9,6 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 2 (text), text
-  mosaic: 28 values, 72 to 2196, sum 11208 (#210d79d7)
-  brightfield: 28 values, 72 to 2363, sum 11538 (#7613f47c)
-  cause: data-file-options
-- layer: 3
   at: plot 1, x scale
   mosaic: linear 1.5 to 2.1
   brightfield: none
