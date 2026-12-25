@@ -13,6 +13,7 @@ use crate::ast::{
     ParamNode, ParamRef, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::error::ParseError;
+use crate::layout::Series;
 use crate::parse::ParseWarning;
 use crate::vocab::{InputKind, InteractorKind, MarkKind};
 
@@ -2309,31 +2310,42 @@ fn plain_column(mark: &Mark, key: &str) -> Option<String> {
 /// The columns of a mark that stacks its rows: [`stacked_bar`] or
 /// [`stacked_area`].
 #[must_use]
-pub fn stacked_rows(mark: &Mark) -> Option<StackedRows> {
-    stacked_bar(mark).or_else(|| stacked_area(mark))
+pub fn stacked_rows(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    stacked_bar(mark).or_else(|| stacked_area(mark, params))
 }
 
 /// The columns of an `areaY` or `areaX` that a column splits into series, which
 /// stack one on another, or `None` for any other mark.
 ///
 /// The column is the one `z` names, or without a `z` the one `fill` names, or
-/// `stroke`. `z: null` keeps the rows one area, which does not stack.
+/// `stroke`. `z: null` keeps the rows one area, which does not stack. `params`
+/// are the values the params hold now, which a `z: $param` is read through.
 #[must_use]
-pub fn stacked_area(mark: &Mark) -> Option<StackedRows> {
+pub fn stacked_area(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
     let (value_key, band_key) = match mark.kind {
         MarkKind::AreaY => ("y", "x"),
         MarkKind::AreaX => ("x", "y"),
         _ => return None,
     };
-    // `z` is never a colour, so any name there is a column's.
-    let names_a_column = |key: &str| {
-        plain_column(mark, key).is_some_and(|c| key == "z" || !crate::vocab::is_colour_literal(&c))
+    let z = match mark.options.get("z") {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
+        None => None,
     };
-    let whole = matches!(
-        mark.options.get("z"),
-        Some(ValueOrParamRef::Value(SpecValue::Null))
-    );
-    if whole || !["z", "fill", "stroke"].into_iter().any(names_a_column) {
+    let splits = match Series::read(z) {
+        Series::One => false,
+        Series::Column(_) => true,
+        Series::ByColour => ["fill", "stroke"].into_iter().any(|key| {
+            plain_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))
+        }),
+    };
+    if !splits {
         return None;
     }
     Some(StackedRows {

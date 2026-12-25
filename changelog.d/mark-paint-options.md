@@ -14,5 +14,4 @@
 
 ### Fixed
 
-- A `regressionY` with a colour for its `stroke`, such as `black`, draws. It was read as the name of a column and failed.
 - `colorDomain: Fixed` holds the ends of a number column on `stroke` as well as on `fill`.

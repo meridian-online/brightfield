@@ -9,7 +9,6 @@ use indexmap::IndexMap;
 
 use super::shape_words::{Curve, Marker};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
-use crate::vocab::is_colour_literal;
 
 /// An option that takes one number for the whole mark or a column of them.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +158,19 @@ pub enum Series {
     Column(String),
 }
 
+impl Series {
+    /// What `z`, the value `z:` holds, says. `z` is never a colour, so a name
+    /// there is a column's even when it is also a colour's.
+    #[must_use]
+    pub fn read(z: Option<&SpecValue>) -> Self {
+        match z {
+            Some(SpecValue::Null) => Self::One,
+            Some(SpecValue::String(column)) => Self::Column(column.clone()),
+            _ => Self::ByColour,
+        }
+    }
+}
+
 impl MarkStyle {
     /// The paint options `mark` sets, each `$param` read through its value in
     /// `params`.
@@ -204,13 +216,7 @@ impl MarkStyle {
             marker_start: marker("markerStart"),
             marker_mid: marker("markerMid"),
             marker_end: marker("markerEnd"),
-            series: match value("z") {
-                Some(SpecValue::Null) => Series::One,
-                Some(SpecValue::String(column)) if !is_colour_literal(column) => {
-                    Series::Column(column.clone())
-                }
-                _ => Series::ByColour,
-            },
+            series: Series::read(value("z")),
             thresholds: plain("thresholds").filter(|count| *count >= 1.0),
             bin_width: plain("binWidth").filter(|width| *width > 0.0),
         }
@@ -373,6 +379,13 @@ mod tests {
         assert_eq!(style.stroke_width, Some(NumberOrColumn::Number(6.0)));
         assert_eq!(style.stroke_opacity, Some(NumberOrColumn::Number(0.5)));
         assert_eq!(style.columns().collect::<Vec<_>>(), ["share"]);
+    }
+
+    #[test]
+    fn a_name_on_z_is_a_column_even_when_it_is_a_colour_too() {
+        assert_eq!(style("  z: gold\n").series, Series::Column("gold".into()));
+        assert_eq!(style("  z: null\n").series, Series::One);
+        assert_eq!(style("").series, Series::ByColour);
     }
 
     #[test]

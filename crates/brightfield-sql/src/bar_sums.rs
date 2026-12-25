@@ -53,7 +53,7 @@ impl BarSumPass {
         params: Option<&ParamValues>,
         facets: &MarkFacets,
     ) -> Option<Self> {
-        let StackedRows { band, value, .. } = stacked_rows(mark)?;
+        let StackedRows { band, value, .. } = stacked_rows(mark, params)?;
         let mut keys = vec![band];
         for facet in facets.columns() {
             if !keys.iter().any(|key| key == facet) {
@@ -61,7 +61,7 @@ impl BarSumPass {
             }
         }
         // `z` splits an area into its series, and does nothing to a bar.
-        let series = stacked_area(mark).map(|_| "z");
+        let series = stacked_area(mark, params).map(|_| "z");
         for channel in series.into_iter().chain([
             "fill",
             "stroke",

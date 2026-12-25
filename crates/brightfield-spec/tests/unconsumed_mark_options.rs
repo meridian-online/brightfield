@@ -271,6 +271,8 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
     assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
     assert!(on("raster", "fill: red").contains("raster:fill"));
     assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
+    assert!(on("contour", "opacity: n").contains("contour:opacity"));
+    assert!(on("regressionY", "opacity: n").contains("regressionY:opacity"));
     assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
     for (mark, options) in [
         ("raster", "fill: density"),
@@ -279,6 +281,8 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
         ("contour", "thresholds: 5"),
         ("contour", "strokeWidth: 2"),
         ("dot", "strokeWidth: n"),
+        ("contour", "opacity: '0.5'"),
+        ("dot", "opacity: n"),
     ] {
         assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
     }

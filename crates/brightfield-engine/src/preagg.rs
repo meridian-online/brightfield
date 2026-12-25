@@ -393,6 +393,7 @@ impl Session {
         let plan = plan_for_mark_keyed(
             &self.spec,
             mark_index,
+            params_ref,
             selections_ref,
             self.sample,
             &self.source_facts,

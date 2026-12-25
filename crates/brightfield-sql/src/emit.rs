@@ -1140,7 +1140,14 @@ pub fn emit_query_keyed(
     sample: Option<SampleRate>,
     facts: &SourceFacts,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark_keyed(spec, mark_index, selection_predicates, sample, facts)?;
+    let plan = plan_for_mark_keyed(
+        spec,
+        mark_index,
+        param_values,
+        selection_predicates,
+        sample,
+        facts,
+    )?;
 
     // Apply optimisation passes (built-in + caller-provided).
     let plan = apply_passes(plan, extra_passes);
@@ -1186,8 +1193,9 @@ pub fn emit_query_keyed(
 /// exactly how the decline came to be computed and thrown away in the first
 /// place.
 ///
-/// `param_values` is deliberately absent: scalar params are interpolated into
-/// the rendered SQL, never into the plan, so the plan does not depend on them.
+/// `param_values` decide one thing here: whether an area whose `z` is a param
+/// stacks, and so whether its places are sampled whole. A scalar param in an
+/// expression is written into the rendered SQL, not into the plan.
 ///
 /// # Errors
 ///
@@ -1195,12 +1203,14 @@ pub fn emit_query_keyed(
 pub fn plan_for_mark(
     spec: &Spec,
     mark_index: usize,
+    param_values: Option<&ParamValues>,
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
 ) -> Result<QueryPlan, EmitError> {
     plan_for_mark_keyed(
         spec,
         mark_index,
+        param_values,
         selection_predicates,
         sample,
         &SourceFacts::default(),
@@ -1216,6 +1226,7 @@ pub fn plan_for_mark(
 pub fn plan_for_mark_keyed(
     spec: &Spec,
     mark_index: usize,
+    param_values: Option<&ParamValues>,
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
     facts: &SourceFacts,
@@ -1235,7 +1246,8 @@ pub fn plan_for_mark_keyed(
                 input: Box::new(plan),
                 modulus: rate.modulus(),
                 // A stack missing some of its series' rows would end short.
-                whole: brightfield_spec::analysis::stacked_area(mark).map(|area| area.band),
+                whole: brightfield_spec::analysis::stacked_area(mark, param_values)
+                    .map(|area| area.band),
             };
         }
     }
@@ -2566,7 +2578,7 @@ plot:
         let plan = |marks: &str| {
             let yaml = format!("plot:\n{marks}");
             let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
-            plan_for_mark(&spec, 0, None, None).expect("plan")
+            plan_for_mark(&spec, 0, None, None, None).expect("plan")
         };
         let dot = plan("  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n");
         assert!(plan_returns_rows(&dot), "a dot over columns: {dot:?}");
@@ -2611,7 +2623,7 @@ plot:
                     "plot:\n  - mark: {kind}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n"
                 );
                 let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
-                plan_for_mark(&spec, 0, None, None).expect("plan")
+                plan_for_mark(&spec, 0, None, None, None).expect("plan")
             };
             let avg = plan("{ avg: wind }");
             assert!(plan_aggregates(&avg), "{kind}: {avg:?}");

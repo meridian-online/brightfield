@@ -199,7 +199,8 @@ impl Session {
             .and_then(|plot| self.nav_extents.get(&plot))?;
         let (mut x_col, mut y_col) = self.positional_column_names(index);
         if let Some(mark) = brightfield_sql::emit::collect_marks(&self.spec).get(index) {
-            match brightfield_spec::analysis::stacked_rows(mark).map(|s| s.value_key) {
+            let stacked = brightfield_spec::analysis::stacked_rows(mark, Some(&self.param_state));
+            match stacked.map(|s| s.value_key) {
                 Some("x") => x_col = None,
                 Some(_) => y_col = None,
                 None => {}
@@ -256,6 +257,7 @@ impl Session {
                 let plan = brightfield_sql::emit::plan_for_mark_keyed(
                     &self.spec,
                     index,
+                    Some(&self.param_state),
                     selections_ref,
                     self.sample,
                     &self.source_facts,

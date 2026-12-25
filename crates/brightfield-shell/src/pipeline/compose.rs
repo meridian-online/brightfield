@@ -819,7 +819,8 @@ pub(super) fn compose_from_results(
                 .zip(&plot_marks)
                 .map(|(&mi, &kind)| {
                     mark_counts_rows_past(kind)
-                        && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
+                        && plan_for_mark(spec, mi, None, None, None)
+                            .is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);

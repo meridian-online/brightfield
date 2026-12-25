@@ -610,24 +610,32 @@ pub(super) fn consumed_option_shape_is_readable(
             // No option of either kind takes a list or a map.
             _ => SpecValue::Array(Vec::new()),
         };
+        // These draw bins or a fit, whose rows have no such column.
+        let summarises = matches!(
+            mark_name,
+            "regressionX"
+                | "regressionY"
+                | "density"
+                | "densityX"
+                | "densityY"
+                | "contour"
+                | "heatmap"
+                | "raster"
+                | "hexbin"
+                | "hexgrid"
+        );
+        let takes_a_column = matches!(
+            key,
+            "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
+        );
+        if summarises
+            && takes_a_column
+            && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some())
+        {
+            return false;
+        }
         if let Some(reads) = crate::layout::paint_option_reads(key, &written) {
-            // These draw bins or a fit, whose rows have no such column.
-            let summarises = matches!(
-                mark_name,
-                "regressionX"
-                    | "regressionY"
-                    | "density"
-                    | "densityX"
-                    | "densityY"
-                    | "contour"
-                    | "heatmap"
-                    | "raster"
-                    | "hexbin"
-                    | "hexgrid"
-            );
-            let names_a_column = matches!(key, "fillOpacity" | "strokeOpacity" | "strokeWidth")
-                && NumberOrColumn::read(&written).is_some_and(|read| read.column().is_some());
-            return reads && !(summarises && names_a_column);
+            return reads;
         }
     }
     let is_finite_number = |v: &serde_yaml::Value| match v {
