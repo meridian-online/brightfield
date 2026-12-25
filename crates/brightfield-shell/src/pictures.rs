@@ -238,19 +238,21 @@ impl PictureStore {
     }
 
     /// The note a page of `wanted` owes: how many of its pictures were left
-    /// out. A picture still being read is not counted.
+    /// out. A picture still being read is not counted. It speaks of trust only
+    /// when one of them is on the web, since trust would not bring back another.
     pub(crate) fn left_out(&self, wanted: &[String]) -> Option<ParseWarning> {
         let state = self.0.state();
-        let missing = wanted
+        let missing: Vec<&String> = wanted
             .iter()
             .filter(|src| {
                 !state.pending.contains_key(*src) && state.read.get(src.as_str()).is_none()
             })
-            .count();
-        (missing > 0).then(|| ParseWarning::PicturesLeftOut {
-            missing,
+            .collect();
+        let web = |src: &&String| matches!(scheme(src).as_deref(), Some("http" | "https"));
+        (!missing.is_empty()).then(|| ParseWarning::PicturesLeftOut {
+            missing: missing.len(),
             total: wanted.len(),
-            untrusted: !self.0.from.web,
+            untrusted: !self.0.from.web && missing.iter().any(web),
         })
     }
 }
@@ -388,11 +390,15 @@ fn spend_pixels(store: &Weak<Shared>, src: &str, more: u64) -> bool {
     })
 }
 
+/// What stands before the colon of `src`, in lower case; `None` for a path.
+fn scheme(src: &str) -> Option<String> {
+    src.split_once(':').map(|(s, _)| s.to_ascii_lowercase())
+}
+
 /// The bytes `src` names, or `None` when it may not be read, cannot be, or is
 /// larger than a picture may be.
 fn read(src: &str, from: &Reach, agent: &ureq::Agent, store: &Weak<Shared>) -> Option<Vec<u8>> {
-    let scheme = src.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-    match scheme.as_deref() {
+    match scheme(src).as_deref() {
         Some("data") => {
             if src.len() as u64 > PICTURE_BYTES * 2 {
                 return None;
@@ -694,6 +700,18 @@ mod tests {
         let (web, count) = serve(png(3, 3));
         let store = PictureStore::new(Some(folder.path()), false);
         assert_eq!(read_all(&store, &[&web, "a.png"]), [false, true]);
+        // The note speaks of trust for the web's picture and not for a missing file.
+        for (src, trust) in [(web.as_str(), true), ("missing.png", false)] {
+            assert_eq!(read_all(&store, &[src]), [false]);
+            assert!(
+                matches!(
+                    store.left_out(&[src.to_string()]),
+                    Some(ParseWarning::PicturesLeftOut { missing: 1, untrusted, .. })
+                        if untrusted == trust
+                ),
+                "{src}"
+            );
+        }
         let store = PictureStore::new(Some(&charts), false);
         assert_eq!(read_all(&store, &[&web]), [false]);
         let store = PictureStore::new(Some(&regional), false);

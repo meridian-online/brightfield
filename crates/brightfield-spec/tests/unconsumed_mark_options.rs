@@ -104,6 +104,32 @@ fn rendered_channels_raise_nothing() {
     );
 }
 
+/// `vector` draws two named shapes, and any other is named as not used.
+#[test]
+fn a_shape_a_vector_does_not_draw_is_reported() {
+    for (shape, reported) in [
+        ("arrow", false),
+        ("spike", false),
+        ("$which", false),
+        ("trowel", true),
+        ("{ draw: up }", true),
+    ] {
+        for mark in ["vector", "vectorX", "vectorY", "spike"] {
+            let out = parse_spec(
+                &format!(
+                    "params:\n  which: arrow\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    shape: {shape}\n"
+                ),
+                Format::Yaml,
+            )
+            .expect("spec parses");
+            let named = out.warnings.iter().any(
+                |w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "shape"),
+            );
+            assert_eq!(named, reported, "{mark} with {shape}");
+        }
+    }
+}
+
 /// A mark that does not render at all already says so once. Itemising the
 /// options of something that draws nothing is noise, not honesty.
 #[test]

@@ -583,7 +583,8 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
 /// readout actually reads, for keys whose consumption depends on value shape
-/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, and `channels` on `dot`).
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels` on `dot`, and
+/// `shape` on the vector marks).
 /// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
     mark_name: &str,
@@ -632,6 +633,10 @@ pub(super) fn consumed_option_shape_is_readable(
         ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        // The two shapes Plot has names for; a shape written as code is not drawn.
+        ("vector" | "vectorX" | "vectorY" | "spike", "shape") => {
+            matches!(val.as_str(), Some("arrow" | "spike"))
+        }
         ("text", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {

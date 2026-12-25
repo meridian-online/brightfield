@@ -1345,6 +1345,7 @@ pub struct ScaleSet {
     navigated: bool,
     split: bool,
     hex_lattice: Option<HexLattice>,
+    plot_frame: Option<((f64, f64), (f64, f64))>,
 }
 
 /// The hexagon lattice a hexbin layer binned its rows on, in DATA units: the
@@ -1412,6 +1413,19 @@ impl ScaleSet {
         self.hex_lattice = Some(lattice);
     }
 
+    /// The pixels the plot's x and y axes run over, `(x, y)`, whether or not a
+    /// layer names a column on them. A mark with one axis is placed on the other
+    /// by its frame.
+    #[must_use]
+    pub fn plot_frame(&self) -> Option<((f64, f64), (f64, f64))> {
+        self.plot_frame
+    }
+
+    /// Record the pixels the plot's axes run over ([`Self::plot_frame`]).
+    pub fn set_plot_frame(&mut self, x_range: (f64, f64), y_range: (f64, f64)) {
+        self.plot_frame = Some((x_range, y_range));
+    }
+
     /// Create an empty scale set on the light canvas.
     pub fn new() -> Self {
         Self::default()
@@ -1429,6 +1443,7 @@ impl ScaleSet {
             navigated: false,
             split: false,
             hex_lattice: None,
+            plot_frame: None,
         }
     }
 

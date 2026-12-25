@@ -213,14 +213,20 @@ impl Numbers {
     }
 }
 
-/// The rectangle the plot's x and y scales run over: its frame. `None` before
-/// either has a pixel range.
+/// The rectangle the plot's x and y axes run over: its frame. An axis with no
+/// scale, because no layer names a column on it, takes the plot's own pixels.
+/// `None` when there are neither.
 pub(super) fn frame(scales: &ScaleSet) -> Option<Rect> {
-    let (x, y) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
-    Some(Rect::from_points(
-        (x.range_start(), y.range_start()),
-        (x.range_end(), y.range_end()),
-    ))
+    let plot = scales.plot_frame();
+    let run = |channel: Channel, own: Option<(f64, f64)>| {
+        scales
+            .get(channel)
+            .map(|s| (s.range_start(), s.range_end()))
+            .or(own)
+    };
+    let (x0, x1) = run(Channel::X, plot.map(|(x, _)| x))?;
+    let (y0, y1) = run(Channel::Y, plot.map(|(_, y)| y))?;
+    Some(Rect::from_points((x0, y0), (x1, y1)))
 }
 
 /// The point of `frame` a `frameAnchor` names; its middle when none is written.

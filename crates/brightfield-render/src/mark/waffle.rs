@@ -162,9 +162,11 @@ impl MarkRenderer for WaffleRenderer {
         // With no band the waffle runs the width of the frame.
         let (names, width) = match (channel_map.get(band), scales.get(band)) {
             (Some(column), Some(scale)) => {
-                let (Some(names), Some(width)) =
-                    (position_keys(batch, column, scale), scale.band_width())
-                else {
+                // A y axis runs up the page, so its bands have a width below zero.
+                let (Some(names), Some(width)) = (
+                    position_keys(batch, column, scale),
+                    scale.band_width().map(f64::abs),
+                ) else {
                     return;
                 };
                 (names, width)

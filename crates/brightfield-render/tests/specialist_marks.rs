@@ -1,12 +1,20 @@
 //! Brightfield's specialist marks held to the shapes Observable Plot draws for
 //! the same inputs, in `data/plot_reference_specialist/reference.json`.
 
+use std::sync::Arc;
+
+use arrow::array::{ArrayRef, Float64Array, RecordBatch, StringArray};
+use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::delaunay::{Delaunay, Voronoi};
 use brightfield_render::mark::{
-    hexagon, length_unit, vector_placement, waffle_outline, VectorShape, WaffleGrid,
+    default_renderers, find_renderer, hexagon, length_unit, vector_placement, waffle_outline,
+    VectorShape, WaffleGrid,
 };
+use brightfield_render::scale::infer_scales;
+use brightfield_spec::vocab::MarkKind;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use serde_json::Value;
+use vello::Scene;
 
 /// How far a corner may sit from Plot's, in pixels.
 const TOLERANCE: f64 = 0.01;
@@ -425,4 +433,60 @@ fn the_globe_is_the_one_plot_draws_in_each_projection() {
     }
     assert!(globe_frame(Projection::Identity).is_none());
     assert!(graticule_every_ten(Projection::ReflectY).is_empty());
+}
+
+/// What `kind` draws for one column of numbers and one of names, on a plot
+/// 200 pixels wide and 160 high, `y` running up the page as a plot's does: how
+/// many shapes, and how many lines and curves they are made of.
+fn drawn(kind: MarkKind, channels: &[(Channel, &str)], y_range: (f64, f64)) -> (u32, u32) {
+    let batch = RecordBatch::try_from_iter([
+        (
+            "n",
+            Arc::new(Float64Array::from(vec![30.0, 55.0, 12.0])) as ArrayRef,
+        ),
+        ("k", Arc::new(StringArray::from(vec!["a", "b", "c"]))),
+    ])
+    .expect("the rows");
+    let mut map = ChannelMap::new();
+    for (channel, column) in channels {
+        map.insert(*channel, (*column).to_string());
+    }
+    let registry = default_renderers();
+    let renderer = find_renderer(&registry, kind).expect("the mark is drawn");
+    let (x_range, mut scene) = ((0.0, 200.0), Scene::new());
+    let mut scales = infer_scales(&batch, &map, x_range, y_range);
+    renderer.augment_scales(&mut scales, &batch, &map, x_range, y_range);
+    renderer.render(&mut scene, &batch, &map, &scales, None);
+    let drawn = scene.encoding();
+    (drawn.n_paths, drawn.n_path_segments)
+}
+
+/// A lying waffle's bands are on the y axis, whose pixels run up the page. Its
+/// cells are those of an axis running down it.
+#[test]
+fn a_lying_waffle_has_the_cells_of_a_standing_one() {
+    let channels = [(Channel::X, "n"), (Channel::Y, "k")];
+    let up = drawn(MarkKind::WaffleX, &channels, (160.0, 0.0));
+    assert_eq!(up, drawn(MarkKind::WaffleX, &channels, (0.0, 160.0)));
+    // 97 cells of four sides each at the least, where three stripes have far fewer.
+    assert!(up.1 >= 97 * 4, "{up:?}");
+}
+
+/// A mark that names a column on one axis is placed by the frame on the other,
+/// and a waffle with no bands runs the frame's width.
+#[test]
+fn a_mark_with_one_axis_is_drawn() {
+    for (kind, channel) in [
+        (MarkKind::VectorX, Channel::X),
+        (MarkKind::VectorY, Channel::Y),
+        (MarkKind::Hexagon, Channel::X),
+        (MarkKind::WaffleY, Channel::Y),
+        (MarkKind::WaffleX, Channel::X),
+    ] {
+        let (shapes, _) = drawn(kind, &[(channel, "n")], (160.0, 0.0));
+        // A waffle's row is its cells, and a clip opened before them and closed
+        // after.
+        let waffle = matches!(kind, MarkKind::WaffleX | MarkKind::WaffleY);
+        assert_eq!(shapes, if waffle { 9 } else { 3 }, "{kind:?}");
+    }
 }
