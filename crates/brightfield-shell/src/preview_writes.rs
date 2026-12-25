@@ -186,13 +186,27 @@ struct Without {
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 5] = [
+const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
+    ("opendal_put", &[]),
+    ("archive_create", &["dest"]),
+    ("stata_write", &["dest"]),
+    ("google_sheets_write", &["spreadsheet"]),
 ];
+
+/// Whether the operator `op` may write somewhere other than this machine,
+/// whatever its `with:` keys name: a lake, whose catalogue may be on a server,
+/// a remote store, or a Google Sheets spreadsheet. A preview leaves such a
+/// step out even where it runs in a copy of the Protocol's folder
+/// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
+fn writes_elsewhere(op: &str) -> bool {
+    let name = op_name(op);
+    name.starts_with("ducklake_") || matches!(name, "opendal_put" | "google_sheets_write")
+}
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
@@ -282,9 +296,8 @@ impl Without {
                     .iter()
                     .filter_map(|key| with?.get(key)?.as_str())
                     .collect();
-                // A lake may be on a server, whatever its catalogue is named.
-                let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
-                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                let elsewhere = op.is_some_and(writes_elsewhere);
+                if a_copy && !elsewhere && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -1015,6 +1028,32 @@ mod tests {
             .expect("it writes files");
         StandIn::make(dir.path(), &without).unwrap();
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: send\n    \
+             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+             to: s3://example-bucket/published/a.sql\n  - name: share\n    \
+             op: google_sheets_write@1\n    with:\n      input: a\n      \
+             spreadsheet: book\n      sheet: Totals\n      \
+             credentials_env: GOOGLE_SHEETS_KEY\n  - name: pack\n    \
+             op: archive_create@1\n    with:\n      files:\n        - models/a.sql\n      \
+             dest: out/a.zip\n",
+            &[("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;")],
+        );
+        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+        let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
+        assert_eq!(
+            copy.left_out,
+            BTreeSet::from(["send".to_string(), "share".to_string()])
+        );
+        let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        assert_eq!(
+            own.left_out,
+            BTreeSet::from(["pack".to_string(), "send".to_string(), "share".to_string()])
+        );
     }
 
     #[test]
