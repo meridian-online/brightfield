@@ -362,6 +362,7 @@ SPLIT
 "#;
     for (name, split) in [
         ("coloured", "        fill: wing"),
+        ("on a colour ramp", "        fill: temp"),
         ("small multiples", "        fx: side"),
     ] {
         let source = SAMPLED.replace("SPLIT", split);
