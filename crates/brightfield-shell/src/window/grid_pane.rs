@@ -901,6 +901,7 @@ pub(super) fn draw_unheld_pane(
         | UnheldGrid::NotRun
         | UnheldGrid::Untrusted
         | UnheldGrid::BeyondEdition
+        | UnheldGrid::HeldBack
         | UnheldGrid::NewerBrightfield
         | UnheldGrid::Running
         | UnheldGrid::Unread(_)
@@ -961,6 +962,9 @@ pub(super) enum UnheldGrid {
     /// The Protocol is restricted because it holds a step this edition cannot
     /// run, which trust does not lift.
     BeyondEdition,
+    /// The Protocol is restricted because it holds a step no edition is said to run: one that
+    /// runs a Protocol named in the registry, or in a folder with no Protocol file to read.
+    HeldBack,
     /// The Protocol is restricted because it holds a step whose operator this
     /// Brightfield does not know, which trust does not lift either.
     NewerBrightfield,
@@ -986,6 +990,11 @@ pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run 
      its tables are not opened. Brightfield Studio runs it.";
 
 /// What the grid of a table says in a Protocol restricted because one of its
+/// steps runs a Protocol Brightfield cannot read before the run.
+pub const UNHELD_HELD_BACK: &str = "Brightfield cannot run this Protocol as it is written, so its \
+     tables are not opened. The banner above says why.";
+
+/// What the grid of a table says in a Protocol restricted because one of its
 /// steps uses an operator this Brightfield does not know.
 pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This version of Brightfield does not know an operator \
      this Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
@@ -1002,6 +1011,7 @@ impl UnheldGrid {
             | Self::NotRun
             | Self::Untrusted
             | Self::BeyondEdition
+            | Self::HeldBack
             | Self::NewerBrightfield
             | Self::Failed(_)
             | Self::Unread(_)
@@ -1022,6 +1032,7 @@ impl UnheldGrid {
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
+            Self::HeldBack => UNHELD_HELD_BACK,
             Self::NewerBrightfield => UNHELD_NEWER_BRIGHTFIELD,
             Self::UnsavedOperator => {
                 return format!(

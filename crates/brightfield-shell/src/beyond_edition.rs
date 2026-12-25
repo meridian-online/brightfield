@@ -16,9 +16,10 @@
 //!   with one exception: FineType's CLI, which the managed edition ships as a helper of its own,
 //!   so arc's FineType operators run;
 //! - a step that runs another Protocol, where that Protocol is a folder holding a step this list
-//!   names ([`Reason::ChildStep`]), or is fetched from the registry when the step runs, so that
-//!   its steps cannot be read before then ([`Reason::RegistryProtocol`]). The other Protocol's
-//!   own steps that run a Protocol are followed in turn, as deep as arc runs them
+//!   names ([`Reason::ChildStep`]), is a folder whose Protocol file cannot be read before the run,
+//!   which an earlier step of the run could write ([`Reason::UnreadProtocol`]), or is named in
+//!   the registry, where there are no steps to read ([`Reason::RegistryProtocol`]). The other
+//!   Protocol's own steps that run a Protocol are followed in turn, as deep as arc runs them
 //!   ([`MAX_CHILD_DEPTH`]);
 //! - a step that installs a DuckDB extension other than a standalone `INSTALL [AND LOAD] <name>` or
 //!   `INSTALL [AND LOAD] <name> FROM core` of an extension built into the app (which arc skips before
@@ -105,9 +106,15 @@ pub enum Reason {
         child: String,
         inner: Box<BeyondEdition>,
     },
-    /// A step that runs a Protocol fetched from the registry when the step runs, whose steps
-    /// cannot be read before then.
+    /// A step that runs a Protocol named in the registry, whose steps cannot be read before the
+    /// run. arc at the revision this workspace pins runs no Protocol from the registry, in either
+    /// edition, so the words that follow the sentence send nobody to the full edition.
     RegistryProtocol,
+    /// A step that runs the Protocol in a folder, named here as the step writes it, where no
+    /// Protocol file could be read before the run: the folder is not there, or its file does not
+    /// load. arc reads that folder when the step runs, after the steps ahead of it, so one of
+    /// those could have written a Protocol there.
+    UnreadProtocol(String),
 }
 
 impl BeyondEdition {
@@ -127,17 +134,61 @@ impl BeyondEdition {
             // What is named inside another Protocol is what this edition cannot run there
             // (`an_operator_arc_does_not_know_in_the_other_protocol_is_left_to_arc`).
             | Reason::ChildStep { .. }
-            | Reason::RegistryProtocol => false,
+            | Reason::RegistryProtocol
+            | Reason::UnreadProtocol(_) => false,
+        }
+    }
+
+    /// The reason at the end of the chain: this step's own, or, where the step runs another
+    /// Protocol that holds the step in question, that step's.
+    fn ground(&self) -> &Reason {
+        match &self.reason {
+            Reason::ChildStep { inner, .. } => inner.ground(),
+            reason => reason,
+        }
+    }
+
+    /// Whether the full edition is what runs the step, so that the words after [`sentence`] may
+    /// name it. It is not for an operator a newer Brightfield may know, for a Protocol named in
+    /// the registry, or for a folder with no Protocol file to read.
+    #[must_use]
+    pub fn full_edition_runs_it(&self) -> bool {
+        match self.ground() {
+            Reason::UnknownOperator(_) | Reason::RegistryProtocol | Reason::UnreadProtocol(_) => {
+                false
+            }
+            Reason::CommandStep(_)
+            | Reason::Precondition
+            | Reason::OutsideProgram(_)
+            | Reason::Extension(_)
+            | Reason::ConnectionExtension { .. }
+            | Reason::SecretExtension { .. }
+            | Reason::Install(_)
+            | Reason::UpdateExtensions
+            | Reason::ChildStep { .. } => true,
         }
     }
 
     /// The headline of a banner that says the step was not run.
     #[must_use]
     pub fn title(&self) -> &'static str {
-        if self.wants_newer() {
-            NEWER_TITLE
-        } else {
-            EDITION_TITLE
+        match self.ground() {
+            Reason::UnknownOperator(_) => NEWER_TITLE,
+            Reason::RegistryProtocol => REGISTRY_TITLE,
+            Reason::UnreadProtocol(_) => UNREAD_TITLE,
+            _ => EDITION_TITLE,
+        }
+    }
+
+    /// What the status line says a Protocol opened restricted for this step needs, after "it
+    /// needs".
+    #[must_use]
+    pub fn needs(&self) -> &'static str {
+        match self.ground() {
+            Reason::UnknownOperator(_) => "a newer Brightfield",
+            Reason::RegistryProtocol => "a folder path in place of a registry name",
+            Reason::UnreadProtocol(_) => "the Protocol one of its steps runs",
+            _ => "Brightfield Studio",
         }
     }
 
@@ -163,13 +214,30 @@ impl BeyondEdition {
                 ),
             }
         } else {
-            "Brightfield Studio runs it.".to_string()
+            match self.ground() {
+                Reason::RegistryProtocol => REGISTRY_REMEDY.to_string(),
+                Reason::UnreadProtocol(_) => UNREAD_REMEDY.to_string(),
+                _ => "Brightfield Studio runs it.".to_string(),
+            }
         }
     }
 }
 
 /// The headline of a banner that says a step this edition cannot run was not run, or was added.
 pub const EDITION_TITLE: &str = "This Protocol needs Brightfield Studio";
+
+/// The headline of a banner over a step that runs a Protocol named in the registry.
+pub const REGISTRY_TITLE: &str = "A Protocol from the registry cannot be run yet";
+
+/// What follows [`sentence`] for such a step, in either edition.
+pub const REGISTRY_REMEDY: &str = "Brightfield does not run a Protocol from the registry yet.      Give the step the path of a folder that holds the Protocol, such as ../shared.";
+
+/// The headline of a banner over a step that runs a Protocol in a folder where no Protocol file
+/// could be read.
+pub const UNREAD_TITLE: &str = "A step runs a Protocol Brightfield could not read";
+
+/// What follows [`sentence`] for such a step.
+pub const UNREAD_REMEDY: &str = "This edition reads a Protocol's steps before it runs them, so      the folder must hold a Protocol file that opens before the run starts.";
 
 /// The headline of a banner that says a step whose operator this Brightfield does not know was not
 /// run.
@@ -304,10 +372,12 @@ fn child_reference(raw: &str) -> Option<ChildReference<'_>> {
 /// from the registry. `walk` is `None` where the folder is not known, and then a folder is not
 /// read.
 ///
-/// A folder that does not resolve, a Protocol file arc does not load, a cycle, and a Protocol
-/// deeper than [`MAX_CHILD_DEPTH`] answer `None`: arc refuses each when the run starts, in its
-/// own words. So does a step whose operator arc does not know, which is not a question of the
-/// edition.
+/// A folder that does not resolve, and one whose Protocol file does not load, answer
+/// [`Reason::UnreadProtocol`]: arc reads the folder when the step runs, after the steps ahead of
+/// it, so what one of those wrote there would run unread
+/// (`a_folder_that_is_not_there_or_does_not_load_is_beyond_the_managed_edition`). A cycle and a
+/// Protocol deeper than [`MAX_CHILD_DEPTH`] answer `None`, since arc refuses to run each. So does
+/// a step whose operator arc does not know, which is not a question of the edition.
 fn child_beyond(
     dir: &Path,
     reference: &str,
@@ -325,7 +395,10 @@ fn child_beyond(
     if walk.depth >= MAX_CHILD_DEPTH {
         return None;
     }
-    let child_dir = dir.join(local).canonicalize().ok()?;
+    let unread = || Some(Reason::UnreadProtocol(local.to_string()));
+    let Ok(child_dir) = dir.join(local).canonicalize() else {
+        return unread();
+    };
     if walk.active.contains(&child_dir) {
         return None;
     }
@@ -333,7 +406,9 @@ fn child_beyond(
     let found = if let Some(found) = known {
         found
     } else {
-        let manifest = crate::unknown_operator::load_manifest(&child_dir).ok()?;
+        let Ok(manifest) = crate::unknown_operator::load_manifest(&child_dir) else {
+            return unread();
+        };
         walk.active.push(child_dir.clone());
         walk.depth += 1;
         let found = every_step_beyond_within(&child_dir, &manifest, edition, walk)
@@ -662,6 +737,10 @@ fn said_of(b: &BeyondEdition, a_step: &str, the: &str) -> String {
             "{a_step} {step} runs a Protocol from the registry, which this edition cannot check \
              before it runs."
         ),
+        Reason::UnreadProtocol(reference) => format!(
+            "{a_step} {step} runs the Protocol in {reference}, where Brightfield found no \
+             Protocol it could read."
+        ),
     }
 }
 
@@ -905,6 +984,7 @@ mod tests {
                 }),
             },
             Reason::RegistryProtocol,
+            Reason::UnreadProtocol("./shared".into()),
         ];
         let mut said: Vec<String> = reasons
             .into_iter()
@@ -917,13 +997,17 @@ mod tests {
             .collect();
         said.push(NEWER_TITLE.to_string());
         said.push(EDITION_TITLE.to_string());
-        assert_eq!(said.len(), 13);
+        said.push(REGISTRY_TITLE.to_string());
+        said.push(REGISTRY_REMEDY.to_string());
+        said.push(UNREAD_TITLE.to_string());
+        said.push(UNREAD_REMEDY.to_string());
+        assert_eq!(said.len(), 18);
         for line in &said {
             assert!(!line.to_lowercase().contains("this brightfield"), "{line}");
             assert!(!line.contains("can't"), "{line}");
             assert!(line.matches("this edition").count() <= 1, "{line}");
         }
-        for title in [NEWER_TITLE, EDITION_TITLE] {
+        for title in [NEWER_TITLE, EDITION_TITLE, REGISTRY_TITLE, UNREAD_TITLE] {
             assert!(title.chars().count() <= 52, "{title}");
         }
     }
@@ -1515,6 +1599,14 @@ mod tests {
                  check before it runs."
             );
             assert!(!beyond.wants_newer());
+            // No Brightfield runs it, so the words around the sentence do not name the full
+            // edition.
+            assert!(!beyond.full_edition_runs_it());
+            assert_eq!(beyond.title(), REGISTRY_TITLE);
+            for edition in [Edition::Managed, Edition::Full] {
+                assert_eq!(beyond.runs_it_for(edition), REGISTRY_REMEDY);
+            }
+            assert!(!REGISTRY_REMEDY.contains("Studio"));
             assert_eq!(found_in(&parent, Edition::Full), None, "{reference}");
             // As the step is added, with the folder known or not.
             let with = serde_json::json!({ "protocol": reference });
@@ -1554,18 +1646,102 @@ mod tests {
             "Step run_middle runs the Protocol middle, whose step run_shared runs a Protocol from \
              the registry, which this edition cannot check before it runs."
         );
+        assert_eq!(beyond.title(), REGISTRY_TITLE);
+        assert_eq!(beyond.runs_it_for(Edition::Managed), REGISTRY_REMEDY);
     }
 
+    /// arc reads the other Protocol's folder when the step runs, so a step ahead of it could
+    /// write a Protocol there. With nothing to read before the run, the managed edition holds the
+    /// step back, and the full edition, which runs each kind of step, does not.
     #[test]
-    fn a_reference_arc_refuses_or_a_folder_that_is_not_there_is_left_to_arc() {
+    fn a_folder_that_is_not_there_or_does_not_load_is_beyond_the_managed_edition() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        for reference in ["../missing", "./missing"] {
+        // A folder with no Protocol file, and one whose file is not a Protocol.
+        std::fs::create_dir_all(tmp.path().join("empty")).expect("the folder");
+        protocol_in(tmp.path(), "broken", "steps: [not, a, protocol\n");
+        for reference in ["../missing", "./missing", "../empty", "../broken"] {
             let parent = protocol_in(
                 tmp.path(),
                 "parent",
                 &running("parent", "run_shared", reference),
             );
-            assert_eq!(found_in(&parent, Edition::Managed), None, "{reference}");
+            let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+            assert_eq!(
+                beyond,
+                BeyondEdition {
+                    step: "run_shared".to_string(),
+                    reason: Reason::UnreadProtocol(reference.to_string()),
+                },
+                "{reference}"
+            );
+            assert_eq!(
+                sentence(&beyond),
+                format!(
+                    "Step run_shared runs the Protocol in {reference}, where Brightfield found \
+                     no Protocol it could read."
+                )
+            );
+            assert_eq!(beyond.title(), UNREAD_TITLE);
+            assert_eq!(beyond.runs_it_for(Edition::Managed), UNREAD_REMEDY);
+            assert!(!beyond.full_edition_runs_it());
+            assert!(!beyond.wants_newer());
+            assert_eq!(found_in(&parent, Edition::Full), None, "{reference}");
+            // As the step is added with its folder known. Without one, no folder is read.
+            let with = serde_json::json!({ "protocol": reference });
+            assert_eq!(
+                operator_step_in(
+                    &parent,
+                    "run_shared",
+                    "run_protocol@1",
+                    &with,
+                    Edition::Managed
+                ),
+                Some(beyond)
+            );
+            assert_eq!(
+                operator_step("run_shared", "run_protocol@1", &with, Edition::Managed),
+                None
+            );
+        }
+        // Inside a Protocol in a folder, it is named through the step that runs that Protocol.
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_middle", "../middle"),
+        );
+        protocol_in(
+            tmp.path(),
+            "middle",
+            &running("middle", "run_shared", "./missing"),
+        );
+        let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+        assert_eq!(
+            sentence(&beyond),
+            "Step run_middle runs the Protocol middle, whose step run_shared runs the Protocol \
+             in ./missing, where Brightfield found no Protocol it could read."
+        );
+        assert_eq!(beyond.title(), UNREAD_TITLE);
+    }
+
+    #[test]
+    fn a_reference_arc_refuses_is_left_to_arc() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "../x"),
+        );
+        for reference in ["", " ../shared", "/abs/shared", "../"] {
+            assert_eq!(
+                child_beyond(
+                    &parent,
+                    reference,
+                    Edition::Managed,
+                    Some(&mut Walk::begun_in(&parent))
+                ),
+                None,
+                "{reference:?}"
+            );
         }
         assert_eq!(child_reference(""), None);
         assert_eq!(child_reference(" ../shared"), None);

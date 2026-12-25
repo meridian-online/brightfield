@@ -722,7 +722,58 @@ fn a_step_running_a_protocol_from_the_registry_is_beyond_the_managed_edition() {
         "Step run_shared runs a Protocol from the registry, which this edition cannot check before \
          it runs."
     );
+    // No Brightfield runs a Protocol from the registry, so the full edition is not named.
+    assert_eq!(b.title(), beyond_edition::REGISTRY_TITLE);
+    assert_eq!(
+        b.runs_it_for(Edition::Managed),
+        beyond_edition::REGISTRY_REMEDY
+    );
+    assert!(!b.runs_it_for(Edition::Managed).contains("Studio"));
     assert_eq!(found(&dir, Edition::Full), None);
+}
+
+/// A Protocol whose first step unpacks an archive into `shared` and whose second runs the
+/// Protocol in `./shared`. arc reads that folder when the second step runs, so what the archive
+/// holds, a command step included, would run unread. The managed edition holds the step back
+/// from the folder alone, before any run, and the full edition does not.
+#[test]
+fn a_step_running_a_protocol_an_earlier_step_unpacks_is_beyond_the_managed_edition() {
+    let dir = protocol(
+        "runs_what_it_unpacks",
+        "name: runs_what_it_unpacks\nengine: duckdb\nsteps:\n  - name: unpack\n    \
+         op: archive_extract@1\n    with:\n      archive: raw/shared.zip\n      \
+         members: [arcform.yaml]\n      dest: shared\n  - name: run_shared\n    \
+         op: run_protocol@1\n    with:\n      protocol: ./shared\n",
+        &[],
+    );
+    assert!(!dir.join("shared").exists(), "nothing is unpacked yet");
+    let b = beyond_edition::of_folder(&dir, Edition::Managed).expect("the step is found");
+    assert_eq!(b.step, "run_shared");
+    assert_eq!(b.reason, Reason::UnreadProtocol("./shared".into()));
+    assert_eq!(
+        sentence(&b),
+        "Step run_shared runs the Protocol in ./shared, where Brightfield found no Protocol it \
+         could read."
+    );
+    assert_eq!(b.title(), beyond_edition::UNREAD_TITLE);
+    assert_eq!(
+        b.runs_it_for(Edition::Managed),
+        beyond_edition::UNREAD_REMEDY
+    );
+    assert_eq!(beyond_edition::of_folder(&dir, Edition::Full), None);
+    // Once the folder holds a Protocol the edition runs, the step is not held back.
+    std::fs::create_dir_all(dir.join("shared/sql")).expect("the unpacked folder");
+    std::fs::write(
+        dir.join("shared/arcform.yaml"),
+        "name: shared\nengine: duckdb\nsteps:\n  - name: one\n    sql: sql/one.sql\n",
+    )
+    .expect("its Protocol file");
+    std::fs::write(
+        dir.join("shared/sql/one.sql"),
+        "CREATE TABLE one AS SELECT 1 AS n;",
+    )
+    .expect("its step");
+    assert_eq!(beyond_edition::of_folder(&dir, Edition::Managed), None);
 }
 
 /// The window opens a trusted Protocol restricted when a step of it runs a Protocol holding a

@@ -43,11 +43,8 @@ impl Restricted {
             Some(beyond) => format!(
                 "{} Its steps will not run, and charts show saved results only. {}",
                 crate::beyond_edition::sentence(beyond),
-                if beyond.wants_newer() {
-                    "A newer Brightfield may run it."
-                } else {
-                    "Brightfield Studio runs it."
-                }
+                // Plain words in both editions, with no address to follow.
+                beyond.runs_it_for(crate::edition::Edition::Managed)
             ),
             None => format!(
                 "From {}. Steps will not run and external data will not be fetched until you \
@@ -454,11 +451,10 @@ impl MeridianApp {
             format!(
                 "Opened {}, restricted: it needs {}",
                 display_name(&dir),
-                if beyond.as_ref().is_some_and(|b| b.wants_newer()) {
-                    "a newer Brightfield"
-                } else {
-                    "Brightfield Studio"
-                }
+                beyond.as_ref().map_or(
+                    "Brightfield Studio",
+                    crate::beyond_edition::BeyondEdition::needs
+                )
             )
         } else {
             format!(
@@ -698,6 +694,22 @@ mod tests {
                 .said()
                 .ends_with("A newer Brightfield may run it.")
         );
+    }
+
+    /// No Brightfield runs a Protocol from the registry, and a folder with no Protocol to read
+    /// is not the full edition's to run, so the band sends nobody to Brightfield Studio for
+    /// either.
+    #[test]
+    fn the_band_names_no_edition_for_a_protocol_nobody_can_read() {
+        use crate::beyond_edition::{REGISTRY_REMEDY, UNREAD_REMEDY};
+        for (reason, remedy) in [
+            (Reason::RegistryProtocol, REGISTRY_REMEDY),
+            (Reason::UnreadProtocol("./shared".to_owned()), UNREAD_REMEDY),
+        ] {
+            let said = beyond_restricted(reason).said();
+            assert!(said.ends_with(remedy), "{said}");
+            assert!(!said.contains("Studio"), "{said}");
+        }
     }
 
     #[test]

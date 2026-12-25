@@ -491,7 +491,8 @@ struct RowFault {
 /// settings file arc reads in the run, since the value may be there. arc tells
 /// a folder output from a file by what the run left, which the form cannot
 /// see: it takes a declared path that ends in `/` for a folder, and one that
-/// does not for a file unless a folder is there in the Protocol's own folder.
+/// does not for a file where a file is there in the Protocol's own folder.
+/// With nothing there yet, such a path may land either way.
 fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
     let mut faults = Vec::new();
     let named = &child.name;
@@ -580,8 +581,10 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
                 )
             })
         } else {
-            // A stat, made when the row would otherwise be faulted.
-            (lands_as_folder && !child.dir.join(plain_path(declared)).is_dir()).then(|| {
+            // arc tells a file from a folder by what the run leaves, so the row is faulted
+            // where the other Protocol's own folder holds a file at that path, and not where
+            // it holds nothing yet. A stat, made when the row lands as a folder.
+            (lands_as_folder && child.dir.join(plain_path(declared)).is_file()).then(|| {
                 format!(
                     "The Protocol {named} hands back {name} as a file. Remove the / from the end of the place it lands."
                 )
@@ -1335,8 +1338,15 @@ steps:
         set_entry(&mut draft, "outputs", "build/parts/", "build/from_child/");
         assert_eq!(sentences(&draft, &parent), Vec::new());
 
-        // A file the child hands back, landing as a folder.
+        // A path the child declares with no slash, landing as a folder. Before
+        // the child has run in its own folder it is not known which it is, and
+        // a folder must land with its slash, so the row is not faulted.
         set_entry(&mut draft, "outputs", "build/out.csv", "build/landed/");
+        assert!(!tmp.path().join("child/build/out.csv").exists());
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+        // A file the child hands back, landing as a folder.
+        std::fs::create_dir_all(tmp.path().join("child/build")).expect("the folder");
+        std::fs::write(tmp.path().join("child/build/out.csv"), "id\n1\n").expect("the file");
         assert_eq!(
             sentences(&draft, &parent),
             vec![(
@@ -1352,6 +1362,7 @@ steps:
             .any(|fault| fault.key == "outputs" && fault.name == "build/out.csv"));
         // A path the child declares without a `/` that is a folder where the
         // child keeps it is one arc may hand back as a folder.
+        std::fs::remove_file(tmp.path().join("child/build/out.csv")).expect("the file goes");
         std::fs::create_dir_all(tmp.path().join("child/build/out.csv")).expect("the folder");
         assert_eq!(sentences(&draft, &parent), Vec::new());
     }
