@@ -101,6 +101,29 @@ DUCKDB_SKIP_DIRS = {
     ".git", "build", "test", "tests", "benchmark", "data", "catch", "imdb",
     "tpch", "tpcds", "delta", "demo_capi", "vcpkg_ports", "swift",
 }
+# Crates that vendor another project's C source below their top folder, with
+# the licence files that source carries there. `licence_files` reads a crate's
+# top folder only, so without these a crate such as libpostal-sys would be
+# given generic licence text and lose the copyright notices its licences ask
+# copies to carry. A file named here that is absent stops the build.
+VENDORED_LICENCES = {
+    "libpostal-sys": ["libpostal/LICENSE", "libpostal/src/sparkey/LICENSE"],
+}
+# Source files such a crate compiles whose copyright and permission notice is
+# only the comment at their head, with no licence file of their own: libpostal
+# builds utf8proc, klib and geohash into its library. The notice is copied from the
+# comment. A file named here that is absent, or has no such comment, stops the
+# build.
+VENDORED_NOTICES = {
+    "libpostal-sys": [
+        "libpostal/src/utf8proc/utf8proc.c",
+        "libpostal/src/klib/khash.h",
+        "libpostal/src/klib/ksort.h",
+        "libpostal/src/klib/kvec.h",
+        "libpostal/src/klib/drand48.c",
+        "libpostal/src/geohash/geohash.h",
+    ],
+}
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([.\-_].*)?$", re.I)
 
 
@@ -427,7 +450,39 @@ def licence_files(package):
         path = os.path.normpath(os.path.join(directory, package["license_file"]))
         if os.path.isfile(path) and path not in paths:
             paths.append(path)
+    for inner in VENDORED_LICENCES.get(package["name"], []):
+        path = os.path.join(directory, inner)
+        if not os.path.isfile(path):
+            fail(f"{package['name']} {package['version']} has no {inner}; "
+                 "update VENDORED_LICENCES to where its vendored source's licences are")
+        if path not in paths:
+            paths.append(path)
     return [(os.path.relpath(p, directory), p) for p in paths]
+
+
+def head_notice(text):
+    """The first block comment of a C source that states a copyright, without
+    its comment marks; None when there is none."""
+    for block in re.findall(r"/\*(.*?)\*/", text, re.S):
+        if "copyright" in block.lower():
+            lines = [re.sub(r"^\s*\*? ?", "", line).rstrip() for line in block.strip().splitlines()]
+            return "\n".join(lines).strip()
+    return None
+
+
+def vendored_notices(package):
+    """The notices VENDORED_NOTICES names for `package`, each with the path of
+    the source it heads."""
+    directory = os.path.dirname(package["manifest_path"])
+    notices = []
+    for inner in VENDORED_NOTICES.get(package["name"], []):
+        path = os.path.join(directory, inner)
+        notice = head_notice(read(path)) if os.path.isfile(path) else None
+        if notice is None:
+            fail(f"{package['name']} {package['version']} has no {inner} with a copyright notice at "
+                 "its head; update VENDORED_NOTICES to the sources it compiles")
+        notices.append((inner, notice))
+    return notices
 
 
 def crate_source(package, workspace_root, home, revision):
@@ -527,8 +582,9 @@ def rust(out_file, manifest_path, package_name, features, title, home, target=TA
                 "",
             ]
             continue
-        for relative, path in files:
-            text = read(path).strip()
+        texts = [(relative, read(path).strip()) for relative, path in files]
+        texts += [(f"{inner}, the notice at its head", notice) for inner, notice in vendored_notices(crate)]
+        for relative, text in texts:
             digest = hashlib.sha256(re.sub(r"\s+", " ", text).encode()).hexdigest()
             lines.append("")
             if digest in known:

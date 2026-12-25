@@ -32,8 +32,17 @@ pub const NOT_SAMPLEABLE: &str =
 /// The arc operators that read over the network: those arc's operator
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
-/// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
+/// names are kept here, and a bump of arc that adds one adds it here. `reconcile` is one that
+/// sends as well as reads: it posts a column's values to its service, so a node that stands
+/// on it waits for a full run, and a preview run leaves it out besides
+/// (`SENDS_ROWS` in `preview_writes.rs`).
+pub const NETWORK_OPS: &[&str] = &[
+    "http_fetch",
+    "opendal_fetch",
+    "html_link_discover",
+    "dlt",
+    "reconcile",
+];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -168,7 +177,16 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
         .iter()
         .enumerate()
         .filter_map(|(at, step)| {
-            let op = step.op.as_deref().filter(|op| is_network_op(op))?;
+            // A nested Protocol that sends rows waits for a full run as a network
+            // operator does.
+            let nested = step
+                .with
+                .as_ref()
+                .and_then(|with| with.get("protocol"))
+                .and_then(serde_yaml::Value::as_str);
+            let op = step.op.as_deref().filter(|op| {
+                is_network_op(op) || crate::preview_writes::sends_rows(dir, op, nested)
+            })?;
             let out = written_by(step);
             if !needs.needs(&step.name, out.as_deref()) {
                 return None;
@@ -621,6 +639,7 @@ mod tests {
             }
         );
         assert!(is_network_op("dlt@1"));
+        assert!(is_network_op("reconcile@1"));
         assert!(!is_network_op("parquet_export"));
     }
 

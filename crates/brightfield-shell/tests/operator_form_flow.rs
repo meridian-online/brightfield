@@ -191,6 +191,7 @@ static PARQUET_SLOT: OperatorUi = OperatorUi {
     defaults: parquet_defaults,
     field_widget: None,
     name_rule: parquet_name,
+    notes: None,
 };
 
 fn dlt_defaults(_: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -217,6 +218,7 @@ static DLT_SLOT: OperatorUi = OperatorUi {
     defaults: dlt_defaults,
     field_widget: None,
     name_rule: dlt_name,
+    notes: None,
 };
 
 fn splink_defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
@@ -252,10 +254,12 @@ fn splink_name(_: &OperatorDraft) -> String {
     "score_pairs".to_string()
 }
 
+/// A Spine-start slot over `splink@1`, under a verb of its own: production starts Splink from
+/// the Protocol, and no production operator starts from the spine yet.
 static SPLINK_SLOT: OperatorUi = OperatorUi {
     op_name: "splink",
     op_ref: "splink@1",
-    verb: "op-splink",
+    verb: "op-splink-from-spine",
     stage: Stage::Model,
     icon: "git-merge",
     start: OperatorStart::Spine {
@@ -266,6 +270,7 @@ static SPLINK_SLOT: OperatorUi = OperatorUi {
     defaults: splink_defaults,
     field_widget: None,
     name_rule: splink_name,
+    notes: None,
 };
 
 fn write_manifest_protocol(dir: &Path, name: &str) {
@@ -412,6 +417,7 @@ static PARQUET_PICKED_SLOT: OperatorUi = OperatorUi {
     defaults: parquet_defaults,
     field_widget: Some(parquet_dest_field),
     name_rule: parquet_name,
+    notes: None,
 };
 
 #[test]
@@ -613,7 +619,7 @@ fn spine_scoped_splink_picks_second_table_and_validates_min_items() {
 
         let ctx = win.ctx.clone();
         assert!(
-            win.app.start_operator("op-splink", &ctx),
+            win.app.start_operator("op-splink-from-spine", &ctx),
             "Spine-scoped slot must start: {:?}",
             win.app.operation_said()
         );

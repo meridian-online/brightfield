@@ -949,6 +949,20 @@ fn tokenise_text() -> VerbEntry {
     )
 }
 
+// ---- parse-address ----
+const PARSE_ADDRESS_BUILT: bool = true;
+fn parse_address() -> VerbEntry {
+    entry(
+        "parse-address",
+        "Split US addresses",
+        NEEDS_COLUMN,
+        "ctrl-u",
+        "Split United States addresses into street number, street name, unit, city, state and ZIP code, one column each",
+        (2, 4, 2),
+        "ctrl-u = US address; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -1010,6 +1024,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_COLUMNAR_BUILT, read_columnar()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
+        (PARSE_ADDRESS_BUILT, parse_address()),
     ]
 }
 
@@ -1087,7 +1102,10 @@ const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
 const OP_RUN_PROTOCOL_BUILT: bool = false;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
-const OP_SPLINK_BUILT: bool = false;
+const OP_STANDARDISE_CONTACT_BUILT: bool = true;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = true;
+const OP_RECONCILE_BUILT: bool = true;
+const OP_SPLINK_BUILT: bool = true;
 const OP_YDF_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
@@ -1187,6 +1205,33 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-encrypt-column",
                 "Encrypt or decrypt a column",
                 "Deterministically encrypt or decrypt one column of a table with AES-256-SIV",
+            ),
+        ),
+        (
+            OP_STANDARDISE_CONTACT_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-standardise-contact",
+                "Standardise names and phone numbers",
+                "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
+            ),
+        ),
+        (
+            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-parse-international-address",
+                "Split international addresses",
+                "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
+            ),
+        ),
+        (
+            OP_RECONCILE_BUILT,
+            Stage::Model,
+            table_operator(
+                "op-reconcile",
+                "Match names to a reference service",
+                "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
             ),
         ),
         (
@@ -1453,6 +1498,7 @@ mod tests {
             "read-columnar",
             "parse-xml",
             "tokenise-text",
+            "parse-address",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

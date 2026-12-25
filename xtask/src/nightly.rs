@@ -300,6 +300,27 @@ pub fn report_status(summary: Option<&Verdict>, log: &str) -> Option<Status> {
     Some(("success", text))
 }
 
+/// The variable that tells `scripts/nightly-network.sh` where libpostal's model is kept
+/// between nights: the folder it sets as arc's asset store for the model's fetch and the one
+/// test that runs with it.
+pub const LIBPOSTAL_ASSETS_DIR: &str = "BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR";
+
+/// The folders under the gate's own (`gate_dir`) that the nightly's steps keep between
+/// nights, each with the variable its step reads it from. The run's `HOME` is a scratch
+/// folder deleted when it ends, so whatever must outlive a night is named here: the managed
+/// DuckDB build, the parity check's two arc builds (one compiling DuckDB), and the 1.9 GB
+/// address model, which would otherwise be a 763 MB download each night.
+fn kept_folders(gate_dir: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        (
+            "BRIGHTFIELD_DUCKDB_MANAGED_DIR",
+            gate_dir.join("duckdb-managed"),
+        ),
+        ("BRIGHTFIELD_PARITY_DIR", gate_dir.join("duckdb-parity")),
+        (LIBPOSTAL_ASSETS_DIR, gate_dir.join("assets")),
+    ]
+}
+
 /// Run the nightly gate on `sha`, the head of the tree this command was built
 /// from, and post its verdict. A `trial` run posts both statuses but raises
 /// and clears no flag, since its commit is not main's.
@@ -409,13 +430,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         .arg(&summary)
         .env("CARGO_BUILD_JOBS", &threads)
         .env("RUST_TEST_THREADS", &threads)
-        .env(
-            "BRIGHTFIELD_DUCKDB_MANAGED_DIR",
-            gate_dir.join("duckdb-managed"),
-        )
-        // The parity check's two arc builds, one compiling DuckDB, kept
-        // between nights as the managed build is.
-        .env("BRIGHTFIELD_PARITY_DIR", gate_dir.join("duckdb-parity"));
+        .envs(kept_folders(&gate_dir));
     say(&format!(
         "running the nightly on {sha7}; the log is {}",
         log.display()
@@ -658,6 +673,31 @@ mod tests {
             .map(|(n, o)| format!(r#"{{"name":"{n}","outcome":"{o}"}}"#))
             .collect();
         format!(r#"{{"steps":[{}]}}"#, steps.join(","))
+    }
+
+    #[test]
+    fn the_address_model_is_kept_under_the_gates_folder_and_reaches_the_run() {
+        let gate_dir = Path::new("/Users/someone/.cache/meridian/gate");
+        let kept = kept_folders(gate_dir);
+        let model = kept
+            .iter()
+            .find(|(name, _)| *name == LIBPOSTAL_ASSETS_DIR)
+            .expect("the nightly hands over the model's folder");
+        assert_eq!(model.1, gate_dir.join("assets"));
+        for (name, folder) in &kept {
+            assert!(
+                folder.starts_with(gate_dir) && folder != gate_dir,
+                "{name} is a folder of its own under the gate's: {}",
+                folder.display()
+            );
+            assert!(
+                !crate::isolate::removed_from_child(name),
+                "{name} would be stripped from the isolated run"
+            );
+        }
+        let folders: std::collections::BTreeSet<&PathBuf> =
+            kept.iter().map(|(_, folder)| folder).collect();
+        assert_eq!(folders.len(), kept.len(), "no two steps share a folder");
     }
 
     #[test]

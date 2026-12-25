@@ -15,8 +15,15 @@
 //! such a step uses, what arc recorded of the step in an earlier run is marked out
 //! of date, so the next Run does not skip it as current (`Without::to_run_again`).
 //!
+//! A step left to the analyst's Run is left out the same way, in the same
+//! stand-in: one whose operator sends rows to a service (`SENDS_ROWS`), one
+//! that runs a nested Protocol holding such a step, and one that reads a
+//! downloaded asset pack this machine does not have, which arc would refuse the
+//! whole run for (`steps_without_their_pack`).
+//!
 //! What is left out:
 //!
+//! - a step only Run runs, and each step that reads its table;
 //! - a step whose SQL only writes a file, or whose operator writes or publishes
 //!   one;
 //! - the writing statements of a step that also makes a table, which runs
@@ -38,8 +45,8 @@
 //!
 //! The names of the steps left out are kept with the mark that the run is a
 //! preview ([`crate::run::mark_preview_without`]), so the window still takes the
-//! record on and shows them as not run. A Protocol that writes no file is
-//! previewed in its own folder as it stands.
+//! record on and shows them as not run. A Protocol that writes no file and has
+//! no step only Run runs is previewed in its own folder as it stands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -53,6 +60,114 @@ use crate::run::{Finished, Run, Runner};
 pub const NOT_PREVIEWED: &str =
     "This Protocol has a step that writes a file, so Brightfield could not preview it. Click Run \
      to run it.";
+
+/// What a preview says when it cannot run without a step only Run runs, in a Protocol that
+/// writes no file: one that sends values to a service, or reads a download this computer
+/// does not have.
+pub const NOT_PREVIEWED_ONLY_RUN: &str =
+    "This Protocol has a step that only Run runs, so Brightfield could not preview it. Click \
+     Run to run it.";
+
+/// Whether `log` is what a preview says when it was not run ([`NOT_PREVIEWED`],
+/// [`NOT_PREVIEWED_ONLY_RUN`]).
+#[must_use]
+pub fn was_not_previewed(log: &str) -> bool {
+    log == NOT_PREVIEWED || log == NOT_PREVIEWED_ONLY_RUN
+}
+
+/// The steps of the Protocol in `dir` that read a downloaded asset pack this machine lacks
+/// or holds corrupt, by arc's own preflight. A run is never given leave to download, and arc
+/// refuses the whole of one that would need to, so a preview leaves these steps to Run, where
+/// the window asks first (`docs/downloaded-assets.md`). Empty when no step names an operator,
+/// and for a manifest arc cannot load, whose reason arc gives when the preview runs.
+///
+/// The caller holds the folder's run lock: the preflight reads arc's record of what has run
+/// from the Protocol's database, which it cannot open while another process runs the Protocol.
+///
+/// # Errors
+///
+/// What the preflight said, when it could not be read. The preview is then held, since a
+/// run with a pack missing would be refused whole.
+fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<String>, String> {
+    let names_an_operator = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
+        .is_some_and(|manifest| {
+            let steps = manifest.get("steps").and_then(Value::as_sequence);
+            let hooks = manifest.get("hooks").and_then(Value::as_mapping);
+            steps
+                .into_iter()
+                .flatten()
+                .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
+                .any(|step| step.get("op").is_some())
+        });
+    if !names_an_operator || arc::spec::Manifest::load(dir).is_err() {
+        return Ok(BTreeSet::new());
+    }
+    let report = crate::assets::PreflightJob::begin(runner, dir, || {})
+        .wait()
+        .map_err(|why| format!("arc could not say which packs its steps lack: {why}"))?;
+    let lacking = report
+        .auto_download
+        .iter()
+        .chain(&report.confirm_required)
+        .chain(&report.corrupt)
+        .flat_map(|pack| pack.steps.iter().cloned());
+    Ok(lacking
+        .chain(report.unknown_pins.iter().flat_map(|pin| pin.steps.clone()))
+        .collect())
+}
+
+/// How many Protocols deep a nested one is looked into for a step that sends rows; past it
+/// the nested Protocol counts as sending.
+const NESTED_DEPTH: usize = 8;
+
+/// Whether the step `step` of the Protocol in `dir` sends rows to a service when it runs:
+/// its operator is one of [`SENDS_ROWS`], or it runs a nested Protocol (`run_protocol`) with
+/// such a step in it, at any depth. A nested Protocol that is not a folder beside this one,
+/// or cannot be read, counts as sending
+/// (`a_step_that_runs_a_protocol_that_sends_rows_is_left_to_run`).
+pub(crate) fn sends_rows(dir: &Path, op: &str, protocol: Option<&str>) -> bool {
+    sends_rows_at(dir, op, protocol, 0)
+}
+
+fn sends_rows_at(dir: &Path, op: &str, protocol: Option<&str>, depth: usize) -> bool {
+    let op = op_name(op);
+    if SENDS_ROWS.contains(&op) {
+        return true;
+    }
+    if op != "run_protocol" {
+        return false;
+    }
+    let Some(protocol) = protocol.filter(|p| p.starts_with("./") || p.starts_with("../")) else {
+        return true;
+    };
+    if depth >= NESTED_DEPTH {
+        return true;
+    }
+    let child = dir.join(protocol);
+    let Some(manifest) = std::fs::read_to_string(child.join(arc::spec::MANIFEST_FILENAME))
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
+    else {
+        return true;
+    };
+    let steps = manifest.get("steps").and_then(Value::as_sequence);
+    let hooks = manifest.get("hooks").and_then(Value::as_mapping);
+    steps
+        .into_iter()
+        .flatten()
+        .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
+        .any(|step| {
+            let protocol = step
+                .get("with")
+                .and_then(|with| with.get("protocol"))
+                .and_then(Value::as_str);
+            step.get("op")
+                .and_then(Value::as_str)
+                .is_some_and(|op| sends_rows_at(&child, op, protocol, depth + 1))
+        })
+}
 
 /// The manifest's hooks, which may each run a SQL file.
 const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
@@ -88,7 +203,13 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // that write nor reads the record before it
     // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
     let lock = crate::run_lock::wait(dir);
-    let without = match Without::of(dir, a_copy) {
+    let packless = match steps_without_their_pack(dir, runner) {
+        Ok(packless) => packless,
+        Err(why) => return held(dir, &why, false),
+    };
+    // Whether a step writes a file, for what a held preview says.
+    let mut writes = false;
+    let without = match Without::reading(dir, a_copy, &packless, &mut writes) {
         Ok(Some(without)) => without,
         Ok(None) => {
             // The run takes its own turn, and would wait for this one.
@@ -97,11 +218,11 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
             crate::run::mark_preview(dir, &finished);
             return finished;
         }
-        Err(why) => return held(dir, &why),
+        Err(why) => return held(dir, &why, writes),
     };
     let before = match crate::own_files::step_records(&without.db) {
         Ok(before) => before,
-        Err(why) => return held(dir, &why),
+        Err(why) => return held(dir, &why, writes),
     };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
@@ -111,7 +232,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
-        Err(why) => return held(dir, &why),
+        Err(why) => return held(dir, &why, writes),
     };
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
@@ -156,12 +277,18 @@ fn not_skipped(finished: &Finished) -> Option<BTreeSet<String>> {
     )
 }
 
-/// A preview not run because it could write a file; `why` goes to the console.
-fn held(dir: &Path, why: &str) -> Finished {
+/// A preview not run because it could write a file (`writes`), or run a step only Run runs;
+/// `why` goes to the console.
+fn held(dir: &Path, why: &str, writes: bool) -> Finished {
     eprintln!("no preview of {}: {why}", dir.display());
+    let said = if writes {
+        NOT_PREVIEWED
+    } else {
+        NOT_PREVIEWED_ONLY_RUN
+    };
     Finished {
         record: None,
-        log: NOT_PREVIEWED.to_string(),
+        log: said.to_string(),
         succeeded: false,
     }
 }
@@ -193,6 +320,13 @@ const PUBLISHERS: [(&str, &[&str]); 5] = [
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
 ];
+
+/// The operators that send the analyst's rows to a host of someone else's: `reconcile` posts
+/// each value of a column to a reference service. Only the analyst's Run sends them, so a
+/// preview leaves such a step out wherever it would run, a copy included, with the steps that
+/// read its table (`a_step_that_sends_rows_to_a_service_is_left_to_run_with_what_reads_it`),
+/// and a step that runs a nested Protocol holding one ([`sends_rows`]).
+pub(crate) const SENDS_ROWS: [&str; 1] = ["reconcile"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
@@ -251,10 +385,24 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 }
 
 impl Without {
-    /// The manifest of the Protocol in `dir` without its writing, or `None`
-    /// when no step or hook writes a file, or when arc would refuse to load it.
-    /// In `a_copy`, a write that stays inside the folder is not left out.
+    /// [`Without::reading`] with no step short of its pack.
+    #[cfg(test)]
     fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, String> {
+        Self::reading(dir, a_copy, &BTreeSet::new(), &mut false)
+    }
+
+    /// The manifest of the Protocol in `dir` without its writing and without the steps left
+    /// to Run: those that send rows to a service ([`sends_rows`]) and those named in
+    /// `packless`, which read a pack this machine lacks. `None` when it has neither a step or
+    /// hook that writes a file nor a step left to Run, or when arc would refuse to load it. In `a_copy`, a write
+    /// that stays inside the folder is not left out. `writes` is set when a step or hook
+    /// writes a file, whatever the outcome.
+    fn reading(
+        dir: &Path,
+        a_copy: bool,
+        packless: &BTreeSet<String>,
+        writes: &mut bool,
+    ) -> Result<Option<Self>, String> {
         if arc::spec::Manifest::load(dir).is_err() {
             return Ok(None);
         }
@@ -269,13 +417,26 @@ impl Without {
         let mut cut_once = BTreeSet::new();
         // Where the statements left out write, when that is known.
         let mut unwritten = Vec::new();
-        let mut writes_a_file = false;
+        // Whether the manifest is run from a stand-in, less some of what it says.
+        let mut stands_in = false;
+        // The steps only Run runs.
+        let mut only_run = BTreeSet::new();
 
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
         // The step `step` without its writing; whether any of it is left.
         let mut strip = |step: &mut Value| -> Result<bool, String> {
             let op = step.get("op").and_then(Value::as_str);
+            let nested = step
+                .get("with")
+                .and_then(|with| with.get("protocol"))
+                .and_then(Value::as_str);
+            if packless.contains(name_of(step)) || op.is_some_and(|op| sends_rows(dir, op, nested))
+            {
+                stands_in = true;
+                only_run.insert(name_of(step).to_string());
+                return Ok(false);
+            }
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
                 let to: Vec<&str> = keys
@@ -287,7 +448,8 @@ impl Without {
                 if a_copy && !lake && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
-                writes_a_file = true;
+                stands_in = true;
+                *writes = true;
                 unwritten.extend(to.into_iter().map(str::to_string));
                 return Ok(false);
             }
@@ -303,7 +465,11 @@ impl Without {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
                 Err(_) if !may_write(&sql) => return Ok(true),
-                Err(why) => return Err(why),
+                Err(why) => {
+                    // It may write a file, which is why the preview is held.
+                    *writes = true;
+                    return Err(why);
+                }
             };
             let all = found.writes.len();
             found.writes.retain(|w| !w.to.as_deref().is_some_and(stays));
@@ -312,7 +478,8 @@ impl Without {
             if found.writes.is_empty() {
                 return Ok(true);
             }
-            writes_a_file = true;
+            stands_in = true;
+            *writes = true;
             unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
             if !found.makes_more {
                 return Ok(false);
@@ -353,7 +520,7 @@ impl Without {
             }
             *steps = kept;
         }
-        if !writes_a_file {
+        if !stands_in {
             return Ok(None);
         }
 
@@ -394,7 +561,9 @@ impl Without {
                     .map(|step| name_of(step).to_string())
                     .collect()
             };
-            let (missing, there) = (reading(&unwritten), reading(&written));
+            let (mut missing, there) = (reading(&unwritten), reading(&written));
+            // What reads the table of a step only Run runs waits for Run with it.
+            missing.extend(only_run.iter().cloned());
             // The steps a repeat may harm. A copy has a database of its own, where
             // each step runs this once.
             let once: BTreeSet<String> = steps
@@ -1053,6 +1222,18 @@ mod tests {
             &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
         );
         arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+        // A nested Protocol that cannot be read counts as one that sends rows, and its step
+        // is left to Run.
+        let without = Without::of(dir.path(), false).unwrap().expect("b writes");
+        assert!(without.left_out.contains("child"), "{:?}", without.left_out);
+
+        // One that can be read and sends nothing stays, and arc would refuse it over links.
+        std::fs::create_dir_all(dir.path().join("child")).unwrap();
+        std::fs::write(
+            dir.path().join("child/arcform.yaml"),
+            "name: c\nengine: duckdb\ndb: c.duckdb\nsteps:\n  - name: c\n    sql: models/c.sql\n",
+        )
+        .unwrap();
         let held = Without::of(dir.path(), false).err();
         assert_eq!(held.as_deref(), Some("child does not run over links"));
     }
@@ -1122,6 +1303,151 @@ mod tests {
             left_out(),
             BTreeSet::from(["export", "publish"].map(String::from))
         );
+    }
+
+    #[test]
+    fn a_step_that_sends_rows_to_a_service_is_left_to_run_with_what_reads_it() {
+        let steps = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                     - name: match\n    op: reconcile@1\n    with:\n      input: a\n      \
+                     column: n\n      output: a_matched\n      \
+                     service: https://service.example/api\n      threshold: 90\n  \
+                     - name: after\n    sql: models/after.sql\n  \
+                     - name: more\n    sql: models/more.sql\n";
+        let dir = protocol(
+            steps,
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 'x' AS n;"),
+                (
+                    "after.sql",
+                    "CREATE OR REPLACE TABLE after AS FROM a_matched;",
+                ),
+                ("more.sql", "CREATE OR REPLACE TABLE more AS FROM a;"),
+            ],
+        );
+        for a_copy in [false, true] {
+            let without = Without::of(dir.path(), a_copy)
+                .unwrap()
+                .expect("it sends rows out");
+            assert_eq!(
+                without.left_out,
+                BTreeSet::from(["match", "after"].map(String::from)),
+                "a copy: {a_copy}"
+            );
+            assert!(
+                !without.manifest.contains("reconcile"),
+                "{}",
+                without.manifest
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_that_runs_a_protocol_that_sends_rows_is_left_to_run() {
+        let parent = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                      - name: nested\n    op: run_protocol@1\n    with:\n      \
+                      protocol: ./child\n";
+        let dir = protocol(
+            parent,
+            &[("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;")],
+        );
+        let child = dir.path().join("child");
+        let grandchild = child.join("deeper");
+        std::fs::create_dir_all(&grandchild).unwrap();
+        let write = |folder: &Path, steps: &str| {
+            std::fs::write(
+                folder.join("arcform.yaml"),
+                format!("name: c\nengine: duckdb\ndb: c.duckdb\n{steps}"),
+            )
+            .unwrap();
+        };
+        let sends =
+            "steps:\n  - name: match\n    op: reconcile@1\n    with:\n      input: a\n      \
+                     column: n\n      output: m\n      service: https://service.example/api\n      \
+                     threshold: 90\n";
+        let quiet = "steps:\n  - name: b\n    sql: models/b.sql\n";
+        let left_out = |a_copy| {
+            let mut writes = false;
+            let without = Without::reading(dir.path(), a_copy, &BTreeSet::new(), &mut writes);
+            assert!(!writes, "no step writes a file");
+            without.map(|without| without.map(|without| without.left_out))
+        };
+        let nested = || Ok(Some(BTreeSet::from(["nested".to_string()])));
+
+        // The child sends rows itself.
+        write(&child, sends);
+        for a_copy in [false, true] {
+            assert_eq!(left_out(a_copy), nested(), "a copy: {a_copy}");
+        }
+        // A Protocol the child runs does.
+        write(&child, "steps:\n  - name: deeper\n    op: run_protocol@1\n    with:\n      protocol: ./deeper\n");
+        write(&grandchild, sends);
+        assert_eq!(left_out(false), nested());
+        // One that cannot be read, or is not a folder beside this one, counts as sending.
+        std::fs::remove_file(child.join("arcform.yaml")).unwrap();
+        assert_eq!(left_out(false), nested());
+        assert!(sends_rows(
+            dir.path(),
+            "run_protocol@1",
+            Some("namespace/name")
+        ));
+        assert!(sends_rows(dir.path(), "run_protocol@1", None));
+
+        // A nested Protocol that sends nothing is run by a preview as before.
+        write(&child, quiet);
+        assert!(!sends_rows(dir.path(), "run_protocol@1", Some("./child")));
+        assert_eq!(left_out(false), Ok(None));
+    }
+
+    #[test]
+    fn a_step_that_reads_a_pack_this_machine_lacks_is_left_to_run_with_what_reads_it() {
+        let steps = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                     - name: addressed\n    op: parse_international_address@1\n    with:\n      \
+                     input: a\n      column: n\n      output: a_addressed\n  \
+                     - name: after\n    sql: models/after.sql\n";
+        let dir = protocol(
+            steps,
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 'x' AS n;"),
+                (
+                    "after.sql",
+                    "CREATE OR REPLACE TABLE after AS FROM a_addressed;",
+                ),
+            ],
+        );
+        // With the pack on this machine, the Protocol runs as it stands.
+        assert!(Without::of(dir.path(), false).unwrap().is_none());
+
+        let packless = BTreeSet::from(["addressed".to_string()]);
+        let mut writes = false;
+        let without = Without::reading(dir.path(), false, &packless, &mut writes)
+            .unwrap()
+            .expect("a step waits for its pack");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["addressed", "after"].map(String::from))
+        );
+        assert!(!writes, "no step writes a file");
+    }
+
+    #[test]
+    fn sql_that_may_write_and_cannot_be_read_holds_the_preview_as_writing() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n",
+            &[("a.sql", "COPY (SELECT 'unterminated) TO 'a.csv';")],
+        );
+        let mut writes = false;
+        let held = Without::reading(dir.path(), false, &BTreeSet::new(), &mut writes);
+        assert!(held.is_err(), "the preview is held");
+        assert!(writes, "since the step may write a file");
+    }
+
+    #[test]
+    fn a_held_preview_says_whether_a_step_writes_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(held(dir.path(), "why", true).log, NOT_PREVIEWED);
+        assert_eq!(held(dir.path(), "why", false).log, NOT_PREVIEWED_ONLY_RUN);
+        assert!(was_not_previewed(NOT_PREVIEWED) && was_not_previewed(NOT_PREVIEWED_ONLY_RUN));
+        assert!(!was_not_previewed("Catalog Error"));
     }
 
     #[test]

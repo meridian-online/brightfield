@@ -1704,8 +1704,9 @@ pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBu
         // tables the last run made, as it does past a refused step file
         // (`an_own_files_protocol_reading_a_secret_still_reopens`).
         Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
-        // So does one whose file-writing step cannot be left out of the preview.
-        Err(log) if log == crate::preview_writes::NOT_PREVIEWED => Ok(None),
+        // So does one whose file-writing step, or step only Run runs, cannot be left out of the
+        // preview.
+        Err(log) if crate::preview_writes::was_not_previewed(&log) => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }

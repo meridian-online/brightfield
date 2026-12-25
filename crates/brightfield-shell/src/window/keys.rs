@@ -208,6 +208,12 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::L)
         }),
+        "ctrl-u" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::U)
+        }),
         // The console's tabs.
         "cmd-shift-l" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))

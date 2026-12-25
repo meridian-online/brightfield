@@ -72,6 +72,7 @@ pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
+pub mod parse_address;
 pub mod parse_xml;
 pub mod patch_rows;
 pub mod pick_survivor;
@@ -581,7 +582,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 62] = [
+pub const OPERATIONS: [(&str, Slot); 63] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -640,6 +641,7 @@ pub const OPERATIONS: [(&str, Slot); 62] = [
     ("read-columnar", read_columnar::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
+    ("parse-address", parse_address::ui),
     ("write-file", unbuilt),
     ("write-delimited", unbuilt),
     ("write-json", unbuilt),

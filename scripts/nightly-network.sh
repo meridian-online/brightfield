@@ -41,6 +41,16 @@
 #       - pre-lock DuckDB extension loading over real core, community, and
 #         Query.Farm extensions installed into a fresh HOME.
 #
+#   crates/brightfield-shell/tests/operator_matching_forms.rs
+#     international_addresses_run_with_the_real_model
+#       - the international address form's step run with libpostal's real
+#         model, which the gate never downloads. The model is fetched first
+#         when the store lacks it (763 MB, 1.9 GB on disk), through
+#         Brightfield's own binary as arc, into the store named below.
+#     splink_runs_and_writes_the_scored_pairs
+#       - the Splink form's step run through `uv`, which resolves Splink from
+#         the network. It needs `uv` on PATH.
+#
 #   the conformance binary, with --require-all
 #       - each published Mosaic example compared with what Mosaic made of it.
 #         Seven read their data with DuckDB's spatial extension, which a
@@ -103,6 +113,16 @@
 #                                refused; a bundle named here never is.
 #   BRIGHTFIELD_BUNDLE_TARGET    the bundle's target triple; default
 #                                aarch64-apple-darwin
+#   BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR
+#                                the asset store libpostal's model is fetched
+#                                into and read from. The nightly names a folder
+#                                of the gate's own here, since its HOME is a
+#                                scratch folder deleted when the run ends and
+#                                the model would otherwise download every
+#                                night. It is set as ARCFORM_ASSETS_DIR for the
+#                                fetch and the one test that reads the model,
+#                                and for nothing else. Unset, both use arc's
+#                                own store under HOME.
 set -u
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -136,12 +156,16 @@ mode="${1:-alarm}"
 # test in the target | how many ignored tests must run. brightfield-shell's
 # targets are suites, one executable for many test files, so a filter there
 # is `<file>::<test>` and is never empty.
+# A fifth field names what the target needs put in place first: `libpostal`
+# fetches the address model and points the test at its store.
 case "$mode" in
   alarm)
     targets=(
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
       "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
+      "international_addresses|-p brightfield-shell --test shell|operator_matching_forms::international_addresses_run_with_the_real_model|1|libpostal"
+      "splink_run|-p brightfield-shell --test shell|operator_matching_forms::splink_runs_and_writes_the_scored_pairs|1"
     )
     ;;
   drift)
@@ -156,12 +180,44 @@ case "$mode" in
     ;;
 esac
 
+# Fetch libpostal's model into the store the address test reads, through
+# Brightfield's own binary run as arc. A pack already installed is left as it
+# is and nothing is downloaded. Returns non-zero when the binary does not build
+# or the fetch fails; the caller fails the step and goes on, so the test then
+# says the pack is absent and the targets after it still run.
+fetch_libpostal() {
+  local log="${tmp}/libpostal-pull.log" code=0
+  cargo build --locked -p brightfield-shell --bin brightfield-shell >"$log" 2>&1 || code=$?
+  if [ "$code" -ne 0 ]; then
+    cat "$log"
+    error "libpostal fetch" "brightfield-shell did not build (cargo exited ${code})"
+    return 1
+  fi
+  local bin="${CARGO_TARGET_DIR:-${root}/target}/debug/brightfield-shell"
+  # shellcheck disable=SC2086
+  env ${store_env[@]+"${store_env[@]}"} BRIGHTFIELD_RUN_AS_ARC=1 NO_COLOR=1 \
+    "$bin" assets pull libpostal --json >"$log" 2>&1 || code=$?
+  cat "$log"
+  if [ "$code" -ne 0 ]; then
+    error "libpostal fetch" "assets pull libpostal exited ${code} - read the log above"
+    return 1
+  fi
+}
+
+# ARCFORM_ASSETS_DIR for the commands that read libpostal's model, when the
+# caller names a store; empty otherwise, and arc uses its own.
+store_env=()
+if [ -n "${BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR:-}" ]; then
+  mkdir -p "$BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR"
+  store_env=("ARCFORM_ASSETS_DIR=${BRIGHTFIELD_LIBPOSTAL_ASSETS_DIR}")
+fi
+
 failed=0
 total=0
 expected_total=0
 
 for entry in "${targets[@]}"; do
-  IFS='|' read -r label selector filter expected <<<"$entry"
+  IFS='|' read -r label selector filter expected needs <<<"$entry"
   expected_total=$((expected_total + expected))
   log="${tmp}/ignored-${label}.log"
 
@@ -171,9 +227,15 @@ for entry in "${targets[@]}"; do
   # The exit code is captured, never masked: no pipe into head/tail, output
   # redirected to a file, the code kept in a variable and the file printed
   # afterwards.
+  target_env=()
+  if [ "${needs:-}" = libpostal ]; then
+    fetch_libpostal || failed=1
+    target_env=(${store_env[@]+"${store_env[@]}"})
+  fi
+
   code=0
   # shellcheck disable=SC2086
-  cargo test --locked $selector -- ${filter_args[@]+"${filter_args[@]}"} --ignored --test-threads=1 >"$log" 2>&1 || code=$?
+  env ${target_env[@]+"${target_env[@]}"} cargo test --locked $selector -- ${filter_args[@]+"${filter_args[@]}"} --ignored --test-threads=1 >"$log" 2>&1 || code=$?
   cat "$log"
 
   ran=$(executed "$log")
