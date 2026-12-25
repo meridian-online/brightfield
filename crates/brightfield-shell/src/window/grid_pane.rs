@@ -1182,6 +1182,26 @@ impl MeridianApp {
         true
     }
 
+    /// **Copy from the grid**: put what `verb`, one of
+    /// [`crate::grid_copy::COPY_VERBS`], names on the clipboard and say so in a
+    /// toast, or say why it was not copied. Answers whether it copied.
+    pub(super) fn copy_from_grid(&mut self, ctx: &egui::Context, verb: &str) -> bool {
+        let copied = match self.availability_of(verb) {
+            Some(brightfield_keys::Availability::Missing(sentence)) => Err(sentence),
+            _ => self.charts.doc.copy_from_grid(verb),
+        };
+        let toast = match &copied {
+            Ok(copied) => {
+                ctx.copy_text(copied.text.clone());
+                Toast::new(Severity::Success, copied.said.clone())
+            }
+            Err(why) => Toast::new(Severity::Info, why.clone()),
+        };
+        self.toasts.push(toast);
+        ctx.request_repaint();
+        copied.is_ok()
+    }
+
     /// The columns of the step's preview the grid shows, while the canvas is on the grid of a
     /// node other than the held table and the preview has been read, with that node: a kept or
     /// recorded step that no run has made. `None` otherwise, a statement being typed included, whose rows

@@ -39,6 +39,8 @@ use meridian_design::marks::{MarkShape, StepMark};
 use crate::ink::ink;
 use crate::text::{draw_text, TextAnchor, LABEL_SIZE};
 
+pub mod detail;
+
 /// Every colour this module paints, resolved for one mode.
 ///
 /// The scene used to hold thirteen `const Color`s read straight off

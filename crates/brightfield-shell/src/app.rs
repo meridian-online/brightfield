@@ -500,6 +500,8 @@ pub struct ChartDoc {
     /// `grid_foot` and `PendingWork` on Save
     /// (`diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on_op`).
     pub(crate) ephemeral_grid_condition: Option<String>,
+    /// The marks on the rows of the table the grid is on ([`crate::row_marks`]).
+    pub(crate) row_marks: crate::row_marks::RowMarks,
     /// Set when the applied view has just become fully recorded, or a kept
     /// statement has been recorded, so the window takes on the Protocol the
     /// folder now holds; see [`Self::take_pending_settled`].
@@ -987,6 +989,7 @@ impl ChartDoc {
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
             ephemeral_grid_condition: None,
+            row_marks: crate::row_marks::RowMarks::default(),
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1106,6 +1109,7 @@ impl ChartDoc {
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
             ephemeral_grid_condition: None,
+            row_marks: crate::row_marks::RowMarks::default(),
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1298,6 +1302,7 @@ impl ChartDoc {
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
         self.ephemeral_grid_condition = None;
+        self.row_marks.clear();
         self.views_are_steps = true;
         self.unread_chart = None;
         self.generated_text_saved = false;

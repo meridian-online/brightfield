@@ -1049,6 +1049,16 @@ impl Walker {
                     );
                     continue;
                 }
+                if let ("text", Some((func, column))) = (key.as_str(), &b.label) {
+                    options.insert(
+                        key.clone(),
+                        ValueOrParamRef::Value(SpecValue::Aggregate {
+                            func: *func,
+                            column: column.clone(),
+                        }),
+                    );
+                    continue;
+                }
             }
             if let Some(s) = &sort {
                 if key == "sort" {

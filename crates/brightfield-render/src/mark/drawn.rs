@@ -17,7 +17,7 @@ use crate::text::measure_width;
 
 use super::bar::bar_spans;
 use super::dot::{dot_position, DotRadius};
-use super::text::{column_as_labels, TEXT_MARK_SIZE};
+use super::text::{column_as_labels, printed, TEXT_MARK_SIZE};
 use super::{
     column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
     RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
@@ -413,7 +413,7 @@ fn rules(
 /// baseline the label is drawn at.
 fn labels(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
     let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let labels = column_as_labels(batch, map.get(Channel::Text)?)?;
+    let labels = printed(batch, map.get(Channel::Text)?)?;
     let (dx, dy) = (map.dx().unwrap_or(0.0), map.dy().unwrap_or(0.0));
     let size = map.font_size().unwrap_or(TEXT_MARK_SIZE);
     Some(
@@ -457,6 +457,33 @@ mod tests {
 
     fn numbers(values: &[Option<f64>]) -> ArrayRef {
         Arc::new(Float64Array::from(values.to_vec()))
+    }
+
+    /// A label worked out over a group is picked by the box of the rounded
+    /// figure it prints.
+    #[test]
+    fn a_summarised_label_is_picked_where_it_is_printed() {
+        let label = crate::channel::AGGREGATE_LABEL_COL;
+        let batch = RecordBatch::try_from_iter([
+            ("x", numbers(&[Some(1.0)])),
+            ("y", numbers(&[Some(2.0)])),
+            (label, numbers(&[Some(3.669_266_770_670_8)])),
+        ])
+        .expect("one row");
+        let mut map = ChannelMap::new();
+        for (channel, column) in [(Channel::X, "x"), (Channel::Y, "y"), (Channel::Text, label)] {
+            map.insert(channel, column.to_string());
+        }
+        let scales = infer_scales(&batch, &map, X, Y);
+        let drawn = elements(MarkKind::Text, &batch, &map, &scales);
+        let [Element {
+            outline: Outline::Box(rect),
+            ..
+        }] = drawn.as_slice()
+        else {
+            panic!("one label, one box");
+        };
+        assert!((rect.width() - measure_width("3.67", TEXT_MARK_SIZE)).abs() < 1e-6);
     }
 
     /// A mark, its columns, the channels they are on, and the rows it draws.
