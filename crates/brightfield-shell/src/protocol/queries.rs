@@ -600,7 +600,7 @@ impl ProtocolModel {
 
     /// The effective [`RunState`] for `step`, combining the adopted run
     /// contract's recorded outcome with [`EditOverlay`] staleness. Unsaved
-    /// typed steps always report [`RunState::NeverRun`].
+    /// typed steps report [`RunState::NeverRun`].
     #[must_use]
     pub fn step_run_state(&self, step: &str) -> RunState {
         if self.typed.contains_key(step) {
@@ -656,8 +656,8 @@ impl ProtocolModel {
     /// is stale from a subsequent edit.
     ///
     /// Pass `cache` from [`crate::window::MeridianApp`] so recursive directory
-    /// file counts are computed at most once per `(full_path, run_id)` rather
-    /// than on every UI frame.
+    /// file counts are computed once per `(full_path, run_id)` rather than
+    /// re-walked across UI frames.
     #[must_use]
     pub fn sink_output_summary(
         &self,
