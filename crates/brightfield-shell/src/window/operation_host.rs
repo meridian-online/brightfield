@@ -108,8 +108,21 @@ fn static_key(key: &str) -> &'static str {
     leaked
 }
 
+/// The value an operation that writes a file takes its destination as: the one arc marks
+/// as an output, which is `path` where arc marks none.
+pub(super) fn destination_key(description: &OperationDescription) -> &'static str {
+    description
+        .parameters
+        .iter()
+        .find(|p| p.shape == crate::operation::ValueShape::OutputPath)
+        .map_or("path", |p| static_key(&p.key))
+}
+
 /// The draft that corrects a kept step of `spec`'s, begun from what it asked arc to record.
-fn correcting(spec: &'static OperationUi, request: &crate::operation::StepRequest) -> Draft {
+pub(super) fn correcting(
+    spec: &'static OperationUi,
+    request: &crate::operation::StepRequest,
+) -> Draft {
     Draft {
         long_name: spec.long_name,
         on: request.on.clone(),
@@ -183,7 +196,7 @@ pub(super) struct Picking {
 }
 
 /// A table the spine handed an operation, with its columns.
-type Taken = (String, Vec<String>);
+pub(super) type Taken = (String, Vec<String>);
 
 /// What an operation that matches columns by name says when no other table
 /// shares a column's name with the table in front.
@@ -433,6 +446,9 @@ pub(super) struct OperationHost {
     /// Saved operator step waiting for its operator's `arc operation describe`
     /// worker answer before **Edit step** opens its form.
     pending_operator_edit: Option<(String, String)>,
+    /// Slots a test adds to the built ones, for an operation the window has no form
+    /// for yet ([`MeridianApp::with_operation_slot`]).
+    pub(super) extra_slots: Vec<&'static OperationUi>,
 }
 
 impl OperationHost {
@@ -467,6 +483,7 @@ impl OperationHost {
             pending_join_key_proposal: false,
             pending_operator_start: None,
             pending_operator_edit: None,
+            extra_slots: Vec::new(),
         }
     }
 
@@ -700,7 +717,7 @@ impl MeridianApp {
     /// plain name DuckDB does not read as a word, and quoted otherwise. A
     /// column this cannot ask the session about is quoted, which costs looks
     /// and reads the right column.
-    fn quoted_columns(&mut self, columns: &[String]) -> BTreeMap<String, String> {
+    pub(super) fn quoted_columns(&mut self, columns: &[String]) -> BTreeMap<String, String> {
         let mut spelled = BTreeMap::new();
         if let Some(coordinator) = self.charts.doc.live_coordinator() {
             let session = coordinator.session();
@@ -716,7 +733,10 @@ impl MeridianApp {
 
     /// arc's description of `long_name`, once it has come: `Err` with the
     /// sentence to say while it has not, or when arc gave no description.
-    fn description_of(&mut self, long_name: &str) -> Result<OperationDescription, String> {
+    pub(super) fn description_of(
+        &mut self,
+        long_name: &str,
+    ) -> Result<OperationDescription, String> {
         let Some(runner) = self.runner.clone() else {
             return Err(format!(
                 "{} records through arc, and this window was started without it.",
@@ -811,18 +831,20 @@ impl MeridianApp {
         start: Start,
         column: Option<String>,
     ) -> bool {
-        self.start_operation_taking(ctx, spec, start, column, None)
+        self.start_operation_taking(ctx, spec, start, column, None, None)
     }
 
     /// [`Self::start_operation`], with the tables the spine took for it once
-    /// it has: `None` for a start that has not asked the spine.
-    fn start_operation_taking(
+    /// it has, and where it writes once the Destination modal has answered:
+    /// `None` for a start that has not asked them.
+    pub(super) fn start_operation_taking(
         &mut self,
         ctx: &egui::Context,
         spec: &'static OperationUi,
         start: Start,
         column: Option<String>,
         taken: Option<Vec<Taken>>,
+        destination: Option<crate::destination_picker::ChosenDestination>,
     ) -> bool {
         // A file is brought in through the sources browser, which begins no draft, so one
         // being made is left as it is. Over a Protocol that takes no sources, the browser's
@@ -968,6 +990,15 @@ impl MeridianApp {
         if let (Some(role), None, None) = (spine_role, &taken, &corrects) {
             return self.open_pick(ctx, spec, (start, role), column, &description, &cx);
         }
+        // An operation that writes a file asks where before its form opens. A kept step
+        // being corrected holds its destination already.
+        let writes = start
+            .destination()
+            .or_else(|| spec.starts.iter().find_map(|s| s.destination()));
+        if let (Some(options), None, None) = (writes, &destination, &corrects) {
+            self.ask_destination_to_start(ctx, options, &front.table, (spec, start, column, taken));
+            return true;
+        }
         let model = taken.as_ref().and_then(|_| self.relationship_model());
         // Each name a draft may write as SQL: the table's columns, and for an
         // operation the spine fed, the tables taken and their columns, with the
@@ -1013,6 +1044,9 @@ impl MeridianApp {
                 return false;
             }
         };
+        if let Some(chosen) = &destination {
+            draft.set(destination_key(&with.description), chosen.path.clone());
+        }
         let base_table = draft.on.as_deref().unwrap_or(&front.table);
         let later_steps: BTreeSet<&str> = corrects
             .as_ref()
@@ -1100,6 +1134,10 @@ impl MeridianApp {
         } else {
             None
         };
+        // A kept step being corrected was given its destination, and the credentials
+        // picked with it, when it was first made.
+        let destination =
+            destination.or_else(|| corrects.as_ref().and_then(|step| step.destination.clone()));
         self.begin_making(
             ctx,
             Making {
@@ -1115,6 +1153,9 @@ impl MeridianApp {
                 answer: None,
                 form_event: operation_ui::FormEvent::None,
                 patch,
+                protocol_dir: self.held_protocol_dir(),
+                destination,
+                edits: None,
             },
         )
     }
@@ -1371,7 +1412,7 @@ impl MeridianApp {
     /// **Begin making `making`**: start the reads of its draft over the Protocol
     /// (less the kept step it corrects), and open the rail on its form when it has
     /// one. Whether it began; when it did not, the status band says why.
-    fn begin_making(&mut self, ctx: &egui::Context, mut making: Making) -> bool {
+    pub(super) fn begin_making(&mut self, ctx: &egui::Context, mut making: Making) -> bool {
         let (spec, draft) = (making.spec, &making.draft);
         let Some(source) = self.typed_source(making.corrects.as_deref()) else {
             self.say_operation(
@@ -1491,6 +1532,9 @@ impl MeridianApp {
         if let Some(name) = &making.corrects {
             return name.clone();
         }
+        if let Some(edit) = &making.edits {
+            return edit.step.clone();
+        }
         let model = &self.protocol.doc.model;
         let mut taken: BTreeSet<String> = model
             .generated()
@@ -1590,7 +1634,7 @@ impl MeridianApp {
 
     /// Stop making the operation and keep no step: the reads end, the grid
     /// goes back to what it showed, and the rail a form moved goes back.
-    fn drop_making(&mut self, ctx: &egui::Context) {
+    pub(super) fn drop_making(&mut self, ctx: &egui::Context) {
         self.drop_making_inner(ctx, false);
     }
 
@@ -1647,6 +1691,10 @@ impl MeridianApp {
         let Some(making) = self.charts.doc.making().cloned() else {
             return false;
         };
+        // A saved step open in its form is written in place, and keeps no new step.
+        if making.edits.is_some() {
+            return self.save_sink_edit(ctx);
+        }
         if let Some(patch) = &making.patch {
             if let Some(why) = &patch.key_uniqueness_error {
                 self.say_operation(ctx, why.clone());
@@ -1719,6 +1767,7 @@ impl MeridianApp {
                 column_types: p.column_types.clone(),
             });
         let join_config = self.active_join_draft_commit_config(&answer.name);
+        let destination = making.chosen_destination();
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
         if !self.keep_draft_with_extras(
@@ -1730,6 +1779,7 @@ impl MeridianApp {
                 extensions: answer.model.extensions,
                 patch: patch_step,
                 join_config,
+                destination,
             },
         ) {
             return false;
@@ -2045,6 +2095,9 @@ impl MeridianApp {
                 }
             }
             Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
+            Some(operation_ui::FormEvent::BrowseDestination(key, ask)) => {
+                self.ask_destination_of_draft(ctx, key, ask);
+            }
             Some(operation_ui::FormEvent::Changed) if self.operation.pending_join_key_proposal => {
                 let user_set_keys = self.charts.doc.making().is_some_and(|m| {
                     m.spec.long_name == "join-tables"
@@ -2174,7 +2227,9 @@ impl MeridianApp {
         // kept saves the rest. The first draft of an operation kept at once is kept by
         // its own handler below, which says what it did or declines a dedupe that
         // found nothing, so the save waits for that.
-        let at_once = making.spec.keeps == Keeps::AtOnce && making.corrects.is_none();
+        let at_once = making.spec.keeps == Keeps::AtOnce
+            && making.corrects.is_none()
+            && making.edits.is_none();
         let mut save_after = false;
         if let Some(armed) = &self.operation.pending_keep {
             let edited = *armed != making.draft;
@@ -2225,8 +2280,7 @@ impl MeridianApp {
                         answer.model.model,
                         super::typed::DraftExtras {
                             extensions: answer.model.extensions,
-                            patch: None,
-                            join_config: None,
+                            ..Default::default()
                         },
                     ) {
                         // An operation with a form opens its kept step in it, to refine
@@ -3074,7 +3128,7 @@ impl MeridianApp {
         self.end_pick(ctx);
         match op_target {
             Ok((spec, start, column)) => {
-                self.start_operation_taking(ctx, spec, start, column, Some(taken));
+                self.start_operation_taking(ctx, spec, start, column, Some(taken), None);
             }
             Err(slot) => {
                 self.start_operator_taking(slot, ctx, Some(taken));
@@ -3702,6 +3756,7 @@ impl MeridianApp {
             extensions: Vec::new(),
             join_config: None,
             command: None,
+            destination: None,
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -4299,8 +4354,7 @@ impl MeridianApp {
             answer.model.model,
             super::typed::DraftExtras {
                 extensions: answer.model.extensions,
-                patch: None,
-                join_config: None,
+                ..Default::default()
             },
         ) {
             self.drop_by_example_form(ctx);
@@ -5035,6 +5089,14 @@ impl MeridianApp {
                 }
                 crate::secrets_picker::PickerAction::Picked(_) => {}
             }
+        }
+        if let Some((key, ask)) = self
+            .charts
+            .doc
+            .making_operator_mut()
+            .and_then(|making| making.destination_ask.take())
+        {
+            self.ask_destination_of_operator(ctx, key, ask);
         }
         let asked = self.charts.doc.making_operator_mut().map(|making| {
             std::mem::replace(

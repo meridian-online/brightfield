@@ -291,6 +291,14 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
                     taken = self.toggle_stored_values(ctx);
                 }
+                // The grid's cells on the clipboard, over a table or a step's preview.
+                Request::Verb(verb) if crate::grid_copy::COPY_VERBS.contains(&verb.as_str()) => {
+                    taken = self.copy_from_grid(ctx, verb.as_str());
+                }
+                // The marks on the grid's rows.
+                Request::Verb(verb) if crate::row_marks::MARK_VERBS.contains(&verb.as_str()) => {
+                    taken = self.mark_verb(ctx, verb.as_str());
+                }
                 Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
                     taken = self.open_console_tab(ctx, verb.as_str());
                 }
@@ -353,6 +361,16 @@ impl MeridianApp {
                     );
                     if taken {
                         self.open_add_to_dashboard();
+                    }
+                }
+                // A paste is the window's: the clipboard's text comes back on a later frame.
+                Request::Verb(verb) if verb.as_str() == crate::paste_table::PASTE_TABLE => {
+                    taken = matches!(
+                        self.availability_of(crate::paste_table::PASTE_TABLE),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.ask_for_paste(ctx);
                     }
                 }
                 // The open places are the window's for the same reason.

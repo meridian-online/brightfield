@@ -46,7 +46,7 @@ Brightfield bundles Natural Earth's 1:110m `admin_0_countries` dataset as two Pa
 
 `dashboard::country_column` finds a country column in two passes, matching the pattern `coordinate_pair` uses for point maps:
 
-1. **FineType label:** `geography.location.country_code` yields `CountryForm::Alpha2`; `geography.location.country` yields `CountryForm::Name`. (Three-letter ISO code typing is tracked in FineType; until it lands, three-letter columns are detected by name or value length.)
+1. **FineType label:** `geography.location.country_code` yields `CountryForm::Alpha2`; `geography.location.country` yields `CountryForm::Name`. (FineType types three-letter codes as `geography.location.country_code_alpha3`. `country_column` does not read that label yet, so three-letter columns are detected by name or value length.)
 2. **Column name (case-insensitive):** `iso2`, `iso_a2` and `country_code` yield `Alpha2`; `iso3`, `iso_a3` and `country_iso3` yield `Alpha3`; `country`, `country_name` and `nation` yield `Name`. When a `country_code` column is chosen, `boundaries::values_are_three_long` checks its non-blank trimmed values and switches to `Alpha3` if every value has length 3.
 
 ### Offer, choice and undo
@@ -93,7 +93,7 @@ Performance is pinned by `crates/brightfield-engine/tests/geo_key_timing.rs`: ov
 
 ### Crossfiltering and tips
 
-- **`select: toggle` on `geo` layers:** `vocab.rs` keeps `InteractorKind::Toggle` unimplemented in general, while `crates/brightfield-spec/src/parse/walk.rs` (`in_geo_plot`), `crates/brightfield-spec/src/analysis.rs` (`BrushKind::Shape`) and `crates/brightfield-conformance/src/support.rs` allow it on `geo` plots (other marks keep their existing warning). Clicking a country hit-tests `GeoRenderer`'s projected paths (`geo_feature_at`) and, through `chart_item.rs` and `pipeline/{handles,live}.rs` (`ShapeLayer`, `LiveDashboard::shape_clause`), publishes `"<source_column>" IN (...)` containing every distinct value in the table whose matched key equals that country's code. Two spellings of one country (such as `UK` and `United Kingdom`) both select together, and sibling plots reading the original unjoined table filter without moving onto `<table>_countries`. Clicking the selected country again or pressing Escape clears the clause.
+- **`select: toggle` on `geo` layers:** a `toggle` that names no `channels` on a `geo` plot is a click on a shape (`BrushKind::Shape` in `crates/brightfield-spec/src/analysis.rs`). On any other plot, or with `channels`, it chooses the clicked mark's own values (`docs/chart-interactions.md`). Clicking a country hit-tests `GeoRenderer`'s projected paths (`geo_feature_at`) and, through `chart_item.rs` and `pipeline/{handles,live}.rs` (`ShapeLayer`, `LiveDashboard::shape_clause`), publishes `"<source_column>" IN (...)` containing every distinct value in the table whose matched key equals that country's code. Two spellings of one country (such as `UK` and `United Kingdom`) both select together, and sibling plots reading the original unjoined table filter without moving onto `<table>_countries`. Clicking the selected country again or pressing Escape clears the clause.
 - **Following other plots:** the `geo` layer's `filterBy:` re-queries under clauses from other plots on the page (such as a ranked country bar's `toggleY` or a time brush), with crossfilter self-exclusion.
 - **Hover tip:** shows the country's `name` and aggregate value, or `name` alone when the layer has a non-aggregate colour fill.
 
@@ -122,8 +122,8 @@ The chart shelf's colour scale row offers both after `linear`, `diverging` and `
 
 ## Shipped starts
 
-- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`, revision 7): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
-- **Online Retail II** (`examples/starts/online-retail-ii`, revision 3): includes `countries`, `country_names`, the `retail_orders_countries` join step, `model.ossie.yaml`, and a log-scaled choropleth of orders by country beside its "Orders, by country (top eight)" bar, both wired to `$sel`. A log scale is used because the United Kingdom holds roughly nine orders in ten, so a linear scale leaves every other country near the bottom of the ramp. Aliases match `EIRE`, `RSA` and `USA`; unmatched values (such as `Unspecified`, `European Community` and small territories outside 1:110m) appear in the unmatched note.
+- **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).
+- **Online Retail II** (`examples/starts/online-retail-ii`): includes `countries`, `country_names`, the `retail_orders_countries` join step, `model.ossie.yaml`, and a log-scaled choropleth of orders by country beside its "Orders, by country (top eight)" bar, both wired to `$sel`. A log scale is used because the United Kingdom holds roughly nine orders in ten, so a linear scale leaves every other country near the bottom of the ramp. Aliases match `EIRE`, `RSA` and `USA`; unmatched values (such as `Unspecified`, `European Community` and small territories outside 1:110m) appear in the unmatched note.
 
 ## Design rulings (Hugh, 2026-11-26)
 

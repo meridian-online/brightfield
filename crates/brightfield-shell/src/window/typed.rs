@@ -65,6 +65,9 @@ pub(crate) struct DraftExtras {
     pub(crate) extensions: Vec<String>,
     pub(crate) patch: Option<crate::typed_sql::PatchStep>,
     pub(crate) join_config: Option<crate::typed_sql::KeptJoinStep>,
+    /// Where the step writes, with the saved credential set picked for it
+    /// ([`TypedStep::destination`]).
+    pub(crate) destination: Option<crate::destination_picker::ChosenDestination>,
 }
 
 impl MeridianApp {
@@ -589,6 +592,7 @@ impl MeridianApp {
                 join_config: None,
                 command: None,
                 extensions: Vec::new(),
+                destination: None,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -629,6 +633,7 @@ impl MeridianApp {
             extensions,
             patch,
             join_config,
+            destination,
         } = extras;
         if !self.charts.doc.views_are_steps() {
             self.notifications.raise(
@@ -705,6 +710,7 @@ impl MeridianApp {
             self.charts
                 .doc
                 .replace_draft(&name, request, model, extensions, patch, join_config);
+            self.charts.doc.set_kept_destination(&name, destination);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -718,6 +724,7 @@ impl MeridianApp {
                 join_config,
                 command: None,
                 extensions,
+                destination,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -826,6 +833,7 @@ impl MeridianApp {
                 join_config: None,
                 command: None,
                 extensions: Vec::new(),
+                destination: None,
             });
         }
         self.lay_out_typed_steps();

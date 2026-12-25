@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
+use brightfield_shell::destination_picker;
 use brightfield_shell::operator_form::{create_notice, field_id, OperatorFormMode};
 use brightfield_shell::operator_ui::{
-    slug_step_name, with_test_slots, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage,
+    slug_step_name, with_test_slots, OperatorBegin, OperatorDraft, OperatorFieldCx, OperatorStart,
+    OperatorUi, Stage,
 };
 use brightfield_shell::protocol::OFFLINE_VAR;
 use brightfield_shell::run::Runner;
@@ -397,6 +399,111 @@ fn table_scoped_operator_from_palette_prefills_validates_keeps_on_enter_and_save
             manifest.contains("build/orders.parquet"),
             "saved manifest must hold dest:\n{manifest}"
         );
+    });
+}
+
+fn parquet_dest_field(key: &str, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) -> bool {
+    key == "dest" && destination_picker::operator_field(key, cx, ui, "parquet", false)
+}
+
+/// The export slot with its destination drawn by the shared picker.
+static PARQUET_PICKED_SLOT: OperatorUi = OperatorUi {
+    op_name: "parquet_export",
+    op_ref: "parquet_export@1",
+    verb: "op-parquet-export",
+    stage: Stage::Publish,
+    icon: "download",
+    start: OperatorStart::Table { role: "input" },
+    binding_specs: &[],
+    defaults: parquet_defaults,
+    field_widget: Some(parquet_dest_field),
+    name_rule: parquet_name,
+};
+
+#[test]
+fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
+    let (_held, root) = isolate("operator_destination");
+    let folder = root.join("sales");
+    std::fs::create_dir_all(&folder).expect("data dir");
+    let csv = folder.join("orders.csv");
+    std::fs::write(&csv, "id,amount\n1,10\n2,20\n").expect("orders.csv");
+
+    static SLOTS: [&OperatorUi; 1] = [&PARQUET_PICKED_SLOT];
+    with_test_slots(&SLOTS, || {
+        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
+        let mut win = Window::over(boot, &root.join("history"), runner());
+        let ctx = win.ctx.clone();
+        assert!(win.app.start_operator("op-parquet-export", &ctx));
+        win.wait_for_operator_form();
+        assert!(
+            win.text_pos(destination_picker::BROWSE_REMOTE).is_none(),
+            "an operator writes only inside the Protocol's folder"
+        );
+
+        let browse = win
+            .text_pos(destination_picker::BROWSE)
+            .expect("the destination has a Browse button");
+        win.click(browse);
+        assert_eq!(win.app.open_overlay(), Some("destination"));
+        let held = win.app.held_protocol_dir().expect("a Protocol folder");
+        let modal = win.app.destination_modal_mut().expect("the modal");
+        assert_eq!(modal.local_path(), "build/orders.parquet");
+
+        // Neither a path elsewhere nor one that climbs out can be continued with.
+        for outside in ["elsewhere/all.parquet", "elsewhere/../../all.parquet"] {
+            modal.take_local_pick(&root.join(outside), Some(&held));
+            assert_eq!(
+                modal.destination(Some(&held)),
+                Err(destination_picker::INSIDE_ONLY)
+            );
+            assert_eq!(modal.outside(Some(&held)), None, "no folder is asked for");
+        }
+        win.settle();
+        let go = win
+            .text_pos(destination_picker::CONTINUE)
+            .expect("Continue is drawn");
+        win.click(go);
+        assert_eq!(win.app.open_overlay(), Some("destination"));
+        assert!(win.text_pos(destination_picker::INSIDE_ONLY).is_some());
+
+        let modal = win.app.destination_modal_mut().expect("the modal");
+        modal.take_local_pick(&held.join("out/all.parquet"), Some(&held));
+        win.settle();
+        let go = win
+            .text_pos(destination_picker::CONTINUE)
+            .expect("Continue is drawn");
+        win.click(go);
+
+        assert_eq!(win.app.open_overlay(), None);
+        let making = win.app.making_operator().expect("the form is still open");
+        assert_eq!(
+            making.draft.with.get("dest"),
+            Some(&serde_json::json!("out/all.parquet"))
+        );
+        assert!(making.can_keep(), "{:?}", making.first_fault());
+
+        // The form holds a path typed in its own field to the same rule.
+        let elsewhere = root.join("all.parquet").to_string_lossy().into_owned();
+        let as_address = format!("file://{}/out/all.parquet", held.display());
+        for (path, keeps) in [
+            (elsewhere.as_str(), false),
+            ("s3://bucket/all.parquet", false),
+            (as_address.as_str(), false),
+            ("out/again.parquet", true),
+            ("~/all.parquet", false),
+            ("../all.parquet", false),
+            ("out/all.parquet", true),
+        ] {
+            let making = win.app.making_operator_mut().expect("the form is open");
+            making.take_destination("dest", path);
+            win.settle();
+            let making = win.app.making_operator().expect("the form is open");
+            assert_eq!(making.can_keep(), keeps, "{path}");
+            if !keeps {
+                let why = making.first_fault().expect("a refusal");
+                assert!(why.contains(destination_picker::INSIDE_ONLY), "{why}");
+            }
+        }
     });
 }
 

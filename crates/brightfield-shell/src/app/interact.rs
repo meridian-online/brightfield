@@ -2,7 +2,8 @@
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
-use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::analysis::{undeclared_filter_selections, ComponentPath};
+use brightfield_sql::emit::selection_node;
 use brightfield_workbench::Activity;
 
 use super::controls::readable_clause;
@@ -15,25 +16,24 @@ use crate::pipeline::{IntervalControl, LiveDashboard, MarkFault};
 /// brush: the clause filters every chart, and only the grid retracts it.
 pub const GRID_CONTRIBUTOR: &str = "grid";
 
-/// The names of the conjunctive selections `spec` declares (`select:
-/// crossfilter` or `select: intersect`). Both combine contributors with `AND`,
-/// so publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them
-/// and conjoins cleanly with any subsequent brush.
+/// The names of `spec`'s conjunctive selections: those it declares `select:
+/// crossfilter` or `select: intersect`, then the undeclared ones a chart
+/// filters by, which are `intersect` ([`selection_node`]). Both combine
+/// contributors with `AND`, so publishing [`GRID_CONTRIBUTOR`] into them
+/// narrows charts reading them and conjoins cleanly with any subsequent brush.
 pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
-    use brightfield_spec::ast::ParamNode;
     use brightfield_spec::vocab::SelectionResolution;
     spec.params
-        .iter()
-        .filter_map(|(name, node)| match node {
-            ParamNode::Selection(sel)
-                if matches!(
-                    sel.select,
+        .keys()
+        .cloned()
+        .chain(undeclared_filter_selections(spec))
+        .filter(|name| {
+            selection_node(spec, name).is_some_and(|node| {
+                matches!(
+                    node.select,
                     SelectionResolution::Crossfilter | SelectionResolution::Intersect
-                ) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
+                )
+            })
         })
         .collect()
 }
@@ -171,6 +171,40 @@ impl ChartDoc {
         contributor: &ComponentPath,
     ) -> Option<brightfield_engine::SqlPredicate> {
         self.live.as_ref()?.held_clause(name, contributor).cloned()
+    }
+
+    /// Keep the rectangle a region was drawn as with the session that holds its
+    /// clause.
+    pub(crate) fn keep_region(&mut self, region: crate::chart_item::RegionDrawn) {
+        if let Some(live) = self.live.as_mut() {
+            live.keep_region(region);
+        }
+    }
+
+    /// The rectangles of the regions drawn on this document's session.
+    pub(crate) fn regions_drawn(&self) -> &[crate::chart_item::RegionDrawn] {
+        self.live.as_ref().map_or(&[], |live| live.regions_drawn())
+    }
+
+    /// The clause a click on `contributor`'s marks adds to or takes from, see
+    /// [`LiveDashboard::standing_clause`].
+    #[must_use]
+    pub fn standing_clause(
+        &self,
+        name: &str,
+        contributor: &ComponentPath,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        self.live
+            .as_ref()?
+            .standing_clause(name, contributor)
+            .cloned()
+    }
+
+    /// What the plain value `name` is set to now, or `None` with no live
+    /// session.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&brightfield_spec::ast::SpecValue> {
+        self.live.as_ref()?.param_value(name)
     }
 
     /// The selection a click at raster-local `p` on plot `plot` makes on a
@@ -373,6 +407,12 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Under a `single` selection this clause replaced the others.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 // A gesture that lands clears the last one that did not: the
                 // fault describes the picture on screen, and this is a new one.
                 self.interaction_fault = None;

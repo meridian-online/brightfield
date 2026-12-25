@@ -88,12 +88,13 @@ struct Args {
     /// The window's half of the flag `brightfield-shot` carries, so the live
     /// surface and the captures are judged at the same rate.
     ///
-    /// A plot with a band axis or a sequential ramp is REFUSED before the
-    /// window opens — those domains are read off the rows that were drawn and
-    /// the unsampled query's value set does not put them back, so the sampled
-    /// render would place or colour a value differently from the complete one
-    /// under a notice that mentions only the dropped rows. A colour channel is
-    /// drawn, in the complete render's colours.
+    /// A band axis, a list of colours and a linear, logarithmic or stepped
+    /// colour scale are drawn as the complete render draws them, from what was
+    /// measured over the unsampled rows. A plot is REFUSED before the window
+    /// opens when one of those could not be measured, when a sampled mark feeds
+    /// a quantile colour scale, or when it has an opacity column or a radius
+    /// column without both `rDomain` and `rRange`: the sampled render would
+    /// draw a value differently from the complete one.
     force_sample: Option<brightfield_sql::ir::SampleRate>,
 }
 
@@ -155,10 +156,13 @@ Options:
                                   (default: render-proof/live-screenshot.png).
   --force-sample <N>              Draw one row in N (a power of two) through the
                                   pushed-down sampling clause, with the notice
-                                  in the plot's own ink. Refuses a plot with a
-                                  band axis or a sequential ramp, and refuses a
-                                  data file, whose dashboard has no authored
-                                  plot to push the rate into.
+                                  in the plot's own ink. Refuses a quantile colour
+                                  scale over the sampled rows, an axis or colour
+                                  scale that could not be measured over every
+                                  row, an opacity column, a radius column without
+                                  both rDomain and rRange, and a data file, whose
+                                  dashboard has no authored plot to push the
+                                  rate into.
   --shot-after <N>                Render N frames, capture the window to
                                   --shot-out, then exit. Exit 0 means the PNG
                                   landed; for unattended smoke tests.

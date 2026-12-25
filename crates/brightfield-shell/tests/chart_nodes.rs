@@ -55,12 +55,13 @@ fn a_saved_chart_comes_back_on_reopen_as_a_spine_row_under_its_table() {
             )
         });
     assert_eq!(rows[at].kind, "chart");
-    assert_eq!(rows[at].depth, 0);
     let table = rows
         .iter()
         .position(|r| r.label == "prices" && r.kind == "table")
         .expect("the table's row");
     assert!(table < at, "the chart follows the table's rows");
+    // Each is a row directly under its own stage's header.
+    assert_eq!((rows[table].depth, rows[at].depth), (1, 1));
 }
 
 #[test]

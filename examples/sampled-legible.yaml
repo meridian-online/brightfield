@@ -35,9 +35,8 @@ meta:
     and the correct nesting draw identical points there. Measured in
     `brightfield-engine`'s `sample_determinism` tests.
 
-    Continuous x and y only. `--force-sample` refuses a plot with a band axis
-    or a sequential ramp, because those domains are read off the rows that were
-    drawn and the unsampled query's value set does not put them back.
+    Continuous x and y only, so nothing but the points differs between the
+    renders.
 data:
   points:
     query: |

@@ -1280,6 +1280,7 @@ fn typed_step_opens_editable_in_step_pane_and_records_on_save() {
         operator: None,
         join_config: None,
         command: None,
+        destination: None,
         extensions: Vec::new(),
     };
     win.app.keep_typed_step_for_test(typed);
@@ -1764,6 +1765,7 @@ fn vanished_manifest_and_dropped_typed_step_buffers_are_pruned() {
         operator: None,
         join_config: None,
         command: None,
+        destination: None,
         extensions: Vec::new(),
     };
     win.app.keep_typed_step_for_test(typed);

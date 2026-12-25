@@ -11,14 +11,16 @@ use brightfield_engine::facts::MarkFacts;
 use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
 use brightfield_engine::{DeclinedMark, NavigationExtent, ScanTally, Session};
 use brightfield_render::canvas_host::SurfaceRect;
+use brightfield_render::channel::Channel;
 use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
 use brightfield_spec::analysis::{
-    analyse_spec, rows_page, ChannelField, ComponentPath, SpecAnalysis,
+    analyse_spec, rows_page, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
 };
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
+use brightfield_spec::contributor::from_plot;
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::layout::{
     collect_plot_nodes, resolve_fixed_domains, resolve_plot_stack_offset, Rect, StackOffset,
@@ -26,18 +28,19 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::as_bound_selection_default;
+use brightfield_sql::emit::selection_node;
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
 
 use super::compose::{
     active_marks_for_placements, automatic_sample, compose_from_results, marks_beyond_frame,
-    unsampled_facts, ComposeInputs,
+    rows_without_selection, unsampled_facts, ComposeInputs,
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
-use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed};
+use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed, GestureBinding};
+use crate::chart_item::RegionDrawn;
 use crate::design::Mode;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 
@@ -104,6 +107,10 @@ pub struct LiveDashboard {
     /// to outlive the composition that produced it. The one-shot compose path
     /// holds no equivalent and needs none.
     pins: PlotPins,
+    /// The rectangle each region was drawn as, one for each selection and
+    /// contributor. Its clause does not say it, and the clause is held in this
+    /// session, so the two are set aside and put back together.
+    regions_drawn: Vec<RegionDrawn>,
     /// The plots the last composition drew a legend at the right of, by path,
     /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
@@ -351,6 +358,7 @@ impl LiveDashboard {
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
                 pins: PlotPins::new(),
+                regions_drawn: Vec::new(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -384,12 +392,20 @@ impl LiveDashboard {
     /// `dash`, with the text its source's casts keep beside each cast column
     /// hidden from the grid — see [`crate::flat_cast::raw_columns_declared`].
     fn raw_hidden(mut dash: Self) -> Self {
-        dash.hide_raw_columns();
+        dash.tell_session_of_rows();
         dash
     }
 
-    /// Hide from the grid the raw columns this dashboard's spec declares.
-    fn hide_raw_columns(&mut self) {
+    /// Tell the session what its spec says of the rows a grid reads: the raw
+    /// columns to hide, and whether they are read in the order a run stored
+    /// them ([`Self::rows_from_run`]). Each load and reload of a spec comes
+    /// through here, so a read made before the grid next draws, as `where` at
+    /// the cursor is, finds the same rows the grid will.
+    fn tell_session_of_rows(&mut self) {
+        let from_run = self.rows_from_run();
+        self.coordinator
+            .session_mut()
+            .set_stored_row_order(from_run);
         let raw = crate::flat_cast::raw_columns_declared(&self.spec);
         self.coordinator.session_mut().set_hidden_columns(raw);
     }
@@ -454,6 +470,7 @@ impl LiveDashboard {
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
                 pins: PlotPins::new(),
+                regions_drawn: Vec::new(),
                 right_legends: None,
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
@@ -536,9 +553,58 @@ impl LiveDashboard {
         match marks.get(self.rows_mark())?.data.as_ref()? {
             MarkData::From {
                 source, filter_by, ..
-            } => Some((source, filter_by.as_ref().map(|by| by.0.as_str()))),
+            } => Some((
+                self.coordinator.session().table_read(source),
+                filter_by.as_ref().map(|by| by.0.as_str()),
+            )),
             MarkData::Inline(_) => None,
         }
+    }
+
+    /// **Whether the rows at [`Self::rows_mark`] are a table a run made**, read
+    /// from the copy Brightfield took of it, which the grid then shows in the
+    /// order the run stored them.
+    ///
+    /// Read off the path of the source's file ([`crate::node_rows::is_run_copy`])
+    /// rather than kept by the window, so the answer changes with the document
+    /// and does not depend on how a run's table was opened. A copy
+    /// opened with columns cast or derived is read under
+    /// [`crate::data_file::ROWS`], with [`crate::data_file::SOURCE`] a
+    /// projection of it that keeps its rows in place, and a chart with derived
+    /// columns reads the same projection over the table under the name
+    /// [`crate::chart_kinds::rebind_source`] gives it. A source that is any
+    /// other query answers `false`, because it may not.
+    fn rows_from_run(&self) -> bool {
+        use crate::data_file::{ROWS, SOURCE};
+        use brightfield_spec::ast::DataSourceKind::{File, Query, Shorthand};
+        let file = |name: &str| match &self.spec.data.get(name)?.kind {
+            File(path) => Some(path.as_str()),
+            _ => None,
+        };
+        // The name alone could be a query someone wrote, so its text is held
+        // to the shape Brightfield writes too.
+        let derived_over = |source: &str| {
+            let (Shorthand(sql) | Query(sql)) = &self.spec.data.get(source)?.kind else {
+                return None;
+            };
+            self.spec.data.keys().find_map(|table| {
+                let from = format!(" FROM \"{}\"", table.replace('"', "\"\""));
+                let projects = sql
+                    .trim()
+                    .strip_prefix("SELECT *, ")
+                    .is_some_and(|rest| rest.ends_with(&from));
+                (projects && crate::chart_kinds::is_derived_source_of(source, table))
+                    .then(|| file(table))
+                    .flatten()
+            })
+        };
+        self.rows_source()
+            .and_then(|source| {
+                file(source)
+                    .or_else(|| (source == SOURCE).then(|| file(ROWS)).flatten())
+                    .or_else(|| derived_over(source))
+            })
+            .is_some_and(|path| crate::node_rows::is_run_copy(std::path::Path::new(path)))
     }
 
     /// The serial of the session behind this dashboard: another session is
@@ -860,7 +926,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         self.invalidate_mark_cache();
     }
 
@@ -1001,6 +1067,12 @@ impl LiveDashboard {
         self.composes += 1;
         let query_started = std::time::Instant::now();
         let (results, facts, mark_query_ms) = self.execute_for_present();
+        let unselected = rows_without_selection(
+            self.coordinator.session_mut(),
+            &self.spec,
+            &results,
+            self.plot_placements.as_deref(),
+        );
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1026,6 +1098,7 @@ impl LiveDashboard {
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
                 mark_query_ms: &mark_query_ms,
+                unselected: &unselected,
             },
             &mut self.pins,
             &mut self.right_legends,
@@ -1135,7 +1208,7 @@ impl LiveDashboard {
         self.spec = spec;
         self.plot_placements = None;
         self.unmatched.clear();
-        self.hide_raw_columns();
+        self.tell_session_of_rows();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
@@ -1643,23 +1716,17 @@ impl LiveDashboard {
     /// list, never a `WHERE TRUE` nobody drew.
     ///
     /// **`TRUE` is the only value dropped, and `FALSE` is deliberately not.**
-    /// A `Predicate::Point` with no values and an empty `Predicate::Or` both
-    /// render as `FALSE`, so the question is whether a gesture can make one:
-    /// it cannot. Every structured point a click produces carries exactly one
-    /// value — `chart_item`'s band-scale resolution builds a one-element
-    /// `values` — nothing
-    /// removes a value from a held clause, and `compile_selection` returns
-    /// `TRUE` rather than an empty `Or`/`And` when a selection has no live
-    /// contributor. If some future producer ever did hold one, `$name = FALSE`
-    /// is the honest line for it: the selection genuinely admits no rows,
-    /// which is a fact to show rather than a rest state to hide. `TRUE` is
-    /// filtered because it is the one value that means "nothing is held".
+    /// A region dragged over no mark holds a clause that keeps no row, and
+    /// `$name = FALSE` is the honest line for it: the selection admits no rows,
+    /// which is a fact to show rather than a rest state to hide. A click never
+    /// holds one, since the click that takes the last value away clears the
+    /// clause. `TRUE` is filtered because `compile_selection` returns it for a
+    /// selection with no live contributor.
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
-    /// [`as_bound_selection_default`], the same fallback the highlight emit
-    /// path takes. Skipping those names would go silent on exactly the specs
-    /// whose selection is born from the gesture rather than declared ahead of
+    /// [`selection_node`], as the emit path does. Skipping those names would
+    /// go silent on exactly the specs whose selection is born from the gesture rather than declared ahead of
     /// it. A declared VALUE param of the same name is not a selection and is
     /// skipped, as it is at emit.
     #[must_use]
@@ -1708,24 +1775,19 @@ impl LiveDashboard {
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
             .session()
             .current_selections()
             .iter()
             .filter_map(|(name, contributors)| {
-                let node = match self.spec.params.get(name) {
-                    Some(ParamNode::Selection(node)) => node,
-                    Some(ParamNode::Value(_)) => return None,
-                    None => &as_bound,
-                };
+                let node = selection_node(&self.spec, name)?;
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
                     .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
-                let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
+                let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
                 (clause != Predicate::True).then(|| (name.clone(), clause))
             })
             .collect();
@@ -1749,6 +1811,38 @@ impl LiveDashboard {
         self.coordinator
             .session()
             .contributor_predicate(name, &contributor.0)
+    }
+
+    /// Keep the rectangle a region was drawn as, in place of its last one.
+    pub(crate) fn keep_region(&mut self, region: RegionDrawn) {
+        self.regions_drawn.retain(|r| !r.replaced_by(&region));
+        self.regions_drawn.push(region);
+    }
+
+    /// The rectangles [`Self::keep_region`] kept.
+    pub(crate) fn regions_drawn(&self) -> &[RegionDrawn] {
+        &self.regions_drawn
+    }
+
+    /// The clause a click adds to or takes from: `contributor`'s own, or under
+    /// a `single` selection whichever stands, since a clause there replaces
+    /// every other.
+    #[must_use]
+    pub fn standing_clause(&self, name: &str, contributor: &ComponentPath) -> Option<&Predicate> {
+        let single = selection_node(&self.spec, name).is_some_and(|node| {
+            node.select == brightfield_spec::vocab::SelectionResolution::Single
+        });
+        if !single {
+            return self.held_clause(name, contributor);
+        }
+        let held = self.coordinator.session().current_selections().get(name)?;
+        held.last().map(|(_, predicate)| predicate)
+    }
+
+    /// What the plain value `name` is set to now.
+    #[must_use]
+    pub fn param_value(&self, name: &str) -> Option<&SpecValue> {
+        self.coordinator.session().current_params().get(name)
     }
 
     /// The local files this dashboard's spec reads through `file:` data
@@ -1779,13 +1873,18 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
         if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 || plot.scales.is_split() {
             continue;
         }
-        let held = plot_selection(session, plot);
+        let held = plot_selection(session, plot, None);
+        // The rectangle a press can move is the brush's own, whatever a click
+        // on the same plot has chosen beside it.
+        let brushed = crate::chart_item::brush_of(plot)
+            .map(|brush| plot_selection(session, plot, Some(&brush.contributor)))
+            .unwrap_or_default();
         // Raster-local, so the shell's press-inside-the-committed-rectangle
         // test — `chart_item::drive_gestures` — can compare it directly
         // against a raw pointer point without knowing this plot's own
         // margin offset.
         plot.committed_rect =
-            committed_selection_rect(&plot.layout, &plot.scales, &held).map(|r| {
+            committed_selection_rect(&plot.layout, &plot.scales, &brushed).map(|r| {
                 SurfaceRect::new(
                     r.x0 + plot.rect.x,
                     r.y0 + plot.rect.y,
@@ -1805,19 +1904,35 @@ fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     }
 }
 
-/// What `plot`'s own gesture is holding right now, read from the live
+/// What `plot`'s own gestures are holding right now, read from the live
 /// per-contributor selection store.
 ///
-/// Keyed on the contributor path, which is the plot's own node path — so a
-/// plot draws the clause IT contributed and never a sibling's, whatever the
+/// Keyed on the contributor's name, which says the plot it came from, so a
+/// plot draws the clauses IT contributed and never a sibling's, whatever the
 /// selection's resolution mode does with the two downstream. That is what
 /// makes the band true under `crossfilter`, where the brushed plot's own query
 /// omits its own clause and the rows under the band are therefore unfiltered.
-fn plot_selection(session: &Session, plot: &PlotHandle) -> CommittedSelection {
+///
+/// `only` reads one interaction's clause and leaves out the rest of the plot's.
+fn plot_selection(
+    session: &Session,
+    plot: &PlotHandle,
+    only: Option<&ComponentPath>,
+) -> CommittedSelection {
     let mut held = CommittedSelection::default();
-    for contributors in session.current_selections().values() {
+    // In name order, so of two selections holding one axis the same is drawn
+    // on every frame.
+    let mut selections: Vec<_> = session.current_selections().iter().collect();
+    selections.sort_by_key(|(name, _)| *name);
+    for (_, contributors) in selections {
         for (contributor, predicate) in contributors {
-            if contributor.0 == plot.path {
+            // A resting pointer's row and a region's rows are not a band.
+            let banded = !plot.gestures.iter().any(|g| {
+                g.contributor == *contributor
+                    && matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region)
+            });
+            let asked = only.is_none_or(|only| only == contributor);
+            if banded && asked && from_plot(&contributor.0, &plot.path) {
                 gather_selected(predicate, plot, &mut held);
             }
         }
@@ -1850,11 +1965,26 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
             }
         }
         Predicate::Point { column, values, .. } => {
+            // A band is named by its label, which for a number or a date is not
+            // the value the clause holds.
+            let label = |value: &ScalarValue| {
+                [Channel::X, Channel::Y]
+                    .iter()
+                    .filter_map(|channel| plot.scales.get(*channel))
+                    .find_map(|scale| {
+                        plot.gestures
+                            .iter()
+                            .filter_map(|g| g.pick.as_ref())
+                            .find_map(|pick| pick.band_of(column, value, scale))
+                    })
+            };
             let categories: Vec<String> = values
                 .iter()
-                .filter_map(|v| match v {
-                    ScalarValue::Text(s) => Some(s.clone()),
-                    _ => None,
+                .filter_map(|v| {
+                    label(v).or_else(|| match v {
+                        ScalarValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
                 })
                 .collect();
             if categories.is_empty() || categories.len() != values.len() {
@@ -1875,6 +2005,8 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
         // rectangle, so a second click on the region is a click and toggles
         // it off rather than starting a move.
         Predicate::Cells { .. } => {}
+        // Drawn by whatever published them, not as a band on an axis.
+        Predicate::PointSet { .. } | Predicate::Match { .. } | Predicate::ListContains { .. } => {}
     }
 }
 
@@ -1897,54 +2029,146 @@ fn channel_slot<'a>(
     column: &str,
     held: &'a mut CommittedSelection,
 ) -> Option<&'a mut Option<Selected>> {
-    let gesture = plot.gesture.as_ref();
-    let x_field = gesture.and_then(|g| g.x_field.as_ref());
-    if clause_names_axis(column, plot.x_column.as_deref(), x_field) && held.x.is_none() {
+    let named = |drawn: Option<&str>, field: fn(&GestureBinding) -> Option<&ChannelField>| {
+        let mut swept = plot.gestures.iter().filter_map(field).peekable();
+        match swept.peek() {
+            None => clause_names_axis(column, drawn, None),
+            Some(_) => swept.any(|field| clause_names_axis(column, drawn, Some(field))),
+        }
+    };
+    if named(plot.x_column.as_deref(), |g| g.x_field.as_ref()) && held.x.is_none() {
         return Some(&mut held.x);
     }
-    let y_field = gesture.and_then(|g| g.y_field.as_ref());
-    if clause_names_axis(column, plot.y_column.as_deref(), y_field) && held.y.is_none() {
+    if named(plot.y_column.as_deref(), |g| g.y_field.as_ref()) && held.y.is_none() {
         return Some(&mut held.y);
     }
     None
 }
 
-/// Whether a clause's `column` is what a plot draws on one axis, given the
-/// name the axis was bound to and the field the plot's own gesture sweeps there.
+/// Whether a clause's `column` lies on one of a plot's axes, given the name the
+/// axis was bound to and the field the plot's own gesture sweeps there.
 ///
-/// A binned expression is matched on the spelling its gesture writes,
-/// `("revenue" / 1e9)`, against the plot whose axis carries that expression's
-/// text — the name its bin is aliased to. A plot draws the clause it
-/// contributed ([`plot_selection`]), so the gesture that wrote such a clause is
-/// this plot's own; `a_sweep_over_a_binned_expression_filters_and_draws_its_band`
-/// draws one. Every other axis is matched on the column's name, as above.
+/// A swept column is matched on its name, beside the name the axis was bound
+/// to. The two differ when the axis takes its name from an earlier mark: bars
+/// of row counts under a dot plot name the axis by their count, and the brush
+/// sweeps the dots' column (`a_sweep_over_a_later_marks_column_draws_its_band`).
+///
+/// A swept expression is matched on the spelling its gesture writes, such as
+/// `("revenue" / 1e9)`
+/// (`a_sweep_over_a_binned_expression_filters_and_draws_its_band`), and on
+/// nothing else: the axis is in the expression's units, not a column's.
 fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelField>) -> bool {
-    let Some(drawn) = drawn else {
-        return false;
-    };
-    match swept {
-        Some(field @ ChannelField::Expression(expr)) => {
-            expr == drawn && field.clause(crate::sql_ident::quote) == column
-        }
-        _ => crate::sql_ident::name_of(column) == drawn,
+    if let Some(field @ ChannelField::Expression(_)) = swept {
+        return field.clause(crate::sql_ident::quote) == column;
     }
+    let name = crate::sql_ident::name_of(column);
+    [drawn, swept.and_then(ChannelField::column)]
+        .into_iter()
+        .flatten()
+        .any(|axis| name == axis)
 }
 
 /// A bound's position in the units its scale reads — microseconds for the two
 /// timestamp forms, matching what `Scale::inverse_f64` returned to build them.
-/// `None` for a text bound, which no continuous scale can place.
+/// `None` for a text or true-or-false bound, which no continuous scale can place.
 fn bound_position(value: &ScalarValue) -> Option<f64> {
     match value {
         ScalarValue::Float(n) => Some(*n),
         ScalarValue::Int(i) => Some(*i as f64),
         ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
-        ScalarValue::Text(_) => None,
+        ScalarValue::Text(_) | ScalarValue::Bool(_) => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a run's table is known by the folder it is in, read whole or
+    /// through casts; a data file, and a query that groups a copy's rows, are
+    /// not one.
+    #[test]
+    fn rows_from_run_follows_the_file_the_rows_are_read_from() {
+        use crate::data_file::{ROWS, SOURCE};
+        let stored = |dash: &LiveDashboard| dash.coordinator.session().stored_row_order();
+        let root = tempfile::tempdir().expect("a scratch folder");
+        let from_run = |folder: &str, over: Option<&str>| {
+            let dir = root.path().join(folder);
+            std::fs::create_dir_all(&dir).expect("the copy's folder");
+            let file = dir.join("t.csv");
+            std::fs::write(&file, "a,b\n2,x\n1,y\n").expect("the rows");
+            let data = match over {
+                Some(sql) => format!(
+                    "  {ROWS}: {{ file: \"{}\" }}\n  {SOURCE}: {sql}\n",
+                    file.display()
+                ),
+                None => format!("  {SOURCE}: {{ file: \"{}\" }}\n", file.display()),
+            };
+            let spec = format!(
+                "data:\n{data}plot:\n  - {{ mark: dot, data: {{ from: {SOURCE} }}, x: a, y: a }}\n"
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        for folder in [
+            ".grid",
+            ".grid/chart-rows",
+            "brightfield-run-table-1-0",
+            "brightfield-table-sessions-1-1/00ff/gen-1",
+            "brightfield-protocol-tables-ab12",
+        ] {
+            assert!(from_run(folder, None), "{folder}");
+        }
+        let cast = format!("SELECT * REPLACE (CAST(a AS DOUBLE) AS a) FROM {ROWS}");
+        assert!(from_run(".grid", Some(&cast)), "a cast copy");
+        assert!(!from_run("data", None), "a data file");
+        assert!(!from_run("data", Some(&cast)), "a cast data file");
+
+        let copy = root.path().join(".grid/t.csv");
+        let grouped = format!(
+            "data:\n  {ROWS}: {{ file: \"{}\" }}\n  \
+             q: SELECT b, count(*) AS a FROM {ROWS} GROUP BY b\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        let mut dash = LiveDashboard::load_str(&grouped, None).expect("the spec loads");
+        assert!(!stored(&dash), "a query that groups the copy's rows");
+
+        // A chart that derives a column over the copy, as Brightfield writes
+        // one, and queries that only borrow its name.
+        let named = |folder: &str, sql: &str| {
+            let file = root.path().join(folder).join("t.csv");
+            let spec = format!(
+                "data:\n  t: {{ file: \"{}\" }}\n  t_derived: '{sql}'\n\
+                 plot:\n  - {{ mark: dot, data: {{ from: t_derived }}, x: a, y: a }}\n",
+                file.display()
+            );
+            stored(&LiveDashboard::load_str(&spec, None).expect("the spec loads"))
+        };
+        let derived = crate::data_file::source_spec_deriving(&copy, &["a + 1 AS more".to_string()]);
+        let rebound = crate::chart_kinds::rebind_source(&derived, "t").expect("the rewrite");
+        let rebound: serde_yaml::Value = serde_yaml::from_str(&rebound).expect("YAML");
+        let sql = rebound["data"]["t_derived"].as_str().expect("a query");
+        assert!(named(".grid", sql), "derived over a copy: {sql}");
+        assert!(!named("data", sql), "derived over a data file");
+        for sql in [
+            r#"SELECT b, count(*) AS a FROM "t" GROUP BY b"#,
+            r#"SELECT DISTINCT a, b FROM "t""#,
+            r#"SELECT *, a + 1 AS more FROM "t" ORDER BY a"#,
+        ] {
+            assert!(!named(".grid", sql), "{sql}");
+        }
+
+        // A reload in place says it again for the new spec.
+        let whole = format!(
+            "data:\n  q: {{ file: \"{}\" }}\n\
+             plot:\n  - {{ mark: dot, data: {{ from: q }}, x: a, y: a }}\n",
+            copy.display()
+        );
+        dash.reload_str(&whole).expect("the spec reloads");
+        assert!(stored(&dash), "reloaded over the copy");
+        dash.reload_str(&grouped).expect("the spec reloads");
+        assert!(!stored(&dash), "reloaded over the query");
+    }
 
     #[test]
     fn set_page_widths_leaves_authored_two_column_dashboards_unchanged() {

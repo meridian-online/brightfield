@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::SpecValue;
+use brightfield_spec::ast::{MarkData, SpecValue};
 use brightfield_sql::binding::ParamValues;
+use brightfield_sql::emit::collect_marks;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
 use super::{DispatchResult, Session};
@@ -200,9 +201,17 @@ impl Session {
         contributor: ComponentPath,
         predicate: Predicate,
     ) {
+        let single = self.is_single(name);
         let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
+        entries.retain(|(p, _)| !single && p != &contributor);
         entries.push((contributor, predicate));
+    }
+
+    /// Whether the selection `name` holds one clause at a time, so that one
+    /// published replaces every other and a clear leaves none.
+    fn is_single(&self, name: &str) -> bool {
+        brightfield_sql::emit::selection_node(&self.spec, name)
+            .is_some_and(|node| node.select == brightfield_spec::vocab::SelectionResolution::Single)
     }
 
     /// Apply a selection update to `selection_state` and prepare pre-aggregation
@@ -221,21 +230,29 @@ impl Session {
 
     /// Retract a contributor's predicate from `selection_state[name]` without
     /// immediately executing subscriber marks.
+    ///
+    /// Under a `single` selection this clears the clause that stands, whichever
+    /// interaction published it.
     pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
+        let single = self.is_single(name);
         let Some(entries) = self.selection_state.get_mut(name) else {
             return false;
         };
-        if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-            entries.remove(idx);
-            true
-        } else {
-            false
-        }
+        let held = entries.len();
+        entries.retain(|(p, _)| !single && p != &contributor);
+        entries.len() < held
     }
 
     /// Update `param_state[name]` without executing subscribers.
     pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
         self.param_state.insert(name.to_string(), value);
+        let names_a_table = collect_marks(&self.spec).iter().any(|mark| {
+            matches!(&mark.data, Some(MarkData::From { source, .. })
+                if brightfield_spec::ast::table_param(source) == Some(name))
+        });
+        if names_a_table {
+            self.read_source_facts();
+        }
     }
 
     /// Re-execute all marks subscribing to the named parameter.
@@ -323,7 +340,7 @@ impl Session {
     pub fn propagate_param(&mut self, name: &str, value: SpecValue) -> Vec<DispatchResult> {
         // 1. Update param_state for the named root only.
         //    (Decision 2 case iii — downstream params are read, never written.)
-        self.param_state.insert(name.to_string(), value);
+        self.set_param_state(name, value);
 
         // 2. Compute the topological walk order: [root, descendant_0, ...].
         let order: Vec<String> =

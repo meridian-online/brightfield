@@ -95,7 +95,8 @@ impl RunTableCopy {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "brightfield-run-table-{}-{}",
+            "{}{}-{}",
+            crate::node_rows::RUN_TABLE_FOLDER,
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

@@ -538,12 +538,23 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::GraphFilterDrawn => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ChartToPlace => save_a_chart(win),
+            Condition::RowsMarked => mark_a_row(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
             }
         },
     }
+}
+
+/// Mark the row under the grid's cursor, so the table holds a mark.
+fn mark_a_row(win: &mut Window) -> bool {
+    if win.app.chart_doc().row_marks().here().is_empty() {
+        click_a_grid_cell(win);
+        win.app.open_queue().ask_verb("mark-row-flagged");
+        win.settle();
+    }
+    !win.app.chart_doc().row_marks().here().is_empty()
 }
 
 /// Open a new chart over the table or view in focus, as New chart does, so
@@ -626,7 +637,7 @@ fn select_a_column(win: &mut Window) -> bool {
 
 /// Click a cell of the grid's first drawn row, which puts the cursor on it and
 /// gives the grid the keys.
-fn click_a_grid_cell(win: &mut Window) -> bool {
+pub fn click_a_grid_cell(win: &mut Window) -> bool {
     if win.app.front_door_is_live() {
         return false;
     }
@@ -1028,11 +1039,17 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         }
         // The Shelf's: the hero focused, `e` for the band, `x` for the list of
         // x's columns, and the list turned to its settings for the verb that
-        // acts on a settings row.
+        // acts on a settings row. A label's cell is drawn for a text mark and
+        // a size's for a dot, so their keys are pressed over that mark.
         BindingContext::Shelf => {
             show_chart(win);
             win.app.focus_pane(PaneKey::new(CHART));
             win.settle();
+            match longname {
+                "go-to-label-cell" => chart_a_column_by_city(win, "text"),
+                "go-to-size-cell" => chart_a_column_by_city(win, "dot"),
+                _ => {}
+            }
             win.press("e");
             win.press("x");
             if longname == "set-shelf-setting-to-auto" {
@@ -1081,6 +1098,23 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
                 // Past the gutter's line numbers, which pass no click to a widget.
                 win.click(egui::pos2(rail.left() + 150.0, body_top + 32.0));
             }
+        }
+    }
+}
+
+/// Put [`data_file_with_nulls`]'s city on x and its house age on y, from the
+/// shelf, and make the chart's mark `mark`.
+fn chart_a_column_by_city(win: &mut Window, mark: &str) {
+    for (key, word) in [("x", "city"), ("y", "house_age"), ("m", mark)] {
+        win.press("e");
+        win.press(key);
+        win.press("/");
+        win.type_text(word);
+        win.settle();
+        win.press("enter");
+        win.settle();
+        while win.app.shelf_holds_keys() {
+            win.press("escape");
         }
     }
 }

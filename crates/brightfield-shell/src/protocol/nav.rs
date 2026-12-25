@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract_graph::SeamStatus;
-use brightfield_protocol::filter::{evaluate_filter, FilterSignals, FilterState, LineageDirection};
+use brightfield_protocol::filter::{evaluate_filter, FilterState, LineageDirection};
 use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::Flow;
 use brightfield_protocol::stage::{ClassificationInput, KindBadge, ResolvedStage};
 use brightfield_protocol::{fold_graph, Dir, FoldState, ProtocolNav};
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::spine::NodeView;
+use super::spine::{is_about, is_about_one_item, FilterSignalMaps, NodeView};
 use super::ProtocolModel;
 
 // ---------------------------------------------------------------------------
@@ -48,6 +48,8 @@ pub const ORGANISE_JOINS: &str = "organise-joins";
 
 /// The `pick-step` verb's longname: the registry's, spelled once here.
 pub const PICK_STEP: &str = "pick-step";
+/// The `fit-graph` verb's longname: the registry's, spelled once here.
+pub const FIT_GRAPH: &str = "fit-graph";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -101,6 +103,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::Escape => "escape",
         Key::S if mods.shift => "shift-s",
         Key::S if mods.is_none() => "s",
+        Key::F if mods.is_none() => "f",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -328,9 +331,9 @@ impl ProtocolModel {
         self.recompute_layout();
     }
 
-    /// Collect per-asset quarantine row counts and per-step warning flags used
-    /// by graph and Spine filter evaluation.
-    pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
+    /// Collect the quarantine row counts and step warnings used by graph and
+    /// Spine filter evaluation.
+    pub(super) fn filter_signal_maps(&self) -> FilterSignalMaps {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
             if node.kind.is_tabular() && node.label.ends_with("__failed") {
@@ -345,9 +348,23 @@ impl ProtocolModel {
             }
         }
         let mut warning_steps: BTreeSet<StepId> = BTreeSet::new();
+        let mut one_item_warnings: BTreeMap<StepId, BTreeSet<AssetId>> = BTreeMap::new();
         for (step, marks) in &self.marks {
-            if !marks.is_empty() {
-                warning_steps.insert(step.clone());
+            for mark in marks {
+                if !is_about_one_item(mark) {
+                    warning_steps.insert(step.clone());
+                    continue;
+                }
+                let items = self
+                    .graph_full
+                    .nodes
+                    .iter()
+                    .filter(|(id, node)| is_about(mark, step, id, node))
+                    .map(|(id, _)| id.clone());
+                one_item_warnings
+                    .entry(step.clone())
+                    .or_default()
+                    .extend(items);
             }
         }
         warning_steps.extend(self.join_warnings.keys().cloned());
@@ -360,18 +377,18 @@ impl ProtocolModel {
                 warning_steps.insert(step.clone());
             }
         }
-        (quarantine_rows, warning_steps)
+        FilterSignalMaps {
+            quarantine_rows,
+            warning_steps,
+            one_item_warnings,
+        }
     }
 
     /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
     /// run/warning signals without re-laying-out the graph.
     pub(super) fn recompute_filter_matches(&mut self) {
-        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
-        let signals = FilterSignals {
-            statuses: &self.statuses,
-            quarantine_rows: &quarantine_rows,
-            warning_steps: &warning_steps,
-        };
+        let maps = self.filter_signal_maps();
+        let signals = maps.signals(&self.statuses);
         let next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
         if next != self.filter_matches {
             self.filter_matches = next;
@@ -413,6 +430,7 @@ impl ProtocolModel {
         self.filter = FilterState::default();
         self.filter_search_focused = false;
         self.spine_filter_open = false;
+        self.fit_graph = false;
         self.reset_compact();
     }
 
@@ -793,6 +811,14 @@ impl ProtocolModel {
                         }
                     }
                 }
+                true
+            }
+            // The Steps sheet covers the graph, so there is nothing to fit.
+            FIT_GRAPH if self.show_sheet => false,
+            FIT_GRAPH => {
+                self.fit_graph = !self.fit_graph;
+                // Back at full size the canvas has to find the selection again.
+                self.request_frame();
                 true
             }
             PICK_STEP => self.pick_step(canvas_node),
@@ -1290,7 +1316,7 @@ mod tests {
     use super::super::load::{load_protocol_offline, load_protocol_str};
     use super::super::tests::{model, EDGAR};
     use super::super::ProtocolModel;
-    use super::{protocol_key_table, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
+    use super::{protocol_key_table, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS};
 
     /// A verb the model has no arm for is not one of its own, which `perform`
     /// tells from one of its own that left the model as it was.
@@ -2338,6 +2364,7 @@ steps:
         doc.model.set_filter_query("gleif".to_string());
         doc.model.spine_filter_open = true;
         doc.model.filter_search_focused = true;
+        assert!(doc.model.dispatch(FIT_GRAPH, None));
         assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
         assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
 
@@ -2373,6 +2400,7 @@ steps:
             doc.model.filter_search_focused,
             "same-dir reload leaves the keyboard in the filter search"
         );
+        assert!(doc.model.fits_graph(), "same-dir reload keeps the fit");
 
         // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
         let mut inputs_b = load_protocol_offline(EDGAR).expect("load other");
@@ -2390,6 +2418,7 @@ steps:
         assert!(doc.model.filter.query.is_empty());
         assert!(!doc.model.filter_matches.active);
         assert!(!doc.model.filter_search_focused);
+        assert!(!doc.model.fits_graph(), "another Protocol opens unfitted");
     }
 
     #[test]

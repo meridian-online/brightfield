@@ -1319,6 +1319,79 @@ fn an_add_left_behind_does_not_hold_up_another_protocol() {
     win.settle();
 }
 
+/// A discoverer whose passes wait for the test to hand them a model.
+struct WaitsForTheTest(mpsc::Receiver<brightfield_ossie::Model>);
+
+impl brightfield_shell::discovery::Discovery for WaitsForTheTest {
+    fn discover(
+        &self,
+        _protocol: &brightfield_shell::own_files::OwnProtocol,
+        _pass: brightfield_shell::discovery::Pass,
+    ) -> Result<brightfield_ossie::Model, String> {
+        self.0
+            .recv_timeout(Duration::from_secs(300))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// A discovery pass that lands while sources are added to its Protocol writes nothing over the
+/// add's files. The add that lands replaces the pane; one that fails leaves the pane to fold the
+/// pass in.
+#[test]
+fn a_discovery_pass_waits_for_an_add_to_its_protocol() {
+    for fails in [false, true] {
+        let (mut win, place) = one_table(&format!("worker-add-discovery-{fails}"));
+        let second = place.join("customers.csv");
+        std::fs::write(&second, CUSTOMERS).expect("a CSV");
+        win.app.open_queue().push(OpenRequest::AddSource(second));
+        win.settle();
+        let pane = win.app.model_pane_mut().expect("two tables");
+        let dir = pane.protocol.dir.clone();
+        let mut proposed = pane.model.clone();
+        for d in &mut proposed.datasets {
+            d.meta.role = brightfield_ossie::Role::Reference;
+        }
+        assert_ne!(proposed, pane.model, "the pass has something to fold in");
+        let (release, gate) = mpsc::channel();
+        pane.start_full_pass(WaitsForTheTest(gate));
+
+        let third = place.join("orders.csv");
+        if !fails {
+            std::fs::write(&third, ORDERS).expect("a CSV");
+        }
+        hold_an_add(&mut win, third);
+        let files = || {
+            ["model.ossie.yaml", "arcform.yaml"]
+                .map(|f| std::fs::read_to_string(dir.join(f)).expect("a file of the Protocol"))
+        };
+        let added = files();
+        assert_eq!(added[0].contains("orders"), !fails, "{}", added[0]);
+        release.send(proposed).expect("the pass is waiting");
+        // Time for the pass to answer, and frames that would fold it in.
+        std::thread::sleep(Duration::from_millis(300));
+        win.settle();
+        assert_eq!(files(), added, "fails: {fails}: the pass wrote nothing");
+        assert!(win.app.model_pane().expect("still held").discovering());
+
+        win.app.hold_worker_opens(false);
+        win.settle();
+        if fails {
+            win.until("the held pass lands", 60, |w| {
+                !w.app.model_pane().expect("still open").discovering()
+            });
+            let pane = win.app.model_pane().expect("still open");
+            assert!(pane
+                .model
+                .datasets
+                .iter()
+                .all(|d| d.meta.role == brightfield_ossie::Role::Reference));
+        } else {
+            let pane = win.app.model_pane().expect("three tables");
+            assert_eq!(pane.protocol.sources.tables.len(), 3, "{}", win.said());
+        }
+    }
+}
+
 /// An add that fails on the worker says so, and leaves the Protocol and its canvas as they were.
 #[test]
 fn an_add_that_fails_on_a_worker_leaves_the_protocol_open() {

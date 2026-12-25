@@ -1,0 +1,10 @@
+- layer: 3
+  at: plot 1, mark 1 (geo), title
+  mosaic: '3219 values, 154 different: 4.5% x92, 4.6% x92, 4.8% x90'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, projection scale
+  mosaic: albers-usa
+  brightfield: albers
+  cause: composite-projection

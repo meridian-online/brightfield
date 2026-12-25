@@ -48,8 +48,9 @@ use brightfield_render::regions::{
 };
 use brightfield_render::scale::Scale;
 use brightfield_render::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
-use brightfield_spec::analysis::ChannelField;
+use brightfield_spec::analysis::{BrushKind, ChannelField};
 use brightfield_spec::ast::{Mark, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::contributor::from_plot;
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::parse::REGIONS_KEY;
 use brightfield_spec::vocab::MarkKind;
@@ -1069,9 +1070,9 @@ impl Drop for RegionsWorker {
 /// the cells of the region drawn under it, over the extent that region was
 /// found on, or `None` where no region is drawn.
 ///
-/// The clause names the columns the plot's brush names, which are the
-/// columns of the plot's first layer, so a click and a sweep on one plot
-/// filter the same columns (`a_click_names_the_columns_the_brush_does` in
+/// The clause names the columns the plot's brush names, each from the
+/// mark nearest before it that names one on that axis (`geo` marks aside), so a click and a
+/// sweep on one plot filter the same columns (`a_click_names_the_columns_the_brush_does` in
 /// `tests/regions_select.rs`). A plot whose brush names other columns than
 /// its regions layer reads, or an expression, has no click: the cells are
 /// cells of the regions layer's columns, and say nothing about others.
@@ -1088,7 +1089,10 @@ pub fn region_clause_at(
     local: (f64, f64),
 ) -> Option<Predicate> {
     let answer = worker.drawn_on(plot)?;
-    let binding = plot.gesture.as_ref()?;
+    let binding = plot
+        .gestures
+        .iter()
+        .find(|g| g.kind == BrushKind::IntervalXY)?;
     let brushed = |field: Option<&ChannelField>| field?.column().map(str::to_owned);
     let (bx, by) = (
         brushed(binding.x_field.as_ref())?,
@@ -1136,13 +1140,13 @@ pub fn region_held(regions: &PlotRegions, held: &Predicate) -> Option<usize> {
 
 /// The region drawn on `plot` that the plot's own gesture holds in a
 /// selection, read as `pipeline::plot_selection` reads the plot's own clause:
-/// keyed on the contributor, which is the plot's path.
+/// keyed on the plot the contributor's name says it came from.
 fn held_on(session: &Session, regions: &PlotRegions, plot: &PlotHandle) -> Option<usize> {
     session
         .current_selections()
         .values()
         .flatten()
-        .filter(|(contributor, _)| contributor.0 == plot.path)
+        .filter(|(contributor, _)| from_plot(&contributor.0, &plot.path))
         .find_map(|(_, predicate)| region_held(regions, predicate))
 }
 

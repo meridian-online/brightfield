@@ -18,6 +18,7 @@ use brightfield_shell::capture::{capture_png_prepared, WindowCapture};
 use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::AxisLock;
+use brightfield_shell::shelf::LAYER_STRIP_HEIGHT;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, CanvasPane, MeridianApp};
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
@@ -321,35 +322,38 @@ fn another_pane_taking_focus_gives_the_keys_back() {
     assert_eq!(win.active(), None);
 }
 
-/// The band is 44 high and the pane's width, directly under the
-/// hero's header, and the hero gives up that height. The pane's frame and
+/// The band is 44 high and the pane's width, directly under the layer strip at
+/// the hero's header, and the hero gives up both heights. The pane's frame and
 /// header, and the grid pane, are as they are with no band.
 #[test]
-fn the_band_is_44_high_under_the_heros_header_and_the_hero_gives_up_that_height() {
+fn the_band_is_44_high_under_the_layer_strip_and_the_hero_gives_up_both_heights() {
     let with = Window::open(true);
     let without = Window::open(false);
     assert!(without.app.shelf_drawn().is_none());
     let band = with.app.shelf_drawn().expect("the band drew").rect;
+    let strip = with.app.shelf_layer_strip_drawn().expect("the strip").rect;
     let (a, b) = (with.map_pane(), without.map_pane());
 
+    assert_eq!(strip.min, b.body.min, "directly under the pane's header");
+    assert_eq!(strip.height(), 26.0, "the strip is 26 high");
     assert!((BAND_HEIGHT - 44.0).abs() < f32::EPSILON);
     assert_eq!(band.height(), 44.0, "the band is 44 high");
     assert_eq!(band.width(), b.body.width(), "and the pane's content width");
-    assert_eq!(band.min, b.body.min, "directly under the pane's header");
+    assert_eq!(band.min, strip.left_bottom(), "directly under the strip");
     assert!(band.top() >= a.header.bottom(), "and under it, not in it");
 
     assert_eq!(a.rect, b.rect, "the pane's frame is the same");
     assert_eq!(a.header, b.header, "and its header is not taller");
     assert_eq!(
         a.body.top(),
-        b.body.top() + 44.0,
+        b.body.top() + 70.0,
         "the body starts below the band"
     );
     assert_eq!(a.body.bottom(), b.body.bottom());
     assert_eq!(
         a.body.height(),
-        b.body.height() - 44.0,
-        "the plot gives up 44"
+        b.body.height() - 70.0,
+        "the plot gives up 70"
     );
 
     let hero = with.app.chart_doc().hero_pane.expect("the hero pane's box");
@@ -425,7 +429,7 @@ fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
             .expect("the band painted a fill over that rect")
     };
     let ground = at(drawn.rect);
-    let grounds = ShelfChannel::ALL
+    let grounds = ShelfChannel::STANDING
         .iter()
         .map(|c| composite(at(drawn.cells[c.index()]), ground))
         .collect();
@@ -527,9 +531,9 @@ fn assert_the_hero_gives_up_the_band_once(label: &str, with: &Window, without: &
         a_body.bottom() - a.bottom()
     );
     assert!(
-        (b.height() - a.height() - BAND_HEIGHT).abs() < 0.5,
+        (b.height() - a.height() - BAND_HEIGHT - LAYER_STRIP_HEIGHT).abs() < 0.5,
         "{label}: the hero's plot is {} high with the band and {} without, so it gave up {} \
-         where the band is {BAND_HEIGHT}",
+         where the band is {BAND_HEIGHT} and the strip over it {LAYER_STRIP_HEIGHT}",
         a.height(),
         b.height(),
         b.height() - a.height()

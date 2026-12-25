@@ -1620,10 +1620,11 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
     ),
     (
         "bf-overlay-add-layer",
-        "the table picker behind the shelf's + Add layer, which opens only over a \
-         chart whose Protocol holds a second table to layer, while an OverlayCase \
-         presses a key over a booted chart or contract fixture with one table. \
-         It is shown through ModalLayer, so its scrim and width are the layer's; \
+        "the table picker behind the shelf's + Add layer, which opens only over an \
+         editable chart of a Protocol with a table, while an OverlayCase presses a \
+         key over a booted chart or contract fixture with no Protocol behind it. \
+         Its behaviour is shelf_own_table_layer.rs's and \
+         chart_second_table_layer.rs's. It is shown through ModalLayer, so its scrim and width are the layer's; \
          what it has is no baseline of its own",
     ),
     (
@@ -1644,6 +1645,23 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          report_view.rs::export_report_pdf_with_failed_guard_prompts_confirmation_before_writing. \
          It is shown through ModalLayer on the default rung, so its scrim and width \
          are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-paste-table",
+        "the Paste a table sheet, raised by a paste or `paste-table`. It opens only \
+         over a Protocol of the reader's own with a table on the clipboard, while an \
+         OverlayCase presses a key over a booted chart or contract fixture with \
+         neither. Its behaviour is paste_a_table.rs's. It is shown through \
+         ModalLayer, so its scrim and width are the layer's; what it has is no \
+         baseline of its own",
+    ),
+    (
+        "bf-overlay-marks",
+        "the list behind `mark-rows-shown` and `show-marked-rows`. It opens only over \
+         a loaded table of a Protocol's folder, while an OverlayCase presses a key \
+         over a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is row_marks.rs's. It is shown through ModalLayer, so its \
+         scrim and width are the layer's; what it has is no baseline of its own",
     ),
 ];
 

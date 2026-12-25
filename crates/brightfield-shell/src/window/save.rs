@@ -194,7 +194,13 @@ impl MeridianApp {
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
         if self.charts.doc.making().is_some() {
-            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+            if self.charts.doc.making().is_some_and(|m| m.edits.is_some()) {
+                // A saved step open in its form is written in place by arc. One that
+                // cannot be saved stays open, saying why, and nothing else is written.
+                if !self.save_sink_edit(ctx) {
+                    return;
+                }
+            } else if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
                 self.commit_pending_patch_and_keep(ctx);
                 if self.operation.pending_patch_keep.is_some() {
                     self.operation.pending_patch_save = true;
@@ -369,8 +375,9 @@ impl MeridianApp {
         // removal) records into the Protocol manifest against the table in
         // view, while `save_chart_beside_protocol` leaves the opened table's
         // chart untouched.
-        let unsaved_chart_without_file =
-            self.charts.doc.has_unsaved_chart_edit() && !self.chart_has_its_own_file();
+        let unsaved_chart_without_file = (self.charts.doc.has_unsaved_chart_edit()
+            || self.charts.doc.text_saved_behind_draft())
+            && !self.chart_has_its_own_file();
         if unsaved_chart_without_file {
             if let Some(why) = self.moved_save_refusal() {
                 self.notifications.raise(
@@ -814,7 +821,46 @@ impl MeridianApp {
                             );
                         }
                     } else if let Some(request) = &step.operation {
-                        crate::operation::record_step(&runner, &dir, &step.name, request)?;
+                        let (declared, undeclared) = self.sink_secrets(&dir, &step);
+                        let secrets: Vec<String> =
+                            declared.iter().map(|entry| entry.name.clone()).collect();
+                        if let Err(why) = crate::operation::record_step_with_secrets(
+                            &runner, &dir, &step.name, request, &secrets,
+                        ) {
+                            // An entry written for a step arc then refused is taken back,
+                            // so a refused Save leaves the Protocol file as it was.
+                            if let Some(entry) = &declared {
+                                self.withdraw_sink_secret(&dir, entry);
+                            }
+                            return Err(why);
+                        }
+                        if let Some(entry) = &declared {
+                            self.say_unbound(entry);
+                        }
+                        // Said once the step is saved, since it says that it is; and a
+                        // step saved with its credentials takes its own warning down.
+                        let banner = NotificationId::new(crate::sink_secret::not_declared_banner(
+                            &step.name,
+                        ));
+                        match undeclared {
+                            Some(why) => {
+                                self.notifications.raise(
+                                    Notification::new(
+                                        banner,
+                                        Severity::Warning,
+                                        crate::sink_secret::NOT_DECLARED_TITLE,
+                                    )
+                                    .body(format!(
+                                    "{} is saved, but a run cannot sign in to where it writes: \
+                                     {why}",
+                                    step.name
+                                )),
+                                );
+                            }
+                            None => {
+                                self.notifications.dismiss(banner);
+                            }
+                        }
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
@@ -952,6 +998,98 @@ impl MeridianApp {
             }
         }
         Ok(recorded)
+    }
+
+    /// **The entry of the Protocol file's `secrets:` the kept step `step` names** when
+    /// it is recorded: the one its saved credential set is declared under, written
+    /// now when the file lacks one that stands for it
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and no entry for
+    /// a step with no set picked. A set that cannot be declared leaves the step to be saved
+    /// without it, with why as the second answer for a banner to say once it is saved:
+    /// the step and its destination are still the reader's work, and a run asks for
+    /// what it lacks.
+    fn sink_secrets(
+        &mut self,
+        dir: &std::path::Path,
+        step: &crate::typed_sql::TypedStep,
+    ) -> (Option<crate::sink_secret::SinkSecret>, Option<String>) {
+        let Some((entry, service)) = step.destination.as_ref().and_then(|chosen| {
+            Some((
+                chosen.credential.as_deref()?,
+                crate::destination_picker::RemoteService::of_address(&chosen.path)?,
+            ))
+        }) else {
+            return (None, None);
+        };
+        match self.declare_sink_secret(dir, entry, service) {
+            Ok(declared) => (Some(declared), None),
+            Err(why) => (None, Some(why)),
+        }
+    }
+
+    /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
+    /// writes to `service`, and answer the entry. A variable that could not be bound on this
+    /// computer is named in the answer, with the entry kept, for [`Self::say_unbound`] to
+    /// say once the step is saved.
+    ///
+    /// # Errors
+    ///
+    /// Why the set could not be declared, with the file as it was.
+    pub(super) fn declare_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        entry: &str,
+        service: crate::destination_picker::RemoteService,
+    ) -> Result<crate::sink_secret::SinkSecret, String> {
+        if let Some(why) = self.credentials_load_error.clone() {
+            return Err(format!(
+                "your saved credentials could not be read on this computer ({why})."
+            ));
+        }
+        let declared = crate::sink_secret::ensure_remote_sink_secret_binding(
+            dir,
+            &mut self.credentials_vault,
+            entry,
+            service,
+        )?;
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+        Ok(declared)
+    }
+
+    /// Say, once a step is saved with the entry `declared`, which of its variables
+    /// could not be bound on this computer; with each one bound, an earlier such
+    /// banner is taken down.
+    pub(super) fn say_unbound(&mut self, declared: &crate::sink_secret::SinkSecret) {
+        if declared.unbound.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER));
+        } else {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER),
+                    Severity::Warning,
+                    crate::sink_secret::NOT_BOUND_TITLE,
+                )
+                .body(format!(
+                    "The Protocol file names the credentials, but they could not be kept for \
+                     it on this computer, so a run will ask for them: {}",
+                    declared.unbound.join("; ")
+                )),
+            );
+        }
+    }
+
+    /// Take back an entry [`Self::declare_sink_secret`] wrote for a step that was then
+    /// not saved with it ([`crate::sink_secret::withdraw`]).
+    pub(super) fn withdraw_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        declared: &crate::sink_secret::SinkSecret,
+    ) {
+        crate::sink_secret::withdraw(dir, &mut self.credentials_vault, declared);
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
     }
 
     /// **Record the applied grid view through arc as generated steps**: the
@@ -1227,15 +1365,31 @@ impl MeridianApp {
         // The chart document holds a node the window moved to or a draft,
         // whose chart would be written as the chart of the table the Protocol
         // opened as: a draft is written to its own file after the Protocol.
-        if self.holds_a_moved_node() || self.charts.draft.is_some() {
+        if self.holds_a_moved_node() {
             return;
         }
         let chart_file = source.chart_file();
         let tables_before = super::draft_save::chart_file_read_tables(&chart_file);
-        let saved = self
-            .charts
-            .doc
-            .save_chart_at(&chart_file, self.history.as_ref());
+        let saved = if self.charts.draft.is_some() {
+            // Behind the draft is the opened table's own chart. It is written
+            // only when the YAML editor has saved text for it since, with the
+            // edits it was set aside with, as any Save of it writes them; those
+            // edits alone are already in Versions.
+            if !self.charts.doc.text_saved_behind_draft() {
+                return;
+            }
+            let Some(stash) = self.charts.draft_stash.as_mut() else {
+                return;
+            };
+            let history = self.history.as_ref();
+            self.charts
+                .doc
+                .with_stashed(stash, |doc| doc.save_chart_at(&chart_file, history))
+        } else {
+            self.charts
+                .doc
+                .save_chart_at(&chart_file, self.history.as_ref())
+        };
         if self.say_chart_saved(saved).is_ok()
             && super::draft_save::chart_file_read_tables(&chart_file) != tables_before
         {

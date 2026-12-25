@@ -17,7 +17,8 @@ use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
-    default_renderers_scaled, find_renderer, zero_baseline_channel_for, MarkRenderer,
+    default_renderers_scaled, feeds_colour_ramp, find_renderer, zero_baseline_channel_for,
+    MarkRenderer,
 };
 use brightfield_render::past_ends::{
     mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
@@ -30,13 +31,13 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot_with_counting,
+    colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
     plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions,
+    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
-use brightfield_spec::analysis::{build_brushable_bindings, rows_page};
+use brightfield_spec::analysis::{build_brushable_bindings, rows_page, ComponentPath};
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
@@ -52,7 +53,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
-use brightfield_sql::emit::{plan_for_mark, plan_returns_rows};
+use brightfield_sql::emit::{collect_marks_with_paths, plan_for_mark, plan_returns_rows};
 use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
@@ -64,6 +65,7 @@ use super::{
     GestureBinding, MarkFault, TileTiming,
 };
 use crate::design::Mode;
+use crate::pick::{DrawnMark, Pick};
 
 /// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
 /// written for a table with no column to chart
@@ -206,7 +208,7 @@ fn skipped_plot_handle(
         scales: ScaleSet::in_ink(ink),
         layout: ChartLayout::new(0.0, 0.0),
         marks: plot_marks,
-        gesture: None,
+        gestures: Vec::new(),
         committed_rect: None,
         x_column,
         y_column,
@@ -268,6 +270,100 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// From [`rows_without_selection`]: what a mark in a plot its selection
+    /// emptied draws without that selection. The plot takes its scales, its
+    /// margins and its legend from these rows and draws none of them.
+    pub(super) unselected: &'a [Option<Unselected>],
+}
+
+/// What a mark in a plot its selection emptied draws without that selection.
+#[derive(Clone)]
+pub(super) struct Unselected {
+    rows: RecordBatch,
+    /// What `rows` is a sample of, when the session samples the mark.
+    facts: Option<MarkFacts>,
+}
+
+/// Whether `batches`, the answer to the query of a mark of `kind`, describe no
+/// source rows. A fitted line answers one row whatever it is fitted to, and
+/// over no rows the extents in it are null
+/// (the fitted line in
+/// `a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
+fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
+    let fitted = matches!(kind, MarkKind::RegressionX | MarkKind::RegressionY);
+    batches.iter().all(|batch| {
+        batch.num_rows() == 0
+            || fitted
+                && batch
+                    .column_by_name("x_min")
+                    .is_some_and(|least| least.null_count() == least.len())
+    })
+}
+
+/// For each mark, what it draws without its selection, where that selection is
+/// what left its plot's data marks with no rows. `None` where the plot has
+/// rows, is not composed, or its source has no rows either.
+///
+/// A mark the engine refused draws nothing with or without the selection, and
+/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
+/// as emptied.
+///
+/// A plot with no rows has no values to place its axes by, so these stand in
+/// for them. The query is most often the one the page first drew, which the
+/// session still holds.
+pub(super) fn rows_without_selection(
+    session: &mut Session,
+    spec: &Spec,
+    results: &[Result<Vec<RecordBatch>, EngineError>],
+    plot_placements: Option<&[PlotPlacement]>,
+) -> Vec<Option<Unselected>> {
+    let marks = collect_marks(spec);
+    let mut unselected: Vec<Option<Unselected>> = vec![None; results.len()];
+    for (plot, group) in collect_plot_groups(spec).iter().enumerate() {
+        if plot_placements.and_then(|p| p.get(plot)) == Some(&PlotPlacement::Skip) {
+            continue;
+        }
+        let answered: Vec<(usize, &Vec<RecordBatch>)> = group
+            .mark_indices
+            .iter()
+            .filter(|&&mi| {
+                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
+            })
+            .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
+            .collect();
+        if !answered
+            .iter()
+            .all(|&(mi, batches)| describes_no_rows(marks[mi].kind, batches))
+        {
+            continue;
+        }
+        for (mi, _) in answered {
+            let batches = match session.execute_mark_unselected(mi) {
+                None => continue,
+                Some(Ok(batches)) => batches,
+                Some(Err(e)) => {
+                    eprintln!("warning: rows of mark {mi} without its selection: {e}");
+                    continue;
+                }
+            };
+            if describes_no_rows(marks[mi].kind, &batches) {
+                continue;
+            }
+            let Ok(Some(rows)) = assemble_batches(batches) else {
+                continue;
+            };
+            let facts = match session.unselected_mark_facts(mi) {
+                None => None,
+                Some(Ok(facts)) => Some(facts),
+                Some(Err(e)) => {
+                    eprintln!("warning: unsampled facts for mark {mi} without its selection: {e}");
+                    None
+                }
+            };
+            unselected[mi] = Some(Unselected { rows, facts });
+        }
+    }
+    unselected
 }
 
 /// Build the composited dashboard from a spec and its per-mark execution
@@ -300,6 +396,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        unselected,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -365,7 +462,12 @@ pub(super) fn compose_from_results(
     // hero is composed alone, its tiles skipped and never queried, and the
     // hero keeps its place on nothing, axes drawn, as it did when tiles drew
     // beside it (`a_navigated_map_with_no_data_beneath_it_stays_placed`).
-    let any_real_batch = plot_placements.is_some() || batches.iter().any(Option::is_some);
+    //
+    // A plot its selection emptied is placed too, on the scales of the rows it
+    // would otherwise draw, so it counts as something drawn.
+    let any_real_batch = plot_placements.is_some()
+        || batches.iter().any(Option::is_some)
+        || unselected.iter().any(Option::is_some);
 
     let concat_title_height = |title: &str, width: f64| {
         let lines = brightfield_render::axis::heading_lines(
@@ -386,6 +488,10 @@ pub(super) fn compose_from_results(
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
+    let mark_paths: Vec<String> = collect_marks_with_paths(spec)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
 
     // **The plots that give up the right of their box to a legend.** A legend
     // at a plot's right stands beside that plot and nowhere else, so the plot
@@ -528,6 +634,9 @@ pub(super) fn compose_from_results(
             // order, and a `ChartData` is exactly as long-lived as the `&Scene`
             // built from it needs).
             let mut synthetic_batches: Vec<RecordBatch> = Vec::new();
+            // Stands in for a layer of `chart_data` whose rows are there to settle
+            // the frame, once it is settled.
+            let mut frame_only: Vec<Option<RecordBatch>> = Vec::new();
             let mut chart_data: Vec<ChartData<'_>> = Vec::new();
             // Set by the empty-under-navigation fallback below, and there alone,
             // once it has actually populated `chart_data` rather than merely
@@ -535,6 +644,9 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
+            // Index for index with `chart_data`: the colour channel a sampled
+            // mark names a number column on, and that column's unsampled ends.
+            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
@@ -547,9 +659,18 @@ pub(super) fn compose_from_results(
             // row from a layer they cannot see.
             let mut drawn: Vec<usize> = Vec::new();
             for &mi in &group.mark_indices {
-                let Some(batch) = batches.get(mi).and_then(|b| b.as_ref()) else {
+                let without_selection = unselected.get(mi).and_then(Option::as_ref);
+                let Some(batch) = without_selection
+                    .map(|unselected| &unselected.rows)
+                    .or_else(|| batches.get(mi).and_then(Option::as_ref))
+                else {
                     continue;
                 };
+                // The frame's domains are those of the rows it is settled by;
+                // the notice counts the rows the selection holds.
+                let selected_facts = facts.get(mi).and_then(Option::as_ref);
+                let mark_facts = without_selection
+                    .map_or(selected_facts, |unselected| unselected.facts.as_ref());
                 let renderer: &dyn MarkRenderer = match find_renderer(&registry, kinds[mi]) {
                     Some(r) => r,
                     None => {
@@ -577,11 +698,17 @@ pub(super) fn compose_from_results(
                 // A mark is sampled exactly when the session produced unsampled
                 // facts for it; `drawn` is what actually arrived, `of` is what the
                 // same query returns without the clause.
-                let sample = facts.get(mi).and_then(Option::as_ref).map(|f| SampleFact {
-                    drawn: batch.num_rows() as u64,
+                let sample = selected_facts.map(|f| SampleFact {
+                    drawn: if without_selection.is_some() {
+                        0
+                    } else {
+                        batch.num_rows() as u64
+                    },
                     of: f.rows,
                 });
-                if let Some(f) = facts.get(mi).and_then(Option::as_ref) {
+                let at = ramp_ends.len();
+                ramp_ends.push(None);
+                if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
                     // containment test that refuses a domain it cannot trust, and
@@ -623,7 +750,32 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
+                    // The number column this mark puts on a colour ramp, with
+                    // its unsampled ends when they were measured. A text or
+                    // boolean column feeds no ramp, whatever ramp a sibling put
+                    // on the channel.
+                    ramp_ends[at] = renderer
+                        .ramp_channel()
+                        .filter(|&c| {
+                            channel_maps[mi].colour(c).is_none()
+                                && channel_maps[mi]
+                                    .get(c)
+                                    .is_some_and(|column| feeds_colour_ramp(batch, column))
+                        })
+                        .map(|channel| {
+                            let ends = f
+                                .ramp_extents
+                                .iter()
+                                .find(|(wire, _)| wire == channel.wire_name())
+                                .map(|(_, extent)| RampExtent {
+                                    min: extent.min,
+                                    max: extent.max,
+                                    least_positive: extent.least_positive,
+                                });
+                            (channel, ends)
+                        });
                 }
+                frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
                     batch,
                     channel_map: &channel_maps[mi],
@@ -746,6 +898,8 @@ pub(super) fn compose_from_results(
                 }
             }
 
+            plot_domains.ramps = complete_ramps(&chart_data, &ramp_ends);
+
             // Axis + plot titles, then grow the margins to reserve their band.
             // Mini-map previews strip titles, axes, and notice bands in favour
             // of a compact 4 pt inset around the data area.
@@ -818,7 +972,8 @@ pub(super) fn compose_from_results(
                 .iter()
                 .zip(&plot_marks)
                 .map(|(&mi, &kind)| {
-                    mark_counts_rows_past(kind)
+                    unselected.get(mi).is_none_or(Option::is_none)
+                        && mark_counts_rows_past(kind)
                         && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
@@ -960,6 +1115,28 @@ pub(super) fn compose_from_results(
                     d.layout = grid.panel_layout(0, 0);
                 }
             }
+            // The frame is settled, so a layer its selection emptied gives up
+            // the rows the frame was read from, and its scales are read first.
+            let pre_pinned = if frame_only.iter().any(Option::is_some) {
+                let settled = {
+                    let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                    resolve_pinned_scales_and_rows_past(
+                        &refs,
+                        &counts_rows,
+                        &plot_domains,
+                        &plot_pins,
+                        ink,
+                    )
+                };
+                for (d, none) in chart_data.iter_mut().zip(&frame_only) {
+                    if let Some(none) = none {
+                        d.batch = none;
+                    }
+                }
+                Some(settled)
+            } else {
+                pre_pinned
+            };
             // A title is the plot's heading, set across the plot's whole width,
             // the band at its right included, and wrapped onto a second line
             // when it is wider than that; so the band at a titled plot's right
@@ -1249,16 +1426,30 @@ pub(super) fn compose_from_results(
 
             placements.push((rect.x, rect.y, scene));
 
-            let gesture = brushable
+            let drawn_mark = |path: &ComponentPath| {
+                let mi = mark_paths.iter().position(|p| *p == path.0)?;
+                Some(DrawnMark {
+                    kind: marks[mi].kind,
+                    rows: batches[mi].clone().filter(|_| drawn.contains(&mi))?,
+                    channels: channel_maps[mi].clone(),
+                })
+            };
+            let gestures = brushable
                 .iter()
-                .find(|b| b.parent_plot.0 == plot.path)
+                .filter(|b| b.parent_plot.0 == plot.path)
                 .map(|b| GestureBinding {
                     selection: b.selection.clone(),
-                    contributor: b.parent_plot.clone(),
+                    contributor: b.contributor.clone(),
                     kind: b.kind,
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
-                });
+                    pick: b.pick.as_ref().map(|source| Pick {
+                        mark: drawn_mark(&source.mark),
+                        behind: source.behind.iter().filter_map(drawn_mark).collect(),
+                        source: source.clone(),
+                    }),
+                })
+                .collect();
             let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
                 drawn.iter().partition(|&&mi| {
                     batches[mi].as_ref().is_some_and(|batch| {
@@ -1325,7 +1516,7 @@ pub(super) fn compose_from_results(
                 scales,
                 layout,
                 marks: plot_marks,
-                gesture,
+                gestures,
                 x_column: plot_x_column,
                 y_column: plot_y_column,
                 group_column: plot_group_column,
@@ -2153,6 +2344,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            unselected: &[],
         };
         let full = compose_from_results(
             &spec,
@@ -2244,6 +2436,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                unselected: &[],
             },
             &mut PlotPins::new(),
             &mut None,

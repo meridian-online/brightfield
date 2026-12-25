@@ -81,17 +81,19 @@ impl Restricted {
     }
 
     /// The folders above the Protocol the band offers to trust with everything beneath them,
-    /// nearest first, up to the home folder, or to the top of the disk below the root.
+    /// nearest first, up to the analyst's own home folder, or to the top of the disk below the
+    /// root. For a Protocol inside the app's own container they stop at the container.
     #[must_use]
     pub fn folders_above(&self) -> Vec<PathBuf> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::protocols_dir::home();
+        let given = std::env::home_dir();
         let mut out = Vec::new();
         for folder in self.dir.ancestors().skip(1) {
             if folder.parent().is_none() {
                 break;
             }
             out.push(folder.to_path_buf());
-            if home.as_deref() == Some(folder) {
+            if home == folder || given.as_deref() == Some(folder) {
                 break;
             }
         }
@@ -130,10 +132,11 @@ fn made_by_brightfield(dir: &std::path::Path) -> bool {
 }
 
 /// Format an ancestor folder for the "Trust a folder above it" popover menu: home-relative
-/// (`~/...`) when inside `HOME`, or the full path otherwise, so nested ancestors that share a
-/// final folder name remain unambiguous.
+/// (`~/...`) when inside the analyst's own home folder, or the full path otherwise, so nested
+/// ancestors that share a final folder name remain unambiguous.
 fn trust_folder_label(folder: &std::path::Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let home = crate::protocols_dir::home();
+    if !home.as_os_str().is_empty() {
         if folder == home {
             return "~".to_owned();
         }
@@ -664,6 +667,41 @@ mod tests {
                 reason,
             }),
         }
+    }
+
+    /// In the App Sandbox, the folders offered stop at the analyst's own home folder, not at the
+    /// top of the disk, and are written from `~`.
+    #[test]
+    fn folders_above_stop_at_the_home_folder_from_inside_the_apps_container() {
+        let restricted = Restricted {
+            dir: PathBuf::from("/Users/ana/Work/sales"),
+            origin: "example".to_owned(),
+            beyond: None,
+        };
+        let container =
+            std::path::Path::new("/Users/ana/Library/Containers/online.example.app/Data");
+        crate::protocols_dir::with_home(container, || {
+            let folders = restricted.folders_above();
+            assert_eq!(
+                folders,
+                [
+                    PathBuf::from("/Users/ana/Work"),
+                    PathBuf::from("/Users/ana")
+                ]
+            );
+            let labels: Vec<String> = folders.iter().map(|f| trust_folder_label(f)).collect();
+            assert_eq!(labels, ["~/Work", "~"]);
+
+            let staged = Restricted {
+                dir: container.join("staged/sales"),
+                ..restricted.clone()
+            };
+            assert_eq!(
+                staged.folders_above(),
+                [container.join("staged"), container.to_path_buf()],
+                "inside the container they stop at it"
+            );
+        });
     }
 
     /// The band over a Protocol that only needs trust says where it came from, once, and what

@@ -996,6 +996,7 @@ mod tests {
             operator: None,
             join_config: None,
             command: Some(draft),
+            destination: None,
             extensions: Vec::new(),
         };
         assert_eq!(kept.as_generated(), saved);

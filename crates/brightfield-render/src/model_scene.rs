@@ -1,6 +1,6 @@
 //! Ossie model scene — draws a [`brightfield_ossie::ModelLayout`] into a vello scene.
 //!
-//! Cards carry a role marker, the table's name, its thousands-formatted row and field
+//! Cards carry a role marker (outlined when the role is marginal), the table's name, its thousands-formatted row and field
 //! counts, up to four prioritised column preview rows (join keys tinted with the
 //! semantic source wash and compact FineType leaf tags on the right), an optional
 //! `+ name` line when references are folded into it, and a footer row with
@@ -97,6 +97,8 @@ pub struct DragWire {
 const NAME_SIZE: f32 = 13.0;
 const TAG_SIZE: f32 = 10.0;
 const MARKER: f64 = 8.0;
+/// The outline of a marginal role's marker.
+const MARGINAL_STROKE: f64 = 2.0;
 const PAD: f64 = 12.0;
 const HEADER: f64 = 32.0;
 const LINE: f64 = 20.0;
@@ -768,7 +770,20 @@ fn draw_card(
         c.x + PAD + MARKER,
         c.y + 12.0 + MARKER,
     );
-    scene.fill(Fill::NonZero, Affine::IDENTITY, marker, None, &top);
+    if lit && d.role_is_marginal() {
+        // Outlined rather than filled: a role discovery called by little, as a possible join is
+        // dashed where a likely one is solid.
+        let inner = top.inset(-MARGINAL_STROKE / 2.0);
+        scene.stroke(
+            &Stroke::new(MARGINAL_STROKE),
+            Affine::IDENTITY,
+            marker,
+            None,
+            &inner,
+        );
+    } else {
+        scene.fill(Fill::NonZero, Affine::IDENTITY, marker, None, &top);
+    }
     let name_x = c.x + PAD + MARKER + 8.0;
     let name = fit(&d.name, c.x + c.width - PAD - name_x, true, NAME_SIZE);
     draw_heading(scene, &name, name_x, c.y + 21.0, NAME_SIZE, name_ink);

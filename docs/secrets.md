@@ -62,10 +62,19 @@ A table an earlier run made is read from the database as before, and a Protocol 
 
 `secrets_picker.rs` holds two pickers for operation forms: `SecretPicker` for one variable and `CredentialGroupPicker` for a credential set's slots, each with **New secret…** and **Manage credentials…**. `record_picks` keeps a pick: the form's `SpecEdit`s, which write only variable names, go through `arc::spec::edit_spec_with_history` first, so a manifest that would not load records nothing, and each name is then bound to its credential and slot for the Protocol.
 
+## A step that writes to a store
+
+A step that writes a file to an object store, made with a saved credential set, is recorded at Save with an entry of the Protocol file's `secrets:` that stands for the set (`sink_secret::ensure_remote_sink_secret_binding`). The entry lists an environment variable for each slot of the set, and each variable is bound to that slot for this Protocol, so the Run check finds every one supplied and `launch_run` reads the values from the Keychain as it does any bound secret. Save reads `credentials.json` and never a value. Editing the saved step keeps, replaces or removes the step's `secrets:` as its destination changes. `docs/operation-forms.md`, under "Where a step writes", says which.
+
+## Listing a store with a saved set
+
+The Destination modal's Remote layer lists a bucket through `arc storage ls` (`storage_browser.rs`). Picking a set reads only `credentials.json`; its values are read from Keychain when a folder is listed, and wiped when that listing ends. They go to the child over `--secrets-stdin`, and `--credential-json` on its command line holds the name each value goes under and no value. arc removes secret values from what it reports, and Brightfield removes them again before a message is shown. `docs/operation-forms.md` says how the modal works.
+
 ## Rulings
 
 - **Brightfield owns macOS Keychain; `arc` stays vault-agnostic.** Only Brightfield's main app process accesses Keychain behind `SecretStore`, piping bound values to `arc run --secrets-stdin`. That keeps `arc` free of OS keychain crates, leaves zero temp secret files on disk, and gives full and Mac App Store editions identical behaviour with zero `keychain-access-groups` on `brightfield-helper`.
 - **Logical environment-variable names only in `arcform.yaml`.** Manifests carry neither secret values nor provider URIs; per-step opt-in strips undeclared secrets from child environments, and `arc` scrubs resolved sensitive values centrally across run logs, `run.json`, and published records.
+- **A set a step writes with is declared through variables, slot by slot.** The set's key id, region or account could be written into the Protocol file's entry as plain settings, and would save a binding each. They are bound as variables instead, so Save needs no Keychain read, the file holds nothing copied out of a credential set, and a person the Protocol is shared with binds a set of their own with no edit to the file.
 - **Explicit bindings only.** A saved secret whose suggested name matches a declared variable is offered first in a chooser, but never injected into a Protocol without an explicit per-Protocol binding in `credentials.json`.
 - **The open check stays in-process; the Run check asks `arc`.** Only `arc` knows which steps a run will skip, and asking it on open would start a subprocess for every Protocol shown.
 - **A preview defers even when the secret is bound or in `.env`.** A preview is a run nobody asked for, and an authenticated call or a Keychain prompt should follow a press of Run. Viewing tables already built by an earlier local or hosted run reads the database directly.

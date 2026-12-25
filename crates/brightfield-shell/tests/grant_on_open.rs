@@ -7,9 +7,11 @@
 //! the full edition nothing is asked and every open goes ahead as before.
 //!
 //! ```text
-//! cargo test -p brightfield-shell --features managed-edition --test managed grant_on_open::
-//! cargo test -p brightfield-shell --test managed grant_on_open::
+//! cargo nextest run -p brightfield-shell --features managed-edition --test managed grant_on_open::
+//! cargo nextest run -p brightfield-shell --test managed grant_on_open::
 //! ```
+//!
+//! `cargo nextest` gives each test a process of its own, which the test that sets `HOME` needs.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,7 +22,7 @@ use brightfield_shell::edition::{self, Edition};
 use brightfield_shell::grants::{self, Grants};
 use brightfield_shell::open_queue::{admit, OpenOutcome, OpenRequest};
 use brightfield_shell::run::Runner;
-use brightfield_shell::sources_browser::{granted_places, places, GRANT_A_FOLDER};
+use brightfield_shell::sources_browser::{granted_places, places, Browser, Pane, GRANT_A_FOLDER};
 use brightfield_shell::window::{Boot, MeridianApp, NEEDS_GRANT_BANNER};
 
 fn managed() -> bool {
@@ -586,6 +588,86 @@ fn the_sources_browser_lists_granted_places_and_downloads() {
         assert!(!has_grant_entry, "the full edition offers its usual places");
         assert!(offered.iter().any(|p| p.label == "Home"));
     }
+}
+
+/// In the App Sandbox `HOME` is the app's container: the Downloads folder read without a grant and
+/// the folder the browser's "Allow access to a folder…" panel opens on are the analyst's own.
+#[test]
+fn the_home_folder_is_the_analysts_own_from_inside_the_apps_container() {
+    struct PutBack(Option<std::ffi::OsString>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+    if !managed() {
+        return;
+    }
+    let own = folder("own-home");
+    std::fs::create_dir_all(own.join("Downloads")).expect("a Downloads folder");
+    let parent = folder("own-home-protocols");
+    let panel = Panel::default();
+    let mut app = app(&panel);
+    let _put_back = PutBack(std::env::var_os("HOME"));
+    std::env::set_var(
+        "HOME",
+        own.join("Library/Containers/online.example.app/Data"),
+    );
+
+    let store = Grants::in_memory();
+    assert_eq!(
+        store.needs(&[own.join("Downloads/a.csv"), own.join("Work/b.csv")]),
+        [own.join("Work")],
+        "Downloads is read without a grant, and another folder is not"
+    );
+
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.make_new_protocol_in(&ctx, &parent);
+    frame(&mut app, &ctx);
+    for _ in 0..3 {
+        if browser(&app).focus == Pane::Places {
+            break;
+        }
+        press(&mut app, &ctx, egui::Key::Tab);
+    }
+    assert_eq!(browser(&app).focus, Pane::Places, "Tab reaches the places");
+    for _ in 0..browser(&app).places.len() {
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+    }
+    let at = browser(&app);
+    assert!(at.places[at.place].is_grant_entry(), "the last place");
+    press(&mut app, &ctx, egui::Key::Enter);
+    frame(&mut app, &ctx);
+    assert_eq!(panel.asked(), [own], "the panel opens on the home folder");
+}
+
+fn browser(app: &MeridianApp) -> &Browser {
+    &app.sources_browser()
+        .unwrap_or_else(|| panic!("the browser is not open: {}", said(app)))
+        .browser
+}
+
+fn press(app: &mut MeridianApp, ctx: &egui::Context, key: egui::Key) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 900.0),
+        )),
+        events: vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    frame(app, ctx);
 }
 
 #[test]

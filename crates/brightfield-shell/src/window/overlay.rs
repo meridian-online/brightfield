@@ -21,8 +21,9 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 use super::closing::Leaving;
 use super::{
     archive_file_name, chart_choice, chart_rename_sheet, credentials_state, dashboard_add_sheet,
-    display_name, downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
-    ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
+    display_name, downloaded_assets_state, marks_sheet, paste_sheet, protocols_dir_override,
+    ArchiveToSave, CanvasHolds, ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp,
+    ModelDoc,
 };
 
 /// Which grammar overlay is open over the workspace, holding the live
@@ -79,6 +80,10 @@ pub(super) enum Overlay {
     RenameChart(chart_rename_sheet::RenameChartSheet),
     /// Add to dashboard's list of dashboards over the saved chart on the canvas.
     AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
+    /// The list that marks the rows the grid shows, or shows the marked rows alone.
+    Marks(marks_sheet::MarksSheet),
+    /// The table read from the clipboard, shown before it is added to the Protocol.
+    PasteTable(Box<paste_sheet::PasteTableSheet>),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// Sources being added to the open Protocol on a worker, by name. It has no answer and stands
@@ -99,6 +104,9 @@ pub(super) enum Overlay {
     /// A menu rather than a modal, so it draws no scrim, but it holds the
     /// modal slot so no bare key reaches the grammar under it.
     ShareMenu(crate::share_menu::ShareMenu),
+    /// Where a step writes, asked before the form of an operation that writes a file and
+    /// from its destination field ([`crate::destination_picker`]).
+    Destination(Box<super::destination::DestinationSheet>),
     /// The Download confirmation sheet a Run raises when its Protocol needs a large downloaded
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
@@ -629,6 +637,7 @@ impl MeridianApp {
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
         let mut secrets_run_answer = None;
+        let mut destination_effect = crate::destination_picker::DestinationEffect::None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -896,6 +905,12 @@ impl MeridianApp {
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
             }
+            Overlay::Marks(sheet) => {
+                close = self.marks_ui(ctx, sheet);
+            }
+            Overlay::PasteTable(sheet) => {
+                close = self.paste_table_ui(ctx, sheet);
+            }
             Overlay::AddToDashboard(sheet) => {
                 close = self.add_to_dashboard_ui(ctx, sheet);
             }
@@ -1072,6 +1087,13 @@ impl MeridianApp {
                 credentials_action = act;
                 close = dismissed;
             }
+            Overlay::Destination(sheet) => {
+                (destination_effect, close) = super::destination::draw_destination_overlay(
+                    ctx,
+                    sheet,
+                    &self.credentials_vault,
+                );
+            }
             Overlay::DefaultApp => {
                 // Enter is Make Brightfield the default and Esc is Not now, both read before the
                 // card draws so no button takes Enter and Esc dismisses immediately even on the
@@ -1205,7 +1227,7 @@ impl MeridianApp {
                 self.browser_adds(ctx, paths, joins, made_of);
             }
             Some((crate::sources_browser::Effect::GrantFolder, _)) => {
-                let home = std::env::home_dir().unwrap_or_default();
+                let home = crate::protocols_dir::home();
                 // An ask already standing is answered first, and this one says it waits. With
                 // none standing, the panel is asked for as the analyst asked, with no banner,
                 // since nothing was held back.
@@ -1256,7 +1278,9 @@ impl MeridianApp {
             self.answer_which_chart(ctx, answer);
         }
         if let Some(table) = add_layer_table {
-            self.add_layer_from_table(ctx, &table);
+            if self.add_layer_from_table(ctx, &table) {
+                self.shelf_take_keys();
+            }
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
@@ -1285,6 +1309,7 @@ impl MeridianApp {
         if let Some(action) = credentials_action {
             self.perform_credentials_action(ctx, action);
         }
+        self.perform_destination_effect(ctx, destination_effect);
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
         }
@@ -1347,6 +1372,8 @@ impl MeridianApp {
             Overlay::AddLayer(_) => "add-layer",
             Overlay::RenameChart(_) => "rename-chart",
             Overlay::AddToDashboard(_) => "add-to-dashboard",
+            Overlay::PasteTable(_) => "paste-table",
+            Overlay::Marks(_) => "marks",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::Adding(_) => "adding-sources",
             Overlay::OrganiseJoins(_) => "organise-joins",
@@ -1356,6 +1383,7 @@ impl MeridianApp {
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
+            Overlay::Destination(_) => "destination",
             Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })

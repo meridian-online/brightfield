@@ -85,6 +85,7 @@ fn channels() -> ShelfChannels {
         x: Binding::Column("longitude".to_string()),
         y: Binding::Column("longitude".to_string()),
         colour: Binding::Column("median_income".to_string()),
+        own: None,
     }
 }
 

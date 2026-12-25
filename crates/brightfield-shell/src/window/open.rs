@@ -191,7 +191,8 @@ pub(super) fn request_paths(request: &crate::open_queue::OpenRequest) -> Vec<Pat
         OpenRequest::Paths(paths)
         | OpenRequest::AddSources(paths)
         | OpenRequest::AddJoined(paths, _) => paths.clone(),
-        OpenRequest::Link(_) => Vec::new(),
+        // A pasted table's file is not written yet, and goes in the Protocol's own folder.
+        OpenRequest::Link(_) | OpenRequest::AddPasted(..) => Vec::new(),
     }
 }
 
@@ -1033,7 +1034,8 @@ impl MeridianApp {
             | OpenRequest::Paths(_)
             | OpenRequest::AddSource(_)
             | OpenRequest::AddSources(_)
-            | OpenRequest::AddJoined(..) => {
+            | OpenRequest::AddJoined(..)
+            | OpenRequest::AddPasted(..) => {
                 self.leave_open(ctx, request, how);
             }
             OpenRequest::Link(_) => {
@@ -1136,11 +1138,16 @@ impl MeridianApp {
                 self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             OpenRequest::Link(link) => self.begin_link(ctx, &link),
-            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None, how),
-            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None, how),
-            OpenRequest::AddJoined(paths, joins) => {
-                self.add_sources(ctx, &paths, Some(&joins), how)
+            OpenRequest::AddSource(path) => {
+                self.add_sources(ctx, &[path], None, how);
             }
+            OpenRequest::AddSources(paths) => {
+                self.add_sources(ctx, &paths, None, how);
+            }
+            OpenRequest::AddJoined(paths, joins) => {
+                self.add_sources(ctx, &paths, Some(&joins), how);
+            }
+            OpenRequest::AddPasted(table, name) => self.add_pasted(ctx, &table, &name, how),
         }
     }
 

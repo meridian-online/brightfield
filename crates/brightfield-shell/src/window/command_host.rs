@@ -156,6 +156,7 @@ impl MeridianApp {
                 operator: None,
                 join_config: None,
                 command: Some(draft),
+                destination: None,
                 extensions: Vec::new(),
             });
         }

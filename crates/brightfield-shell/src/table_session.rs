@@ -602,7 +602,8 @@ impl TableSessions {
             None => {
                 let id = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
                 let path = std::env::temp_dir().join(format!(
-                    "brightfield-table-sessions-{}-{id}",
+                    "{}{}-{id}",
+                    crate::node_rows::TABLE_SESSIONS_FOLDER,
                     std::process::id()
                 ));
                 *root_slot = Some(path.clone());

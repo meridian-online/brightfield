@@ -90,6 +90,21 @@ impl MeridianApp {
         protocol: String,
         kind: RunKind,
     ) -> bool {
+        // Before either, in an edition that needs it: access to each folder a step writes to.
+        if let Some(held) = self.hold_run_for_destinations(ctx, &dir, &protocol, kind) {
+            return held;
+        }
+        self.gate_run_with_access(ctx, dir, protocol, kind)
+    }
+
+    /// [`Self::gate_run`] past the folders its steps write to: allowed already, or just now.
+    pub(super) fn gate_run_with_access(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        protocol: String,
+        kind: RunKind,
+    ) -> bool {
         if self.secret_runs.iter().any(|held| held.dir == dir) {
             return true;
         }

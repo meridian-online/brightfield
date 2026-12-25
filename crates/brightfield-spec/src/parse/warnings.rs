@@ -52,6 +52,15 @@ pub enum ParseWarning {
         key: String,
     },
 
+    /// A `data:` entry sets a loading option that what it loads does not use
+    /// ([`crate::source_options::unused_source_options`]).
+    UnusedDataOption {
+        /// The entry's name under `data:`.
+        source: String,
+        /// The option's key.
+        key: String,
+    },
+
     /// A known-but-unimplemented mark / interactor / input / component /
     /// legend-channel name was encountered. Parse produced an AST stub with
     /// `ImplStatus::Unimplemented` or `Planned`.
@@ -91,7 +100,8 @@ pub enum ParseWarning {
     },
 
     /// An interactor's `as:` references a param name that is not declared
-    /// in `params:`. Non-fatal because Mosaic may create selections implicitly.
+    /// in `params:` and that nothing filters by or highlights on. Non-fatal
+    /// because the interactor makes the selection, as it does in Mosaic.
     InteractorBindingMissing {
         /// The undeclared param name.
         name: String,
@@ -102,6 +112,18 @@ pub enum ParseWarning {
     InteractorBindingNonSelection {
         /// The param name.
         name: String,
+    },
+
+    /// A click, a hover or a region publishes the value of a channel that no
+    /// mark of its plot it can pick from draws a column on, so it has nothing
+    /// to publish. A click and a region cannot pick from a mark that draws a
+    /// summary of its rows.
+    /// `channel` is `channels` when the file names none and has to.
+    InteractorChannelMissing {
+        /// The interactor kind's wire name.
+        interactor: String,
+        /// The channel, or `channels`.
+        channel: String,
     },
 
     /// A legend's `as:` references a param name that is not declared in
@@ -835,6 +857,11 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The setting `{key}` under `{path}` is not recognised, so Brightfield ignored it."
             ),
+            Self::UnusedDataOption { source, key } => write!(
+                f,
+                "The setting `{key}` has no effect on the data `{source}`, so Brightfield ignored \
+                 it."
+            ),
             Self::Unimplemented { name, surface, .. } => write!(
                 f,
                 "The {} `{name}` is not supported yet, so it was not drawn.",
@@ -870,6 +897,22 @@ impl fmt::Display for ParseWarning {
                 f,
                 "An interactive selection references `{name}`, which `params:` declares as a \
                  value, not a selection."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } if channel == "channels" => write!(
+                f,
+                "The interaction `{interactor}` needs `channels:` to say which columns it \
+                 filters by, so it does nothing."
+            ),
+            Self::InteractorChannelMissing {
+                interactor,
+                channel,
+            } => write!(
+                f,
+                "The interaction `{interactor}` filters by `{channel}`, which no mark it can \
+                 pick from sets to a column, so it does nothing."
             ),
             Self::LegendBindingMissing { name } => write!(
                 f,
@@ -1189,6 +1232,10 @@ mod tests {
                 path: s("meta"),
                 key: s("credit"),
             },
+            W::UnusedDataOption {
+                source: s("orders"),
+                key: s("where"),
+            },
             W::Unimplemented {
                 name: s("voronoi"),
                 surface: NameSurface::Mark,
@@ -1206,6 +1253,10 @@ mod tests {
             },
             W::InteractorBindingMissing { name: s("brush") },
             W::InteractorBindingNonSelection { name: s("brush") },
+            W::InteractorChannelMissing {
+                interactor: s("region"),
+                channel: s("z"),
+            },
             W::LegendBindingMissing { name: s("brush") },
             W::LegendBindingNonSelection { name: s("brush") },
             W::UnknownAggregate {
@@ -1353,10 +1404,15 @@ mod tests {
     /// standard retires, and stays short enough for a tile's note band.
     #[test]
     fn every_warning_is_a_plain_sentence() {
-        let all = one_of_each();
+        let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 47, "one of each variant");
+        assert_eq!(all.len(), 49, "one of each variant");
+        // Said in other words when it is `channels:` itself that is missing.
+        all.push(ParseWarning::InteractorChannelMissing {
+            interactor: "toggle".to_string(),
+            channel: "channels".to_string(),
+        });
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

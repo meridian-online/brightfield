@@ -482,6 +482,26 @@ impl ChartDoc {
             .map_err(|e| e.reason().to_string())
     }
 
+    /// [`Self::keep_unsaved_at`] for the chart's text alone, without the steps
+    /// the document holds: they are the table's, and are kept with the work in
+    /// view.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::keep_unsaved_at`].
+    pub(crate) fn keep_text_at(
+        &self,
+        panel: &std::path::Path,
+        history: Option<&HistoryStore>,
+    ) -> Result<(), String> {
+        let store = history.ok_or_else(|| NO_STORE.to_string())?;
+        let Some(save) = self.save_text(panel).map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        brightfield_protocol::record_unsaved(store, panel, &save.text, &[])
+            .map_err(|e| e.reason().to_string())
+    }
+
     /// **The steps this document holds and no file does**, in the order they
     /// were made, as a close without saving keeps them: the grid view's
     /// unrecorded part in the close question's words with its condition and

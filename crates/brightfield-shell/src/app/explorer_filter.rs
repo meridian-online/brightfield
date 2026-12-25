@@ -92,7 +92,7 @@ impl ChartDoc {
     }
 
     /// **Hand the explorer's condition to the charts and the grid**: for each
-    /// conjunctive selection the document declares, publish it as a clause
+    /// conjunctive selection the document has, declared or not, publish it as a clause
     /// under [`EXPLORER_CONTRIBUTOR`], or retract it when the explorer holds
     /// no filter. What the session holds is the record of what was published,
     /// so an unchanged condition costs nothing, a session put back with a
@@ -170,13 +170,23 @@ impl ChartDoc {
             .then_some(&self.explorer_filter)
     }
 
+    /// The grid's `where`, with the marks' condition while marked rows are
+    /// shown alone.
+    fn grid_and_marks_condition(&self) -> Option<String> {
+        ExplorerFilterState::default().combined_sql(
+            self.grid_condition().as_deref(),
+            self.row_marks().condition(),
+        )
+    }
+
     /// **The condition the grid's rows are read under**: the grid's `where`,
-    /// a chart's brush and the explorer's filter, joined by `AND`. `None`
+    /// the marked rows shown alone, a chart's brush and the explorer's filter,
+    /// joined by `AND`. `None`
     /// while the grid shows the whole table. The header band and the Columns
     /// tab describe the rows this keeps.
     #[must_use]
     pub fn rows_condition(&self) -> Option<String> {
-        let grid = self.grid_condition();
+        let grid = self.grid_and_marks_condition();
         let brush = self.chart_brush_sql();
         match self.explorer_narrowing() {
             Some(filter) => filter.combined_sql(grid.as_deref(), brush.as_deref()),
@@ -192,7 +202,7 @@ impl ChartDoc {
         let Some(filter) = self.explorer_narrowing() else {
             return Vec::new();
         };
-        let grid = self.grid_condition();
+        let grid = self.grid_and_marks_condition();
         let brush = self.chart_brush_sql();
         filter
             .columns()

@@ -10,6 +10,7 @@
 
 pub mod bar_sums;
 pub mod binding;
+pub mod clause;
 pub mod conform;
 pub mod cube;
 pub mod emit;
