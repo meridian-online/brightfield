@@ -574,7 +574,9 @@ impl MeridianApp {
         // The draft is over the same table, so the table's work stays live
         // under it rather than going with the replaced chart.
         let work = self.charts.doc.take_protocol_work();
+        let behind = self.charts.doc.take_behind_draft();
         self.open_chart(composed);
+        self.charts.doc.put_behind_draft(behind);
         self.charts.draft = draft;
         self.charts.four_square = square;
         self.charts.draft_stash = stash;

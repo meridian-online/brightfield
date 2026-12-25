@@ -92,7 +92,7 @@ impl ChartDoc {
     }
 
     /// **Hand the explorer's condition to the charts and the grid**: for each
-    /// conjunctive selection the document declares, publish it as a clause
+    /// conjunctive selection the document has, declared or not, publish it as a clause
     /// under [`EXPLORER_CONTRIBUTOR`], or retract it when the explorer holds
     /// no filter. What the session holds is the record of what was published,
     /// so an unchanged condition costs nothing, a session put back with a

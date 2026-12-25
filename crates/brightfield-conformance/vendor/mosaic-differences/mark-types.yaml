@@ -29,11 +29,6 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
-  at: plot 6, mark 2 (regressionY)
-  mosaic: drawn
-  brightfield: 'not drawn: query failed for mark 6 (regressionY): Binder Error: Referenced column "steelblue" not found in FROM clause!'
-  cause: failing-queries
-- layer: 3
   at: plot 7, mark 1 (hexgrid), strokeOpacity
   mosaic: '0.5'
   brightfield: not read

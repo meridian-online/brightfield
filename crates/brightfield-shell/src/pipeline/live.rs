@@ -26,7 +26,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::as_bound_selection_default;
+use brightfield_sql::emit::selection_node;
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -554,7 +554,10 @@ impl LiveDashboard {
         match marks.get(self.rows_mark())?.data.as_ref()? {
             MarkData::From {
                 source, filter_by, ..
-            } => Some((source, filter_by.as_ref().map(|by| by.0.as_str()))),
+            } => Some((
+                self.coordinator.session().table_read(source),
+                filter_by.as_ref().map(|by| by.0.as_str()),
+            )),
             MarkData::Inline(_) => None,
         }
     }
@@ -1753,9 +1756,8 @@ impl LiveDashboard {
     ///
     /// A selection created only by an `as:` binding and never declared in
     /// `params:` — `highlight.yaml`'s `$range` — resolves through
-    /// [`as_bound_selection_default`], the same fallback the highlight emit
-    /// path takes. Skipping those names would go silent on exactly the specs
-    /// whose selection is born from the gesture rather than declared ahead of
+    /// [`selection_node`], as the emit path does. Skipping those names would
+    /// go silent on exactly the specs whose selection is born from the gesture rather than declared ahead of
     /// it. A declared VALUE param of the same name is not a selection and is
     /// skipped, as it is at emit.
     #[must_use]
@@ -1804,24 +1806,19 @@ impl LiveDashboard {
     /// [`Self::selection_clauses`] without the clauses of the contributors
     /// named in `skip`.
     fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
-        let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
             .session()
             .current_selections()
             .iter()
             .filter_map(|(name, contributors)| {
-                let node = match self.spec.params.get(name) {
-                    Some(ParamNode::Selection(node)) => node,
-                    Some(ParamNode::Value(_)) => return None,
-                    None => &as_bound,
-                };
+                let node = selection_node(&self.spec, name)?;
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
                     .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
-                let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);
+                let clause = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
                 (clause != Predicate::True).then(|| (name.clone(), clause))
             })
             .collect();
@@ -2005,25 +2002,27 @@ fn channel_slot<'a>(
     None
 }
 
-/// Whether a clause's `column` is what a plot draws on one axis, given the
-/// name the axis was bound to and the field the plot's own gesture sweeps there.
+/// Whether a clause's `column` lies on one of a plot's axes, given the name the
+/// axis was bound to and the field the plot's own gesture sweeps there.
 ///
-/// A binned expression is matched on the spelling its gesture writes,
-/// `("revenue" / 1e9)`, against the plot whose axis carries that expression's
-/// text — the name its bin is aliased to. A plot draws the clause it
-/// contributed ([`plot_selection`]), so the gesture that wrote such a clause is
-/// this plot's own; `a_sweep_over_a_binned_expression_filters_and_draws_its_band`
-/// draws one. Every other axis is matched on the column's name, as above.
+/// A swept column is matched on its name, beside the name the axis was bound
+/// to. The two differ when the axis takes its name from an earlier mark: bars
+/// of row counts under a dot plot name the axis by their count, and the brush
+/// sweeps the dots' column (`a_sweep_over_a_later_marks_column_draws_its_band`).
+///
+/// A swept expression is matched on the spelling its gesture writes, such as
+/// `("revenue" / 1e9)`
+/// (`a_sweep_over_a_binned_expression_filters_and_draws_its_band`), and on
+/// nothing else: the axis is in the expression's units, not a column's.
 fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelField>) -> bool {
-    let Some(drawn) = drawn else {
-        return false;
-    };
-    match swept {
-        Some(field @ ChannelField::Expression(expr)) => {
-            expr == drawn && field.clause(crate::sql_ident::quote) == column
-        }
-        _ => crate::sql_ident::name_of(column) == drawn,
+    if let Some(field @ ChannelField::Expression(_)) = swept {
+        return field.clause(crate::sql_ident::quote) == column;
     }
+    let name = crate::sql_ident::name_of(column);
+    [drawn, swept.and_then(ChannelField::column)]
+        .into_iter()
+        .flatten()
+        .any(|axis| name == axis)
 }
 
 /// A bound's position in the units its scale reads — microseconds for the two

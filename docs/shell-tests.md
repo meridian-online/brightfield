@@ -1,6 +1,6 @@
 # brightfield-shell's tests
 
-`crates/brightfield-shell/tests/` holds the window's end-to-end tests: over three hundred files and about 3,400 tests. This says how they are built and run, how to add one, what they share, and what a PNG baseline is for.
+`crates/brightfield-shell/tests/` holds the window's end-to-end tests: over four hundred files and about 4,200 tests. This says how they are built and run, how to add one, what they share, and what a PNG baseline is for.
 
 ## Three suites
 
@@ -16,7 +16,7 @@ The crate's manifest turns that discovery off (`autotests = false`) and declares
 
 The test files stay at `tests/<file>.rs`. A root file is its executable's crate root, so `mod console;` in `tests/shell.rs` reads `tests/console.rs`. A test is named `<file>::<test>`.
 
-`managed` is a suite of its own so that the managed edition's second build compiles eight files and not the whole of `shell`. `gpu` is a suite of its own because its tests contend for the device at default threads; `tests/gpu.rs` records how each file was found to open one.
+`managed` is a suite of its own so that the managed edition's second build compiles a handful of files and not the whole of `shell`. `gpu` is a suite of its own because its tests contend for the device at default threads; `tests/gpu.rs` records how each file was found to open one.
 
 ## Each test has a process of its own
 
@@ -106,7 +106,7 @@ So a new baseline is for a surface or a look. Its test asserts the facts first a
 
 ### The audit
 
-In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table. Baselines of views the window no longer draws have since been removed with their tests.
+In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`. Baselines of views the window no longer draws have since been removed with their tests.
 
 Things the audit saw and left alone:
 

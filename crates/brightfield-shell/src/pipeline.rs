@@ -39,7 +39,7 @@ use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
 use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
-use brightfield_spec::ast::{Mark, MarkData};
+use brightfield_spec::ast::{declared_table, Mark, MarkData};
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, Spec};
@@ -100,10 +100,11 @@ pub struct GestureBinding {
     pub contributor: ComponentPath,
     /// Which gesture the interactor declared (interval axes / point toggle).
     pub kind: BrushKind,
-    /// The x channel's field — a column, or a binned expression — when the
-    /// first mark names one.
+    /// The x channel's field — a column, or a binned expression — from the
+    /// plot's first mark that names one on x, `geo` marks aside.
     pub x_field: Option<ChannelField>,
-    /// The y channel's field, when the first mark names one.
+    /// The y channel's field, from the plot's first mark that names one on y,
+    /// `geo` marks aside.
     pub y_field: Option<ChannelField>,
 }
 
@@ -1016,7 +1017,9 @@ pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
     }
     let marks = collect_marks(spec);
     let from = |at: usize| match marks.get(at)?.data.as_ref()? {
-        MarkData::From { source, .. } => Some((at, source.clone())),
+        MarkData::From { source, .. } => {
+            Some((at, declared_table(source, &spec.params).to_string()))
+        }
         MarkData::Inline(_) => None,
     };
     from(presenting_rows_mark(spec))
