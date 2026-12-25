@@ -58,7 +58,8 @@ Under App Sandbox, `HOME` and `TMPDIR` resolve inside the app container, so `arc
 Before a run and on open, `crates/brightfield-shell/src/beyond_edition.rs` walks a Protocol's steps, lifecycle hooks, `connections:`, `secrets:`, and non-DuckDB `engine:` entries. In the managed edition, a Protocol is beyond the edition when it contains:
 
 - a `command:` step, a shell precondition, or a tool precondition that runs a shell command;
-- an `arc` operator that spawns an outside program (such as `uv`), with `finetype` exempted because `Contents/Helpers/finetype` ships inside the bundle (any operator absent from `beyond_edition::OPERATORS` defaults to restricted rather than running unvetted);
+- an `arc` operator that spawns an outside program (`uv`, `bun` or `uvr`), with `finetype` exempted because `Contents/Helpers/finetype` ships inside the bundle (any operator absent from `beyond_edition::OPERATORS` defaults to restricted rather than running unvetted);
+- a `run_protocol` step whose other Protocol is a folder holding anything in this list, or is fetched from the registry when the step runs (below);
 - an unbundled DuckDB extension declared in `extensions:`, loaded with `LOAD`, or installed with `INSTALL`, or any `FORCE INSTALL`, `UPDATE EXTENSIONS`, non-`core` repository install, `VERSION` clause, or extension file path;
 - a SQL step that copies rows out to an Azure address (`az://`, `azure://`, `azblob://` or `abfss://`), which DuckDB writes through its unbundled `azure` extension. A copy to a local path runs, and so does one to S3, R2 or Google Cloud Storage, through the built-in `httpfs`;
 - a top-level `connections:` or `secrets:` entry (or non-DuckDB `engine:`) whose service type needs an unbundled extension (`postgres`, `mysql`, `motherduck`, `bigquery`, `snowflake`, `athena`, `redshift`, `ai`, `azure`; `duckdb`, `sqlite`, `ducklake`, and `httpfs`-backed secrets run).
@@ -66,6 +67,30 @@ Before a run and on open, `crates/brightfield-shell/src/beyond_edition.rs` walks
 Standalone `INSTALL [AND LOAD] <name>` and `INSTALL [AND LOAD] <name> FROM core` statements naming a built-in extension are allowed, because `arc` and Brightfield's in-process engine skip them before running against the managed DuckDB library (`docs/managed-duckdb.md`).
 
 A Protocol beyond the edition opens in restricted mode (`This Protocol needs Brightfield Studio`), showing its spine, steps, SQL, and any saved results without running anything (`trust::refuses_run`). Trust does not lift an edition restriction. In the managed edition, the banner and edition-limit warnings use plain informational text naming **Brightfield Studio** with no clickable download button or external URL (`window/trust.rs`). Adding a step outside the edition inside the managed edition warns at the moment the step is added. In both editions, a step naming an operator unknown to the pinned `arc` opens restricted as `A newer version of Brightfield is needed` (`unknown_operator.rs`), ranked ahead of edition limits.
+
+### Steps that run a script, a command or another Protocol
+
+What the managed edition does with each of the five kinds of step that run something a Protocol brings with it:
+
+| Step | Adding one in the window | A Protocol that holds one |
+|---|---|---|
+| A Python script (`uv@1`) | Run a Python script is greyed, and says "Run a Python script needs Brightfield Studio." | Opens restricted: "Step clean runs uv, which this edition cannot run." |
+| A JavaScript or TypeScript script (`bun@1`) | Run a JavaScript or TypeScript script is greyed, with the same sentence under its own name. | Opens restricted, naming the step and `bun`. |
+| An R script (`uvr@1`) | Run an R script is greyed, with the same sentence under its own name. | Opens restricted, naming the step and `uvr`. |
+| A line of shell (`command:`) | The window has no way to add one in this edition. | Opens restricted, naming the step and the program its line starts. |
+| Another Protocol (`run_protocol@1`) | Run a reusable Protocol is offered, and its form opens. | Runs when the other Protocol is a folder whose steps the edition runs. Otherwise opens restricted, as below. |
+
+The three script commands are greyed through the `FullEdition` need their slots carry (`OperatorUi::full_edition`), so the palette, the ribbon and a refused start say the one sentence.
+
+A `run_protocol` step is read through to the Protocol it runs (`child_beyond` in `beyond_edition.rs`):
+
+- **A folder (`./name` or `../name`).** The other Protocol's file is loaded and its steps and hooks are asked the same questions. The first thing found there holds the step back, and the sentence names both steps: "Step run_shared runs the Protocol shared_rules, whose step clean runs uv, which this edition cannot run." That Protocol's own `run_protocol` steps are followed in turn, 16 Protocols deep, which is as deep as arc runs them (`MAX_CHILD_DEPTH`). A Protocol already on the way down is not entered again, so Protocols that run each other end the walk.
+- **The registry (`namespace/name`).** The other Protocol is fetched when the step runs, so its steps cannot be read on open, and it could hold a line of shell. The step holds the Protocol back: "Step run_shared runs a Protocol from the registry, which this edition cannot check before it runs."
+- **What is left to arc.** A folder that is not there, a Protocol file arc does not load, a cycle and a Protocol deeper than arc runs hold nothing back here, since arc refuses each when the run starts and says why. An operator arc does not know inside the other Protocol is left to arc the same way; only as a step of the open Protocol does it raise `A newer version of Brightfield is needed`.
+
+A step added in the window is asked as it is saved, with the folder it is saved to (`operator_step_in`), so a kept `run_protocol` step whose other Protocol is beyond the edition raises the same warning any step beyond the edition does.
+
+arc starts the other Protocol's run from the executable it is running in. In the Store bundle that is `Contents/Helpers/brightfield-helper`, which serves such a run as arc as it serves the first one (`run::is_child_run`), with the DuckDB CLI, FineType's CLI and the assets folder handed down in the variables arc passes on. This is read from the code and held by the full edition's tests. A `run_protocol` step has not been run under the real App Sandbox, and whether a Protocol in a folder beside the allowed one is reached there is not measured.
 
 ### Managed DuckDB, parity gate, and Store packaging
 

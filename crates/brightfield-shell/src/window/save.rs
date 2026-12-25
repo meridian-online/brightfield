@@ -810,7 +810,8 @@ impl MeridianApp {
                     // A step this edition cannot run is recorded as authored, and said so as it is
                     // added: the Protocol keeps it, and Brightfield Studio runs it.
                     let beyond = if let Some(op) = &step.operator {
-                        crate::beyond_edition::operator_step(
+                        crate::beyond_edition::operator_step_in(
+                            &dir,
                             &step.name,
                             &op.op_ref,
                             &op.with,

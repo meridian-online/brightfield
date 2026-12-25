@@ -509,6 +509,252 @@ fn a_trusted_protocol_with_a_command_step_opens_unrestricted_in_the_full_edition
     assert!(!brightfield_shell::trust::refuses_run(&dir));
 }
 
+/// A window with the trusted Protocol in `dir` open, and the binary Protocols are run with.
+fn window_on(dir: &Path) -> (brightfield_shell::window::MeridianApp, egui::Context) {
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    brightfield_shell::trust::Store::current()
+        .trust(dir)
+        .expect("the Protocol is trusted");
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(crate::support::harness::runner()));
+    let ctx = egui::Context::default();
+    app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    (app, ctx)
+}
+
+/// Draw frames until `done`, for as long as a worker's open or arc's description of an operator
+/// may take.
+fn draw_until(
+    app: &mut brightfield_shell::window::MeridianApp,
+    ctx: &egui::Context,
+    what: &str,
+    done: impl Fn(&brightfield_shell::window::MeridianApp) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut time = 0.0;
+    loop {
+        time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 1200.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+        if done(app) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: said {:?}; the form that runs another Protocol: {:?}",
+            app.operation_said(),
+            app.availability_of("op-run-protocol")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A Protocol the managed edition runs each step of: one SQL step.
+fn a_sql_step(name: &str) -> PathBuf {
+    protocol(
+        name,
+        "name: plain\nengine: duckdb\nsteps:\n  - name: base\n    sql: models/base.sql\n",
+        &[(
+            "models/base.sql",
+            "CREATE OR REPLACE TABLE base AS SELECT 1 AS id;\n",
+        )],
+    )
+}
+
+/// The form that runs another Protocol is offered on `app`'s Protocol, which is what a form
+/// started on a trusted Protocol that can be written needs.
+fn offers_the_protocol_form(app: &brightfield_shell::window::MeridianApp) -> bool {
+    app.availability_of("op-run-protocol")
+        .is_some_and(|offered| offered.missing().is_none())
+}
+
+/// The three forms that add a step running a script are refused in the managed edition, each
+/// saying the command needs Brightfield Studio, on a Protocol where the form that runs another
+/// Protocol is offered.
+#[test]
+#[cfg_attr(
+    not(feature = "managed-edition"),
+    ignore = "asks the managed build's own edition"
+)]
+fn the_script_step_forms_need_brightfield_studio() {
+    let dir = a_sql_step("script_step_forms");
+    let (mut app, ctx) = window_on(&dir);
+    draw_until(
+        &mut app,
+        &ctx,
+        "the Protocol opens",
+        offers_the_protocol_form,
+    );
+    for (verb, title) in [
+        ("op-uv", "Run a Python script"),
+        ("op-bun", "Run a JavaScript or TypeScript script"),
+        ("op-uvr", "Run an R script"),
+    ] {
+        let refusal = format!("{title} needs Brightfield Studio.");
+        assert_eq!(
+            app.availability_of(verb)
+                .as_ref()
+                .and_then(brightfield_keys::Availability::missing),
+            Some(refusal.as_str()),
+            "{verb} is greyed for the edition"
+        );
+        assert!(!app.start_operator(verb, &ctx), "{verb} does not start");
+        assert_eq!(app.operation_said(), Some(refusal.as_str()), "{verb}");
+        assert!(app.making_operator().is_none(), "{verb} opens no form");
+    }
+}
+
+/// In the full edition the same three are offered on the same Protocol.
+#[test]
+#[cfg_attr(
+    feature = "managed-edition",
+    ignore = "asks the full build's own edition"
+)]
+fn the_script_step_forms_are_offered_in_the_full_edition() {
+    let dir = a_sql_step("script_step_forms_full");
+    let (mut app, ctx) = window_on(&dir);
+    draw_until(
+        &mut app,
+        &ctx,
+        "the Protocol opens",
+        offers_the_protocol_form,
+    );
+    for verb in ["op-uv", "op-bun", "op-uvr"] {
+        assert_eq!(
+            app.availability_of(verb)
+                .as_ref()
+                .and_then(brightfield_keys::Availability::missing),
+            None,
+            "{verb}"
+        );
+    }
+}
+
+/// The form that adds a step running another Protocol opens in the managed edition.
+#[test]
+#[cfg_attr(
+    not(feature = "managed-edition"),
+    ignore = "asks the managed build's own edition"
+)]
+fn the_form_that_runs_another_protocol_opens_in_the_managed_edition() {
+    let dir = a_sql_step("protocol_step_form");
+    let (mut app, ctx) = window_on(&dir);
+    draw_until(
+        &mut app,
+        &ctx,
+        "the Protocol opens",
+        offers_the_protocol_form,
+    );
+    assert!(
+        app.start_operator("op-run-protocol", &ctx),
+        "the form starts: {:?}",
+        app.operation_said()
+    );
+    draw_until(&mut app, &ctx, "the form opens", |app| {
+        app.making_operator().is_some()
+    });
+    assert_eq!(
+        app.making_operator().map(|m| m.draft.op_ref.as_str()),
+        Some("run_protocol@1")
+    );
+}
+
+/// A parent whose one step runs the Protocol in the folder `child`, beside it.
+fn running_the_protocol_beside(name: &str, child: &str) -> PathBuf {
+    protocol(
+        name,
+        &format!(
+            "name: {name}\nengine: duckdb\nsteps:\n  - name: run_shared\n    \
+             op: run_protocol@1\n    with:\n      protocol: ../{child}\n"
+        ),
+        &[],
+    )
+}
+
+/// A step that runs a Protocol holding a command step is found from the folder, as an open and a
+/// Run ask, and the sentence names both steps. The full edition finds nothing.
+#[test]
+fn a_step_running_a_protocol_with_a_command_step_is_beyond_the_managed_edition() {
+    protocol("child_command_step", COMMAND_STEP, &[]);
+    let dir = running_the_protocol_beside("runs_child_command_step", "child_command_step");
+    let b = beyond_edition::of_folder(&dir, Edition::Managed).expect("the step is found");
+    assert_eq!(b.step, "run_shared");
+    assert_eq!(
+        b.reason,
+        Reason::ChildStep {
+            child: "cleaning".into(),
+            inner: Box::new(BeyondEdition {
+                step: "clean".into(),
+                reason: Reason::CommandStep("uv".into()),
+            }),
+        }
+    );
+    assert_eq!(
+        sentence(&b),
+        "Step run_shared runs the Protocol cleaning, whose step clean runs uv, which this edition \
+         cannot run."
+    );
+    assert_eq!(beyond_edition::of_folder(&dir, Edition::Full), None);
+}
+
+/// A step that runs a Protocol from the registry is beyond the managed edition, which cannot read
+/// that Protocol's steps before the run fetches them.
+#[test]
+fn a_step_running_a_protocol_from_the_registry_is_beyond_the_managed_edition() {
+    let dir = protocol(
+        "runs_registry_protocol",
+        "name: runs_registry_protocol\nengine: duckdb\nsteps:\n  - name: run_shared\n    \
+         op: run_protocol@1\n    with:\n      protocol: acme/shared@v1.2.0\n",
+        &[],
+    );
+    let b = found(&dir, Edition::Managed).expect("the step is found");
+    assert_eq!(b.reason, Reason::RegistryProtocol);
+    assert_eq!(
+        sentence(&b),
+        "Step run_shared runs a Protocol from the registry, which this edition cannot check before \
+         it runs."
+    );
+    assert_eq!(found(&dir, Edition::Full), None);
+}
+
+/// The window opens a trusted Protocol restricted when a step of it runs a Protocol holding a
+/// command step, and names both steps.
+#[test]
+#[cfg_attr(
+    not(feature = "managed-edition"),
+    ignore = "asks the managed build's own edition"
+)]
+fn a_protocol_running_one_with_a_command_step_opens_restricted_in_the_window() {
+    protocol("window_child_command_step", COMMAND_STEP, &[]);
+    let dir = running_the_protocol_beside(
+        "window_runs_child_command_step",
+        "window_child_command_step",
+    );
+    let (mut app, ctx) = window_on(&dir);
+    let restricted = app.restricted().expect("it opens restricted");
+    let said = restricted.said();
+    assert!(
+        said.contains(
+            "Step run_shared runs the Protocol cleaning, whose step clean runs uv, which this \
+             edition cannot run."
+        ) && said.contains("Brightfield Studio runs it."),
+        "{said}"
+    );
+    assert!(!restricted.offers_trust(), "trust would not lift it");
+    assert!(
+        !app.run_protocol(&ctx),
+        "a Protocol that runs one beyond the edition does not run"
+    );
+}
+
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

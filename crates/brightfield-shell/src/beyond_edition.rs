@@ -15,6 +15,11 @@
 //!   run a pinned Python script, `bun` for a JavaScript or TypeScript one and `uvr` for an R one,
 //!   with one exception: FineType's CLI, which the managed edition ships as a helper of its own,
 //!   so arc's FineType operators run;
+//! - a step that runs another Protocol, where that Protocol is a folder holding a step this list
+//!   names ([`Reason::ChildStep`]), or is fetched from the registry when the step runs, so that
+//!   its steps cannot be read before then ([`Reason::RegistryProtocol`]). The other Protocol's
+//!   own steps that run a Protocol are followed in turn, as deep as arc runs them
+//!   ([`MAX_CHILD_DEPTH`]);
 //! - a step that installs a DuckDB extension other than a standalone `INSTALL [AND LOAD] <name>` or
 //!   `INSTALL [AND LOAD] <name> FROM core` of an extension built into the app (which arc skips before
 //!   running the step against the managed DuckDB, leaving the Protocol file unchanged;
@@ -49,7 +54,7 @@
 //! run a step nobody has looked at.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use arc::spec::{
     build_secret_prelude, connection_prelude, ConnectionType, Manifest, Precondition, PreludeMode,
@@ -94,13 +99,36 @@ pub enum Reason {
     /// An operator this Brightfield's arc does not know, as the step names it (`name` or
     /// `name@<version>`): one a newer arc may have. Beyond every edition.
     UnknownOperator(String),
+    /// A step that runs the Protocol in another folder, which holds a step this edition cannot
+    /// run: the other Protocol's name as its file gives it, and that step with its own reason.
+    ChildStep {
+        child: String,
+        inner: Box<BeyondEdition>,
+    },
+    /// A step that runs a Protocol fetched from the registry when the step runs, whose steps
+    /// cannot be read before then.
+    RegistryProtocol,
 }
 
 impl BeyondEdition {
     /// Whether a newer Brightfield, rather than the full edition, is what may run the step.
     #[must_use]
     pub fn wants_newer(&self) -> bool {
-        matches!(self.reason, Reason::UnknownOperator(_))
+        match &self.reason {
+            Reason::UnknownOperator(_) => true,
+            Reason::CommandStep(_)
+            | Reason::Precondition
+            | Reason::OutsideProgram(_)
+            | Reason::Extension(_)
+            | Reason::ConnectionExtension { .. }
+            | Reason::SecretExtension { .. }
+            | Reason::Install(_)
+            | Reason::UpdateExtensions
+            // What is named inside another Protocol is what this edition cannot run there
+            // (`an_operator_arc_does_not_know_in_the_other_protocol_is_left_to_arc`).
+            | Reason::ChildStep { .. }
+            | Reason::RegistryProtocol => false,
+        }
     }
 
     /// The headline of a banner that says the step was not run.
@@ -204,6 +232,125 @@ pub const AZURE_SCHEMES: &[&str] = &["az", "azure", "azblob", "abfss"];
 /// The operator keys that name a DuckDB extension file the step loads.
 const EXTENSION_KEYS: &[&str] = &["extension"];
 
+/// The operator that runs another Protocol.
+const RUN_PROTOCOL: &str = "run_protocol";
+
+/// How many Protocols deep arc runs a Protocol that a step of another runs: `MAX_SUBFLOW_DEPTH`
+/// in arc's private `subflow` module, so the number is spelled here. arc refuses a run that goes
+/// deeper, so the walk into the other Protocols stops there too.
+pub const MAX_CHILD_DEPTH: usize = 16;
+
+/// The Protocols a walk is inside, and what it has found in the ones it has finished.
+#[derive(Default)]
+struct Walk {
+    /// The folder of the Protocol the walk began in, then of each one it has followed a step
+    /// into and not yet left, resolved. A step that names one of these is a cycle, which arc
+    /// refuses to run, so it is not followed.
+    active: Vec<PathBuf>,
+    /// How many Protocols deep the walk is below the one it began in.
+    depth: usize,
+    /// What was found in each Protocol the walk has finished, by its resolved folder, so one
+    /// that many steps run is read once: the Protocol's name and the step in it.
+    finished: HashMap<PathBuf, Option<(String, BeyondEdition)>>,
+}
+
+impl Walk {
+    /// A walk that begins in the Protocol in `dir`.
+    fn begun_in(dir: &Path) -> Self {
+        Self {
+            active: dir.canonicalize().into_iter().collect(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Whether `edition` runs each kind of step this module asks about, so that nothing in another
+/// Protocol could be beyond it.
+fn runs_each_kind(edition: Edition) -> bool {
+    edition.allows(Capability::CommandSteps)
+        && edition.allows(Capability::OutsidePrograms)
+        && edition.allows(Capability::ExtensionInstall)
+}
+
+/// What a step's reference to another Protocol names, as arc reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildReference<'a> {
+    /// A folder, by a path that starts `./` or `../`.
+    Folder(&'a str),
+    /// A Protocol in the registry.
+    Registry,
+}
+
+/// What `raw`, a step's reference to another Protocol, names. `None` for a reference arc refuses
+/// when it loads the step: a blank one, one with a space at either end, or an absolute path.
+fn child_reference(raw: &str) -> Option<ChildReference<'_>> {
+    if raw.trim().is_empty()
+        || raw.trim() != raw
+        || raw.chars().any(char::is_control)
+        || raw.starts_with('/')
+        || Path::new(raw).is_absolute()
+    {
+        return None;
+    }
+    match raw.strip_prefix("./").or_else(|| raw.strip_prefix("../")) {
+        Some(rest) if rest.trim().is_empty() => None,
+        Some(_) => Some(ChildReference::Folder(raw)),
+        None => Some(ChildReference::Registry),
+    }
+}
+
+/// Why `edition` cannot run a step in the Protocol in `dir` that runs the Protocol `reference`
+/// names, if it cannot: the first step of that Protocol the edition cannot run, or that it comes
+/// from the registry. `walk` is `None` where the folder is not known, and then a folder is not
+/// read.
+///
+/// A folder that does not resolve, a Protocol file arc does not load, a cycle, and a Protocol
+/// deeper than [`MAX_CHILD_DEPTH`] answer `None`: arc refuses each when the run starts, in its
+/// own words. So does a step whose operator arc does not know, which is not a question of the
+/// edition.
+fn child_beyond(
+    dir: &Path,
+    reference: &str,
+    edition: Edition,
+    walk: Option<&mut Walk>,
+) -> Option<Reason> {
+    if runs_each_kind(edition) {
+        return None;
+    }
+    let local = match child_reference(reference)? {
+        ChildReference::Folder(local) => local,
+        ChildReference::Registry => return Some(Reason::RegistryProtocol),
+    };
+    let walk = walk?;
+    if walk.depth >= MAX_CHILD_DEPTH {
+        return None;
+    }
+    let child_dir = dir.join(local).canonicalize().ok()?;
+    if walk.active.contains(&child_dir) {
+        return None;
+    }
+    let known = walk.finished.get(&child_dir).cloned();
+    let found = if let Some(found) = known {
+        found
+    } else {
+        let manifest = crate::unknown_operator::load_manifest(&child_dir).ok()?;
+        walk.active.push(child_dir.clone());
+        walk.depth += 1;
+        let found = every_step_beyond_within(&child_dir, &manifest, edition, walk)
+            .into_iter()
+            .find(|inner| !inner.wants_newer())
+            .map(|inner| (manifest.name.clone(), inner));
+        walk.depth -= 1;
+        walk.active.pop();
+        walk.finished.insert(child_dir, found.clone());
+        found
+    };
+    found.map(|(child, inner)| Reason::ChildStep {
+        child,
+        inner: Box::new(inner),
+    })
+}
+
 /// The first step of the Protocol in `dir` that `edition` cannot run, reading its manifest from
 /// there, past a step whose operator arc does not know. A folder whose manifest does not load
 /// otherwise answers `None`: what is wrong with it is said by
@@ -233,6 +380,17 @@ pub fn beyond_edition(dir: &Path, manifest: &Manifest, edition: Edition) -> Opti
 /// [`beyond_edition`] asks about them, each with the first reason found for it.
 #[must_use]
 pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> Vec<BeyondEdition> {
+    every_step_beyond_within(dir, manifest, edition, &mut Walk::begun_in(dir))
+}
+
+/// [`every_step_beyond`] for a Protocol `walk` has reached: the one it began in, or one a step
+/// of another runs.
+fn every_step_beyond_within(
+    dir: &Path,
+    manifest: &Manifest,
+    edition: Edition,
+    walk: &mut Walk,
+) -> Vec<BeyondEdition> {
     let hooks = &manifest.hooks;
     let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_connections: BTreeSet<&str> = BTreeSet::new();
@@ -260,7 +418,7 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
                     }
                 }
             }
-            step_beyond(dir, manifest, step, edition).map(|reason| BeyondEdition {
+            step_beyond(dir, manifest, step, edition, walk).map(|reason| BeyondEdition {
                 step: step.name.clone(),
                 reason,
             })
@@ -355,8 +513,11 @@ pub fn statement(name: &str, sql: &str, edition: Edition) -> Option<BeyondEditio
 
 /// Whether an `op:` operator step recorded as `name` with `op_ref` and `with`
 /// is beyond `edition`: an operator this Brightfield does not know, one that
-/// starts an outside program the managed edition cannot run, or one whose
-/// `with:` loads an extension file.
+/// starts an outside program the managed edition cannot run, one whose
+/// `with:` loads an extension file, or one that runs a Protocol from the
+/// registry. A step that runs the Protocol in another folder is not followed
+/// there, since the folder it is named from is not given
+/// ([`operator_step_in`]).
 #[must_use]
 pub fn operator_step(
     name: &str,
@@ -364,19 +525,59 @@ pub fn operator_step(
     with: &serde_json::Value,
     edition: Edition,
 ) -> Option<BeyondEdition> {
-    operator_beyond(
-        op_ref,
-        |key| {
-            with.as_object()
-                .and_then(|obj| obj.get(key))
-                .and_then(serde_json::Value::as_str)
-        },
-        edition,
-    )
-    .map(|reason| BeyondEdition {
-        step: name.to_string(),
-        reason,
-    })
+    operator_step_walked(None, name, op_ref, with, edition)
+}
+
+/// [`operator_step`] for a step of the Protocol in `dir`, where a step that
+/// runs the Protocol in another folder is followed into it, as
+/// [`every_step_beyond`] follows a saved one.
+#[must_use]
+pub fn operator_step_in(
+    dir: &Path,
+    name: &str,
+    op_ref: &str,
+    with: &serde_json::Value,
+    edition: Edition,
+) -> Option<BeyondEdition> {
+    operator_step_walked(Some(dir), name, op_ref, with, edition)
+}
+
+fn operator_step_walked(
+    dir: Option<&Path>,
+    name: &str,
+    op_ref: &str,
+    with: &serde_json::Value,
+    edition: Edition,
+) -> Option<BeyondEdition> {
+    let with_str = |key: &str| {
+        with.as_object()
+            .and_then(|obj| obj.get(key))
+            .and_then(serde_json::Value::as_str)
+    };
+    let mut walk = dir.map(Walk::begun_in);
+    operator_beyond(op_ref, with_str, edition)
+        .or_else(|| {
+            runs_a_protocol(op_ref)
+                .then(|| with_str("protocol"))
+                .flatten()
+                .and_then(|reference| {
+                    child_beyond(
+                        dir.unwrap_or(Path::new("")),
+                        reference,
+                        edition,
+                        walk.as_mut(),
+                    )
+                })
+        })
+        .map(|reason| BeyondEdition {
+            step: name.to_string(),
+            reason,
+        })
+}
+
+/// Whether `op_ref`, with or without a version, is the operator that runs another Protocol.
+fn runs_a_protocol(op_ref: &str) -> bool {
+    op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim() == RUN_PROTOCOL
 }
 
 /// Why `edition` cannot run an `op:` operator step with `op_ref` and string
@@ -412,53 +613,82 @@ fn operator_beyond<'a>(
 /// The sentence that says why `b`'s step does not run, for the band and the banners.
 #[must_use]
 pub fn sentence(b: &BeyondEdition) -> String {
+    said_of(b, "Step", "The")
+}
+
+/// [`sentence`], opened by `a_step` where it is about a step and by `the` where it is about a
+/// connection or a secret: `Step` and `The` for a sentence of its own, and `whose step` and
+/// `whose` for what is said of a step inside another Protocol, after that Protocol's name.
+fn said_of(b: &BeyondEdition, a_step: &str, the: &str) -> String {
     let step = &b.step;
     match &b.reason {
         Reason::CommandStep(program) | Reason::OutsideProgram(program) => {
-            format!("Step {step} runs {program}, which this edition cannot run.")
+            format!("{a_step} {step} runs {program}, which this edition cannot run.")
         }
         Reason::Precondition => format!(
-            "Step {step} checks whether it is up to date with a shell command, which this edition \
-             cannot run."
+            "{a_step} {step} checks whether it is up to date with a shell command, which this \
+             edition cannot run."
         ),
         Reason::Extension(ext) => {
-            format!("Step {step} loads the DuckDB extension {ext}, which this edition cannot load.")
+            format!(
+                "{a_step} {step} loads the DuckDB extension {ext}, which this edition cannot load."
+            )
         }
         Reason::ConnectionExtension { name, extension } => format!(
-            "The connection {name} needs the DuckDB extension {extension}, which this edition \
+            "{the} connection {name} needs the DuckDB extension {extension}, which this edition \
              cannot load."
         ),
         Reason::SecretExtension { name, extension } => format!(
-            "The secret {name} needs the DuckDB extension {extension}, which this edition cannot \
-             load."
+            "{the} secret {name} needs the DuckDB extension {extension}, which this edition \
+             cannot load."
         ),
         Reason::Install(ext) => format!(
-            "Step {step} installs the DuckDB extension {ext}. This edition runs only the \
+            "{a_step} {step} installs the DuckDB extension {ext}. This edition runs only the \
              extensions built into it."
         ),
         Reason::UpdateExtensions => format!(
-            "Step {step} updates DuckDB extensions. This edition runs only the extensions built \
-             into it."
+            "{a_step} {step} updates DuckDB extensions. This edition runs only the extensions \
+             built into it."
         ),
         Reason::UnknownOperator(op) => format!(
-            "Step {step} uses the operator {op}, which this version of Brightfield does not know."
+            "{a_step} {step} uses the operator {op}, which this version of Brightfield does not \
+             know."
+        ),
+        Reason::ChildStep { child, inner } => format!(
+            "{a_step} {step} runs the Protocol {child}, {}",
+            said_of(inner, "whose step", "whose")
+        ),
+        Reason::RegistryProtocol => format!(
+            "{a_step} {step} runs a Protocol from the registry, which this edition cannot check \
+             before it runs."
         ),
     }
 }
 
-/// Why `edition` cannot run `step`, if it cannot.
-fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -> Option<Reason> {
+/// Why `edition` cannot run `step`, a step of the Protocol in `dir` that `walk` has reached, if
+/// it cannot.
+fn step_beyond(
+    dir: &Path,
+    manifest: &Manifest,
+    step: &Step,
+    edition: Edition,
+    walk: &mut Walk,
+) -> Option<Reason> {
     if let Some(op) = &step.op {
         let with = step.with.as_ref().and_then(serde_yaml::Value::as_mapping);
-        if let Some(reason) = operator_beyond(
-            op,
-            |key| {
-                with.and_then(|m| m.get(key))
-                    .and_then(serde_yaml::Value::as_str)
-            },
-            edition,
-        ) {
+        let with_str = |key: &str| {
+            with.and_then(|m| m.get(key))
+                .and_then(serde_yaml::Value::as_str)
+        };
+        if let Some(reason) = operator_beyond(op, with_str, edition) {
             return Some(reason);
+        }
+        if runs_a_protocol(op) {
+            if let Some(reason) = with_str("protocol")
+                .and_then(|reference| child_beyond(dir, reference, edition, Some(walk)))
+            {
+                return Some(reason);
+            }
         }
     }
     if !edition.allows(Capability::CommandSteps) {
@@ -667,6 +897,14 @@ mod tests {
             Reason::Install("h3".into()),
             Reason::UpdateExtensions,
             Reason::UnknownOperator("geocode@1".into()),
+            Reason::ChildStep {
+                child: "shared_rules".into(),
+                inner: Box::new(BeyondEdition {
+                    step: "tidy".into(),
+                    reason: Reason::OutsideProgram("dlt".into()),
+                }),
+            },
+            Reason::RegistryProtocol,
         ];
         let mut said: Vec<String> = reasons
             .into_iter()
@@ -679,7 +917,7 @@ mod tests {
             .collect();
         said.push(NEWER_TITLE.to_string());
         said.push(EDITION_TITLE.to_string());
-        assert_eq!(said.len(), 11);
+        assert_eq!(said.len(), 13);
         for line in &said {
             assert!(!line.to_lowercase().contains("this brightfield"), "{line}");
             assert!(!line.contains("can't"), "{line}");
@@ -950,5 +1188,448 @@ mod tests {
                 reason: Reason::Extension("vendor/custom.duckdb_extension".to_string()),
             })
         );
+    }
+
+    /// A Protocol's folder named `name` in `root`, holding `manifest`.
+    fn protocol_in(root: &Path, name: &str, manifest: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("the Protocol's folder");
+        std::fs::write(dir.join(arc::spec::MANIFEST_FILENAME), manifest).expect("its file");
+        dir
+    }
+
+    /// A Protocol file named `name` with one step, `step`, that runs the Protocol `reference`
+    /// names.
+    fn running(name: &str, step: &str, reference: &str) -> String {
+        format!(
+            "name: {name}\nengine: duckdb\nsteps:\n  - name: {step}\n    op: run_protocol@1\n    \
+             with:\n      protocol: {reference}\n"
+        )
+    }
+
+    /// What `edition` finds in the Protocol in `dir`, its file read as arc reads it.
+    fn found_in(dir: &Path, edition: Edition) -> Option<BeyondEdition> {
+        let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .expect("the Protocol's file");
+        let manifest = Manifest::from_yaml_str(&text).expect("the Protocol's file parses");
+        beyond_edition(dir, &manifest, edition)
+    }
+
+    const A_COMMAND: &str = "name: shared_rules\nengine: duckdb\nsteps:\n  - name: clean\n    \
+                             command: uv run clean.py\n";
+
+    fn child_step(child: &str, step: &str, reason: Reason) -> Reason {
+        Reason::ChildStep {
+            child: child.to_string(),
+            inner: Box::new(BeyondEdition {
+                step: step.to_string(),
+                reason,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_javascript_and_r_script_operators_are_beyond_the_managed_edition() {
+        let empty = serde_json::json!({});
+        for (op, program) in [("uv@1", "uv"), ("bun@1", "bun"), ("uvr@1", "uvr")] {
+            assert_eq!(
+                operator_step("script", op, &empty, Edition::Managed),
+                Some(BeyondEdition {
+                    step: "script".to_string(),
+                    reason: Reason::OutsideProgram(program.to_string()),
+                }),
+                "{op}"
+            );
+            assert_eq!(
+                operator_step("script", op, &empty, Edition::Full),
+                None,
+                "{op}"
+            );
+        }
+        // The operator that runs another Protocol starts no program from outside the app.
+        assert_eq!(
+            operator_step("child", "run_protocol@1", &empty, Edition::Managed),
+            None
+        );
+    }
+
+    #[test]
+    fn a_step_running_a_protocol_that_holds_a_command_step_is_beyond_the_managed_edition() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "../shared"),
+        );
+        protocol_in(tmp.path(), "shared", A_COMMAND);
+
+        let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+        assert_eq!(
+            beyond,
+            BeyondEdition {
+                step: "run_shared".to_string(),
+                reason: child_step("shared_rules", "clean", Reason::CommandStep("uv".into())),
+            }
+        );
+        assert_eq!(
+            sentence(&beyond),
+            "Step run_shared runs the Protocol shared_rules, whose step clean runs uv, which this \
+             edition cannot run."
+        );
+        assert!(!beyond.wants_newer());
+        assert_eq!(beyond.title(), EDITION_TITLE);
+        assert_eq!(of_folder(&parent, Edition::Managed), Some(beyond.clone()));
+        assert_eq!(found_in(&parent, Edition::Full), None);
+
+        // The same step as it is added, asked with the folder it is added to and without.
+        let with = serde_json::json!({ "protocol": "../shared" });
+        assert_eq!(
+            operator_step_in(
+                &parent,
+                "run_shared",
+                "run_protocol@1",
+                &with,
+                Edition::Managed
+            ),
+            Some(beyond)
+        );
+        assert_eq!(
+            operator_step_in(
+                &parent,
+                "run_shared",
+                "run_protocol@1",
+                &with,
+                Edition::Full
+            ),
+            None
+        );
+        assert_eq!(
+            operator_step("run_shared", "run_protocol@1", &with, Edition::Managed),
+            None
+        );
+
+        // A Protocol whose one step the edition runs does not hold the step back.
+        std::fs::write(
+            tmp.path().join("shared").join(arc::spec::MANIFEST_FILENAME),
+            "name: shared_rules\nengine: duckdb\nsteps:\n  - name: tidy\n    sql: tidy.sql\n",
+        )
+        .expect("the other Protocol's file");
+        std::fs::write(
+            tmp.path().join("shared/tidy.sql"),
+            "CREATE OR REPLACE TABLE tidy AS SELECT 1 AS x;\n",
+        )
+        .expect("the other Protocol's SQL");
+        assert_eq!(found_in(&parent, Edition::Managed), None);
+        // And one arc does not load says nothing here: arc says it when the run starts.
+        std::fs::remove_file(tmp.path().join("shared/tidy.sql")).expect("remove the SQL");
+        assert_eq!(found_in(&parent, Edition::Managed), None);
+    }
+
+    #[test]
+    fn what_a_protocol_holds_other_than_a_command_is_named_through_the_step_that_runs_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "./shared"),
+        );
+        let shared = tmp.path().join("parent/shared");
+        for (manifest, file, reason, said) in [
+            (
+                "name: shared\nengine: duckdb\nsteps:\n  - name: score\n    op: splink@1\n    \
+                 with:\n      inputs:\n        - role: a\n          path: build/a.parquet\n        \
+                 - role: b\n          path: build/b.parquet\n      model: model.json\n      \
+                 out: build/scored.parquet\n",
+                ("model.json", "{}"),
+                Reason::OutsideProgram("uv".into()),
+                "Step run_shared runs the Protocol shared, whose step score runs uv, which this \
+                 edition cannot run.",
+            ),
+            (
+                "name: shared\nengine: duckdb\nsteps:\n  - name: cells\n    sql: cells.sql\n    \
+                 extensions: [h3]\n",
+                (
+                    "cells.sql",
+                    "CREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+                ),
+                Reason::Extension("h3".into()),
+                "Step run_shared runs the Protocol shared, whose step cells loads the DuckDB \
+                 extension h3, which this edition cannot load.",
+            ),
+            (
+                "name: shared\nengine: duckdb\nsteps:\n  - name: asked\n    sql: asked.sql\n    \
+                 preconditions:\n      - command: \"test -f seen\"\n",
+                (
+                    "asked.sql",
+                    "CREATE OR REPLACE TABLE asked AS SELECT 1 AS x;\n",
+                ),
+                Reason::Precondition,
+                "Step run_shared runs the Protocol shared, whose step asked checks whether it is \
+                 up to date with a shell command, which this edition cannot run.",
+            ),
+        ] {
+            std::fs::create_dir_all(&shared).expect("the other Protocol's folder");
+            std::fs::write(shared.join(arc::spec::MANIFEST_FILENAME), manifest)
+                .expect("the other Protocol's file");
+            std::fs::write(shared.join(file.0), file.1).expect("a file of the other Protocol");
+            let step = shared_step_of(manifest);
+            let beyond = found_in(&parent, Edition::Managed)
+                .unwrap_or_else(|| panic!("a step is found for {manifest}"));
+            assert_eq!(
+                beyond.reason,
+                child_step("shared", &step, reason),
+                "{manifest}"
+            );
+            assert_eq!(sentence(&beyond), said);
+            assert_eq!(found_in(&parent, Edition::Full), None, "{manifest}");
+        }
+    }
+
+    /// The name of the one step in `manifest`.
+    fn shared_step_of(manifest: &str) -> String {
+        manifest
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("- name: "))
+            .expect("a step")
+            .to_string()
+    }
+
+    #[test]
+    fn a_protocol_run_by_a_protocol_a_step_runs_is_followed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_middle", "../middle"),
+        );
+        protocol_in(
+            tmp.path(),
+            "middle",
+            &running("middle", "run_shared", "../shared"),
+        );
+        protocol_in(tmp.path(), "shared", A_COMMAND);
+        let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+        assert_eq!(
+            beyond.reason,
+            child_step(
+                "middle",
+                "run_shared",
+                child_step("shared_rules", "clean", Reason::CommandStep("uv".into()))
+            )
+        );
+        assert_eq!(
+            sentence(&beyond),
+            "Step run_middle runs the Protocol middle, whose step run_shared runs the Protocol \
+             shared_rules, whose step clean runs uv, which this edition cannot run."
+        );
+        assert_eq!(found_in(&parent, Edition::Full), None);
+    }
+
+    #[test]
+    fn protocols_that_run_each_other_end_the_walk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let a = protocol_in(tmp.path(), "a", &running("a", "run_b", "../b"));
+        let b = protocol_in(tmp.path(), "b", &running("b", "run_a", "../a"));
+        for edition in [Edition::Managed, Edition::Full] {
+            assert_eq!(found_in(&a, edition), None, "{edition:?}");
+            assert_eq!(found_in(&b, edition), None, "{edition:?}");
+        }
+        // A Protocol that runs itself is a cycle of one.
+        let own = protocol_in(tmp.path(), "own", &running("own", "again", "../own"));
+        assert_eq!(found_in(&own, Edition::Managed), None);
+
+        // A step in the cycle that the edition cannot run is still found, from either end.
+        std::fs::write(
+            b.join(arc::spec::MANIFEST_FILENAME),
+            format!(
+                "{}  - name: clean\n    command: uv run clean.py\n",
+                running("b", "run_a", "../a")
+            ),
+        )
+        .expect("the Protocol's file");
+        assert_eq!(
+            found_in(&a, Edition::Managed).map(|found| found.reason),
+            Some(child_step("b", "clean", Reason::CommandStep("uv".into())))
+        );
+        assert_eq!(
+            found_in(&b, Edition::Managed),
+            Some(BeyondEdition {
+                step: "clean".to_string(),
+                reason: Reason::CommandStep("uv".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn the_walk_goes_as_deep_as_arc_runs_and_no_deeper() {
+        // `p0` runs `p1`, which runs `p2`, and so on: `p<n>` is n Protocols below `p0`.
+        let chain = |command_at: usize| {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            for n in 0..command_at {
+                protocol_in(
+                    tmp.path(),
+                    &format!("p{n}"),
+                    &running(&format!("p{n}"), "next", &format!("../p{}", n + 1)),
+                );
+            }
+            protocol_in(tmp.path(), &format!("p{command_at}"), A_COMMAND);
+            let top = tmp.path().join("p0");
+            (tmp, top)
+        };
+        let (_held, top) = chain(MAX_CHILD_DEPTH);
+        let mut found = found_in(&top, Edition::Managed).expect("the deepest arc runs is read");
+        let mut deep = 0;
+        while let Reason::ChildStep { inner, .. } = found.reason {
+            found = *inner;
+            deep += 1;
+        }
+        assert_eq!(deep, MAX_CHILD_DEPTH);
+        assert_eq!(found.reason, Reason::CommandStep("uv".into()));
+
+        // One deeper is a run arc refuses, and the walk does not read it.
+        let (_held, top) = chain(MAX_CHILD_DEPTH + 1);
+        assert_eq!(found_in(&top, Edition::Managed), None);
+    }
+
+    #[test]
+    fn a_step_running_a_protocol_from_the_registry_is_beyond_the_managed_edition() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for reference in ["acme/shared", "acme/shared@v1.2.0"] {
+            let parent = protocol_in(
+                tmp.path(),
+                "parent",
+                &running("parent", "run_shared", reference),
+            );
+            let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+            assert_eq!(
+                beyond,
+                BeyondEdition {
+                    step: "run_shared".to_string(),
+                    reason: Reason::RegistryProtocol,
+                },
+                "{reference}"
+            );
+            assert_eq!(
+                sentence(&beyond),
+                "Step run_shared runs a Protocol from the registry, which this edition cannot \
+                 check before it runs."
+            );
+            assert!(!beyond.wants_newer());
+            assert_eq!(found_in(&parent, Edition::Full), None, "{reference}");
+            // As the step is added, with the folder known or not.
+            let with = serde_json::json!({ "protocol": reference });
+            assert_eq!(
+                operator_step("run_shared", "run_protocol@1", &with, Edition::Managed),
+                Some(beyond.clone())
+            );
+            assert_eq!(
+                operator_step_in(
+                    &parent,
+                    "run_shared",
+                    "run_protocol@1",
+                    &with,
+                    Edition::Managed
+                ),
+                Some(beyond)
+            );
+            assert_eq!(
+                operator_step("run_shared", "run_protocol@1", &with, Edition::Full),
+                None
+            );
+        }
+        // Inside a Protocol in a folder, it is named through the step that runs that Protocol.
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_middle", "../middle"),
+        );
+        protocol_in(
+            tmp.path(),
+            "middle",
+            &running("middle", "run_shared", "acme/shared"),
+        );
+        let beyond = found_in(&parent, Edition::Managed).expect("the step is found");
+        assert_eq!(
+            sentence(&beyond),
+            "Step run_middle runs the Protocol middle, whose step run_shared runs a Protocol from \
+             the registry, which this edition cannot check before it runs."
+        );
+    }
+
+    #[test]
+    fn a_reference_arc_refuses_or_a_folder_that_is_not_there_is_left_to_arc() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for reference in ["../missing", "./missing"] {
+            let parent = protocol_in(
+                tmp.path(),
+                "parent",
+                &running("parent", "run_shared", reference),
+            );
+            assert_eq!(found_in(&parent, Edition::Managed), None, "{reference}");
+        }
+        assert_eq!(child_reference(""), None);
+        assert_eq!(child_reference(" ../shared"), None);
+        assert_eq!(child_reference("/abs/shared"), None);
+        assert_eq!(child_reference("../"), None);
+        assert_eq!(
+            child_reference("../shared"),
+            Some(ChildReference::Folder("../shared"))
+        );
+        assert_eq!(
+            child_reference("acme/shared"),
+            Some(ChildReference::Registry)
+        );
+    }
+
+    /// An operator arc does not know is beyond every edition where it is a step of the Protocol
+    /// that is open. In a Protocol a step runs it is arc's to refuse when the run starts, and what
+    /// the edition cannot run there is still named.
+    #[test]
+    fn an_operator_arc_does_not_know_in_the_other_protocol_is_left_to_arc() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = protocol_in(
+            tmp.path(),
+            "parent",
+            &running("parent", "run_shared", "../shared"),
+        );
+        let unknown = "name: newer\nengine: duckdb\nsteps:\n  - name: geocode_places\n    \
+                       op: geocode@1\n    with:\n      table: places\n";
+        protocol_in(tmp.path(), "shared", unknown);
+        for edition in [Edition::Managed, Edition::Full] {
+            assert_eq!(found_in(&parent, edition), None, "{edition:?}");
+        }
+        protocol_in(
+            tmp.path(),
+            "shared",
+            &format!("{unknown}  - name: clean\n    command: uv run clean.py\n"),
+        );
+        let beyond = found_in(&parent, Edition::Managed).expect("the command step is found");
+        assert_eq!(
+            beyond.reason,
+            child_step("newer", "clean", Reason::CommandStep("uv".into()))
+        );
+        assert!(!beyond.wants_newer());
+        assert_eq!(found_in(&parent, Edition::Full), None);
+    }
+
+    #[test]
+    fn each_step_that_runs_the_same_protocol_is_named() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let text = format!(
+            "{}  - name: run_again\n    op: run_protocol@1\n    with:\n      protocol: ../shared\n",
+            running("parent", "run_shared", "../shared")
+        );
+        let parent = protocol_in(tmp.path(), "parent", &text);
+        protocol_in(tmp.path(), "shared", A_COMMAND);
+        let manifest = Manifest::from_yaml_str(&text).expect("the Protocol's file parses");
+        let every = every_step_beyond(&parent, &manifest, Edition::Managed);
+        assert_eq!(
+            every
+                .iter()
+                .map(|found| found.step.as_str())
+                .collect::<Vec<_>>(),
+            ["run_shared", "run_again"]
+        );
+        assert_eq!(every[0].reason, every[1].reason);
     }
 }
