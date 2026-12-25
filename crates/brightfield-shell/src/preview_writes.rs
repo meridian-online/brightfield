@@ -180,8 +180,8 @@ struct Without {
 }
 
 /// The operators that write a file or publish one for others to read, each with
-/// the `with:` keys that say where on this machine: the operators arc stages as
-/// `publish`, less those that only check a file
+/// the `with:` keys that say where, on this machine or at an address: the
+/// operators arc stages as `publish`, less those that only check a file
 /// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
@@ -192,7 +192,7 @@ const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
-    ("opendal_put", &[]),
+    ("opendal_put", &["to"]),
     ("archive_create", &["dest"]),
     ("stata_write", &["dest"]),
     ("google_sheets_write", &["spreadsheet"]),
@@ -1040,19 +1040,31 @@ mod tests {
              spreadsheet: book\n      sheet: Totals\n      \
              credentials_env: GOOGLE_SHEETS_KEY\n  - name: pack\n    \
              op: archive_create@1\n    with:\n      files:\n        - models/a.sql\n      \
-             dest: out/a.zip\n",
-            &[("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;")],
+             dest: out/a.zip\n  - name: back\n    sql: models/back.sql\n",
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
+                (
+                    "back.sql",
+                    "CREATE OR REPLACE TABLE back AS \
+                     SELECT * FROM read_text('s3://example-bucket/published/a.sql');",
+                ),
+            ],
         );
         arc::spec::Manifest::load(dir.path()).expect("arc loads it");
         let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
         assert_eq!(
             copy.left_out,
-            BTreeSet::from(["send".to_string(), "share".to_string()])
+            BTreeSet::from(["back".to_string(), "send".to_string(), "share".to_string()])
         );
         let own = Without::of(dir.path(), false).unwrap().expect("it writes");
         assert_eq!(
             own.left_out,
-            BTreeSet::from(["pack".to_string(), "send".to_string(), "share".to_string()])
+            BTreeSet::from([
+                "back".to_string(),
+                "pack".to_string(),
+                "send".to_string(),
+                "share".to_string()
+            ])
         );
     }
 

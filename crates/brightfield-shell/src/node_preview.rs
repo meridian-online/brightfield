@@ -30,10 +30,28 @@ pub const NOT_SAMPLEABLE: &str =
     "{source} is not rows Brightfield can sample; a full run fetches it.";
 
 /// The arc operators that read over the network: those arc's operator
-/// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
-/// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
-/// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
+/// catalogue marks as ingress (`Operator::ingress` in arc, at the revision
+/// `Cargo.toml` pins). That mark is private to arc, so the names are kept
+/// here. At that revision they are the operators arc describes a web source
+/// key for (`arc::spec::OperatorRoles::sources`), which
+/// `the_network_operators_are_those_arc_names_a_web_source_for` holds this
+/// list to, so a bump of arc that adds one fails that test until it is added.
+pub const NETWORK_OPS: &[&str] = &[
+    "http_fetch",
+    "opendal_fetch",
+    "opendal_list",
+    "html_link_discover",
+    "dlt",
+    "lake_descriptor",
+    "reconcile",
+];
+
+/// The `with:` keys a network operator's address is read from, in the order
+/// they are tried: `url` (`http_fetch`, `html_link_discover`), `from`
+/// (`opendal_fetch`, `opendal_list`), `service` (`reconcile`) and `catalog`
+/// (`lake_descriptor`). A `dlt` step's address is nested, and it is called by
+/// its step's name.
+const ADDRESS_KEYS: [&str; 4] = ["url", "from", "service", "catalog"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -179,7 +197,7 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
             let url = step
                 .with
                 .as_ref()
-                .and_then(|with| with.get("url").or_else(|| with.get("from")))
+                .and_then(|with| ADDRESS_KEYS.iter().find_map(|key| with.get(*key)))
                 .and_then(serde_yaml::Value::as_str)
                 .map(str::to_string);
             let sampleable =
@@ -622,6 +640,66 @@ mod tests {
         );
         assert!(is_network_op("dlt@1"));
         assert!(!is_network_op("parquet_export"));
+    }
+
+    #[test]
+    fn a_listing_or_a_reference_service_cannot_be_sampled() {
+        let dir = tempfile::tempdir().unwrap();
+        let rest = "  - name: a\n    sql: models/a.sql\n";
+        let listing = manifest(&format!(
+            "name: p\nsteps:\n  - name: list\n    op: opendal_list@1\n    with:\n      \
+             from: s3://example-bucket/raw/\n      to: raw/files.parquet\n{rest}"
+        ));
+        let matching = manifest(&format!(
+            "name: p\nsteps:\n  - name: match\n    op: reconcile@1\n    with:\n      \
+             input: names\n      output: matched\n      column: name\n      \
+             service: https://h/reconcile\n      threshold: 90\n{rest}"
+        ));
+        let describing = manifest(&format!(
+            "name: p\nsteps:\n  - name: describe\n    op: lake_descriptor@1\n    with:\n      \
+             catalog: https://h/open.ducklake\n      table: census.fips\n      \
+             out: build/fips.json\n{rest}"
+        ));
+        for (m, step, source) in [
+            (&listing, "list", "s3://example-bucket/raw/"),
+            (&matching, "match", "https://h/reconcile"),
+            (&describing, "describe", "https://h/open.ducklake"),
+        ] {
+            // Upstream of the node, the step is one a sample cannot stand in for.
+            let needs = Upstream::new(["a".to_string(), step.to_string()], Vec::new());
+            assert_eq!(
+                preview_plan(dir.path(), m, &needs),
+                PreviewPlan::CannotSample {
+                    source: source.to_string()
+                },
+                "{step}"
+            );
+            // Unrelated to the node, it is left out of a copy the preview runs in.
+            let needs = Upstream::new(["a".to_string()], Vec::new());
+            assert_eq!(
+                preview_plan(dir.path(), m, &needs),
+                PreviewPlan::Isolated,
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_network_operators_are_those_arc_names_a_web_source_for() {
+        let catalogue = arc::spec::operator_catalog_names();
+        for name in &catalogue {
+            let sources = arc::spec::operator_roles(name)
+                .unwrap_or_else(|| panic!("arc describes {name}"))
+                .sources;
+            assert_eq!(
+                !sources.is_empty(),
+                NETWORK_OPS.contains(name),
+                "{name} fetches from {sources:?}"
+            );
+        }
+        for name in NETWORK_OPS {
+            assert!(catalogue.contains(name), "{name}");
+        }
     }
 
     #[test]

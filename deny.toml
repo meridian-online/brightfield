@@ -193,10 +193,14 @@ ignore = [
   # arcform refuses a control character in the address a step gives for a
   # store (`parse_store_url`), which every FTP step is read through, so a
   # Protocol's author cannot put a line break in the server or path a step
-  # names. What still reaches the client unchecked is the user name and
-  # password, which the analyst binds and the Protocol's author does not; the
-  # names a server returns in a listing, which are only sent back to that
-  # server; and the names of the files on this computer a step sends. Drop
-  # this waiver when arcform and opendal move to suppaftp 10.0.2 or later.
+  # names, and a file is sent under the name in that address, not its own. What
+  # still reaches the client unchecked is the user name and password, and the
+  # names a server returns in a listing. A returned name is only sent back to
+  # that server. The user name and password come from the analyst's
+  # environment or saved credentials, or from a `dotenv:` file in the
+  # Protocol's folder, which its author can write; an author who supplies the
+  # sign-in that way sends commands in a session of their own and not the
+  # analyst's. Drop this waiver when arcform and opendal move to suppaftp
+  # 10.0.2 or later.
   "RUSTSEC-2026-0271",
 ]
