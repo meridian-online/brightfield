@@ -20,7 +20,7 @@ Within the first: 1 before 2, and 2 before 3 and 4. Within the third: 6 before 7
 - A contributor's name says which interactor it is and what it spares, and one function reads it, for `compile_selection` and `preagg.rs`.
 - `PointSet`, `Match`, `ListContains`.
 - `toggleZ` and `toggleColor` are known names in `vocab.rs`.
-- One lookup for a selection by name, giving `intersect` for an undeclared one. It replaces `as_bound_selection_default` and the reads of `spec.params` at both `filterBy` gates in `emit.rs` and in `preagg.rs`. `InteractorBindingMissing` goes, with its test, its uses in `warnings.rs` and `brightfield-conformance`, and the comments in `chart_kinds.rs` and `dashboard.rs` that cite it. Those blocks still declare `sel`, because it must be `crossfilter`, and a test holds that.
+- One lookup for a selection by name, giving `intersect` for an undeclared one. It replaces `as_bound_selection_default` and the reads of `spec.params` at both `filterBy` gates in `emit.rs` and in `preagg.rs`. `InteractorBindingMissing` stays, for an interaction whose `as:` names a selection that nothing declares or reads. The blocks in `chart_kinds.rs` and `dashboard.rs` still declare `sel`, because it must be `crossfilter`, and a test holds that.
 - `check_filter_by_ref` accepts an undeclared name and still refuses a plain value; `filterby_mark_missing_param` and `filterby_input_missing_param` change with it.
 - `conjunctive_selection_names` in the shell also returns the undeclared names a `filterBy` reads. A test holds that a grid `where` narrows such a chart.
 - The readout's clause for two brushes on one undeclared selection is the clause in the SQL.
@@ -31,7 +31,7 @@ Check: `cargo nextest run -p brightfield-spec -p brightfield-sql -p brightfield-
 ## Task 2: several interactors in a plot, and picking
 
 - `gestures: Vec<_>`; an interactor's mark is the nearest one before it.
-- `brightfield-render/src/pick.rs`; columns only an interactor names are projected.
+- `brightfield-render/src/pick.rs`; an interaction reads the columns a mark's rows already hold, and passes over a grouped mark that does not hold its column.
 
 Check: `cargo nextest run -p brightfield-render`, and a window test where two `toggleY` in one plot both hold.
 

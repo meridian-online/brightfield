@@ -404,15 +404,12 @@ pub struct ChartItem {
     /// `a_rest_outside_the_hit_radius_issues_one_query_and_no_more` is what
     /// holds it.
     hover_read_at: Option<egui::Pos2>,
-    /// The rectangle each held region was drawn as, which its clause does not
-    /// say. See [`RegionDrawn`].
-    regions: Vec<RegionDrawn>,
 }
 
 /// The rectangle a region was drawn as, kept for as long as the clause it
 /// published is the one its contributor holds.
 #[derive(Clone, Debug)]
-struct RegionDrawn {
+pub struct RegionDrawn {
     selection: String,
     contributor: brightfield_spec::analysis::ComponentPath,
     clause: SqlPredicate,
@@ -421,6 +418,19 @@ struct RegionDrawn {
 }
 
 impl RegionDrawn {
+    /// The rectangle a released region covers, or `None` where it publishes
+    /// nothing.
+    fn of(binding: &GestureBinding, pick: &Pick, plot: &PlotHandle, drag: Drag) -> Option<Self> {
+        let (area, clause) = region_clause(binding.kind, pick, plot, drag)?;
+        Some(Self {
+            selection: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+            clause,
+            x: Span::of(plot, Channel::X, area.x0, area.x1),
+            y: Span::of(plot, Channel::Y, area.y0, area.y1),
+        })
+    }
+
     /// The rectangle on the page, over `plot`: the part of it inside the data
     /// area, or `None` when it lies outside, as after a zoom elsewhere.
     fn on(&self, plot: &PlotHandle) -> Option<kurbo::Rect> {
@@ -610,7 +620,6 @@ impl ChartItem {
             was_scrolling: false,
             hover_at: None,
             hover_read_at: None,
-            regions: Vec::new(),
         }
     }
 
@@ -623,7 +632,7 @@ impl ChartItem {
         plot: &PlotHandle,
     ) -> Option<kurbo::Rect> {
         let held = doc.held_clause(&binding.selection, &binding.contributor)?;
-        self.regions
+        doc.regions_drawn
             .iter()
             .find(|r| {
                 r.contributor == binding.contributor
@@ -631,24 +640,6 @@ impl ChartItem {
                     && r.clause == held
             })
             .and_then(|r| r.on(plot))
-    }
-
-    /// Keep the rectangle a released region was drawn as.
-    fn keep_region(&mut self, binding: &GestureBinding, plot: &PlotHandle, drag: Drag) {
-        let Some(pick) = &binding.pick else { return };
-        let Some((area, clause)) = region_clause(binding.kind, pick, plot, drag) else {
-            return;
-        };
-        self.regions.retain(|r| {
-            (&r.selection, &r.contributor) != (&binding.selection, &binding.contributor)
-        });
-        self.regions.push(RegionDrawn {
-            selection: binding.selection.clone(),
-            contributor: binding.contributor.clone(),
-            clause,
-            x: Span::of(plot, Channel::X, area.x0, area.x1),
-            y: Span::of(plot, Channel::Y, area.y0, area.y1),
-        });
     }
 
     /// The pane's toolbar, declared once and read twice — `describe` puts it
@@ -1018,6 +1009,7 @@ impl ChartItem {
                 let gestures = doc.composed.plots[drag.plot].gestures.clone();
                 let adding = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
                 let mut resolved = Vec::new();
+                let mut drawn = Vec::new();
                 for binding in &gestures {
                     if let Some(pick) = &binding.pick {
                         let plot = &doc.composed.plots[drag.plot];
@@ -1030,7 +1022,7 @@ impl ChartItem {
                             GestureClass::Region => {
                                 let held = doc.held_clause(selection, by);
                                 if drag.swept() {
-                                    self.keep_region(binding, plot, drag);
+                                    drawn.extend(RegionDrawn::of(binding, pick, plot, drag));
                                 }
                                 resolve_region(binding, pick, plot, drag, held.as_ref())
                             }
@@ -1058,6 +1050,12 @@ impl ChartItem {
                     let idle = held.is_none()
                         && matches!(interaction, Some(Interaction::ClearSelect { .. }));
                     resolved.extend(interaction.filter(|_| !idle));
+                }
+                for region in drawn {
+                    doc.regions_drawn.retain(|r| {
+                        (&r.selection, &r.contributor) != (&region.selection, &region.contributor)
+                    });
+                    doc.regions_drawn.push(region);
                 }
                 for interaction in clears_first(resolved) {
                     doc.apply_interaction(interaction);
@@ -3713,7 +3711,8 @@ fn resolve_click(
 
 /// The rectangle a region drag covers, in the plot's own pixels, and the clause
 /// for the elements it touches. `None` for a drag outside the data area, such
-/// as one along the tick labels.
+/// as one along the tick labels, and for a mark whose rows lack a column the
+/// region reads, which would otherwise keep no row anywhere.
 fn region_clause(
     kind: BrushKind,
     pick: &Pick,
@@ -3721,7 +3720,7 @@ fn region_clause(
     drag: Drag,
 ) -> Option<(kurbo::Rect, SqlPredicate)> {
     let inked = drag_rect_of(Some(kind), plot, drag);
-    if inked.width <= 0.0 || inked.height <= 0.0 {
+    if inked.width <= 0.0 || inked.height <= 0.0 || !pick.is_readable() {
         return None;
     }
     let area = surface_rect_corners(inked) - kurbo::Vec2::new(plot.rect.x, plot.rect.y);

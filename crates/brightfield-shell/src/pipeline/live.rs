@@ -1902,7 +1902,11 @@ fn plot_selection(
     only: Option<&ComponentPath>,
 ) -> CommittedSelection {
     let mut held = CommittedSelection::default();
-    for contributors in session.current_selections().values() {
+    // In name order, so of two selections holding one axis the same is drawn
+    // on every frame.
+    let mut selections: Vec<_> = session.current_selections().iter().collect();
+    selections.sort_by_key(|(name, _)| *name);
+    for (_, contributors) in selections {
         for (contributor, predicate) in contributors {
             // A resting pointer's row and a region's rows are not a band.
             let banded = !plot.gestures.iter().any(|g| {

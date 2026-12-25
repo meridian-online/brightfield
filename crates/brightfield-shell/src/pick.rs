@@ -59,6 +59,18 @@ impl Pick {
         })
     }
 
+    /// Whether the rows drawn hold every column the pick reads. A mark that drew
+    /// none has nothing missing.
+    #[must_use]
+    pub fn is_readable(&self) -> bool {
+        self.mark.as_ref().is_none_or(|mark| {
+            self.source
+                .fields
+                .iter()
+                .all(|field| mark.rows.column_by_name(&field.column).is_some())
+        })
+    }
+
     /// The values of each element `area` touches, each once, in drawing order.
     #[must_use]
     pub fn touching(&self, scales: &ScaleSet, area: kurbo::Rect) -> Vec<Tuple> {
@@ -299,6 +311,20 @@ mod tests {
             }),
             behind: Vec::new(),
         }
+    }
+
+    /// Rows without the column a pick reads give it nothing, which a region must
+    /// not take for having touched nothing.
+    #[test]
+    fn a_pick_is_readable_where_the_rows_hold_its_columns() {
+        let rows = RecordBatch::try_from_iter([(
+            "kind",
+            std::sync::Arc::new(StringArray::from(vec!["a"])) as arrow::array::ArrayRef,
+        )])
+        .expect("one row");
+        assert!(over(&["kind"], Some(rows.clone())).is_readable());
+        assert!(!over(&["kind", "shop"], Some(rows)).is_readable());
+        assert!(over(&["shop"], None).is_readable());
     }
 
     /// Each value read off a drawn row makes a clause that DuckDB matches with

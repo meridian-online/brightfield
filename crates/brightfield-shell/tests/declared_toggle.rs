@@ -169,6 +169,24 @@ fn a_click_on_the_bar_drawn_behind_chooses_its_value() {
     assert_eq!(stage.held("pick"), ["\"kind\" = 'b'"]);
 }
 
+/// A click chooses from the bar written before it, so pressing a dot written
+/// after it clears the choice as empty space does.
+#[test]
+fn a_click_on_a_mark_written_later_clears() {
+    let mut stage = Stage::open(&beside(
+        "",
+        "  - { mark: barX, data: { from: t, filter: 'n < 5' }, x: { sum: n }, y: kind }\n  \
+           - { select: toggleY, as: $pick }\n  \
+           - { mark: dot, data: { from: t }, x: n, y: kind, r: 6 }\n",
+    ));
+    let bar = stage.at(0, On::Number(1.0), On::Band("a"));
+    stage.click(bar, PLAIN);
+    assert_eq!(stage.held("pick"), ["\"kind\" = 'a'"]);
+    let dot = stage.at(0, On::Number(5.0), On::Band("c"));
+    stage.click(dot, PLAIN);
+    assert!(stage.held("pick").is_empty(), "{:?}", stage.held("pick"));
+}
+
 /// A dot chosen by a click stands though the same click lets go of the brush
 /// that held the one clause a `single` selection keeps.
 #[test]

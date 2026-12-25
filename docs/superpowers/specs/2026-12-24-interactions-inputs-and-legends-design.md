@@ -40,7 +40,7 @@ Mosaic keeps two facts apart: which interactor a clause came from, and which vie
 
 In Mosaic, naming a selection creates it, whether an interaction, an input, a legend or a `filterBy` names it, and it resolves as `intersect`. Brightfield does the same. One lookup answers for a declared and an undeclared name, and filtering, highlighting, pre-aggregation and the selection readout all ask it. The default changes from `single`, which a highlight and the readout both read today, so the readout still matches the SQL. A `filterBy` on a name nothing publishes to opens and filters nothing, where today the file is refused; a `filterBy` on a plain value is still refused.
 
-The grid's `where` and the Columns tab's condition reach an undeclared selection that a `filterBy` reads, as they reach a declared `intersect`. One that only a highlight reads is left alone, since those conditions would grey a chart instead of filtering it. A declared selection keeps its own resolution. The warnings that such a name is undeclared (`InteractorBindingMissing`, `LegendBindingMissing`) go in the change that makes it work.
+The grid's `where` and the Columns tab's condition reach an undeclared selection that a `filterBy` reads, as they reach a declared `intersect`. One that only a highlight reads is left alone, since those conditions would grey a chart instead of filtering it. A declared selection keeps its own resolution. The warning about an interaction's name (`InteractorBindingMissing`) stays for one that nothing declares or reads; the legend's (`LegendBindingMissing`) goes in the change that makes it work.
 
 ### Clauses
 
@@ -60,7 +60,7 @@ What an empty choice means follows the pinned revision, where the three differ:
 
 - `brightfield-render/src/pick.rs` answers three questions over a mark's drawn batch: the element at a point, the elements a rectangle touches, and the row nearest a pointer. It uses the renderer's own geometry for circles, lines, areas, rectangles and paths.
 - Nearest uses Mosaic's distance: `nearestX` weights y by 0.01, `nearestY` weights x by 0.01, `maxRadius` is 40 pixels, and the last of equal rows wins.
-- The fields published are the channel's column, or the `channels:` entry of that name. The lowerer projects a column only an interactor names, without changing the grouping of a mark that does not ask for it.
+- The fields published are the channel's column, or the `channels:` entry of that name. An interaction reads the columns a mark's rows already hold. A mark whose rows are grouped holds only the columns it is grouped by, and an interaction on any other passes over it.
 - An interactor belongs to the nearest mark before it in the file, not the plot's first.
 - Shift or Command adds and removes. A click on the only selected value, or on empty space, clears.
 
@@ -92,11 +92,12 @@ The three existing rules hold. A drag (region, a continuous legend, a slider, ty
 
 ## Proposed exceptions, for Hugh to confirm
 
-Each is recorded in `deviations.yaml`.
+Each is recorded in `deviations.yaml` by the pull request that makes it so. The first (DEV-0022, for a nearest row) and the second (DEV-0023) are recorded; the pan and zoom ones are not yet.
 
 | What differs | Why |
 |---|---|
 | A nearest row or a table row is published once the pointer rests, not at each row it crosses | The ruling on hover: a sweep across a chart is not a request to query every mark. |
+| A click on an earlier mark that draws the same columns, such as the whole bar behind its filtered part, chooses its value, where Mosaic clears | The part of the bar that shows is where a reader clicks. |
 | Linked plots follow a pan or zoom when it settles, not during it | The ruling on navigation. The plot under the pointer moves with it. |
 | A plot that declares no pan or zoom can still be panned and zoomed | Brightfield offers this on every chart today. It publishes nothing. |
 

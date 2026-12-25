@@ -751,7 +751,15 @@ impl Walker {
             .collect();
         let said = self.warnings.split_off(said_before);
         self.warnings.extend(said.into_iter().filter(|warning| {
-            !matches!(warning, ParseWarning::UnconsumedMarkOption { key, .. } if picked.contains(key))
+            let ParseWarning::UnconsumedMarkOption { mark, key } = warning else {
+                return true;
+            };
+            let read = picked.contains(key)
+                && items.iter().any(|item| {
+                    matches!(item, Component::Mark(m) if m.kind.wire_name() == mark.as_str()
+                        && crate::analysis::picked_column(m, key).is_some())
+                });
+            !read
         }));
     }
 
@@ -2738,10 +2746,10 @@ plot:
     /// filters by it.
     #[test]
     fn a_channel_only_a_region_reads_is_not_named_as_unread() {
-        let unread = |channels: &str| {
+        let unread_on = |mark: &str, channels: &str| {
             let yaml = format!(
                 "params:\n  sel: {{ select: crossfilter }}\nplot:\n\
-                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b, z: shop }}\n\
+                 - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, z: shop }}\n\
                  - {{ select: region, channels: [{channels}], as: $sel }}\n"
             );
             let out = parse_spec(&yaml, Format::Yaml).expect("parses");
@@ -2749,7 +2757,9 @@ plot:
                 .iter()
                 .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "z"))
         };
-        assert!(unread("x"));
-        assert!(!unread("z"));
+        assert!(unread_on("dot", "x"));
+        assert!(!unread_on("dot", "z"));
+        // A cell coloured by a count keeps no `shop` for a region to read.
+        assert!(unread_on("cell, fill: { count: }", "z"));
     }
 }

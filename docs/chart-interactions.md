@@ -12,7 +12,7 @@ How the interactions a chart's file declares choose rows, what each publishes, a
 | `region` | Drag | The values of the marks the rectangle touches, each once |
 
 - **Which channels.** `channels:` names them. Without it `toggleX` and `nearestX` read `x`, `toggleY` and `nearestY` read `y`, `nearest` reads both, `toggleColor` reads the fill or stroke and `toggleZ` reads `z`. `toggle` and `region` have to name them. A channel that no mark it can pick from draws a column on is named in a note.
-- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row.
+- **Which mark.** The nearest one before the interaction in the file that has those channels, not the plot's first. A click and a region pass over a mark that draws a summary of its rows, such as a hexbin, a density or a regression, because none of its shapes stands for a row. A mark whose rows are grouped before it is drawn, such as a histogram or a bar of sums, has only the columns it is grouped by, so an interaction on any other passes over it, and the file gets a note when no mark is left.
 - **Every interaction of a plot answers**, in file order. A click is each toggle's and a drag is the brush's.
 - **Off a map's keyed countries**, a toggle on a `geo` plot is a click on a shape; `docs/maps.md` says how it publishes.
 

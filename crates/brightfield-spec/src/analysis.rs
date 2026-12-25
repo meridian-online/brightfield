@@ -1839,6 +1839,40 @@ fn channel_column(mark: &Mark, channel: &str) -> Option<String> {
     })
 }
 
+/// The column a click, hover or region reads for `channel` off a row of `mark`'s
+/// drawn rows, or `None` where those rows do not hold one.
+///
+/// A mark whose rows are grouped before it is drawn, such as a bar of sums or a
+/// histogram, keeps the columns it is grouped by and no other. A `geo` mark is
+/// taken at its word, because the column its shapes are grouped by is found in
+/// the data and not in the file.
+pub(crate) fn picked_column(mark: &Mark, channel: &str) -> Option<String> {
+    let column = channel_column(mark, channel)?;
+    let holds = |found: fn(&SpecValue) -> bool| {
+        mark.options
+            .values()
+            .any(|v| matches!(v, ValueOrParamRef::Value(value) if found(value)))
+    };
+    let binned = holds(|v| matches!(v, SpecValue::Bin { .. }));
+    let grouped = binned || holds(|v| matches!(v, SpecValue::Aggregate { .. }));
+    if !grouped || mark.kind == MarkKind::Geo {
+        return Some(column);
+    }
+    let keys: &[&str] = if binned {
+        &["x", "y", "fill"]
+    } else {
+        &["x", "y"]
+    };
+    keys.iter()
+        .any(|key| {
+            matches!(
+                mark.options.get(*key),
+                Some(ValueOrParamRef::Value(SpecValue::String(name))) if *name == column
+            )
+        })
+        .then_some(column)
+}
+
 /// The strings of a list option, or of one written as a single string.
 fn names_option(interactor: &Interactor, key: &str) -> Option<Vec<String>> {
     match interactor.options.get(key)? {
@@ -1891,7 +1925,7 @@ fn pick_source(
         InteractorKind::Nearest | InteractorKind::NearestX | InteractorKind::NearestY
     );
     let column = |mark: &Mark, channel: &String| {
-        channel_column(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
+        picked_column(mark, channel).filter(|_| by_position || !mark.kind.draws_a_summary())
     };
     let columns =
         |mark: &Mark| -> Option<Vec<String>> { channels.iter().map(|c| column(mark, c)).collect() };
@@ -1904,12 +1938,13 @@ fn pick_source(
     );
     let mut marks = near_first.filter_map(|(i, item)| match item {
         Component::Mark(mark) => Some((
+            i,
             ComponentPath(format!("{path}/plot[{i}]/mark[{}]", mark.kind.wire_name())),
             columns(mark)?,
         )),
         _ => None,
     });
-    let Some((mark, names)) = marks.next() else {
+    let Some((mark_at, mark, names)) = marks.next() else {
         let drawn = |channel: &String| {
             items
                 .iter()
@@ -1920,8 +1955,8 @@ fn pick_source(
         return Err(missing.clone());
     };
     let behind = marks
-        .filter(|(_, other)| *other == names)
-        .map(|(path, _)| path)
+        .filter(|(i, _, other)| *i < mark_at && *other == names)
+        .map(|(_, path, _)| path)
         .collect();
     // `fields:` takes the place of the channels' own columns in the clause.
     let fields = names_option(interactor, "fields").filter(|f| f.len() == names.len());
@@ -5551,6 +5586,53 @@ plot:
             picks[0].1.behind,
             [ComponentPath("root/plot[0]/mark[barX]".to_string())]
         );
+    }
+
+    /// A mark drawn over the one picked from is not behind it, so a click on it
+    /// chooses nothing.
+    #[test]
+    fn a_mark_written_later_is_not_behind_the_one_picked_from() {
+        let bar = "- { mark: barX, data: { from: t }, x: { count: }, y: kind }\n";
+        let toggle = "- { select: toggleY, as: $sel }\n";
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: kind }\n";
+        for items in [format!("{bar}{toggle}{dot}"), format!("{toggle}{bar}{dot}")] {
+            let (found, _) = picks(&items);
+            assert!(found[0].1.mark.0.ends_with("mark[barX]"), "{items}");
+            assert!(found[0].1.behind.is_empty(), "{items}");
+        }
+    }
+
+    /// A mark whose rows are grouped has only the columns it is grouped by.
+    #[test]
+    fn a_pick_reads_no_column_a_grouped_mark_leaves_out() {
+        let dot = "- { mark: dot, data: { from: t }, x: a, y: b, z: shop }\n";
+        let by_z = "- { select: region, channels: [z], as: $sel }\n";
+        for grouped in [
+            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind, z: shop }\n",
+            "- { mark: cell, data: { from: t }, x: a, y: b, fill: { count: }, z: shop }\n",
+            "- { mark: barX, data: { from: t }, x: { sum: a }, y: kind, channels: { z: shop } }\n",
+        ] {
+            let (found, _) = picks(&format!("{dot}{grouped}{by_z}"));
+            assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]", "{grouped}");
+            let (found, warnings) = picks(&format!("{grouped}{by_z}"));
+            assert!(found.is_empty(), "{grouped}: {found:?}");
+            assert!(
+                warnings.iter().any(|w| matches!(
+                    w,
+                    ParseWarning::InteractorChannelMissing { channel, .. } if channel == "z"
+                )),
+                "{grouped}: {warnings:?}"
+            );
+        }
+        // The columns it is grouped by are there to read.
+        let (found, _) = picks(
+            "- { mark: rectY, data: { from: t }, x: { bin: a }, y: { count: }, fill: kind }\n\
+             - { select: toggleColor, as: $sel }\n\
+             - { mark: barX, data: { from: t }, x: { sum: a }, y: kind }\n\
+             - { select: toggleY, as: $sel }\n",
+        );
+        assert_eq!(columns(&found[0].1), ["kind"]);
+        assert_eq!(columns(&found[1].1), ["kind"]);
     }
 
     #[test]
