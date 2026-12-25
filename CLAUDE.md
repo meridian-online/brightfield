@@ -69,6 +69,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/chart-interactions.md` says what the clicks, hovers, regions and brushes a chart's file declares publish, which mark and channels each reads, how what is under the pointer is picked from the rows on screen without a query, who a clause belongs to and which views it spares, when each publishes, and where that differs from Mosaic; read it before changing `contributor.rs`, `clause.rs`, either `pick.rs`, `mark/drawn.rs`, or how the chart pane answers a press, a drag or a resting pointer.
 
+`docs/data-options.md` says what a chart file's `data:` entry is read as, which loading options each kind of source uses, which are reported and why, and what `optimize` means here; read it before changing `source_options.rs`, how a source's statement is written, or adding a loading option.
+
 `docs/small-multiples.md` says how a chart is split into a grid of small charts by `fx` and `fy`, which marks and plots split, how the split is queried and drawn in the first panel's coordinates, and what is off on a split plot and why; read it before changing `layout/facet.rs`, `facet.rs`, `scene/facet.rs`, or anything that turns a pointer into data through a plot's scales.
 
 `docs/copy-standard.md` says who Brightfield's on-screen words are written for, the five rules a notice follows, the glossary of words to avoid and what to say instead, how a diagnostic names a chart, the length a banner title and a tile note must fit, and when an advisory banner says settings were not used and when it says notes; read it before adding or changing a banner, chart check, spec diagnostic, modal, folder prompt, refusal sentence or toast.

@@ -7,6 +7,7 @@ use std::path::Path;
 use brightfield_spec::analysis::SELECTED_COLUMN;
 use brightfield_spec::ast::{DataSourceKind, ParamNode, SelectionNode, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
+use brightfield_spec::source_options::unused_source_options;
 use indexmap::IndexMap;
 
 use brightfield_spec::ast::{Component, Mark, PlotNode, ValueOrParamRef};
@@ -75,7 +76,9 @@ pub struct SourceDdl {
 pub struct EmitOutput {
     /// The emitted DDL statements.
     pub statements: Vec<SourceDdl>,
-    /// Non-fatal observations (e.g. unknown CSV extras).
+    /// The loading options no reader uses
+    /// ([`brightfield_spec::source_options::unused_source_options`]), which the
+    /// spec's analysis reports too.
     pub warnings: Vec<ParseWarning>,
 }
 
@@ -91,31 +94,11 @@ pub struct EmitOutput {
 /// inline row limit exceeded, invariant violation).
 pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, EmitError> {
     let mut results = Vec::with_capacity(spec.data.len());
-    let mut warnings = Vec::new();
 
     for (name, data_source) in &spec.data {
-        // Collect warnings for CSV unknown extras
-        if matches!(&data_source.kind, DataSourceKind::File(f) if {
-            let ext = file_extension(f).unwrap_or_default();
-            ext == "csv" || ext == "tsv"
-        }) {
-            for key in data_source.extras.keys() {
-                if !CSV_ALLOW_LIST.contains(&key.as_str())
-                    && key != "type"
-                    && key != "where"
-                    && key != "select"
-                {
-                    warnings.push(ParseWarning::UnknownOption {
-                        path: format!("data.{name}"),
-                        key: key.clone(),
-                    });
-                }
-            }
-        }
-
         let ddl = match &data_source.kind {
             DataSourceKind::File(file_value) => {
-                source::emit_file(name, file_value, &data_source.extras, base_dir)?
+                source::emit_file(name, file_value, data_source, base_dir)?
             }
             DataSourceKind::Query(sql) => SourceDdl {
                 view_name: name.clone(),
@@ -135,13 +118,7 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
             DataSourceKind::Typed(type_name) => {
                 // Typed without a file: key — check if there's a file in extras
                 if let Some(SpecValue::String(file_value)) = data_source.extras.get("file") {
-                    source::emit_file_typed(
-                        name,
-                        file_value,
-                        type_name,
-                        &data_source.extras,
-                        base_dir,
-                    )?
+                    source::emit_file(name, file_value, data_source, base_dir)?
                 } else {
                     return Err(EmitError::InvariantViolation {
                         detail: format!(
@@ -165,13 +142,9 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
 
     Ok(EmitOutput {
         statements: results,
-        warnings,
+        warnings: unused_source_options(spec),
     })
 }
-
-/// CSV option allow-list. Extras outside this list produce a warning, not an error.
-pub(crate) const CSV_ALLOW_LIST: &[&str] =
-    &["columns", "delim", "header", "nullstr", "skip", "types"];
 
 /// Resolve a file path against a base directory.
 ///
@@ -243,27 +216,6 @@ pub(crate) fn file_extension(file_value: &str) -> Option<String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
-}
-
-/// Format kwargs from an extras map, filtering to an allow-list and sorting
-/// alphabetically. Returns pairs suitable for appending to a function call.
-pub(crate) fn format_kwargs(
-    extras: &IndexMap<String, SpecValue>,
-    allow_list: &[&str],
-) -> Vec<String> {
-    let mut kwargs: Vec<(String, String)> = Vec::new();
-
-    for key in allow_list {
-        if let Some(val) = extras.get(*key) {
-            kwargs.push(((*key).to_string(), spec_value_to_sql_literal(val)));
-        }
-    }
-
-    kwargs.sort_by(|a, b| a.0.cmp(&b.0));
-    kwargs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect()
 }
 
 /// Render a string as a single-quoted SQL literal, doubling embedded `'`.
