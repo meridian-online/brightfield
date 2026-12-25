@@ -1142,6 +1142,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
         return None;
     };
+    // A `select:` is SQL, so what it leaves is for DuckDB to say.
+    if ds.extras.contains_key("select") {
+        return None;
+    }
     match rows.first()? {
         SpecValue::Object(first) => Some(first.keys().cloned().collect()),
         SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
@@ -2840,6 +2844,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
 
     // Type mismatch warnings.
     warnings.extend(check_param_type_mismatches(spec));
+
+    // A loading option under `data:` that the source's reader does not use.
+    warnings.extend(crate::source_options::unused_source_options(spec));
 
     // A plot whose file asks for a scale this build does not draw.
     warnings.extend(check_undrawn_scales(spec));

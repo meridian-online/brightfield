@@ -368,12 +368,26 @@ impl Walker {
                         "type" => {
                             if let Some(s) = val.as_str() {
                                 kind.get_or_insert(DataSourceKind::Typed(s.to_string()));
-                                extras.insert(key, self.spec_value(val));
                             }
+                            extras.insert(key, self.spec_value(val));
                         }
                         _ => {
                             extras.insert(key, self.spec_value(val));
                         }
+                    }
+                }
+                // `{ data: [...] }`, alone or with `type: json`, is the long
+                // form of an entry that is only its rows, with room for
+                // options. Read here, after the loop, because the keys come in
+                // any order.
+                let holds_rows = match &kind {
+                    None => true,
+                    Some(DataSourceKind::Typed(name)) => name == "json",
+                    Some(_) => false,
+                };
+                if holds_rows && matches!(extras.get("data"), Some(SpecValue::Array(_))) {
+                    if let Some(SpecValue::Array(rows)) = extras.shift_remove("data") {
+                        kind = Some(DataSourceKind::InlineRows(rows));
                     }
                 }
                 Ok(DataSource {

@@ -431,7 +431,14 @@ pub(super) fn inline_source_columns(root: &serde_yaml::Mapping) -> InlineColumns
         return out;
     };
     for (name, def) in data {
-        let (Some(name), serde_yaml::Value::Sequence(rows)) = (name.as_str(), def) else {
+        // The rows alone, or under `data:` beside their options.
+        let rows = match def {
+            serde_yaml::Value::Mapping(entry) => {
+                entry.get(serde_yaml::Value::String("data".to_string()))
+            }
+            rows => Some(rows),
+        };
+        let (Some(name), Some(serde_yaml::Value::Sequence(rows))) = (name.as_str(), rows) else {
             continue;
         };
         let columns: std::collections::HashSet<String> = rows

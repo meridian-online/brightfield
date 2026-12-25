@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use brightfield_spec::analysis::SpecAnalysis;
-use brightfield_spec::ast::Spec;
+use brightfield_spec::ast::{Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::emit::{emit_sources, SourceKindTag};
@@ -474,18 +474,21 @@ impl Engine {
 
         // Load the DuckDB `spatial` extension once at bootstrap, BEFORE the DDL
         // loop, so a `type: spatial` `ST_Read` view (the geo mark's live corpus
-        // path) can execute. Gated to specs that ACTUALLY have a
-        // spatial source, so a non-geo dashboard never pays the load + first-run
+        // path) can execute, and so can a query or a `select` that calls a
+        // spatial function. Gated to specs that ACTUALLY have a spatial source
+        // or ask for the extension under `config:`, so a non-geo dashboard
+        // never pays the load + first-run
         // network autoinstall it wouldn't use. The bundled duckdb does not
         // statically link spatial — it autoinstalls from the network on LOAD,
         // which needs connectivity, so a failure here is NON-FATAL and merely
         // logged: an inline-only (no-spatial) session — including the hermetic
         // inline-GeoJSON geo example — still loads and runs offline. Only a spec
         // that uses a spatial source then fails, at its own `ST_Read` DDL.
-        let needs_spatial = emit_output
-            .statements
-            .iter()
-            .any(|s| s.source_kind == SourceKindTag::Spatial);
+        let needs_spatial = asks_for_spatial(&spec)
+            || emit_output
+                .statements
+                .iter()
+                .any(|s| s.source_kind == SourceKindTag::Spatial);
         if needs_spatial {
             if let Err(e) = conn.execute_batch(match (options.extensions, options.network) {
                 // Compiled in and already loaded.
@@ -636,8 +639,9 @@ impl Engine {
                 let sql = extensions::skip_built_in_installs(&ddl.sql);
                 // Each source's DDL is emitted as one statement, a `CREATE
                 // VIEW` or an `ATTACH`, so a second one is the spec's text
-                // reaching past it: SQL after a query source's query (a source
-                // name is quoted, so it cannot). It could turn automatic install
+                // reaching past it: SQL after a query source's query, or after
+                // a file source's `select:` or `where:` (a source name is
+                // quoted, so it cannot). It could turn automatic install
                 // back on with a `SET` before a reader that is not built in.
                 // Built-in core `INSTALL` statements were blanked out above, so
                 // a source carrying one still reads as one statement here and
@@ -807,6 +811,18 @@ fn embedded_http_url(sql: &str) -> Option<String> {
     Some(url)
 }
 
+/// Whether the file's `config:` names DuckDB's `spatial` extension, alone or in
+/// a list. No other name is acted on: a chart file from elsewhere should not
+/// choose what is downloaded.
+fn asks_for_spatial(spec: &Spec) -> bool {
+    let spatial = |v: &SpecValue| matches!(v, SpecValue::String(s) if s == "spatial");
+    match spec.config.0.get("extensions") {
+        Some(SpecValue::Array(names)) => names.iter().any(spatial),
+        Some(name) => spatial(name),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +830,21 @@ mod tests {
     use duckdb::arrow::record_batch::RecordBatch;
 
     // --- Engine::new() and load_spec ---
+
+    #[test]
+    fn a_file_asks_for_spatial_by_name() {
+        for (config, asks) in [
+            ("{ extensions: spatial }", true),
+            ("{ extensions: [icu, spatial] }", true),
+            ("{ extensions: [icu] }", false),
+            ("{ extensions: icu }", false),
+            ("{}", false),
+        ] {
+            let (spec, _) = parse_and_analyse(&format!("config: {config}\ndata: {{}}\n"));
+            assert_eq!(asks_for_spatial(&spec), asks, "{config}");
+        }
+    }
+
     #[test]
     fn load_spec_with_inline_data() {
         let yaml = r#"
