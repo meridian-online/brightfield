@@ -1286,7 +1286,7 @@ plot:
         let conn = duckdb::Connection::open_in_memory().expect("opens");
         for sql in [
             "SELECT nope, 'https://example.com/d.csv' AS u FROM (SELECT 1 AS a)",
-            "SELECT 'https://example.com/d.csv' AS u FROM (SELECT 1 AS a) WHERE (a = )",
+            "SELECT 'https://example.com/d.csv' WHERE )",
         ] {
             let cause = conn.execute_batch(sql).expect_err("refused");
             assert!(cause.to_string().contains("https://"), "{cause}");
