@@ -513,6 +513,8 @@ impl ChartDoc {
                             .or_else(|_| serde_json::to_string_pretty(&op.with))
                             .unwrap_or_default();
                         format!("# op: {}\n{body}", op.op_ref)
+                    } else if let Some(command) = &step.command {
+                        command.command.trim().to_string()
                     } else {
                         step.statement.clone()
                     };

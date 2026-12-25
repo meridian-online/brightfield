@@ -331,6 +331,7 @@ pub fn collapse_families_except(graph: &AssetGraph, open: &BTreeSet<String>) -> 
                 stage_authored: false,
                 group: None,
                 tags: Vec::new(),
+                command: None,
                 gate_target: None,
             },
         );
@@ -1154,6 +1155,7 @@ fn apply_layer1_families(
                 stage_authored: true,
                 group: tile_group,
                 tags: Vec::new(),
+                command: None,
                 gate_target: None,
             },
         );

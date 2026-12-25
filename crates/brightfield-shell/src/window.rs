@@ -2454,6 +2454,7 @@ impl MeridianApp {
         self.typed_front = None;
         self.charts.doc.take_making_check();
         self.operation.clear_check_state();
+        self.charts.doc.take_making_command();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
         self.charts.doc.take_making_operator();
@@ -3740,6 +3741,7 @@ mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
+mod command_host;
 mod credentials_state;
 mod dashboard_add_sheet;
 pub use credentials_state::load_production_credentials_vault;

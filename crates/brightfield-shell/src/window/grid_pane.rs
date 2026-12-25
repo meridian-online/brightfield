@@ -905,7 +905,8 @@ pub(super) fn draw_unheld_pane(
         | UnheldGrid::NewerBrightfield
         | UnheldGrid::Running
         | UnheldGrid::Unread(_)
-        | UnheldGrid::UnsavedOperator => empty,
+        | UnheldGrid::UnsavedOperator
+        | UnheldGrid::UnsavedCommand => empty,
         // The preview waits for the analyst's Run, which the pane offers: the window's own run
         // of the folder as it stands, asking for the missing secrets first.
         UnheldGrid::NeedsSecrets => empty.with_next(
@@ -973,6 +974,9 @@ pub(super) enum UnheldGrid {
     /// The node is produced by a kept, unsaved operator step: operators do not
     /// execute in preview, so Save and Run materialise it.
     UnsavedOperator,
+    /// The node is produced by a kept, unsaved command step: a command runs
+    /// when the Protocol does, so Save and Run make what it produces.
+    UnsavedCommand,
 }
 
 /// What the grid of a table says in a trusted Protocol Brightfield did not
@@ -1015,7 +1019,8 @@ impl UnheldGrid {
             | Self::NewerBrightfield
             | Self::Failed(_)
             | Self::Unread(_)
-            | Self::UnsavedOperator => unheld_grid_headline(label),
+            | Self::UnsavedOperator
+            | Self::UnsavedCommand => unheld_grid_headline(label),
         }
     }
 
@@ -1037,6 +1042,13 @@ impl UnheldGrid {
             Self::UnsavedOperator => {
                 return format!(
                     "This operator step is not saved yet. {}, then click Run to make its table.",
+                    crate::inspector::save_words()
+                )
+                .into();
+            }
+            Self::UnsavedCommand => {
+                return format!(
+                    "This command step is not saved yet. {}, then click Run to make what it produces.",
                     crate::inspector::save_words()
                 )
                 .into();
@@ -1334,7 +1346,10 @@ impl MeridianApp {
         let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
             model.is_typed(&s.name)
         })?;
-        if matches!(step.effect, StepEffect::Operator { .. }) {
+        if matches!(
+            step.effect,
+            StepEffect::Operator { .. } | StepEffect::Command
+        ) {
             return None;
         }
         // An unsaved edit of this filter's condition is previewed in place of
@@ -1382,7 +1397,8 @@ impl MeridianApp {
             StepEffect::Sql
             | StepEffect::Generated(_)
             | StepEffect::Check { .. }
-            | StepEffect::Operator { .. } => [String::new(), String::new()],
+            | StepEffect::Operator { .. }
+            | StepEffect::Command => [String::new(), String::new()],
         };
         let declared = crate::generated::declared_extensions_for_chain(
             &generated.load_extensions,

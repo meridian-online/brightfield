@@ -488,6 +488,10 @@ impl OneStepProtocol {
                     sources.insert(step.name.clone(), Ok(step.statement.clone()));
                 } else if let Some(op) = &step.operator {
                     manifest.steps.push(operator_manifest_step(&step.name, op)?);
+                } else if let Some(command) = &step.command {
+                    // What it reads and produces is on the step itself, so the
+                    // graph is handed no model for it.
+                    manifest.steps.push(command.manifest_step()?);
                 } else {
                     manifest.steps.push(typed_manifest_step(&step.name)?);
                     sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));

@@ -77,10 +77,10 @@ What the managed edition does with each of the five kinds of step that run somet
 | A Python script (`uv@1`) | Run a Python script is greyed, and says "Run a Python script needs Brightfield Studio." | Opens restricted: "Step clean runs uv, which this edition cannot run." |
 | A JavaScript or TypeScript script (`bun@1`) | Run a JavaScript or TypeScript script is greyed, with the same sentence under its own name. | Opens restricted, naming the step and `bun`. |
 | An R script (`uvr@1`) | Run an R script is greyed, with the same sentence under its own name. | Opens restricted, naming the step and `uvr`. |
-| A line of shell (`command:`) | The window has no way to add one in this edition. | Opens restricted, naming the step and the program its line starts. |
+| A line of shell (`command:`) | Run a command is greyed, and says "Run a command needs Brightfield Studio." | Opens restricted, naming the step and the program its line starts. |
 | Another Protocol (`run_protocol@1`) | Run a reusable Protocol is offered, and its form opens. | Runs when the other Protocol is a folder whose steps the edition runs. Otherwise opens restricted, as below. |
 
-The three script commands are greyed through the `FullEdition` need their slots carry (`OperatorUi::full_edition`), so the palette, the ribbon and a refused start say the one sentence.
+The three script commands are greyed through the `FullEdition` need their slots carry (`OperatorUi::full_edition`), and Run a command through the same need on its registry entry, so the palette, the ribbon and a refused start say the one sentence.
 
 A `run_protocol` step is read through to the Protocol it runs (`child_beyond` in `beyond_edition.rs`):
 

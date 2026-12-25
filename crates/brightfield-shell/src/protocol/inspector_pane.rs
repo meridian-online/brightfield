@@ -446,6 +446,10 @@ fn inspector_body(
         );
     }
 
+    if let Some(command) = &facts.command {
+        field(ui, mode, COMMAND_LABEL, command, COMMAND_GLOSS, true);
+    }
+
     field(
         ui,
         mode,
@@ -535,6 +539,12 @@ fn inspector_body(
     step_values_ui(ui, step_values, mode);
 }
 
+/// The caption over a `command:` step's line of shell in the Step section.
+pub const COMMAND_LABEL: &str = "Command";
+
+/// What the Step section says under a `command:` step's line of shell.
+pub const COMMAND_GLOSS: &str = "The line of shell this step runs when the Protocol runs.";
+
 /// Render a picked step's facts with clickable `Reads` and `Writes` asset pills.
 /// Omits `Address` and any yank hint because steps have no asset address.
 fn step_inspector_body(
@@ -575,6 +585,10 @@ fn step_inspector_body(
             "Model path or operator version for this step.",
             true,
         );
+    }
+
+    if let Some(command) = &facts.command {
+        field(ui, mode, COMMAND_LABEL, command, COMMAND_GLOSS, true);
     }
 
     field(
@@ -755,8 +769,8 @@ mod tests {
     use super::super::tests::EDGAR;
     use super::super::{ProtocolModel, StepValuesView};
     use super::{
-        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL,
-        REASON_LABEL,
+        checks_and_measures_ui, inspector_body, step_inspector_body, ASKING_STEP_VALUES,
+        CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, MEASURES_LABEL, REASON_LABEL,
     };
 
     /// The text each shape painted, nested shapes included.
@@ -980,6 +994,70 @@ mod tests {
                 step.name
             );
         }
+    }
+
+    /// A command step's line is drawn under its caption, both when the step
+    /// is picked and when the file it produces is, and a SQL step draws no
+    /// such caption.
+    #[test]
+    fn a_command_steps_line_is_drawn_for_the_step_and_for_what_it_produces() {
+        let inputs = load_protocol_str(
+            "name: p\nsteps:\n  - name: base\n    sql: models/base.sql\n  - name: copy_out\n    \
+             command: cp in.csv build/out.csv\n    depends_on: [in.csv]\n    produces: \
+             [build/out.csv]\n",
+            &[("models/base.sql", "CREATE TABLE base AS SELECT 1 AS id;")],
+        )
+        .expect("the Protocol loads");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        model.expand_all_folds();
+        let ctx = egui::Context::default();
+        let caption = COMMAND_LABEL.to_uppercase();
+        let line = "cp in.csv build/out.csv";
+
+        let step = model
+            .step_facts(&"copy_out".to_string())
+            .expect("the command step has facts");
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            step_inspector_body(ui, &step, None, Mode::Light);
+        });
+        let painted = painted_text(&output.shapes);
+        for want in [caption.as_str(), line, COMMAND_GLOSS] {
+            assert!(
+                painted.iter().any(|t| t == want),
+                "the step draws no {want:?}: {painted:?}"
+            );
+        }
+
+        let node = model
+            .displayed_graph()
+            .nodes
+            .values()
+            .find(|node| node.step.as_deref() == Some("copy_out"))
+            .map(|node| node.id.clone())
+            .expect("the command step produces a node");
+        model.select_id(node);
+        let facts = model.inspector(None);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(ui, &facts, None, Mode::Light, true, false);
+        });
+        let painted = painted_text(&output.shapes);
+        for want in [caption.as_str(), line] {
+            assert!(
+                painted.iter().any(|t| t == want),
+                "the file draws no {want:?}: {painted:?}"
+            );
+        }
+
+        let sql = model
+            .step_facts(&"base".to_string())
+            .expect("the SQL step has facts");
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            step_inspector_body(ui, &sql, None, Mode::Light);
+        });
+        assert!(
+            !painted_text(&output.shapes).contains(&caption),
+            "a SQL step draws no command"
+        );
     }
 
     #[test]

@@ -1149,6 +1149,31 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not open its door URL"
                 );
             }
+            // A built operator's verb opens its form, or says on the status
+            // band what it waits on or why it cannot start in this window,
+            // which was started without arc.
+            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => {
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                at.confirm(verb);
+                at.settle();
+                assert!(
+                    at.app.making_operator().is_some()
+                        || at.app.spine_pick().is_some()
+                        || at.app.operation_said().is_some(),
+                    "{verb} started no operator and said nothing"
+                );
+            }
+            "add-command-step" => {
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                assert!(at.app.making_command().is_none());
+                at.confirm(verb);
+                assert!(
+                    at.app.making_command().is_some(),
+                    "{verb} opened no command form"
+                );
+            }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
                 let mut at = Window::fixture();
                 at.graph_to_canvas();

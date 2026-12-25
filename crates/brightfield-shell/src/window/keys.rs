@@ -661,6 +661,7 @@ impl MeridianApp {
             // never refused for having nothing else to save.
             if self.charts.doc.making().is_none()
                 && self.charts.doc.making_check().is_none()
+                && self.charts.doc.making_command().is_none()
                 && self.charts.doc.making_by_example().is_none()
                 && self.charts.doc.making_operator().is_none()
                 && self.charts.doc.making_settings().is_none()

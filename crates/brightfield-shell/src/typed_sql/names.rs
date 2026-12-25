@@ -331,7 +331,12 @@ fn readable_tables(source: &TypedSource) -> Vec<String> {
     let made = source
         .steps
         .iter()
-        .filter(|step| !matches!(step.effect, StepEffect::Operator { .. }))
+        .filter(|step| {
+            !matches!(
+                step.effect,
+                StepEffect::Operator { .. } | StepEffect::Command
+            )
+        })
         .filter_map(step_produced_table);
     let others = source.file_roots.iter().map(|(name, _)| name.clone());
     let mut tables: Vec<String> = Vec::new();

@@ -164,7 +164,8 @@ impl CheckSeverity {
 }
 
 /// What a step does to make its table: an operation arc generated, a SQL
-/// statement, a `check:` step returning failing rows, or an `op:` operator step.
+/// statement, a `check:` step returning failing rows, an `op:` operator step,
+/// or a `command:` step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepEffect {
     /// A `filter-rows` or `sort-rows` arc generated, on the one table it reads.
@@ -188,6 +189,9 @@ pub enum StepEffect {
         /// Table name produced by the operator, when it writes a table relation.
         produces_table: Option<String>,
     },
+    /// A `command:` step: a line of shell arc runs when the Protocol does. No
+    /// preview runs it, and it makes no table a later step's preview reads.
+    Command,
 }
 
 /// One step after the load: one arc generated, as its model says, or one made
@@ -730,6 +734,35 @@ pub fn parse_operator_step(step: &brightfield_protocol::Step) -> Result<Generate
     })
 }
 
+/// The step `name` that runs the line of shell `command`. It reads no table
+/// for a preview to load: what a command reads and produces is declared on the
+/// step in the Protocol file, and the graph is drawn from that.
+#[must_use]
+pub fn command_step(name: &str, command: &str) -> GeneratedStep {
+    GeneratedStep {
+        name: name.to_string(),
+        effect: StepEffect::Command,
+        on: String::new(),
+        reads: Vec::new(),
+        argument: command.to_string(),
+        extensions: Vec::new(),
+    }
+}
+
+/// Read a `command:` step from a manifest into a [`GeneratedStep`], so a
+/// data-file Protocol that holds one reads back with its other steps.
+///
+/// # Errors
+///
+/// A message naming the step if it carries no `command:` field.
+pub fn parse_command_step(step: &brightfield_protocol::Step) -> Result<GeneratedStep, String> {
+    let command = step
+        .command
+        .as_deref()
+        .ok_or_else(|| format!("step {:?} is not a command step", step.name))?;
+    Ok(command_step(&step.name, command))
+}
+
 /// Declared `step.extensions` across `load_extensions` and the steps in
 /// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
 /// deduplicated in order.
@@ -848,14 +881,14 @@ pub fn preview_chain_for_display(
     let idx = steps
         .iter()
         .rposition(|s| {
-            !matches!(s.effect, StepEffect::Operator { .. })
+            !matches!(s.effect, StepEffect::Operator { .. } | StepEffect::Command)
                 && step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower)
         })
         .or_else(|| {
             steps.iter().rposition(|s| {
                 !matches!(
                     s.effect,
-                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                    StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
                 ) && s.name.to_lowercase() == lower
             })
         });
@@ -878,7 +911,7 @@ pub fn preview_chain_for_exact_step(
     let Some(idx) = steps.iter().rposition(|s| {
         !matches!(
             s.effect,
-            StepEffect::Check { .. } | StepEffect::Operator { .. }
+            StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
         ) && s.name.to_lowercase() == lower
     }) else {
         return Vec::new();
@@ -1069,7 +1102,7 @@ fn sink_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
 #[must_use]
 pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Command => None,
         StepEffect::Operator { produces_table, .. } => produces_table.clone(),
         StepEffect::Generated(long) if long == "manage-ddl" => {
             manage_ddl_produced_table(&step.name, &step.argument)
@@ -1088,7 +1121,7 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
 #[must_use]
 pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command => None,
         StepEffect::Generated(long) if long == "manage-ddl" => {
             match manage_ddl_op(&step.name, &step.argument) {
                 brightfield_engine::PreviewOp::Ddl { inspect, .. } => inspect,
@@ -1116,14 +1149,14 @@ pub fn find_step_for_label<'a>(
         .iter()
         .rfind(|s| {
             !is_typed(s)
-                && !matches!(s.effect, StepEffect::Operator { .. })
+                && !matches!(s.effect, StepEffect::Operator { .. } | StepEffect::Command)
                 && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
         })
         .or_else(|| {
             steps.iter().rfind(|s| {
                 !matches!(
                     s.effect,
-                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                    StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
                 ) && s.name.to_lowercase() == label_lower
             })
         })
@@ -1693,7 +1726,7 @@ pub(crate) fn with_file_roots(
 fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
     if matches!(
         step.effect,
-        StepEffect::Check { .. } | StepEffect::Operator { .. }
+        StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
     ) {
         return false;
     }
@@ -1737,7 +1770,7 @@ fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
         .rposition(|s| {
             !matches!(
                 s.effect,
-                StepEffect::Check { .. } | StepEffect::Operator { .. }
+                StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command
             ) && s.name.to_lowercase() == lower
         })
         .or_else(|| last_writer_before(steps, steps.len(), name))
@@ -1830,7 +1863,9 @@ fn chain_of(
                 continue;
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
-            StepEffect::Check { .. } | StepEffect::Operator { .. } => continue,
+            StepEffect::Check { .. } | StepEffect::Operator { .. } | StepEffect::Command => {
+                continue
+            }
         };
         chain.push((s.name.clone(), op));
         previous = &s.name;
@@ -1961,6 +1996,11 @@ fn read_generated(
             }
             continue;
         }
+        if step.command.is_some() {
+            // A command step is of a known shape whatever its line holds.
+            of_a_shape = true;
+            break;
+        }
         let Some(model) = model.as_deref() else {
             continue;
         };
@@ -2049,6 +2089,8 @@ fn read_steps<'a>(
     for ((step, model), sql) in steps {
         let mut parsed = if step.op.is_some() {
             sql.unwrap_or_else(|| parse_operator_step(step))?
+        } else if step.command.is_some() {
+            parse_command_step(step)?
         } else {
             let Some(model) = model else {
                 return Err(format!(
@@ -2196,6 +2238,8 @@ pub fn generated_protocol_of_folder_table(
     {
         let parsed = if step.op.is_some() {
             parse_operator_step(step)
+        } else if step.command.is_some() {
+            parse_command_step(step)
         } else {
             let Some(model) = step
                 .sql

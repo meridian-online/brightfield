@@ -144,6 +144,7 @@ pub mod column_header;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
+pub mod command_form;
 pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;

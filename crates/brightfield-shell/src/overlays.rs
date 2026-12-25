@@ -118,6 +118,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::share_menu::SHARE,
     crate::check_form::ADD_CHECK_VERB,
     crate::by_example::DERIVE_BY_EXAMPLE_VERB,
+    crate::command_form::ADD_COMMAND_VERB,
 ];
 
 /// The chart palette verbs that are the window's own and mean the same over a

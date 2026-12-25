@@ -612,6 +612,61 @@ fn the_script_step_forms_need_brightfield_studio() {
     }
 }
 
+/// The command form, which adds a step that runs a line of shell, is refused in the managed
+/// edition with the sentence that it needs Brightfield Studio, on a Protocol where the form that
+/// runs another Protocol is offered.
+#[test]
+#[cfg_attr(
+    not(feature = "managed-edition"),
+    ignore = "asks the managed build's own edition"
+)]
+fn the_command_form_needs_brightfield_studio() {
+    let dir = a_sql_step("command_form_managed");
+    let (mut app, ctx) = window_on(&dir);
+    draw_until(
+        &mut app,
+        &ctx,
+        "the Protocol opens",
+        offers_the_protocol_form,
+    );
+    let refusal = "Run a command needs Brightfield Studio.";
+    assert_eq!(
+        app.availability_of("add-command-step")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some(refusal),
+        "the command is greyed for the edition"
+    );
+    assert!(!app.start_command_form(&ctx), "the form does not start");
+    assert_eq!(app.operation_said(), Some(refusal));
+    assert!(app.making_command().is_none(), "no form opens");
+}
+
+/// In the full edition the command form opens on the same Protocol.
+#[test]
+#[cfg_attr(
+    feature = "managed-edition",
+    ignore = "asks the full build's own edition"
+)]
+fn the_command_form_is_offered_in_the_full_edition() {
+    let dir = a_sql_step("command_form_full");
+    let (mut app, ctx) = window_on(&dir);
+    draw_until(
+        &mut app,
+        &ctx,
+        "the Protocol opens",
+        offers_the_protocol_form,
+    );
+    assert_eq!(
+        app.availability_of("add-command-step")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        None
+    );
+    assert!(app.start_command_form(&ctx), "{:?}", app.operation_said());
+    assert!(app.making_command().is_some(), "the form opens");
+}
+
 /// In the full edition the same three are offered on the same Protocol.
 #[test]
 #[cfg_attr(

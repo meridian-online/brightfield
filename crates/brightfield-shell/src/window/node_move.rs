@@ -441,17 +441,15 @@ impl MeridianApp {
     /// statement form stands: each draws rows of its own there.
     pub(super) fn node_the_canvas_wants(&self) -> Option<CanvasTarget> {
         let model = &self.protocol.doc.model;
-        let is_unsaved_operator = |node: &AssetId| {
-            model.node_step(node).is_some_and(|step| {
-                model.is_typed(step)
-                    && self
-                        .charts
-                        .doc
-                        .typed_steps()
-                        .iter()
-                        .any(|t| t.name == step && t.operator.is_some())
-            })
-        };
+        let is_unsaved_operator =
+            |node: &AssetId| {
+                model.node_step(node).is_some_and(|step| {
+                    model.is_typed(step)
+                        && self.charts.doc.typed_steps().iter().any(|t| {
+                            t.name == step && (t.operator.is_some() || t.command.is_some())
+                        })
+                })
+            };
         if !self.can_move() {
             // A Protocol Brightfield did not make holds no table until a grid
             // or chart of one is asked for.

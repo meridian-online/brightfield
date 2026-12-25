@@ -1326,14 +1326,15 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "show-stored-values" => stored_values_show,
         "add-check" => add_check_opens_the_form,
         "derive-by-example" => derive_by_example_opens_the_form,
+        "add-command-step" => add_command_step_opens_the_form,
         _ => return None,
     })
 }
 
 /// **Each of the window's own verbs on the chart palette acts when chosen
 /// there**: the rails, the console and its tabs, the grid's stored values, the open places, the node's
-/// activities and New chart, quick open, and the Protocol's open, new, rename,
-/// untrust, Preferences and Quit. Each is chosen through the palette's keys on
+/// activities and New chart, the check, by-example and command forms, quick open, and the
+/// Protocol's open, new, rename, untrust, Preferences and Quit. Each is chosen through the palette's keys on
 /// a window where it has work, and the state it is documented to change is
 /// read. The verbs are the palette's own list, filtered to the ones
 /// [`window_verb_proof`] proves, and the count is held so a proof that stops
@@ -1346,7 +1347,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        27,
+        28,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1373,6 +1374,16 @@ fn add_check_opens_the_form(verb: &str) {
     assert!(
         win.app.making_check().is_some(),
         "{verb} did not open the check form in the inspector"
+    );
+}
+
+fn add_command_step_opens_the_form(verb: &str) {
+    let mut win = scenes::data_file();
+    assert!(win.app.making_command().is_none());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.making_command().is_some(),
+        "{verb} did not open the command form in the inspector"
     );
 }
 

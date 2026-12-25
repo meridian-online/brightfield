@@ -90,7 +90,8 @@ pub(crate) use filter_bar::{
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
     condition_field_id, ConditionEdit, FilterCondition, ASKING_STEP_VALUES, CHECKS_LABEL,
-    CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVERT_CONDITION,
+    COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
+    REVERT_CONDITION,
 };
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,

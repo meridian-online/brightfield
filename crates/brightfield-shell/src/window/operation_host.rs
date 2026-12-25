@@ -1797,6 +1797,17 @@ impl MeridianApp {
             }
             return;
         }
+        // Enter is a new line in the command, so the chord alone keeps it.
+        if self.charts.doc.making_command().is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_command_form(ctx);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                self.keep_command_form(ctx);
+            }
+            return;
+        }
         if self.charts.doc.making_by_example().is_some() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.drop_by_example_form(ctx);
@@ -1987,6 +1998,7 @@ impl MeridianApp {
     pub(super) fn operation_frame(&mut self, ctx: &egui::Context) {
         self.spine_pick_frame(ctx);
         self.check_frame(ctx);
+        self.command_form_frame(ctx);
         self.by_example_frame(ctx);
         self.operator_form_frame(ctx);
         self.settings_form_frame(ctx);
@@ -2367,6 +2379,19 @@ impl MeridianApp {
             return Some(entry(
                 format!("check {} \u{b7} {verdict}", making.draft.name),
                 tone,
+            ));
+        }
+        if let Some(making) = self.charts.doc.making_command() {
+            if let Some(fault) = making.first_fault() {
+                return Some(entry(fault.to_string(), Tone::Warning));
+            }
+            return Some(entry(
+                format!(
+                    "{} \u{b7} {} \u{b7} ready to keep",
+                    crate::command_form::COMMAND_TITLE,
+                    making.draft.name
+                ),
+                Tone::Neutral,
             ));
         }
         if let Some(making) = self.charts.doc.making_by_example() {
@@ -3464,7 +3489,7 @@ impl MeridianApp {
     }
 
     /// Every step and table name already taken in the Protocol and kept steps.
-    fn taken_step_names(&self) -> BTreeSet<String> {
+    pub(super) fn taken_step_names(&self) -> BTreeSet<String> {
         let model = &self.protocol.doc.model;
         let mut taken: BTreeSet<String> = model
             .generated()
@@ -3676,6 +3701,7 @@ impl MeridianApp {
             operator: None,
             extensions: Vec::new(),
             join_config: None,
+            command: None,
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -4868,6 +4894,7 @@ impl MeridianApp {
     pub(super) fn close_open_forms(&mut self, ctx: &egui::Context) {
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
+        self.drop_command_form(ctx);
         self.drop_by_example_form(ctx);
         self.drop_operator_form(ctx);
         self.drop_settings_form(ctx);

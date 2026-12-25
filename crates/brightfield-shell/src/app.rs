@@ -542,6 +542,9 @@ pub struct ChartDoc {
     /// The `check:` step being made in the inspector's Operation section, from
     /// its start until it is kept or dropped ([`Self::making_check`]).
     making_check: Option<crate::check_form::MakingCheck>,
+    /// The `command:` step being made in the inspector's Operation section,
+    /// from its start until it is kept or dropped ([`Self::making_command`]).
+    making_command: Option<crate::command_form::MakingCommand>,
     /// The derive-by-example session currently open in the inspector's
     /// Operation section ([`Self::making_by_example`]).
     making_by_example: Option<crate::by_example::MakingByExample>,
@@ -981,6 +984,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_command: None,
             making_by_example: None,
             making_operator: None,
             making_settings: None,
@@ -1098,6 +1102,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_command: None,
             making_by_example: None,
             making_operator: None,
             making_settings: None,

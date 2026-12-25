@@ -1498,6 +1498,7 @@ mod tests {
             stage_authored: false,
             group: None,
             tags: Vec::new(),
+            command: None,
             gate_target: None,
         }
     }

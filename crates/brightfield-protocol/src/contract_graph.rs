@@ -585,6 +585,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 stage_authored: narrative.is_some_and(|n| n.stage_authored),
                 group: narrative.and_then(|n| n.group.clone()),
                 tags: narrative.map(|n| n.tags.clone()).unwrap_or_default(),
+                command: None,
                 gate_target: None,
             },
         );

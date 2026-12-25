@@ -592,6 +592,8 @@ pub fn load_protocol_through_arc_with_typed(
             crate::one_step::check_manifest_step(&step.name, &check.risk, check.severity)?
         } else if let Some(op) = &step.operator {
             crate::one_step::operator_manifest_step(&step.name, op)?
+        } else if let Some(command) = &step.command {
+            command.manifest_step()?
         } else {
             crate::one_step::typed_manifest_step(&step.name)?
         };
@@ -617,9 +619,36 @@ pub fn load_protocol_through_arc_with_typed(
     Ok(inputs)
 }
 
+/// The kind arc's reading gives a name a `command:` step declares and no
+/// other step holds, from its spelling: an address with a scheme is `remote`,
+/// a name ending in a slash a `directory`, and any other a `file`. A name with
+/// a wildcard stands for several files, which the reading calls a `table`
+/// where a step produces it, and otherwise a `source`.
+fn declared_kind(name: &str, produced: bool) -> &'static str {
+    let remote = name.split_once("://").is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if remote {
+        "remote"
+    } else if name.contains(['*', '?', '[']) {
+        if produced {
+            "table"
+        } else {
+            "source"
+        }
+    } else if name.ends_with(['/', std::path::MAIN_SEPARATOR]) {
+        "directory"
+    } else {
+        "file"
+    }
+}
+
 /// Add the kept step `step` to `reading` as arc will read it once recorded:
 /// an `op:` step with its resolved typed reads/produces assets and remote
-/// sources, a `check:` step, or a SQL step of one statement creating its table.
+/// sources, a `command:` step with what it declares, a `check:` step, or a SQL
+/// step of one statement creating its table.
 fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_sql::TypedStep) {
     use arc::spec::{AssetReading, Declared, OperatorRef, StatementReading, StepKind, StepReading};
     // Before the hooks arc lists after the pipeline's steps, as a step of the
@@ -707,6 +736,79 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
                 produces: Declared::Absent,
                 connection: None,
                 stage: arc::spec::default_stage_for_operator(&op.op_ref).map(str::to_string),
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
+            },
+        );
+        return;
+    }
+
+    if let Some(command) = &step.command {
+        // What arc reads of a `command:` step is what the step declares: each
+        // name it reads and each it produces, a name no other step makes taken
+        // as the file, folder or address its spelling says it is.
+        let declared = |names: Vec<String>| {
+            if names.is_empty() {
+                Declared::Absent
+            } else {
+                Declared::Names(names)
+            }
+        };
+        let mut reads = Vec::new();
+        for name in command.declared_reads() {
+            let lower = name.to_lowercase();
+            if !reading.assets.iter().any(|a| a.name == lower) {
+                reading.assets.push(AssetReading {
+                    name: lower.clone(),
+                    kind: declared_kind(&name, false).to_string(),
+                    created_by: Vec::new(),
+                    changed_by: Vec::new(),
+                });
+            }
+            reads.push(lower);
+        }
+        let mut creates = Vec::new();
+        for name in command.declared_produces() {
+            let lower = name.to_lowercase();
+            let kind = declared_kind(&name, true);
+            if let Some(held) = reading.assets.iter_mut().find(|a| a.name == lower) {
+                if !held.created_by.iter().any(|s| s == &step.name) {
+                    held.created_by.push(step.name.clone());
+                }
+                if held.kind == "source" {
+                    held.kind = kind.to_string();
+                }
+            } else {
+                reading.assets.push(AssetReading {
+                    name: lower.clone(),
+                    kind: kind.to_string(),
+                    created_by: vec![step.name.clone()],
+                    changed_by: Vec::new(),
+                });
+            }
+            creates.push(lower);
+        }
+        reads.sort();
+        reads.dedup();
+        creates.sort();
+        creates.dedup();
+        reading.assets.sort_by(|a, b| a.name.cmp(&b.name));
+        reading.steps.insert(
+            at,
+            StepReading {
+                name: step.name.clone(),
+                kind: StepKind::Command,
+                operator: None,
+                statements: Vec::new(),
+                reads,
+                creates,
+                changes: Vec::new(),
+                sources: Vec::new(),
+                depends_on: declared(command.declared_reads()),
+                produces: declared(command.declared_produces()),
+                connection: None,
+                stage: None,
                 stage_authored: false,
                 group: None,
                 tags: Vec::new(),

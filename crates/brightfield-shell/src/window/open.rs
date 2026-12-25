@@ -499,6 +499,7 @@ impl MeridianApp {
                 step.effect,
                 crate::generated::StepEffect::Check { .. }
                     | crate::generated::StepEffect::Operator { .. }
+                    | crate::generated::StepEffect::Command
             ) {
                 continue;
             }

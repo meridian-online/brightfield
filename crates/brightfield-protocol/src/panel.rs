@@ -94,6 +94,9 @@ pub struct InspectorFacts {
     /// ([`Seam::description`](crate::graph::Seam::description)); `None` for
     /// an external input or a step that gives no reason.
     pub reason: Option<String>,
+    /// The line of shell the producing step runs, when it is a `command:`
+    /// step ([`Seam::command`](crate::graph::Seam::command)).
+    pub command: Option<String>,
     /// Execution status of the producing step.
     pub status: SeamStatus,
     /// The producing step's recorded terminal state, verbatim from the run
@@ -126,6 +129,7 @@ impl InspectorFacts {
             producing_step: None,
             transform: None,
             reason: None,
+            command: None,
             status: SeamStatus::NotRun,
             step_state: None,
             skip_reason: None,
@@ -299,6 +303,11 @@ pub fn inspector_for(
             .as_ref()
             .and_then(|s| graph.seams.get(s))
             .and_then(|seam| seam.description.clone()),
+        command: node
+            .step
+            .as_ref()
+            .and_then(|s| graph.seams.get(s))
+            .and_then(|seam| seam.command.clone()),
         status: status_of(graph, statuses, id),
         step_state: step_view.map(|s| s.state),
         skip_reason: step_view.and_then(StepView::skip_reason_kind),
@@ -321,6 +330,8 @@ pub struct StepFacts {
     pub reason: Option<String>,
     /// `name@version` for `Op`, model path for `Sql`/`Check`/`Measure`, `None` otherwise.
     pub transform: Option<String>,
+    /// The line of shell a `command:` step runs, `None` for another kind of step.
+    pub command: Option<String>,
     /// Execution status of the step (`NotRun` offline).
     pub status: SeamStatus,
     /// Recorded terminal state from the run contract (`None` offline).
@@ -395,6 +406,7 @@ pub fn step_facts_for(
         kind,
         reason: seam.description.clone(),
         transform,
+        command: seam.command.clone(),
         status: statuses.get(step).copied().unwrap_or(SeamStatus::NotRun),
         step_state: step_view.map(|s| s.state),
         skip_reason: step_view.and_then(StepView::skip_reason_kind),
@@ -706,6 +718,46 @@ steps:
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_command_steps_line_is_on_its_facts_and_on_the_file_it_produces() {
+        let yaml = r"
+name: p
+steps:
+  - name: base
+    sql: models/base.sql
+  - name: copy_out
+    command: cp in.csv build/out.csv
+    depends_on: [in.csv]
+    produces: [build/out.csv]
+";
+        let manifest = parse_manifest_str(yaml).expect("parse");
+        let sources: BTreeMap<StepId, Result<String, String>> = [(
+            "base".to_string(),
+            Ok("CREATE TABLE base AS SELECT 1 AS id;".to_string()),
+        )]
+        .into_iter()
+        .collect();
+        let graph = build_graph(&manifest, &sources);
+        let none = BTreeMap::new();
+        let no_steps = BTreeMap::new();
+        let command = step_facts_for(&graph, &none, &no_steps, false, &"copy_out".to_string())
+            .expect("the command step has facts");
+        assert_eq!(command.kind, "command");
+        assert_eq!(command.command.as_deref(), Some("cp in.csv build/out.csv"));
+        let sql = step_facts_for(&graph, &none, &no_steps, false, &"base".to_string())
+            .expect("the SQL step has facts");
+        assert_eq!(sql.command, None);
+
+        let produced = graph
+            .nodes
+            .values()
+            .find(|node| node.step.as_deref() == Some("copy_out"))
+            .map(|node| node.id.clone())
+            .expect("the command step produces a node");
+        let facts = inspector_for(&graph, &BTreeMap::new(), &no_steps, &none, Some(&produced));
+        assert_eq!(facts.command.as_deref(), Some("cp in.csv build/out.csv"));
     }
 
     #[test]

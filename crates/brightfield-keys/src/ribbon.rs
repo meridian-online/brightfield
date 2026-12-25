@@ -136,6 +136,7 @@ const CONNECT: &[Group] = &[&[
 const SHAPE: &[Group] = &[&[
     entry("derive-by-example", "code-dots"),
     entry("add-check", "check"),
+    entry("add-command-step", "braces"),
 ]];
 const MODEL: &[Group] = &[&[
     entry("organise-joins", "hierarchy"),

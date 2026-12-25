@@ -347,6 +347,11 @@ pub struct Seam {
     pub group: Option<String>,
     /// Deduplicated short tags attached to the step.
     pub tags: Vec<String>,
+    /// The line of shell a `command:` step runs, as the Protocol file holds
+    /// it, which the inspector draws when the step is picked. `None` for a
+    /// step of another kind, and for a step read from a run record, which
+    /// holds no command line.
+    pub command: Option<String>,
     /// Canonical id of the asset guarded by a `finetype_validate` gate (where
     /// [`Self::gate`] is `true`), or the target table for `check:` and
     /// `measure:` steps, resolved when building the graph or contract view.
@@ -885,6 +890,7 @@ fn decode_step(
             stage_authored,
             group: step.group.clone(),
             tags: step.tags.clone(),
+            command: step.command.clone(),
             gate_target: None,
         },
     }
@@ -1184,6 +1190,7 @@ fn decode_step_from_reading(
             stage_authored,
             group,
             tags,
+            command: step.command.clone(),
             gate_target: None,
         },
     }

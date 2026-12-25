@@ -77,6 +77,7 @@ mod column_format;
 mod column_header_band;
 mod column_record_prune;
 mod columns_order_remembered;
+mod command_form;
 mod committed_brush_move;
 mod console;
 mod credentials_sheet;
