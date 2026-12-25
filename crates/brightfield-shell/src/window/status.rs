@@ -643,6 +643,22 @@ impl MeridianApp {
         })
     }
 
+    /// Whether `?` would open the Keys sheet on this frame: the key is bound, no overlay is
+    /// open, and nothing else takes the typing. An egui text field takes it, and so do three
+    /// owners that are not egui fields and that the frame hands the keys to before
+    /// `overlay_open_keys` reads them: an operation's field in place on a header, the
+    /// shelf's column list, and the mark's open menus. A folder panel standing over the
+    /// window has the frame's keys cleared.
+    pub(super) fn question_mark_opens_the_keys_sheet(&self, ctx: &egui::Context) -> bool {
+        self.overlay_keys.help.is_some()
+            && self.overlay.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
+            && self.mark_menu_drawn.is_empty()
+            && !self.folder_panel_active()
+    }
+
     /// The status band, the window's foot: at the left the count, then where
     /// the window is and what it holds; an optional key grammar or teaching
     /// message in the centre; at the right the run's status, then where the
@@ -839,12 +855,9 @@ impl MeridianApp {
         if let Some(run) = self.run_status_entry() {
             entries.push(run);
         }
-        // `?` opens the sheet where no overlay is open and no field has the keyboard
+        // `?` opens the sheet where no overlay is open and nothing else takes the typing
         // (`overlay_open_keys`), and the band names the key where it acts.
-        if self.overlay_keys.help.is_some()
-            && self.overlay.is_none()
-            && !ui.ctx().egui_wants_keyboard_input()
-        {
+        if self.question_mark_opens_the_keys_sheet(ui.ctx()) {
             entries.push(StatusEntry {
                 id: KEYS_HINT_STATUS_ID,
                 side: StatusSide::Trailing,
