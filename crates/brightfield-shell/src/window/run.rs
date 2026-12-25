@@ -676,7 +676,8 @@ impl MeridianApp {
         let editing = doc
             .making_operator()
             .is_some_and(|m| m.mode == crate::operator_form::OperatorFormMode::Edit);
-        if !editing && doc.making_settings().is_none() {
+        let editing_sink = doc.making().is_some_and(|m| m.edits.is_some());
+        if !editing && !editing_sink && doc.making_settings().is_none() {
             return None;
         }
         let busy = self.run_in_progress()
@@ -687,7 +688,10 @@ impl MeridianApp {
             self.say_operation(ctx, edit_waits_for_run());
             return Some(true);
         }
-        if self.save_operator_edit(ctx) && self.save_step_settings(ctx) {
+        if (!editing_sink || self.save_sink_edit(ctx))
+            && self.save_operator_edit(ctx)
+            && self.save_step_settings(ctx)
+        {
             None
         } else {
             self.note_run_not_started();

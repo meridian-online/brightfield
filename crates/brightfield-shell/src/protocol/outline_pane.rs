@@ -319,13 +319,18 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut ask: Option<SpineAsk> = None;
         let edit_refusal = doc.edit_step_refusal.clone();
         let holds_manifest = doc.holds_manifest;
-        // Each saved step, and whether it is an operator's.
+        // Each saved step, and whether **Edit step** opens it: an operator's, or one that
+        // writes a file through an operation with a form.
         let saved_steps: std::collections::BTreeMap<String, bool> = spine
             .rows
             .iter()
             .filter_map(|row| row.step_id())
             .filter(|step| doc.model.is_saved_step(step))
-            .map(|step| (step.to_string(), doc.model.is_saved_operator_step(step)))
+            .map(|step| {
+                let edited_in_a_form =
+                    doc.model.is_saved_operator_step(step) || doc.editable_sinks.contains(step);
+                (step.to_string(), edited_in_a_form)
+            })
             .collect();
         if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
@@ -724,7 +729,8 @@ pub struct SpineListStyle<'a> {
 /// The menu of a saved step's row.
 #[derive(Clone, Copy, Debug)]
 pub struct StepMenu<'a> {
-    /// Whether the step is an operator's, which **Edit step** opens.
+    /// Whether **Edit step** opens the step: an operator's, or one that writes a
+    /// file through an operation with a form.
     pub operator: bool,
     /// Whether the step is in a file, which **Step settings** reads.
     pub settings: bool,

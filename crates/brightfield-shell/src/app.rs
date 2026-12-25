@@ -86,7 +86,7 @@ use crate::watch::FileWatcher;
 
 use controls::CHART_PANE;
 pub use controls::{chart_registry, chart_registry_with, publish_item_ids, CHART, CONTROLS};
-pub use editor::{EditorDrawn, Making, PendingWork};
+pub use editor::{EditorDrawn, Making, PendingWork, SavedEdit};
 pub use interact::GRID_CONTRIBUTOR;
 pub use panes::{
     page_offset, plot_window_rect, AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, GridSort,

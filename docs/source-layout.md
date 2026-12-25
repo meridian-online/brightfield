@@ -91,6 +91,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `rails.rs` | The navigator rail, the right rail and the console: their widths and collapse, the inspector's sections, what an ask borrows of the right rail and gives back (`RailBeforeAsk`), and the extents a rail declares. |
 | `recents.rs` | Recents bookkeeping: the id a document is remembered under, and putting an own-files Protocol at the head of the list. |
 | `secret_gate.rs` | A run waiting for the secrets its steps read: the open-time check behind the canvas banner, the `arc secrets check --runnable` worker, and Secrets for this run ahead of the pack gate. |
+| `sink_edit.rs` | A saved step that writes a file, edited in place: which steps **Edit step** opens in an operation's form, the draft begun from the step's record, and its save through `arc operation update` with the credentials its destination takes. |
 | `ribbon.rs` | The ribbon in the window: its keys and verbs, the commands its selected tab lists, its command row, and the sentence a greyed command or refused key says. |
 | `run.rs` | Running a Protocol: what Run writes and starts, the runs the window waits on, the run state, and landing a finished run. |
 | `save.rs` | Saving: what Cmd+S saves, the unsaved work recorded through arc as steps, and taking on the Protocol the folder holds once written. |
