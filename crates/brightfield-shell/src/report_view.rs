@@ -788,9 +788,11 @@ pub struct ReportCanvasContext<'a> {
     pub can_run: bool,
     /// Reason *Run Protocol* cannot currently run, when unavailable.
     pub run_unavailable_reason: Option<String>,
-    /// Whether the title band's Run is the window's filled button on this frame. The panel's
-    /// *Run Protocol* is then drawn at the default weight, so the screen shows one filled button.
-    pub run_filled_in_band: bool,
+    /// Whether the window already has a filled move on this frame (`Filled::Run`, `Filled::Save`,
+    /// or `Filled::KeepAsStep`). The panel's *Run Protocol* is then drawn at the default weight
+    /// without a resting keycap, so the screen shows at most one filled button and respects the
+    /// filled-button priority order.
+    pub screen_has_filled: bool,
     /// Whether this Protocol also carries panel tiles to return to.
     pub has_panels: bool,
     /// Window light/dark appearance mode.
@@ -807,7 +809,7 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
         export_unavailable_reason,
         can_run,
         run_unavailable_reason,
-        run_filled_in_band,
+        screen_has_filled,
         has_panels,
         mode,
     } = cx;
@@ -841,7 +843,7 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
                 RunOffer {
                     can_run,
                     unavailable_reason: run_unavailable_reason.as_deref(),
-                    filled_in_band: run_filled_in_band,
+                    screen_has_filled,
                 },
                 &mut state.controls,
                 mode,
@@ -1141,8 +1143,9 @@ struct RunOffer<'a> {
     can_run: bool,
     /// Why it cannot, when it cannot.
     unavailable_reason: Option<&'a str>,
-    /// Whether the title band's Run is filled, which leaves this one at the default weight.
-    filled_in_band: bool,
+    /// Whether the screen already has a filled move, which leaves this button at the default
+    /// weight without a resting keycap.
+    screen_has_filled: bool,
 }
 
 fn draw_needs_run_panel(
@@ -1190,32 +1193,39 @@ fn draw_needs_run_panel(
                         .unavailable_reason
                         .unwrap_or("This Protocol cannot currently run.")
                 });
-                let weight = if offer.filled_in_band {
-                    Weight::Default
-                } else {
+                let primary = !offer.screen_has_filled && unavailable_reason.is_none();
+                let weight = if primary {
                     Weight::Primary
-                };
-                let run_btn_spec = match unavailable_reason {
-                    None => Button::new("Run Protocol").weight(weight),
-                    Some(reason) => Button::new("Run Protocol")
-                        .weight(weight)
-                        .unavailable(reason),
+                } else {
+                    Weight::Default
                 };
                 let key = run_key_label();
-                let run_btn_spec = match &key {
-                    Some(k) => run_btn_spec.keystroke(k.as_str()),
-                    None => run_btn_spec,
-                };
+                let mut run_btn_spec = Button::new("Run Protocol").weight(weight);
+                if let (true, Some(k)) = (primary, key.as_deref()) {
+                    run_btn_spec = run_btn_spec.keystroke(k);
+                }
+                if let Some(reason) = unavailable_reason {
+                    run_btn_spec = run_btn_spec.unavailable(reason);
+                }
                 let btn = button(ui, run_btn_spec);
-                if let (Some(anchor), Some(reason)) = (btn.pointed_unavailable, unavailable_reason)
-                {
-                    let _ = Popover::show_reason(
-                        ui.ctx(),
-                        "report-run-unavailable-reason",
-                        anchor,
-                        reason,
-                        None,
-                    );
+                match (btn.pointed_unavailable, unavailable_reason) {
+                    (Some(anchor), Some(reason)) => {
+                        let _ = Popover::show_reason(
+                            ui.ctx(),
+                            "report-run-unavailable-reason",
+                            anchor,
+                            reason,
+                            None,
+                        );
+                    }
+                    (_, Some(_)) => {}
+                    (_, None) => {
+                        let _ = meridian_egui::tooltip_for_action(
+                            btn.response.clone(),
+                            "Run Protocol",
+                            key.as_deref(),
+                        );
+                    }
                 }
                 record_control(ui, controls, btn.response.rect, "Run Protocol");
                 clicked = Some(btn.clicked);
@@ -1396,7 +1406,7 @@ mod tests {
                             export_unavailable_reason: None,
                             can_run: true,
                             run_unavailable_reason: None,
-                            run_filled_in_band: false,
+                            screen_has_filled: false,
                             has_panels: true,
                             mode: Mode::Light,
                         },
@@ -1443,7 +1453,7 @@ mod tests {
                         export_unavailable_reason: None,
                         can_run: true,
                         run_unavailable_reason: None,
-                        run_filled_in_band: false,
+                        screen_has_filled: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1462,75 +1472,135 @@ mod tests {
         );
     }
 
-    /// The needs-run panel's *Run Protocol* is the solid button only while the title band's
-    /// Run is not, so the window never shows two.
+    /// The needs-run panel's *Run Protocol* is the solid button with its key at rest only while
+    /// the screen has no filled move and the button can act. When the screen already has a filled
+    /// move (whether Run in the band or an earlier move such as Save) or the button cannot act, it
+    /// drops to default weight without a resting keycap, and when available its hover still names
+    /// the key.
     #[test]
     fn the_needs_run_panels_run_steps_down_while_the_bands_run_is_filled() {
-        let solid_behind_run = |filled_in_band: bool| {
-            let ctx = egui::Context::default();
-            let mut state = ReportViewState {
-                landed: Some(LandedReportState::NeedsRun {
-                    heading: "Protocol has not run yet".to_string(),
-                    detail: "Run the Protocol to preview its report.".to_string(),
-                    report_file: None,
-                }),
-                ..Default::default()
-            };
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
-            let mut shapes = Vec::new();
-            for _ in 0..2 {
-                let out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        state.begin_frame();
-                        let _ = draw_report_canvas(
-                            ui,
-                            ReportCanvasContext {
-                                state: &mut state,
-                                fallback_title: "Test Report",
-                                export_unavailable_reason: None,
-                                can_run: true,
-                                run_unavailable_reason: None,
-                                run_filled_in_band: filled_in_band,
-                                has_panels: false,
-                                mode: Mode::Light,
-                            },
-                        );
-                    },
-                );
-                shapes = out.shapes;
-            }
-            let run = state
-                .controls()
-                .iter()
-                .find(|c| c.name == "Run Protocol")
-                .expect("Run Protocol control")
-                .rect;
-            // The button takes its tones from the context's own theme, which this bare
-            // context leaves unset, so the accent's solid is looked for in either mode.
-            let solid = [false, true].map(|dark| {
-                chrome::colour(
-                    semantic(dark)
-                        .role(meridian_design::Role::Accent)
-                        .background
-                        .base,
-                )
-            });
-            shapes.iter().any(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Rect(rect)
+        let key = run_key_label().expect("run-protocol has a primary key");
+        let inspect =
+            |screen_has_filled: bool, can_run: bool, reason: Option<&str>, hover_run: bool| {
+                let ctx = egui::Context::default();
+                if hover_run {
+                    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                        ctx.style_mut_of(theme, |style| style.interaction.tooltip_delay = 0.0);
+                    }
+                }
+                let mut state = ReportViewState {
+                    landed: Some(LandedReportState::NeedsRun {
+                        heading: "Protocol has not run yet".to_string(),
+                        detail: "Run the Protocol to preview its report.".to_string(),
+                        report_file: None,
+                    }),
+                    ..Default::default()
+                };
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+                let mut shapes = Vec::new();
+                let mut run = egui::Rect::NOTHING;
+                for pass in 0..if hover_run { 6 } else { 2 } {
+                    let events = if hover_run && pass > 0 {
+                        vec![egui::Event::PointerMoved(run.center())]
+                    } else {
+                        Vec::new()
+                    };
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            state.begin_frame();
+                            let _ = draw_report_canvas(
+                                ui,
+                                ReportCanvasContext {
+                                    state: &mut state,
+                                    fallback_title: "Test Report",
+                                    export_unavailable_reason: None,
+                                    can_run,
+                                    run_unavailable_reason: reason.map(str::to_owned),
+                                    screen_has_filled,
+                                    has_panels: false,
+                                    mode: Mode::Light,
+                                },
+                            );
+                        },
+                    );
+                    run = state
+                        .controls()
+                        .iter()
+                        .find(|c| c.name == "Run Protocol")
+                        .expect("Run Protocol control")
+                        .rect;
+                    shapes = out.shapes;
+                }
+                // The button takes its tones from the context's own theme, which this bare
+                // context leaves unset, so the accent's solid is looked for in either mode.
+                let solid = [false, true].map(|dark| {
+                    chrome::colour(
+                        semantic(dark)
+                            .role(meridian_design::Role::Accent)
+                            .background
+                            .base,
+                    )
+                });
+                let is_solid = shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Rect(rect)
                     if solid.contains(&rect.fill) && rect.rect.contains(run.center()))
-            })
-        };
+                });
+                let mut in_button = Vec::new();
+                let mut all_texts = Vec::new();
+                for clipped in &shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let s = text.galley.text().to_owned();
+                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                        if run.expand(1.0).contains_rect(bounds) {
+                            in_button.push(s.clone());
+                        }
+                        all_texts.push(s);
+                    }
+                }
+                (is_solid, in_button, all_texts)
+            };
+
+        // No filled move on screen and available -> solid Primary with resting keycap.
+        let (solid, in_btn, _) = inspect(false, true, None, false);
         assert!(
-            solid_behind_run(false),
-            "with the band's Run quiet, the panel's Run Protocol is not the solid button"
+            solid,
+            "with no filled move on screen, the panel's Run Protocol is not the solid button"
         );
         assert!(
-            !solid_behind_run(true),
-            "the panel's Run Protocol is solid while the band's Run is filled too"
+            in_btn.contains(&key),
+            "Primary available Run Protocol must show resting keycap {key:?}: {in_btn:?}"
+        );
+
+        // Screen already has a filled move -> quiet Default, no resting keycap, key on hover.
+        let (solid, in_btn, _) = inspect(true, true, None, false);
+        assert!(
+            !solid,
+            "the panel's Run Protocol is solid while the screen already has a filled move"
+        );
+        assert!(
+            !in_btn.contains(&key),
+            "Default Run Protocol must not draw keycap {key:?} at rest: {in_btn:?}"
+        );
+        let (_, _, hover_texts) = inspect(true, true, None, true);
+        assert!(
+            hover_texts.contains(&key),
+            "hovering Default Run Protocol must name key {key:?}: {hover_texts:?}"
+        );
+
+        // Unavailable -> quiet Default and no resting keycap even with no filled move on screen.
+        let (solid, in_btn, _) = inspect(false, false, Some("Restricted."), false);
+        assert!(
+            !solid,
+            "unavailable Run Protocol must not draw solid Primary"
+        );
+        assert!(
+            !in_btn.contains(&key),
+            "unavailable Run Protocol must not draw keycap {key:?} at rest: {in_btn:?}"
         );
     }
 
@@ -1564,7 +1634,7 @@ mod tests {
                         export_unavailable_reason: Some("Run first.".to_string()),
                         can_run: false,
                         run_unavailable_reason: Some(run_reason.to_string()),
-                        run_filled_in_band: false,
+                        screen_has_filled: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1607,7 +1677,7 @@ mod tests {
                             export_unavailable_reason: Some("Run first.".to_string()),
                             can_run: false,
                             run_unavailable_reason: Some(run_reason.to_string()),
-                            run_filled_in_band: false,
+                            screen_has_filled: false,
                             has_panels: false,
                             mode: Mode::Light,
                         },

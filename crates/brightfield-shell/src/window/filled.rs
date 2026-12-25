@@ -85,8 +85,8 @@ impl MeridianApp {
         let owed = |mark: &StepMark| matches!(mark, StepMark::NotRun | StepMark::Stale);
         // While the window holds the model pane, on the canvas or waiting behind a table's
         // rows, the navigator draws the pane's spine, and the Protocol's own document holds
-        // no steps or one table's. So the marks read are that spine's, as last built on a
-        // frame.
+        // no steps or one table's. So the marks read are that spine's, refreshed before the
+        // title band draws.
         let step_to_run = saved
             && match &self.model {
                 Some(model) => model

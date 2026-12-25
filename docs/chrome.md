@@ -113,7 +113,7 @@ At most one button on a screen is filled, and it is the next move. `window/fille
 
 A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws.
 
-Run is the one of the three the window draws filled today. The status band's `Keep as filter` and Save are not yet drawn as filled buttons, and the rule is built with all four lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill while the title band's Run is filled, so the screen shows one.
+Run is the one of the three the window draws filled today. The status band's `Keep as filter` and Save are not yet drawn as filled buttons, and the rule is built with all four lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
 
 ### The ribbon's command row
 
