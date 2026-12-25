@@ -203,4 +203,12 @@ ignore = [
   # analyst's. Drop this waiver when arcform and opendal move to suppaftp
   # 10.0.2 or later.
   "RUSTSEC-2026-0271",
+  # async-std 1.13.2 and pin-utils 0.1.1: unmaintained-crate NOTICES, not
+  # vulnerabilities. async-std is discontinued, and pin-utils arrives under
+  # it. Both come with suppaftp 8.0.5, the FTP client above, whose async
+  # client is built on async-std. arcform and opendal's FTP service ask for
+  # suppaftp 8, so neither can be moved from here. Drop these with the waiver
+  # above, when arcform and opendal move to a suppaftp that is off async-std.
+  "RUSTSEC-2025-0052",
+  "RUSTSEC-2026-0441",
 ]
