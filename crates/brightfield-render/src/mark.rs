@@ -419,7 +419,7 @@ pub trait MarkRenderer {
     /// move the ends of a ramp it shares a plot with.
     ///
     /// A sampled plot asks it to know which ramps its sampled marks feed
-    /// ([`crate::scene::UnsampledDomains::feed_ramp`]).
+    /// ([`crate::scene::complete_ramps`]).
     fn ramp_channel(&self) -> Option<Channel> {
         None
     }

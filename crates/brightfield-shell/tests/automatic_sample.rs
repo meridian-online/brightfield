@@ -1187,6 +1187,50 @@ fn a_sampled_dot_layer_beside_a_hexbin_opens_with_the_hexbins_own_ramp() {
     let _ = std::fs::remove_dir_all(&alone_dir);
 }
 
+/// **Sampled dots move only a ramp they are drawn on.** A hexbin keeps its own
+/// linear ramp under `colorScale: log`: dots listed after it leave that ramp
+/// alone, and dots listed before it have theirs replaced. On a linear scale the
+/// two share one ramp, which holds the dots' ends as well as the counts.
+#[test]
+fn sampled_dots_beside_a_hexbin_leave_the_ramp_the_complete_render_draws() {
+    let hexbin = "  - mark: hexbin
+    data: { from: points }
+    x: spread
+    y: depth
+    fill: { count: }
+";
+    for (tag, keys, hexbin_first, shares) in [
+        ("log-after", "colorScale: log\n", true, false),
+        ("log-before", "colorScale: log\n", false, false),
+        ("linear-after", "", true, true),
+        ("linear-before", "", false, true),
+    ] {
+        let dots = heat_scatter(6_400, keys);
+        let source = if hexbin_first {
+            dots.replace("plot:\n", &format!("plot:\n{hexbin}"))
+        } else {
+            dots.replace("    fill: heat\n", &format!("    fill: heat\n{hexbin}"))
+        };
+        let (dir, spec) = fixture(&format!("shared-{tag}"), &source);
+        let path = spec.to_str().expect("utf-8 path");
+        let complete = compose_spec_sampled(path, None).expect("compose complete");
+        assert!(
+            matches!(fill_scale(&complete), Scale::Sequential { .. })
+                && (fill_scale(&complete).domain_max() == Some(5000.0)) == shares,
+            "{tag}: fixture check, got {:?}",
+            fill_scale(&complete)
+        );
+        let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64))
+            .unwrap_or_else(|e| panic!("{tag}: the sampled plot must open: {e}"));
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{:?}", fill_scale(&complete)),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// **A layer coloured by text or by true and false does not disturb the ramp
 /// beside it.** Neither column is numbers, so the first layer's ends stand
 /// alone: an unmeasured layer would refuse the plot, and a boolean read as 0
