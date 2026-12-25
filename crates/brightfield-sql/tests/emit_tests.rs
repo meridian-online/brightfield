@@ -754,8 +754,8 @@ fn dfsql_where_text_is_passed_as_written() {
     );
 }
 
-/// The published format also takes a list of conditions. A row meets them all,
-/// whatever an `OR` inside one of them says.
+/// The published format also takes a list of conditions. An `OR` inside one
+/// does not loosen the next.
 #[test]
 fn dfsql_a_list_of_where_conditions_is_met_in_full() {
     let sql = |entry: &str| ddl_for(entry).expect("emits").statements[0].sql.clone();

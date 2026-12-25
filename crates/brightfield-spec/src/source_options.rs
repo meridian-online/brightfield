@@ -129,7 +129,8 @@ fn is_used(source: &DataSource, format: SourceFormat, key: &str, value: &SpecVal
             format,
             SourceFormat::Parquet | SourceFormat::Csv | SourceFormat::Json | SourceFormat::Spatial
         ),
-        "layer" => format == SourceFormat::Spatial,
+        // A layer is named in text; `layer: 2020` without quotes is a number.
+        "layer" => format == SourceFormat::Spatial && matches!(value, SpecValue::String(_)),
         "delimiter" | "delim" => {
             format == SourceFormat::Csv && csv_delimiter_key(source) == Some(key)
         }
@@ -239,6 +240,7 @@ mod tests {
                 vec!["delimiter", "sample_size"],
             ),
             ("{ file: d.json, layer: l }", vec!["layer"]),
+            ("{ file: d.gpkg, type: spatial, layer: 2020 }", vec!["layer"]),
             ("{ file: d.csv, encoding: utf8 }", vec!["encoding"]),
             ("{ file: d.csv, delim: ',', delimiter: ';' }", vec!["delim"]),
             ("{ file: d.csv, type: arrow }", vec!["type"]),
@@ -252,16 +254,22 @@ mod tests {
     /// forms.
     #[test]
     fn a_column_of_rows_under_data_is_known_to_the_parser() {
-        for rows in ["[{ red: 1 }]", "{ type: json, data: [{ red: 1 }] }"] {
+        for (rows, known) in [
+            ("[{ red: 1 }]", true),
+            ("{ type: json, data: [{ red: 1 }] }", true),
+            // What a `select` leaves is for DuckDB to say.
+            ("{ data: [{ red: 1, a: 2 }], select: [a] }", false),
+        ] {
             let text = format!(
                 "data:\n  d: {rows}\nplot:\n  - {{ mark: rectY, data: {{ from: d }}, \
                  x: {{ bin: red }}, y: {{ count: }}, fill: red }}\n"
             );
             let warnings = parse_spec(&text, Format::Yaml).expect("parses").warnings;
-            assert!(
+            assert_eq!(
                 warnings
                     .iter()
                     .any(|w| matches!(w, ParseWarning::ColourNameShadowsColumn { .. })),
+                known,
                 "{rows}: {warnings:?}"
             );
         }

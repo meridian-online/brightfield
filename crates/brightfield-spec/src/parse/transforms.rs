@@ -431,8 +431,14 @@ pub(super) fn inline_source_columns(root: &serde_yaml::Mapping) -> InlineColumns
         return out;
     };
     for (name, def) in data {
-        // The rows alone, or under `data:` beside their options.
+        // The rows alone, or under `data:` beside their options. A `select:`
+        // is SQL, so what it leaves is for DuckDB to say.
         let rows = match def {
+            serde_yaml::Value::Mapping(entry)
+                if entry.contains_key(serde_yaml::Value::String("select".to_string())) =>
+            {
+                None
+            }
             serde_yaml::Value::Mapping(entry) => {
                 entry.get(serde_yaml::Value::String("data".to_string()))
             }

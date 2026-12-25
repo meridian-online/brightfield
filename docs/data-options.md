@@ -11,7 +11,7 @@ Each entry under a chart file's `data:` says what to load and may set options on
 | `where` | files | reported on a query, on rows, and on an attached database |
 | `delimiter`, `sample_size` | CSV. `delimiter` wins over DuckDB's own `delim` | reported |
 | `columns`, `delim`, `header`, `nullstr`, `skip`, `types` | CSV. These are DuckDB's names, not the published format's | reported |
-| `layer` | map files | reported |
+| `layer`, a name in text | map files | reported, as is a number |
 | `view`, `temp`, `replace` | nothing to do when `true` | `false` is reported |
 
 ## Why
