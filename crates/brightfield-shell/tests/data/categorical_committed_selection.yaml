@@ -4,11 +4,10 @@ meta:
     A test fixture for the committed-selection ink, not a shipped example.
 
     The left plot bands `region` on x and carries two interactors: `toggleX`
-    (a click picks a category) and `intervalY` (a revenue range). A pointer
-    drives the first interactor declared on a plot and no other, so the second
-    selection is written through the same `Interaction::Select` seam a slider
-    uses, with the plot as its contributor. That is how one plot comes to hold
-    a category on one axis and an interval on the other.
+    (a click picks a category) and `intervalY` (a revenue range). The test
+    clicks a dot for the first and writes the second through the same
+    `Interaction::Select` seam a sweep uses, to hold exact figures. That is how
+    one plot comes to hold a category on one axis and an interval on the other.
 
     The right plot brushes `units` into `$scope`, which filters the left plot.
     Its `units` ranges are disjoint by region, so a brush over the upper range

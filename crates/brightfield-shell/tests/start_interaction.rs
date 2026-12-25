@@ -342,6 +342,9 @@ fn swept_columns(kind: BrushKind, x: Option<&str>, y: Option<&str>) -> Vec<Optio
         // Protocol's model matched the shapes from, which `choropleth_interaction.rs`
         // drives.
         BrushKind::Shape => Vec::new(),
+        // Neither reads an axis: each publishes values read off the marks it
+        // picks, which `declared_nearest.rs` and `declared_region.rs` drive.
+        BrushKind::Nearest(_) | BrushKind::Region => Vec::new(),
     }
 }
 
@@ -535,12 +538,9 @@ fn a_pointer_sweep_on_every_shipped_producer_commits_a_clause() {
             .composed
             .plots
             .iter()
-            .position(|p| p.gesture.is_some())
+            .position(|p| !p.gestures.is_empty())
             .unwrap_or_else(|| panic!("{}: no composed plot carries a gesture", start.id));
-        let binding = win.app.chart_doc().composed.plots[producing]
-            .gesture
-            .clone()
-            .expect("just found");
+        let binding = win.app.chart_doc().composed.plots[producing].gestures[0].clone();
         let producing_path = win.app.chart_doc().composed.plots[producing].path.clone();
         let own_marks: BTreeSet<usize> = groups
             .iter()
@@ -711,7 +711,7 @@ fn a_producer_whose_channel_names_no_column_commits_nothing() {
         .composed
         .plots
         .iter()
-        .position(|p| p.gesture.is_some())
+        .position(|p| !p.gestures.is_empty())
         .expect("the control still carries a live gesture binding");
     win.sweep(producing, 0.25, 0.7);
 

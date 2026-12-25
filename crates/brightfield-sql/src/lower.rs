@@ -2375,7 +2375,8 @@ pub const NO_SELF_EXCLUDE: &str = "\u{0}__bf_no_self_exclude";
 
 /// Compile a selection into a predicate.
 ///
-/// Crossfilter resolution drops predicates whose source matches `self_source`.
+/// Crossfilter resolution drops the predicates that spare `self_source`, the
+/// path of the mark being filtered ([`brightfield_spec::contributor::spares`]).
 /// Empty selections render as `Predicate::True` (WHERE TRUE).
 /// Union combines with OR; Intersect combines with AND.
 pub fn compile_selection(
@@ -2387,10 +2388,10 @@ pub fn compile_selection(
 
     let active: Vec<Predicate> = match resolution {
         SelectionResolution::Crossfilter => {
-            // Drop predicates from self_source
+            // Drop the predicates that spare this mark.
             predicates
                 .iter()
-                .filter(|(source, _)| source != self_source)
+                .filter(|(source, _)| !brightfield_spec::contributor::spares(source, self_source))
                 .map(|(_, p)| p.clone())
                 .collect()
         }
