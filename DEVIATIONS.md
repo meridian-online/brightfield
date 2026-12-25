@@ -478,7 +478,7 @@ Marks that count, when the emitter's plan for the mark returns its rows
 one for one, with no aggregate and no bin: `dot`, `dotX`, `dotY`, `circle`.
 This build draws `dot` among them and not yet the other three.
 
-Marks that draw no count: `areaY`, `areaX`, `barY`, `barX`, `cell`,
+Marks that draw no count: `area`, `areaY`, `areaX`, `barY`, `barX`, `cell`,
 `cellX`, `cellY`, `line`, `lineX`, `lineY`, `rect`, `rectX`, `rectY`,
 `rule`, `ruleX`, `ruleY`, `tickX`, `tickY`, `text`, `textX`, `textY`,
 `link`, `vector`, `vectorX`, `vectorY`, `arrow`, `density`, `densityX`,
