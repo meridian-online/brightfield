@@ -527,17 +527,27 @@ impl TypedSource {
     /// The formats of [`Self::shown`] for the columns of `batches`, the result of `chain`, each
     /// by the column it is taken from. [`Self::read_over`] puts the casts ahead of a chain: the
     /// step they make is the table the formats are of, so the columns are followed from after it.
-    fn shown_for(
+    pub(crate) fn shown_for(
         &self,
         chain: &[(String, PreviewOp)],
         batches: &[brightfield_engine::RecordBatch],
     ) -> crate::data_grid::Shown {
         let made = usize::from(!self.casts.is_empty());
+        self.shown_over(&chain[made..], batches)
+    }
+
+    /// [`Self::shown_for`] for a chain without the casts' step: one read over the root table as
+    /// it is already loaded, such as [`Self::chain_reading`] answers.
+    pub(crate) fn shown_over(
+        &self,
+        chain: &[(String, PreviewOp)],
+        batches: &[brightfield_engine::RecordBatch],
+    ) -> crate::data_grid::Shown {
         crate::data_grid::shown_by_source(
             &self.shown,
             &self.root_table,
             &self.root_table,
-            &chain[made..],
+            chain,
             batches,
         )
     }

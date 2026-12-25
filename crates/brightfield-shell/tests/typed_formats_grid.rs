@@ -376,15 +376,11 @@ fn typed_answer(
     (opened, answer)
 }
 
-/// The reader [`typed_answer`] asks, once it has answered, and the statement it was asked.
-fn typed_reads(
-    name: &str,
-    statement: impl Fn(&str) -> String,
-) -> (OpenedFile, brightfield_shell::typed_sql::TypedReads, String) {
+/// The fixture opened from `name`, and the source a preview reads it through.
+fn typed_source(name: &str) -> (OpenedFile, brightfield_shell::typed_sql::TypedSource) {
     use brightfield_engine::FileReader;
     use brightfield_shell::run::Runner;
-    use brightfield_shell::typed_sql::{TypedReads, TypedSource, TYPED_PAUSE};
-    use std::time::{Duration, Instant};
+    use brightfield_shell::typed_sql::TypedSource;
 
     brightfield_shell::data_grid::use_own_preview_gate_on_this_thread();
     let path = fixture_named(include_str!("data/typed_formats.csv"), TYPED_LABELS, name);
@@ -407,6 +403,18 @@ fn typed_reads(
         load_extensions: Vec::new(),
         extensions: Default::default(),
     };
+    (opened, source)
+}
+
+/// The reader [`typed_answer`] asks, once it has answered, and the statement it was asked.
+fn typed_reads(
+    name: &str,
+    statement: impl Fn(&str) -> String,
+) -> (OpenedFile, brightfield_shell::typed_sql::TypedReads, String) {
+    use brightfield_shell::typed_sql::{TypedReads, TYPED_PAUSE};
+    use std::time::{Duration, Instant};
+
+    let (opened, source) = typed_source(name);
     let mut reads = TypedReads::new(source, TYPED_PAUSE, || {});
     let text = statement(&opened.protocol.name);
     reads.edit(&text, Instant::now());
@@ -548,4 +556,69 @@ fn the_part_at_the_cursor_formats_a_column_by_its_source() {
     assert_eq!(headers(&part.page), ["share", "part · %"]);
     assert_eq!(part.page.rows[0][0].text, "12");
     assert_eq!(part.page.rows[0][1].text, "12%");
+}
+
+/// A draft operation's preview follows its columns as the step it becomes will: arc's rename
+/// keeps the format under the new name, and a summary under the source's name has none.
+#[test]
+fn a_draft_operation_formats_a_column_by_its_source() {
+    use brightfield_shell::operation::StepRequest;
+    use brightfield_shell::operation_ui::reads::DraftReads;
+    use std::time::{Duration, Instant};
+
+    let (opened, source) = typed_source("draft_source.csv");
+    let root = opened.protocol.name.clone();
+    let mut reads = DraftReads::start(source, vec![root.clone()], || {});
+    let mut ask = |name: &str, long_name: &str, args: &[(&str, &str)]| {
+        reads.edit(
+            name,
+            StepRequest {
+                long_name: long_name.to_string(),
+                on: Some(root.clone()),
+                reads: Vec::new(),
+                args: args
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            },
+        );
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            reads.poll();
+            if reads.settled() {
+                break;
+            }
+            assert!(Instant::now() < until, "the draft was never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let answer = reads
+            .current()
+            .unwrap_or_else(|| panic!("refused: {:?}", reads.refusal()));
+        answer.page.clone()
+    };
+
+    let renamed = ask(
+        "renamed",
+        "rename-column",
+        &[("column", "share"), ("to", "part")],
+    );
+    let part = renamed
+        .columns
+        .iter()
+        .position(|c| c.name == "part")
+        .expect("the renamed column");
+    assert_eq!(renamed.columns[part].header_text(), "part · %");
+    assert!(renamed.rows[0][part].text.ends_with('%'));
+
+    let summed = ask(
+        "summed",
+        "summarise-rows",
+        &[("aggregates", "sum(share) * 100 AS share")],
+    );
+    assert_eq!(headers(&summed), ["share"]);
+    assert!(
+        !summed.rows[0][0].text.ends_with('%'),
+        "{:?}",
+        summed.rows[0][0]
+    );
 }

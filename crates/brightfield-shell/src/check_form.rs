@@ -599,10 +599,13 @@ fn evaluate_check_with(
                 .into_iter()
                 .filter(|(col, _)| !hidden.contains(col))
                 .collect();
+            let mut chain = source.chain_reading(&combined);
+            chain.push((PREVIEW_TABLE_NAME.to_string(), op.clone()));
+            let shown = source.shown_over(&chain, &page.batches);
             Some(Ok(Box::new(CheckPreviewAnswer {
                 sql: ask.sql.clone(),
                 reads,
-                page: crate::data_grid::page_of_hiding(&page.batches, &source.shown, &hidden),
+                page: crate::data_grid::page_of_hiding(&page.batches, &shown, &hidden),
                 failing_rows: page.rows,
                 missing,
                 unread: None,
@@ -922,6 +925,54 @@ mod tests {
         let (msg, tone) = verdict_line(CheckSeverity::Error, None, Some("syntax error"));
         assert_eq!(tone, Tone::Critical);
         assert_eq!(msg, "syntax error");
+    }
+
+    #[test]
+    fn a_check_preview_formats_a_column_by_its_source() {
+        use brightfield_engine::FileReader;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("orders.csv");
+        std::fs::write(&csv, "id,amount\n1,0.1\n").expect("write csv");
+        let percent = crate::representation::Representation {
+            title_unit: Some("%".to_string()),
+            cell_format: Some(".2f".to_string()),
+            ..Default::default()
+        };
+        let source = TypedSource {
+            data: csv,
+            reader: FileReader::Csv,
+            root_table: "orders".to_string(),
+            steps: Vec::new(),
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::from([("amount".to_string(), percent)]),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
+        };
+        let hooks = PreviewHooks::isolated();
+        let mut warm = Warm::Unread {
+            why: String::new(),
+            tables: BTreeSet::new(),
+        };
+        let ask = Ask {
+            number: 1,
+            table: "orders".to_string(),
+            sql: "SELECT amount * 100 AS amount, amount AS part FROM orders".to_string(),
+            stop: PreviewStop::default(),
+        };
+        let answer = evaluate_check(&source, &mut warm, &ask, &hooks)
+            .expect("answered")
+            .expect("the check reads");
+        let headers: Vec<String> = answer
+            .page
+            .columns
+            .iter()
+            .map(|c| c.header_text())
+            .collect();
+        assert_eq!(headers, ["amount", "part · %"]);
     }
 
     #[test]

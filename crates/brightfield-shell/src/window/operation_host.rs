@@ -303,7 +303,8 @@ impl ByExampleSampleRead {
                     },
                 ) {
                     Ok(batches) => {
-                        let page = crate::data_grid::page_of(&batches, &source.shown);
+                        let shown = source.shown_for(&chain, &batches);
+                        let page = crate::data_grid::page_of(&batches, &shown);
                         Ok(crate::app::ChartDoc::sample_from_grid_page(
                             &page,
                             crate::by_example::MAX_SAMPLE_ROWS,

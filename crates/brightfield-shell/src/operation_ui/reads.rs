@@ -714,8 +714,14 @@ fn read(
             .into_iter()
             .filter(|(column, _)| !hidden.contains(column))
             .collect();
+        let mut chain = source.chain_reading(upstream_of);
+        let op = model
+            .sink_op()
+            .unwrap_or_else(|| PreviewOp::Model(model.model.clone()));
+        chain.push((ask.name.clone(), op));
+        let shown = source.shown_over(&chain, &page.batches);
         answer(
-            crate::data_grid::page_of_hiding(&page.batches, &source.shown, &hidden),
+            crate::data_grid::page_of_hiding(&page.batches, &shown, &hidden),
             page.rows,
             page.rows_in,
             missing,
