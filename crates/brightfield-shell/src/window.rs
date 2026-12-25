@@ -557,6 +557,16 @@ pub struct MeridianApp {
     /// The last `Pick::Step` observed by `draw`, so `Section::Step` unfolds
     /// once on transition into a new step without overriding manual collapse.
     last_picked_step: Option<StepId>,
+    /// One-entry cache of `(full_path, run_id) -> (file_count, bytes)` for a
+    /// directory sink's post-Run Inspector summary so `draw` never walks a
+    /// directory tree on every frame.
+    sink_output_dir_cache: Option<crate::protocol::SinkDirCache>,
+    /// Last local output path requested via the Step section's **Reveal in
+    /// Finder** button (test hook and per-document state).
+    last_revealed_path: Option<PathBuf>,
+    /// Last remote URI copied via the Step section's **Copy URI** button
+    /// (test hook and per-document state).
+    last_copied_uri: Option<String>,
     /// Active output asset chosen for a multi-output step on `CanvasHolds::Step`.
     step_output_pick: Option<(StepId, AssetId)>,
     /// Live SQL editor and DuckDB preview state for `StepPane`.
@@ -1756,6 +1766,9 @@ impl MeridianApp {
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
             last_picked_step: None,
+            sink_output_dir_cache: None,
+            last_revealed_path: None,
+            last_copied_uri: None,
             step_output_pick: None,
             step_pane: step_pane::StepPaneState::default(),
             moved: None,
@@ -2402,6 +2415,9 @@ impl MeridianApp {
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
         // reload of the same document, or a move within it, leaves them as they are.
+        self.sink_output_dir_cache = None;
+        self.last_revealed_path = None;
+        self.last_copied_uri = None;
         if matches!(rails, RailUpdate::Defaults) {
             self.place_edit = None;
         }
@@ -2527,6 +2543,9 @@ impl MeridianApp {
         // gallery starts, authored dashboards, and saved charts start full-width
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
+        self.sink_output_dir_cache = None;
+        self.last_revealed_path = None;
+        self.last_copied_uri = None;
         if matches!(rails, RailUpdate::Defaults) {
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;

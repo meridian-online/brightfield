@@ -576,6 +576,9 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(boot);
@@ -610,6 +613,9 @@ fn a_table_a_skipped_step_left_in_place_is_drawn_as_there() {
                 in_place,
                 bytes: None,
                 content_hash: None,
+                contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+                path: None,
+                produced_by: None,
             },
         );
         let mut win = Live::open(boot);
@@ -664,6 +670,9 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(boot);
@@ -719,6 +728,9 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     boot.protocol.steps.insert(
@@ -3307,6 +3319,9 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
             in_place: false,
             bytes: None,
             content_hash: None,
+            contract_kind: brightfield_protocol::contract::ContractAssetKind::Table,
+            path: None,
+            produced_by: None,
         },
     );
     let mut win = Live::open(Boot::protocol(

@@ -185,6 +185,10 @@ pub enum ContractAssetKind {
     Source,
     /// A file on disk.
     File,
+    /// A directory tree on disk (for example a partitioned `COPY ... TO` output).
+    Directory,
+    /// A remote object-store or web URI written by a step (for example `s3://...`).
+    Remote,
     /// A base table.
     Table,
     /// A derived (modelled) table.

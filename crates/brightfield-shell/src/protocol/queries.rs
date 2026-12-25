@@ -598,6 +598,203 @@ impl ProtocolModel {
         !self.edits.is_empty()
     }
 
+    /// The effective [`RunState`] for `step`, combining the adopted run
+    /// contract's recorded outcome with [`EditOverlay`] staleness. Unsaved
+    /// typed steps always report [`RunState::NeverRun`].
+    #[must_use]
+    pub fn step_run_state(&self, step: &str) -> RunState {
+        if self.typed.contains_key(step) {
+            return RunState::NeverRun;
+        }
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        self.edits.apply(step, recorded)
+    }
+
+    /// Whether `step` is a file-writing sink step (a generated `COPY ... TO`
+    /// step, or a SQL step whose model writes a file or whose run contract
+    /// produced a file, directory, or remote output).
+    #[must_use]
+    pub fn is_sink_step(&self, step: &str) -> bool {
+        if self.generated.as_ref().is_some_and(|g| {
+            g.steps
+                .iter()
+                .any(|s| s.name == step && crate::generated::writes_file(s))
+        }) {
+            return true;
+        }
+        if !matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })) {
+            return false;
+        }
+        self.assets.values().any(|meta| {
+            meta.produced_by.as_deref() == Some(step)
+                && matches!(
+                    meta.contract_kind,
+                    brightfield_protocol::contract::ContractAssetKind::File
+                        | brightfield_protocol::contract::ContractAssetKind::Directory
+                        | brightfield_protocol::contract::ContractAssetKind::Remote
+                )
+        }) || self.sql_sources.get(step).is_some_and(|sql| {
+            brightfield_protocol::sql_assets::file_writes(sql)
+                .is_some_and(|fw| !fw.writes.is_empty())
+        })
+    }
+
+    /// Whether any output recorded by the run for `step` was materialised or
+    /// left in place as current.
+    pub(super) fn step_produced_output_exists(&self, step: &str) -> bool {
+        self.assets.values().any(|meta| {
+            meta.produced_by.as_deref() == Some(step) && (meta.materialized || meta.in_place)
+        }) || self.steps.get(step).is_some_and(|detail| {
+            run_state_recorded(Some(detail.state), detail.skip_reason_kind()) == RunState::Fresh
+        })
+    }
+
+    /// Post-Run output summary for a fresh or up-to-date file-writing sink
+    /// `step`, or `None` when the step is not a sink, has not run, failed, or
+    /// is stale from a subsequent edit.
+    ///
+    /// Pass `cache` from [`crate::window::MeridianApp`] so recursive directory
+    /// file counts are computed at most once per `(full_path, run_id)` rather
+    /// than on every UI frame.
+    #[must_use]
+    pub fn sink_output_summary(
+        &self,
+        step: &str,
+        protocol_dir: Option<&std::path::Path>,
+        cache: Option<&mut Option<SinkDirCache>>,
+    ) -> Option<super::SinkOutputSummary> {
+        use super::{SinkOutputSummary, SinkOutputTarget};
+        use brightfield_protocol::contract::ContractAssetKind;
+
+        if self.step_run_state(step) != RunState::Fresh || !self.is_sink_step(step) {
+            return None;
+        }
+        let run_id = self.run.as_ref().map(|r| r.run_id.clone());
+        let dir = protocol_dir.or_else(|| self.protocol_dir());
+
+        // Prefer the run contract's recorded output asset when present.
+        let recorded = self.assets.values().find(|meta| {
+            meta.produced_by.as_deref() == Some(step)
+                && matches!(
+                    meta.contract_kind,
+                    ContractAssetKind::File
+                        | ContractAssetKind::Directory
+                        | ContractAssetKind::Remote
+                )
+        });
+        if let Some(meta) = recorded {
+            if let Some(dest) = meta.path.as_deref().filter(|p| !p.is_empty()) {
+                if meta.contract_kind == ContractAssetKind::Remote || is_remote_destination(dest) {
+                    return Some(SinkOutputSummary {
+                        step: step.to_string(),
+                        target: SinkOutputTarget::Remote {
+                            uri: dest.to_string(),
+                        },
+                    });
+                }
+                let full_path = resolve_local_output_path(dir, dest);
+                let is_dir =
+                    meta.contract_kind == ContractAssetKind::Directory || full_path.is_dir();
+                if is_dir {
+                    let (file_count, walked_bytes) =
+                        cached_directory_measure(&full_path, run_id, cache);
+                    return Some(SinkOutputSummary {
+                        step: step.to_string(),
+                        target: SinkOutputTarget::Directory {
+                            destination: dest.to_string(),
+                            full_path,
+                            file_count,
+                            bytes: meta.bytes.or(walked_bytes),
+                        },
+                    });
+                }
+                let bytes = meta
+                    .bytes
+                    .or_else(|| std::fs::metadata(&full_path).ok().map(|m| m.len()));
+                return Some(SinkOutputSummary {
+                    step: step.to_string(),
+                    target: SinkOutputTarget::File {
+                        destination: dest.to_string(),
+                        full_path,
+                        bytes,
+                    },
+                });
+            }
+        }
+
+        // Fall back to the generated sink step's declared output or SQL `COPY ... TO`
+        // target (for example when a run record recorded step success without an
+        // asset entry for a remote URI).
+        let (dest, kind) = self.sink_declared_output(step)?;
+        if kind == arc::spec::OutputKind::Url || is_remote_destination(&dest) {
+            return Some(SinkOutputSummary {
+                step: step.to_string(),
+                target: SinkOutputTarget::Remote { uri: dest },
+            });
+        }
+        let full_path = resolve_local_output_path(dir, &dest);
+        if kind == arc::spec::OutputKind::Directory || full_path.is_dir() {
+            let (file_count, walked_bytes) = cached_directory_measure(&full_path, run_id, cache);
+            return Some(SinkOutputSummary {
+                step: step.to_string(),
+                target: SinkOutputTarget::Directory {
+                    destination: dest,
+                    full_path,
+                    file_count,
+                    bytes: walked_bytes,
+                },
+            });
+        }
+        let bytes = std::fs::metadata(&full_path).ok().map(|m| m.len());
+        Some(SinkOutputSummary {
+            step: step.to_string(),
+            target: SinkOutputTarget::File {
+                destination: dest,
+                full_path,
+                bytes,
+            },
+        })
+    }
+
+    /// Declared `(path, kind)` for a generated or SQL sink `step`, read from
+    /// arc's recorded operation model or the SQL `COPY ... TO` literal.
+    fn sink_declared_output(&self, step: &str) -> Option<(String, arc::spec::OutputKind)> {
+        if let Some(gen_step) = self.generated.as_ref().and_then(|g| {
+            g.steps
+                .iter()
+                .find(|s| s.name == step && crate::generated::writes_file(s))
+        }) {
+            if let Ok(Some(built)) =
+                crate::generated::recorded_operation(&gen_step.name, &gen_step.argument)
+            {
+                if let Some(out) = built.outputs.first() {
+                    return Some((out.path.clone(), out.kind));
+                }
+            }
+            if let Some(to) = brightfield_protocol::sql_assets::file_writes(&gen_step.argument)
+                .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))
+            {
+                let kind = if is_remote_destination(&to) {
+                    arc::spec::OutputKind::Url
+                } else {
+                    arc::spec::OutputKind::File
+                };
+                return Some((to, kind));
+            }
+        }
+        let sql = self.sql_sources.get(step)?;
+        let to = brightfield_protocol::sql_assets::file_writes(sql)
+            .and_then(|fw| fw.writes.into_iter().find_map(|w| w.to))?;
+        let kind = if is_remote_destination(&to) {
+            arc::spec::OutputKind::Url
+        } else {
+            arc::spec::OutputKind::File
+        };
+        Some((to, kind))
+    }
+
     /// The stale run state for `step`, if any.
     #[must_use]
     pub fn step_stale_state(&self, step: &str) -> Option<RunState> {
@@ -1670,6 +1867,76 @@ impl ProtocolModel {
             }
         }
         mutated
+    }
+}
+
+/// Whether `destination` carries a URI scheme (`s3://`, `r2://`, `gcs://`,
+/// `az://`, `https://`, ...), as opposed to a local filesystem path.
+fn is_remote_destination(destination: &str) -> bool {
+    let Some((scheme, _)) = destination.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Resolve a local destination string against `protocol_dir`, expanding a
+/// leading `~/` against the person's home folder.
+fn resolve_local_output_path(
+    protocol_dir: Option<&std::path::Path>,
+    dest: &str,
+) -> std::path::PathBuf {
+    if let Some(rest) = dest.strip_prefix("~/") {
+        let home = crate::protocols_dir::home();
+        if !home.as_os_str().is_empty() {
+            return home.join(rest);
+        }
+    }
+    let path = std::path::Path::new(dest);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(dir) = protocol_dir {
+        dir.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// One-entry cache of a written directory sink's `(file_count, total_bytes)`
+/// keyed by `(full_path, run_id)` so `draw` never walks a directory tree on
+/// every frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SinkDirCache {
+    full_path: std::path::PathBuf,
+    run_id: Option<String>,
+    file_count: usize,
+    bytes: Option<u64>,
+}
+
+/// Measure a written directory tree at most once per `(full_path, run_id)`
+/// when a window cache is provided.
+fn cached_directory_measure(
+    full_path: &std::path::Path,
+    run_id: Option<String>,
+    cache: Option<&mut Option<SinkDirCache>>,
+) -> (usize, Option<u64>) {
+    if let Some(slot) = cache {
+        if let Some(cached) = slot.as_ref() {
+            if cached.full_path == full_path && cached.run_id == run_id {
+                return (cached.file_count, cached.bytes);
+            }
+        }
+        let (file_count, bytes) = super::inspector_pane::measure_directory_tree(full_path);
+        *slot = Some(SinkDirCache {
+            full_path: full_path.to_path_buf(),
+            run_id,
+            file_count,
+            bytes,
+        });
+        (file_count, bytes)
+    } else {
+        super::inspector_pane::measure_directory_tree(full_path)
     }
 }
 

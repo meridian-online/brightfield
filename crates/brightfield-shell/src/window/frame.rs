@@ -1538,10 +1538,15 @@ impl MeridianApp {
                     }
                     self.last_picked_step = picked_step;
                 }
+                let on_sink = self
+                    .canvas_holds
+                    .node()
+                    .and_then(|node| self.protocol.doc.model.exporting_step(node))
+                    .is_some();
                 let on_graph_or_step = matches!(
                     self.canvas_holds,
                     CanvasHolds::Graph | CanvasHolds::Step { .. }
-                );
+                ) || on_sink;
                 let selection = crate::inspector::InspectorSelection {
                     operation,
                     column: (doc.selected_column().is_some()
@@ -1566,6 +1571,34 @@ impl MeridianApp {
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             self.protocol.doc.editable_sinks = self.editable_sink_steps();
+            let sink_dir = self.step_values_dir();
+            let inspected_is_source = self.protocol.doc.model.pick().is_none()
+                && self
+                    .canvas_holds
+                    .node()
+                    .and_then(|id| self.protocol.doc.model.kind_of(id))
+                    == Some(brightfield_protocol::graph::AssetKind::Source)
+                || matches!(
+                    self.protocol.doc.model.pick(),
+                    Some(crate::protocol::Pick::Asset(id))
+                        if self.protocol.doc.model.kind_of(id)
+                            == Some(brightfield_protocol::graph::AssetKind::Source)
+                );
+            self.protocol.doc.sink_output = if inspected_is_source {
+                None
+            } else {
+                self.protocol
+                    .doc
+                    .model
+                    .inspected_step(self.canvas_holds.node())
+                    .and_then(|step| {
+                        self.protocol.doc.model.sink_output_summary(
+                            step,
+                            sink_dir.as_deref(),
+                            Some(&mut self.sink_output_dir_cache),
+                        )
+                    })
+            };
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -3004,6 +3037,19 @@ impl MeridianApp {
         // **Step settings** from the same two places.
         if let Some(step) = self.protocol.doc.take_step_settings_ask() {
             self.start_step_settings(&step, &ctx);
+        }
+        // **Reveal in Finder** from a fresh sink step's Step section.
+        if let Some(path) = self.protocol.doc.take_reveal_output_ask() {
+            self.reveal_sink_output(&path);
+        }
+        // **Copy URI** from a fresh remote sink step's Step section.
+        if let Some(uri) = self.protocol.doc.take_copy_uri_ask() {
+            self.last_copied_uri = Some(uri.clone());
+            ctx.copy_text(uri);
+            self.toasts.push(meridian_egui::Toast::new(
+                meridian_egui::Severity::Success,
+                "Copied URI",
+            ));
         }
         // An edit of the condition field in the Step section.
         if let Some(edit) = self.protocol.doc.take_condition_edit() {

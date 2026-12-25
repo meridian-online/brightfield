@@ -3760,6 +3760,20 @@ impl GridPreview {
         self.request.recorded
     }
 
+    /// One-line summary of what a file-writing sink writes on Run, when this
+    /// preview's step is a [`brightfield_engine::PreviewOp::Sink`].
+    #[must_use]
+    pub fn sink_summary(&self) -> Option<&str> {
+        match self.request.chain.last() {
+            Some((_, brightfield_engine::PreviewOp::Sink { summary, .. }))
+                if !summary.is_empty() =>
+            {
+                Some(summary.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// What the band's two fields show.
     pub(crate) const fn fields(&self) -> &[String; 2] {
         &self.request.fields
@@ -4504,8 +4518,12 @@ impl DataGridItem {
             );
         }
         if preview.page().is_some() {
+            let label = match preview.sink_summary() {
+                Some(summary) => format!("Preview of rows to be written \u{b7} {summary}"),
+                None => PREVIEW_LABEL.to_string(),
+            };
             ui.label(
-                egui::RichText::new(PREVIEW_LABEL)
+                egui::RichText::new(label)
                     .font(cell_font())
                     .color(chrome::colour(sem.text.muted)),
             );

@@ -91,8 +91,9 @@ pub(crate) use filter_bar::{
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
-    condition_field_id, ConditionEdit, FilterCondition, ASKING_STEP_VALUES, CHECKS_LABEL,
-    CONDITION_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVERT_CONDITION,
+    condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
+    ASKING_STEP_VALUES, CHECKS_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, MEASURES_LABEL,
+    REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
@@ -111,8 +112,8 @@ pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
     SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, PLACES_MAX_SHARE,
 };
-pub use queries::readers_in;
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
+pub use queries::{readers_in, SinkDirCache};
 pub(crate) use run_state::human_bytes;
 pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
@@ -862,6 +863,15 @@ pub struct ProtocolDoc {
     pub filter_condition: Option<FilterCondition>,
     /// What the condition field asked for this frame. Taken by the window.
     condition_edit: Option<ConditionEdit>,
+    /// Post-Run output summary for a fresh or up-to-date file-writing sink step
+    /// currently inspected in the Step section. Set by the window each frame.
+    pub sink_output: Option<SinkOutputSummary>,
+    /// Local path a reader asked to reveal in Finder from the Step section this
+    /// frame. Taken by the window.
+    reveal_output_ask: Option<PathBuf>,
+    /// Remote URI a reader asked to copy from the Step section this frame.
+    /// Taken by the window.
+    copy_uri_ask: Option<String>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
@@ -1552,6 +1562,28 @@ impl ProtocolDoc {
         self.condition_edit.take()
     }
 
+    /// Ask to reveal the written local file or folder `path` in the system file
+    /// browser, from the Step section's **Reveal in Finder** button.
+    pub fn ask_reveal_output(&mut self, path: &std::path::Path) {
+        self.reveal_output_ask = Some(path.to_path_buf());
+    }
+
+    /// Take the local output path a reader asked to reveal this frame, if any.
+    pub fn take_reveal_output_ask(&mut self) -> Option<PathBuf> {
+        self.reveal_output_ask.take()
+    }
+
+    /// Ask to copy the remote URI `uri` to the clipboard, from the Step
+    /// section's **Copy URI** button.
+    pub fn ask_copy_uri(&mut self, uri: &str) {
+        self.copy_uri_ask = Some(uri.to_string());
+    }
+
+    /// Take the remote URI a reader asked to copy this frame, if any.
+    pub fn take_copy_uri_ask(&mut self) -> Option<String> {
+        self.copy_uri_ask.take()
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1586,6 +1618,9 @@ impl ProtocolDoc {
             run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
+            sink_output: None,
+            reveal_output_ask: None,
+            copy_uri_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1643,6 +1678,9 @@ impl ProtocolDoc {
             run_params: Vec::new(),
             filter_condition: None,
             condition_edit: None,
+            sink_output: None,
+            reveal_output_ask: None,
+            copy_uri_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1824,6 +1862,9 @@ impl ProtocolDoc {
         self.step_values = None;
         self.filter_condition = None;
         self.condition_edit = None;
+        self.sink_output = None;
+        self.reveal_output_ask = None;
+        self.copy_uri_ask = None;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
