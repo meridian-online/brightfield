@@ -309,6 +309,9 @@ impl MeridianApp {
             self.say_operation(ctx, format!("Could not save {step}: {why}"));
             return false;
         }
+        if let Some(entry) = &declared {
+            self.say_unbound(entry);
+        }
         // Saved with a set, or to where it needs none, the step's own warning that it
         // was saved without its credentials no longer holds.
         if declared.is_some() || store.is_none() {

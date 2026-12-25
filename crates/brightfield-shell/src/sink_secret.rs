@@ -12,7 +12,8 @@
 //! Keychain here, and none reaches the file: the file holds variable names.
 //!
 //! **An entry is used again when it already stands for the set**: it is of the
-//! store's kind, limits itself to no address, names a variable for exactly the
+//! store's kind, limits itself to no address, sets nothing of its own such as an
+//! endpoint or a region, names a variable for exactly the
 //! values the set would be declared with, and each is bound to that value of
 //! that set for this Protocol. A second step saved with the same set therefore
 //! adds nothing to the file. Otherwise a new entry is written, named from the
@@ -155,6 +156,13 @@ fn stands_for(
 ) -> bool {
     decl.r#type == kind
         && decl.scope.is_none()
+        // A setting written into the entry, such as another endpoint, is one the
+        // set was not saved with.
+        && decl.provider.is_none()
+        && decl.region.is_none()
+        && decl.endpoint.is_none()
+        && decl.account_id.is_none()
+        && decl.options.is_empty()
         && decl.env.len() == slots.len()
         && slots.iter().all(|slot| {
             decl.env
@@ -399,6 +407,44 @@ mod tests {
                 .bindings_for_protocol(dir.path())
                 .is_none_or(BTreeMap::is_empty));
         }
+    }
+
+    /// An entry that sets an endpoint of its own is not the set's, though its
+    /// variables are bound to the set: a step saved with the set gets an entry
+    /// of its own.
+    #[test]
+    fn an_entry_with_a_setting_of_its_own_is_not_used_again() {
+        use crate::secrets::{GroupTemplate, MemorySecretStore};
+        let dir = tempfile::tempdir().expect("a temp folder");
+        std::fs::write(
+            dir.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: t\nsecrets:\n  staging:\n    type: s3\n    endpoint: staging.example\n    \
+             env:\n      key_id: STAGING_KEY_ID\n      secret: STAGING_SECRET\nsteps:\n  - name: \
+             a\n    sql: models/a.sql\n",
+        )
+        .expect("the Protocol file writes");
+        let mut vault = CredentialsVault::in_memory(std::sync::Arc::new(MemorySecretStore::new()));
+        let slots = [("key_id", "k"), ("secret", "s")]
+            .into_iter()
+            .map(|(slot, value)| (slot.to_string(), value.to_string()))
+            .collect();
+        let id = vault
+            .add_group("Team", GroupTemplate::S3R2, &slots)
+            .expect("a set")
+            .id;
+        for (variable, slot) in [("STAGING_KEY_ID", "key_id"), ("STAGING_SECRET", "secret")] {
+            vault
+                .bind_protocol_var(dir.path(), variable, id.as_str(), Some(slot.to_string()))
+                .expect("bound");
+        }
+        let declared =
+            ensure_remote_sink_secret_binding(dir.path(), &mut vault, &id, RemoteService::S3)
+                .expect("declared");
+        assert_ne!(declared.name, "staging");
+        assert!(declared.added.is_some());
+        let manifest = Manifest::load(dir.path()).expect("the file reads");
+        assert_eq!(manifest.secrets.len(), 2);
+        assert!(manifest.secrets[&declared.name].endpoint.is_none());
     }
 
     #[test]

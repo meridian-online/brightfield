@@ -787,6 +787,9 @@ impl MeridianApp {
                             }
                             return Err(why);
                         }
+                        if let Some(entry) = &declared {
+                            self.say_unbound(entry);
+                        }
                         // Said once the step is saved, since it says that it is; and a
                         // step saved with its credentials takes its own warning down.
                         let banner = NotificationId::new(crate::sink_secret::not_declared_banner(
@@ -978,7 +981,8 @@ impl MeridianApp {
 
     /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
     /// writes to `service`, and answer the entry. A variable that could not be bound on this
-    /// computer is said in a banner, with the entry kept.
+    /// computer is named in the answer, with the entry kept, for [`Self::say_unbound`] to
+    /// say once the step is saved.
     ///
     /// # Errors
     ///
@@ -1002,7 +1006,17 @@ impl MeridianApp {
         )?;
         self.refresh_credentials_protocol_context();
         self.check_secrets_on_open();
-        if !declared.unbound.is_empty() {
+        Ok(declared)
+    }
+
+    /// Say, once a step is saved with the entry `declared`, which of its variables
+    /// could not be bound on this computer; with each one bound, an earlier such
+    /// banner is taken down.
+    pub(super) fn say_unbound(&mut self, declared: &crate::sink_secret::SinkSecret) {
+        if declared.unbound.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER));
+        } else {
             self.notifications.raise(
                 Notification::new(
                     NotificationId::new(crate::sink_secret::NOT_BOUND_BANNER),
@@ -1016,7 +1030,6 @@ impl MeridianApp {
                 )),
             );
         }
-        Ok(declared)
     }
 
     /// Take back an entry [`Self::declare_sink_secret`] wrote for a step that was then
