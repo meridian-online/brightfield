@@ -623,8 +623,8 @@ fn a_draft_operation_formats_a_column_by_its_source() {
     );
 }
 
-/// A cleaned join's preview reads tables its prelude makes, and a column of one keeps the
-/// format of the table it was cleaned from.
+/// A draft may read a table its prelude makes, as a cleaned join does, and a column of one
+/// keeps the format of the table it is made from.
 #[test]
 fn a_draft_over_a_preludes_table_formats_a_column_by_its_source() {
     use brightfield_shell::operation::StepRequest;

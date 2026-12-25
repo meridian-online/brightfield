@@ -8,7 +8,7 @@
 //! set operations and the steps before it in the chain, and through the column
 //! renames a step's model makes after its `CREATE`. A computed column, and
 //! a column out of a form this reading does not follow (a table function,
-//! `PIVOT`, `COLUMNS(…)`, a column alias list), is not carried: a column that
+//! `PIVOT`, a `COLUMNS(…)` other than a relation's `*`, a column alias list), is not carried: a column that
 //! loses its format shows the stored value, while one that keeps a format it
 //! should not shows a wrong one.
 
@@ -344,7 +344,7 @@ fn select<T: Clone + PartialEq>(node: &Value, tables: &Tables<T>) -> Relation<T>
             .filter(|a| !a.is_empty())
             .map(str::to_lowercase);
         match item["class"].as_str() {
-            Some("STAR") if alias.is_none() => {
+            Some("STAR") if alias.is_none() || prefixes(item) => {
                 let given = star(item, &from, &mut columns);
                 order = order.zip(given).map(|(mut order, given)| {
                     order.extend(given);
@@ -425,6 +425,13 @@ fn referenced<T: Clone + PartialEq>(parts: &[String], from: &[(String, Relation<
     found.remove(column).flatten()
 }
 
+/// Whether `item` is a `COLUMNS(…) AS 'prefix\0'`, which names each column it
+/// stands for by the column's own name after the prefix.
+fn prefixes(item: &Value) -> bool {
+    item["columns"].as_bool() == Some(true)
+        && item["alias"].as_str().is_some_and(|a| a.ends_with("\\0"))
+}
+
 /// Add the columns `*` or `relation.*` stands for, after its `EXCLUDE`,
 /// `REPLACE` and `RENAME`, and answer their order where it is known.
 fn star<T: Clone + PartialEq>(
@@ -432,14 +439,15 @@ fn star<T: Clone + PartialEq>(
     from: &[(String, Relation<T>)],
     out: &mut Columns<T>,
 ) -> Option<Order<T>> {
-    // `COLUMNS(…)` chooses its columns by a pattern or a lambda.
-    if item["columns"].as_bool() == Some(true) {
-        return None;
-    }
     let relation = item["relation_name"]
         .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_lowercase);
+    // `COLUMNS(relation.*)` stands for what `relation.*` does. A `COLUMNS(…)`
+    // that chooses by a pattern or a lambda, or names no relation, is not read.
+    if item["columns"].as_bool() == Some(true) && (!item["expr"].is_null() || relation.is_none()) {
+        return None;
+    }
     let chosen: Vec<&Relation<T>> = from
         .iter()
         .filter(|(name, _)| relation.as_ref().is_none_or(|r| r == name))
@@ -503,8 +511,19 @@ fn star<T: Clone + PartialEq>(
             columns.insert(new, source);
         }
     }
+    let prefix = item["alias"]
+        .as_str()
+        .filter(|_| prefixes(item))
+        .and_then(|a| a.strip_suffix("\\0"))
+        .unwrap_or("")
+        .to_lowercase();
     for (name, source) in columns {
-        add(out, name, source);
+        add(out, format!("{prefix}{name}"), source);
+    }
+    for (name, _) in order.iter_mut().flatten() {
+        if let Some(name) = name {
+            name.insert_str(0, &prefix);
+        }
     }
     order
 }
@@ -593,6 +612,18 @@ mod tests {
                  JOIN (SELECT town, share * 100 AS share FROM t) AS u USING (town)"
             ),
             of(&[])
+        );
+    }
+
+    /// The select list Brightfield writes for a join whose keys share a name.
+    #[test]
+    fn a_relations_columns_are_followed_under_their_prefix() {
+        let joined = "SELECT coalesce(t.share, o.share) AS share, COLUMNS(t.* EXCLUDE (share)), \
+                      COLUMNS(o.* EXCLUDE (share)) AS 'o_\\0' \
+                      FROM t LEFT JOIN t AS o ON t.share = o.share";
+        assert_eq!(
+            carried(joined),
+            of(&[("o_price", "money"), ("price", "money")])
         );
     }
 
