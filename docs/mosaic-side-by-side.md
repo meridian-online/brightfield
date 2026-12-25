@@ -19,7 +19,7 @@ Mosaic publishes 57 example specs. The check runs each one in Brightfield and co
 | The data they read | `crates/brightfield-conformance/vendor/mosaic-data/` |
 | What Mosaic made of them | `crates/brightfield-conformance/vendor/mosaic-output/<name>.json` |
 | The recorded differences | `crates/brightfield-conformance/vendor/mosaic-differences/<name>.yaml` |
-| What Brightfield does not do yet | `gaps.yaml` in the same folder |
+| What Brightfield does not do yet, or the check cannot compare yet | `gaps.yaml` in the same folder |
 | The comparison | `crates/brightfield-side-by-side/` |
 
 The comparison is a crate of its own because it runs `brightfield-shell`, which depends on `brightfield-conformance`, and because the pull request gate leaves the shell's own test targets to the nightly.
@@ -53,7 +53,7 @@ Each line holds the layer (3 for what is drawn, 4 for what an interaction select
 A cause is one of two things:
 
 - **A deviation**, by its id in `deviations.yaml`: Brightfield differs on purpose, and the record says why.
-- **A gap**, by its id in `gaps.yaml`: work still to do. A gap is not an exception anyone has confirmed, which is why it is kept apart from the deviations.
+- **A gap**, by its id in `gaps.yaml`: work still to do, in Brightfield or in the check itself. A gap is not an exception anyone has confirmed, which is why it is kept apart from the deviations.
 
 These files alone settle layers 3 and 4. A deviation's `conformance_layers_suppressed` does not suppress a whole example there, since that would hide a difference nobody recorded in any example a deviation names.
 

@@ -1,5 +1,5 @@
-# What Brightfield does not do yet, each cited as the cause of recorded
-# differences. A gap is work still to do. A difference that is meant is a
+# What Brightfield does not do yet, or the check cannot compare yet, each cited
+# as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: common-marks
   missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
