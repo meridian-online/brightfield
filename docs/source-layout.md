@@ -135,6 +135,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
+| `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
@@ -157,6 +158,8 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 
 In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
+
+`crates/brightfield-render/src/pick.rs` answers what a point is on, what a rectangle touches and which row is nearest, over shapes alone. `crates/brightfield-shell/src/pick.rs` reads the values off the row it answers with and makes the clause (`docs/chart-interactions.md`).
 
 ## The engine crate's modules
 

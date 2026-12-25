@@ -526,7 +526,7 @@ impl<S: FnMut(&image::RgbaImage) -> Result<(), String>> Take<'_, S> {
     fn brushable_area(&self) -> Option<egui::Rect> {
         let doc = self.app.chart_doc();
         let page = doc.raster_rect?;
-        let plot = doc.composed.plots.iter().find(|p| p.gesture.is_some())?;
+        let plot = doc.composed.plots.iter().find(|p| !p.gestures.is_empty())?;
         let (rect, layout) = (plot.rect, plot.layout);
         #[allow(clippy::cast_possible_truncation)]
         let at = |x: f64, y: f64| {

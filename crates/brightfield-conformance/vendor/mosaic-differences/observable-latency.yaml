@@ -54,7 +54,12 @@
   brightfield: '15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#f4f6b25c)'
   cause: rows-past-a-limit
 - layer: 4
+  at: plot 2, interactor 1, click
+  mosaic: $filter is [[/]]
+  brightfield: no row its mark drew holds the value
+  cause: rows-past-a-limit
+- layer: 4
   at: plot 2, interactor 2, click
   mosaic: $highlight is [[/]]
-  brightfield: the plot's gesture writes $filter
-  cause: one-gesture-per-plot
+  brightfield: no row its mark drew holds the value
+  cause: rows-past-a-limit

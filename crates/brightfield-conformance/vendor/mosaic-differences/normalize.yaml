@@ -28,8 +28,3 @@
   mosaic: log 0.2 to 6
   brightfield: none
   cause: channel-expressions
-- layer: 4
-  at: plot 1, interactor 1, point at
-  mosaic: $point is 1368403200000
-  brightfield: no gesture on the plot
-  cause: interactions

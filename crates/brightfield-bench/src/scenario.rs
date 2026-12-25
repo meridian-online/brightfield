@@ -356,7 +356,7 @@ fn first_binding(spec: &brightfield_spec::ast::Spec) -> Result<(String, Componen
     let b = bindings
         .first()
         .ok_or_else(|| "scenario spec declares no brushable interactor".to_string())?;
-    Ok((b.selection.clone(), b.parent_plot.clone()))
+    Ok((b.selection.clone(), b.contributor.clone()))
 }
 
 /// The row and byte shape of one mark's query result, measured through the

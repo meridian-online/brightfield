@@ -209,7 +209,7 @@ pub(super) enum Surface {
 #[must_use]
 pub fn chart_toolbar_band(composed: &Composed) -> f32 {
     use meridian_design::control;
-    if composed.plots.iter().any(|p| p.gesture.is_some()) {
+    if composed.plots.iter().any(|p| !p.gestures.is_empty()) {
         control::binding(spacing::ROW_GRID)
             .control
             .max(control::HEIGHT_MD)

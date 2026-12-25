@@ -37,7 +37,7 @@ use brightfield_render::scene::{
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
-use brightfield_spec::analysis::{build_brushable_bindings, rows_page};
+use brightfield_spec::analysis::{build_brushable_bindings, rows_page, ComponentPath};
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
@@ -53,7 +53,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
-use brightfield_sql::emit::{plan_for_mark, plan_returns_rows};
+use brightfield_sql::emit::{collect_marks_with_paths, plan_for_mark, plan_returns_rows};
 use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
@@ -65,6 +65,7 @@ use super::{
     GestureBinding, MarkFault, TileTiming,
 };
 use crate::design::Mode;
+use crate::pick::{DrawnMark, Pick};
 
 /// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
 /// written for a table with no column to chart
@@ -207,7 +208,7 @@ fn skipped_plot_handle(
         scales: ScaleSet::in_ink(ink),
         layout: ChartLayout::new(0.0, 0.0),
         marks: plot_marks,
-        gesture: None,
+        gestures: Vec::new(),
         committed_rect: None,
         x_column,
         y_column,
@@ -487,6 +488,10 @@ pub(super) fn compose_from_results(
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
+    let mark_paths: Vec<String> = collect_marks_with_paths(spec)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
 
     // **The plots that give up the right of their box to a legend.** A legend
     // at a plot's right stands beside that plot and nowhere else, so the plot
@@ -1421,16 +1426,30 @@ pub(super) fn compose_from_results(
 
             placements.push((rect.x, rect.y, scene));
 
-            let gesture = brushable
+            let drawn_mark = |path: &ComponentPath| {
+                let mi = mark_paths.iter().position(|p| *p == path.0)?;
+                Some(DrawnMark {
+                    kind: marks[mi].kind,
+                    rows: batches[mi].clone().filter(|_| drawn.contains(&mi))?,
+                    channels: channel_maps[mi].clone(),
+                })
+            };
+            let gestures = brushable
                 .iter()
-                .find(|b| b.parent_plot.0 == plot.path)
+                .filter(|b| b.parent_plot.0 == plot.path)
                 .map(|b| GestureBinding {
                     selection: b.selection.clone(),
-                    contributor: b.parent_plot.clone(),
+                    contributor: b.contributor.clone(),
                     kind: b.kind,
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
-                });
+                    pick: b.pick.as_ref().map(|source| Pick {
+                        mark: drawn_mark(&source.mark),
+                        behind: source.behind.iter().filter_map(drawn_mark).collect(),
+                        source: source.clone(),
+                    }),
+                })
+                .collect();
             let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
                 drawn.iter().partition(|&&mi| {
                     batches[mi].as_ref().is_some_and(|batch| {
@@ -1497,7 +1516,7 @@ pub(super) fn compose_from_results(
                 scales,
                 layout,
                 marks: plot_marks,
-                gesture,
+                gestures,
                 x_column: plot_x_column,
                 y_column: plot_y_column,
                 group_column: plot_group_column,

@@ -625,6 +625,10 @@ pub struct ChartDoc {
     /// ink to the origin the gesture latched instead of holding a second copy
     /// of the arithmetic to itself.
     pub gesture_ink: Option<egui::Rect>,
+    /// **The rectangles of the regions that stand**, in window space, as the
+    /// chart pane drew them on its last frame. Written on a GPU-free frame too,
+    /// for the reason [`Self::gesture_ink`] is.
+    pub region_ink: Vec<egui::Rect>,
     /// **Whether the hero's axes are click targets this frame.** The window
     /// clears it at the head of every frame and sets it when it has drawn the
     /// shelf band: an axis is a way into its settings only where the band is
@@ -1016,6 +1020,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             gesture_ink: None,
+            region_ink: Vec::new(),
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
@@ -1135,6 +1140,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             gesture_ink: None,
+            region_ink: Vec::new(),
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
@@ -1310,6 +1316,7 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.gesture_ink = None;
+        self.region_ink.clear();
         // …and the readout named a row of the replaced document's table. Left
         // standing it would sit over the incoming chart naming a house nobody
         // is pointing at.
