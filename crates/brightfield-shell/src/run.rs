@@ -102,7 +102,9 @@ pub const CHILD_RUN_DEPTH_ENV: &str = "ARC_SUBFLOW_DEPTH";
 /// another Protocol: the variable is set, the command is `run`, and the
 /// arguments name the folder the other Protocol was copied from, as that run's
 /// do. A window opened from a shell that happens to hold the variable is not
-/// one.
+/// one. Nor is a process that run starts from this executable for a line of
+/// shell, whose command is `shell`: [`serve_as_runner_if_asked`] sets
+/// [`RUNNER_ENV`] for those.
 #[must_use]
 pub fn is_child_run<S: AsRef<OsStr>>(depth_set: bool, args: &[S]) -> bool {
     depth_set
@@ -336,8 +338,20 @@ pub fn check_staged_engine(program: &Path, linked: &str) -> EngineCheck {
 /// a layout, opens a window or interprets `run` as a file to open. `arc`
 /// parses the argv itself and ends the process with its own exit code on an
 /// error; a run that succeeds returns here and the process ends with 0.
+///
+/// A run `arc` started for another Protocol ([`is_child_run`]) is not under
+/// [`RUNNER_ENV`], and `arc` runs each command line of that Protocol, a
+/// `command:` step or a shell precondition, by starting this executable again
+/// with `shell` as its argument and this process's environment. So the
+/// variable is set here first, while the process has one thread, and each
+/// process this one starts from the executable is `arc` too
+/// (`a_command_step_in_the_other_protocol_runs_and_its_output_lands`, in
+/// `tests/run_protocol_form.rs`).
 pub fn serve_as_runner_if_asked() {
     if started_as_runner() {
+        if std::env::var_os(RUNNER_ENV).is_none() {
+            std::env::set_var(RUNNER_ENV, "1");
+        }
         arc::cli_main();
         std::process::exit(0);
     }

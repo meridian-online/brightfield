@@ -60,19 +60,25 @@ pub struct ProtocolFolders {
     /// Whether a bound stopped the look with entries unread, so that there
     /// may be folders this does not list.
     pub cut_short: bool,
+    /// Whether the Protocol's own folder could not be read, so that the
+    /// folders in it are not listed.
+    pub unread_inside: bool,
+    /// Whether the folder the Protocol's folder sits in could not be read, so
+    /// that the folders beside it are not listed. The Mac App Store edition is
+    /// let into the Protocol's folder and not into the one around it.
+    pub unread_beside: bool,
 }
 
 /// The folders in `folder` that hold a Protocol file, by name, in name order,
 /// reading at most `max_entries` of its entries, and whether entries were left
-/// unread. `leave_out` is a folder's name that is not offered.
+/// unread. `leave_out` is a folder's name that is not offered. `None` when
+/// `folder` could not be read, which is not the same as holding no Protocol.
 fn folders_holding_a_protocol(
     folder: &Path,
     max_entries: usize,
     leave_out: impl Fn(&str) -> bool,
-) -> (Vec<String>, bool) {
-    let Ok(mut read) = std::fs::read_dir(folder) else {
-        return (Vec::new(), false);
-    };
+) -> Option<(Vec<String>, bool)> {
+    let mut read = std::fs::read_dir(folder).ok()?;
     let mut names = Vec::new();
     let mut taken = 0;
     while taken < max_entries {
@@ -99,7 +105,7 @@ fn folders_holding_a_protocol(
     }
     let cut_short = taken == max_entries && read.next().is_some();
     names.sort();
-    (names, cut_short)
+    Some((names, cut_short))
 }
 
 /// The folders in the Protocol's folder `dir`, and beside it, that hold a
@@ -113,28 +119,36 @@ pub fn protocol_folders(dir: &Path) -> ProtocolFolders {
 
 /// [`protocol_folders`], reading at most `max_entries` entries of each folder.
 fn protocol_folders_within(dir: &Path, max_entries: usize) -> ProtocolFolders {
-    let (inside, inside_cut) =
+    let inside =
         folders_holding_a_protocol(dir, max_entries, |name| SKIPPED_FOLDERS.contains(&name));
     let mut found = ProtocolFolders {
-        references: inside.into_iter().map(|n| format!("./{n}")).collect(),
-        cut_short: inside_cut,
+        unread_inside: inside.is_none(),
+        ..ProtocolFolders::default()
+    };
+    if let Some((inside, inside_cut)) = inside {
+        found.references = inside.into_iter().map(|n| format!("./{n}")).collect();
+        found.cut_short = inside_cut;
+    }
+    let Ok(resolved) = dir.canonicalize() else {
+        // Where the folder sits is not known, so what is beside it is not read.
+        found.unread_beside = true;
+        return found;
     };
     // The folder's own name, as the folder it sits in lists it.
-    let own = dir
-        .canonicalize()
-        .ok()
-        .and_then(|d| d.file_name().and_then(|n| n.to_str()).map(str::to_string));
-    if let Some(parent) = dir
-        .canonicalize()
-        .ok()
-        .and_then(|d| d.parent().map(Path::to_path_buf))
-    {
-        let (beside, beside_cut) =
-            folders_holding_a_protocol(&parent, max_entries, |name| own.as_deref() == Some(name));
-        found
-            .references
-            .extend(beside.into_iter().map(|n| format!("../{n}")));
-        found.cut_short |= beside_cut;
+    let own = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    if let Some(parent) = resolved.parent() {
+        match folders_holding_a_protocol(parent, max_entries, |name| own.as_deref() == Some(name)) {
+            Some((beside, beside_cut)) => {
+                found
+                    .references
+                    .extend(beside.into_iter().map(|n| format!("../{n}")));
+                found.cut_short |= beside_cut;
+            }
+            None => found.unread_beside = true,
+        }
     }
     if found.references.len() > MAX_FOLDERS {
         found.references.truncate(MAX_FOLDERS);
@@ -182,6 +196,23 @@ fn no_folders_sentence(cut_short: bool) -> &'static str {
     }
 }
 
+/// What the `protocol` field says when a look could not read a folder, which
+/// is not a look that found no Protocol there. `None` when both folders read.
+fn unread_sentence(inside: bool, beside: bool) -> Option<&'static str> {
+    match (inside, beside) {
+        (false, false) => None,
+        (false, true) => Some(
+            "Brightfield could not read the folder this Protocol's folder sits in, so the Protocols beside it are not listed. Type the Protocol's path, such as ../shared.",
+        ),
+        (true, false) => Some(
+            "Brightfield could not read this Protocol's folder, so the Protocols in it are not listed. Type the Protocol's path, such as ./shared.",
+        ),
+        (true, true) => Some(
+            "Brightfield could not read this Protocol's folder or the folder it sits in, so no Protocol is listed. Type the Protocol's path, such as ../shared.",
+        ),
+    }
+}
+
 /// One file or folder another Protocol is handed when it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildInput {
@@ -204,6 +235,12 @@ pub struct Child {
     pub inputs: Vec<ChildInput>,
     /// Each path it hands back, as its file writes it.
     pub outputs: Vec<String>,
+    /// Whether it lists a file of settings that arc reads in the run it starts
+    /// for a step ([`read_in_the_run`]). A parameter may take its value from
+    /// such a file.
+    pub reads_settings_file: bool,
+    /// The folder its file was read from.
+    pub dir: PathBuf,
 }
 
 /// One reading of another Protocol's file, with the file's modified time and
@@ -225,6 +262,26 @@ fn local_folder(dir: &Path, reference: &str) -> Option<PathBuf> {
         .strip_prefix("./")
         .or_else(|| reference.strip_prefix("../"))?;
     (reference.trim() == reference && !rest.trim().is_empty()).then(|| dir.join(reference))
+}
+
+/// Whether arc reads the settings file a Protocol lists at `path` in the run
+/// it starts for a step. That run is made in a copy of the Protocol's folder,
+/// and the copy leaves out `build/`, `.git/` and a path with a part that
+/// starts `.env`. A path that leaves the folder names nothing in the copy.
+fn read_in_the_run(path: &str) -> bool {
+    let path = path.trim();
+    if path.starts_with('/') || Path::new(path).is_absolute() {
+        return false;
+    }
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    !parts.is_empty()
+        && !matches!(parts[0], "build" | ".git")
+        && !parts
+            .iter()
+            .any(|part| *part == ".." || part.starts_with(".env"))
 }
 
 /// What a Protocol file's text declares. The text is parsed into arc's own
@@ -249,6 +306,8 @@ fn parse_child(text: &str) -> Option<Child> {
             })
             .collect(),
         outputs: manifest.outputs.clone(),
+        reads_settings_file: manifest.dotenv.iter().any(|path| read_in_the_run(path)),
+        dir: PathBuf::new(),
     })
 }
 
@@ -259,7 +318,8 @@ fn parse_child(text: &str) -> Option<Child> {
 /// changed since the last reading, so asking on each frame costs one `stat`.
 #[must_use]
 pub fn read_child(dir: &Path, reference: &str) -> Option<Child> {
-    let path = local_folder(dir, reference)?.join(arc::spec::MANIFEST_FILENAME);
+    let folder = local_folder(dir, reference)?;
+    let path = folder.join(arc::spec::MANIFEST_FILENAME);
     let meta = std::fs::metadata(&path)
         .ok()
         .filter(std::fs::Metadata::is_file)?;
@@ -273,7 +333,11 @@ pub fn read_child(dir: &Path, reference: &str) -> Option<Child> {
     }
     let child = std::fs::read_to_string(&path)
         .ok()
-        .and_then(|text| parse_child(&text));
+        .and_then(|text| parse_child(&text))
+        .map(|child| Child {
+            dir: folder,
+            ..child
+        });
     if readings.len() >= MAX_READINGS && !readings.contains_key(&path) {
         readings.clear();
     }
@@ -417,9 +481,17 @@ struct RowFault {
 }
 
 /// What arc would refuse in the draft when the run starts, given what the
-/// Protocol it names declares: a required input with no path, a parameter
-/// with no default and no value, and a name under inputs, parameters or
-/// outputs that the Protocol does not declare.
+/// Protocol it names declares: a required input with no path, a folder input
+/// whose path does not end in `/`, a parameter with no default and no value,
+/// a name under inputs, parameters or outputs that the Protocol does not
+/// declare, and an output that lands as a file where the Protocol hands back a
+/// folder, or as a folder where it hands back a file.
+///
+/// A parameter with no default raises no fault when the Protocol lists a
+/// settings file arc reads in the run, since the value may be there. arc tells
+/// a folder output from a file by what the run left, which the form cannot
+/// see: it takes a declared path that ends in `/` for a folder, and one that
+/// does not for a file unless a folder is there in the Protocol's own folder.
 fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
     let mut faults = Vec::new();
     let named = &child.name;
@@ -442,19 +514,29 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
             });
         }
     }
-    for (name, _) in &inputs {
-        if !child.inputs.iter().any(|input| input.slot == *name) {
+    for (name, path) in &inputs {
+        let Some(input) = child.inputs.iter().find(|input| input.slot == *name) else {
             faults.push(RowFault {
                 key: "inputs",
                 name: name.clone(),
                 sentence: format!("The Protocol {named} has no input called {name}."),
+            });
+            continue;
+        };
+        if input.folder && !path.trim().is_empty() && !path.trim().ends_with('/') {
+            faults.push(RowFault {
+                key: "inputs",
+                name: name.clone(),
+                sentence: format!(
+                    "The Protocol {named} takes a folder for its input {name}. Add a / to the end of the path."
+                ),
             });
         }
     }
 
     let params = entries(draft, "params");
     for (name, default) in &child.params {
-        if default.is_none() && !filled(&params, name) {
+        if default.is_none() && !child.reads_settings_file && !filled(&params, name) {
             faults.push(RowFault {
                 key: "params",
                 name: name.clone(),
@@ -474,16 +556,42 @@ fn row_faults(draft: &OperatorDraft, child: &Child) -> Vec<RowFault> {
         }
     }
 
-    for (name, _) in entries(draft, "outputs") {
-        if !child
+    for (name, lands) in entries(draft, "outputs") {
+        let Some(declared) = child
             .outputs
             .iter()
-            .any(|declared| plain_path(declared) == plain_path(&name))
-        {
+            .find(|declared| plain_path(declared) == plain_path(&name))
+        else {
             faults.push(RowFault {
                 key: "outputs",
                 name: name.clone(),
                 sentence: format!("The Protocol {named} does not hand back {name}."),
+            });
+            continue;
+        };
+        if lands.trim().is_empty() {
+            continue;
+        }
+        let lands_as_folder = lands.ends_with('/');
+        let sentence = if declared.trim().ends_with('/') {
+            (!lands_as_folder).then(|| {
+                format!(
+                    "The Protocol {named} hands back {name} as a folder. Add a / to the end of the place it lands."
+                )
+            })
+        } else {
+            // A stat, made when the row would otherwise be faulted.
+            (lands_as_folder && !child.dir.join(plain_path(declared)).is_dir()).then(|| {
+                format!(
+                    "The Protocol {named} hands back {name} as a file. Remove the / from the end of the place it lands."
+                )
+            })
+        };
+        if let Some(sentence) = sentence {
+            faults.push(RowFault {
+                key: "outputs",
+                name: name.clone(),
+                sentence,
             });
         }
     }
@@ -554,14 +662,24 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
     let ProtocolFolders {
         references,
         cut_short,
+        unread_inside,
+        unread_beside,
     } = protocol_folders_for_drawing(dir);
+    let unread = unread_sentence(unread_inside, unread_beside);
     ui.add_space(spacing::SPACE_1);
+    if let Some(unread) = unread {
+        // Said beside the chips too, since the folder that did read may hold
+        // a Protocol.
+        ui.label(egui::RichText::new(unread).font(font.clone()).color(muted));
+    }
     if references.is_empty() {
-        ui.label(
-            egui::RichText::new(no_folders_sentence(cut_short))
-                .font(font.clone())
-                .color(muted),
-        );
+        if unread.is_none() {
+            ui.label(
+                egui::RichText::new(no_folders_sentence(cut_short))
+                    .font(font.clone())
+                    .color(muted),
+            );
+        }
     } else {
         let draw_chips = |ui: &mut egui::Ui, chosen: &mut Option<String>| {
             ui.horizontal_wrapped(|ui| {
@@ -1130,6 +1248,155 @@ steps:
             held_under(&draft, "outputs", "build/parts/"),
             Some(("./build/parts".to_string(), "build/from_child/".to_string()))
         );
+    }
+
+    /// A child like [`CHILD`] with `extra` added at the top of its file.
+    fn parent_and_child_with(tmp: &Path, extra: &str) -> PathBuf {
+        let parent = parent_and_child(tmp);
+        write(
+            &tmp.join("child"),
+            "arcform.yaml",
+            &format!("{extra}{CHILD}"),
+        );
+        parent
+    }
+
+    #[test]
+    fn a_parameter_a_settings_file_may_hold_is_not_a_fault() {
+        for (path, read) in [
+            ("config/run.env", true),
+            ("./settings.env", true),
+            (".env", false),
+            (".env.local", false),
+            ("config/.env", false),
+            ("build/run.env", false),
+            ("../shared.env", false),
+            ("/etc/run.env", false),
+            ("", false),
+        ] {
+            assert_eq!(read_in_the_run(path), read, "{path:?}");
+        }
+        // arc reads this file in the run it starts, so `year` may be set there.
+        let tmp = folder();
+        let parent = parent_and_child_with(tmp.path(), "dotenv: [config/run.env]\n");
+        let mut draft = OperatorDraft::empty("run_protocol", "run_protocol@1");
+        choose_protocol(&mut draft, &parent, "../child");
+        set_entry(&mut draft, "inputs", "src_csv", "data/in.csv");
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+        // arc leaves this one out of the run's folder, so the fault stays.
+        let tmp = folder();
+        let parent = parent_and_child_with(tmp.path(), "dotenv: [.env]\n");
+        let mut draft = OperatorDraft::empty("run_protocol", "run_protocol@1");
+        choose_protocol(&mut draft, &parent, "../child");
+        set_entry(&mut draft, "inputs", "src_csv", "data/in.csv");
+        assert_eq!(
+            sentences(&draft, &parent),
+            vec![(
+                "params".to_string(),
+                "The Protocol child_transform needs a value for year, which has no default."
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_folder_written_without_its_slash_and_a_file_with_one_are_faults() {
+        let tmp = folder();
+        let parent = parent_and_child(tmp.path());
+        let mut draft = filled(&parent);
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+
+        // A folder input: arc refuses a path that does not end in `/`.
+        set_entry(&mut draft, "inputs", "extras", "data/extras");
+        assert_eq!(
+            sentences(&draft, &parent),
+            vec![(
+                "inputs".to_string(),
+                "The Protocol child_transform takes a folder for its input extras. Add a / to the end of the path."
+                    .to_string()
+            )]
+        );
+        set_entry(&mut draft, "inputs", "extras", "data/extras/");
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+        // A file input is not asked for one.
+        set_entry(&mut draft, "inputs", "src_csv", "data/in.csv");
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+
+        // A folder the child hands back, landing as a file.
+        set_entry(&mut draft, "outputs", "build/parts/", "build/from_child");
+        assert_eq!(
+            sentences(&draft, &parent),
+            vec![(
+                "outputs".to_string(),
+                "The Protocol child_transform hands back build/parts/ as a folder. Add a / to the end of the place it lands."
+                    .to_string()
+            )]
+        );
+        set_entry(&mut draft, "outputs", "build/parts/", "build/from_child/");
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+
+        // A file the child hands back, landing as a folder.
+        set_entry(&mut draft, "outputs", "build/out.csv", "build/landed/");
+        assert_eq!(
+            sentences(&draft, &parent),
+            vec![(
+                "outputs".to_string(),
+                "The Protocol child_transform hands back build/out.csv as a file. Remove the / from the end of the place it lands."
+                    .to_string()
+            )]
+        );
+        // The row carries the fault, so it is drawn under that row.
+        let child = read_child(&parent, "../child").expect("the child reads");
+        assert!(row_faults(&draft, &child)
+            .iter()
+            .any(|fault| fault.key == "outputs" && fault.name == "build/out.csv"));
+        // A path the child declares without a `/` that is a folder where the
+        // child keeps it is one arc may hand back as a folder.
+        std::fs::create_dir_all(tmp.path().join("child/build/out.csv")).expect("the folder");
+        assert_eq!(sentences(&draft, &parent), Vec::new());
+    }
+
+    /// A folder that could not be read is told from one that holds no
+    /// Protocol, as the folder around a Protocol's is where the Mac App Store
+    /// edition was let into the Protocol's folder alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_said_to_hold_no_protocol() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = folder();
+        let around = tmp.path().join("around");
+        let parent = parent_and_child(&around);
+        // Searchable and not listable: the Protocol's folder is reached, and
+        // the one it sits in cannot be read.
+        let set = |mode: u32| {
+            std::fs::set_permissions(&around, std::fs::Permissions::from_mode(mode))
+                .expect("set the folder's permissions");
+        };
+        set(0o100);
+        let found = protocol_folders(&parent);
+        set(0o700);
+        assert!(found.references.is_empty(), "{:?}", found.references);
+        assert!(found.unread_beside);
+        assert!(!found.unread_inside);
+        let said = unread_sentence(found.unread_inside, found.unread_beside)
+            .expect("a folder that was not read is said");
+        assert!(said.contains("could not read the folder this Protocol's folder sits in"));
+        assert!(said.contains("Type the Protocol's path"));
+        assert!(!said.contains("holds a Protocol yet"));
+
+        // Read, the same folders are listed and nothing is said.
+        let found = protocol_folders(&parent);
+        assert_eq!(found.references, vec!["../child"]);
+        assert_eq!(
+            unread_sentence(found.unread_inside, found.unread_beside),
+            None
+        );
+        // A Protocol's folder that is not there is not one with no Protocol in it.
+        let gone = protocol_folders(&around.join("gone"));
+        assert!(gone.unread_inside && gone.unread_beside);
+        assert!(unread_sentence(true, true).is_some_and(|s| s.contains("could not read")));
+        assert!(unread_sentence(true, false).is_some_and(|s| s.contains("could not read")));
     }
 
     #[test]

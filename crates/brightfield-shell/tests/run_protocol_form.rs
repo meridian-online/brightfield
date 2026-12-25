@@ -554,3 +554,98 @@ fn a_protocol_from_the_registry_is_given_its_names_in_the_shared_table() {
     let operator = kept[0].operator.as_ref().expect("an operator step");
     assert_eq!(operator.op_ref, "run_protocol@1");
 }
+
+/// `arc run` in `dir`, started as the window starts it: the binary the window
+/// runs Protocols with, under the variable that makes it arc. Stopped, and
+/// reported as not finished, if it is still going after [`RUN_PATIENCE`].
+fn run_as_the_window_does(dir: &Path) -> (bool, String) {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brightfield-shell"))
+        .arg("run")
+        .current_dir(dir)
+        .env(brightfield_shell::run::RUNNER_ENV, "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the run");
+    // Read as it is written, so a long log cannot fill the pipe and hold the
+    // run.
+    let mut pipe = child.stderr.take().expect("the run's stderr");
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = pipe.read_to_string(&mut said);
+        said
+    });
+    let deadline = Instant::now() + RUN_PATIENCE;
+    let finished = loop {
+        match child.try_wait().expect("ask after the run") {
+            Some(status) => break Some(status),
+            None if Instant::now() >= deadline => break None,
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if finished.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let said = reader.join().unwrap_or_default();
+    match finished {
+        Some(status) => (status.success(), said),
+        None => (false, format!("the run did not finish in time\n{said}")),
+    }
+}
+
+/// The run arc starts for the other Protocol has a cleared environment, and
+/// arc runs a line of shell by starting the binary it runs in once more. That
+/// process has to be arc as well, or the line is never run.
+#[test]
+fn a_command_step_in_the_other_protocol_runs_and_its_output_lands() {
+    let (_held, root) = isolate("command_in_the_other_protocol");
+    let proto = root.join("proto");
+    write(
+        &proto,
+        arc::spec::MANIFEST_FILENAME,
+        "\
+name: command_in_the_other_protocol
+engine: duckdb
+steps:
+  - name: run_child
+    op: run_protocol@1
+    with:
+      protocol: ../child
+      outputs:
+        build/out.csv: build/from_child.csv
+",
+    );
+    let child = root.join("child");
+    write(
+        &child,
+        arc::spec::MANIFEST_FILENAME,
+        "\
+name: copied
+outputs:
+  - build/out.csv
+steps:
+  - name: copy_seed
+    command: mkdir -p build && cp seed.csv build/out.csv
+",
+    );
+    write(&child, "seed.csv", "id,label\n1,alpha\n");
+
+    let landed = proto.join(LANDED);
+    let (succeeded, said) = run_as_the_window_does(&proto);
+    assert!(succeeded, "the run succeeded:\n{said}");
+    assert_eq!(
+        std::fs::read_to_string(&landed).ok().as_deref(),
+        Some("id,label\n1,alpha\n"),
+        "the file the other Protocol's command wrote landed:\n{said}"
+    );
+    assert!(
+        !child.join("build/out.csv").exists(),
+        "the other Protocol's own folder is not run in"
+    );
+}
