@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::SpecValue;
+use brightfield_spec::ast::{MarkData, SpecValue};
 use brightfield_sql::binding::ParamValues;
+use brightfield_sql::emit::collect_marks;
 use brightfield_sql::ir::{Predicate, SelectionPredicate};
 
 use super::{DispatchResult, Session};
@@ -245,6 +246,13 @@ impl Session {
     /// Update `param_state[name]` without executing subscribers.
     pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
         self.param_state.insert(name.to_string(), value);
+        let names_a_table = collect_marks(&self.spec).iter().any(|mark| {
+            matches!(&mark.data, Some(MarkData::From { source, .. })
+                if brightfield_spec::ast::table_param(source) == Some(name))
+        });
+        if names_a_table {
+            self.read_source_facts();
+        }
     }
 
     /// Re-execute all marks subscribing to the named parameter.
@@ -332,7 +340,7 @@ impl Session {
     pub fn propagate_param(&mut self, name: &str, value: SpecValue) -> Vec<DispatchResult> {
         // 1. Update param_state for the named root only.
         //    (Decision 2 case iii — downstream params are read, never written.)
-        self.param_state.insert(name.to_string(), value);
+        self.set_param_state(name, value);
 
         // 2. Compute the topological walk order: [root, descendant_0, ...].
         let order: Vec<String> =

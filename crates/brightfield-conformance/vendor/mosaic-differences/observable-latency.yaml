@@ -4,10 +4,35 @@
   brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
   cause: common-marks
 - layer: 3
-  at: plot 1, mark 2 (raster)
-  mosaic: drawn
-  brightfield: 'not drawn: query failed for mark 1 (raster): Binder Error: No function matches the given name and argument types ''/(INTERVAL, INTERVAL)''. You might need to add explicit type casts.'
-  cause: failing-queries
+  at: plot 1, mark 2 (raster), imageRendering
+  mosaic: pixelated
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 2 (raster), x cells
+  mosaic: 300000 wide
+  brightfield: 6045000 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 2 (raster), y cells
+  mosaic: 19.999 wide
+  brightfield: 98.0334 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, x scale
+  mosaic: utc 1706227200000 to 1706832000000
+  brightfield: time 1706227200000 to 1706831700000
+  cause: DEV-0005
+- layer: 3
+  at: plot 1, color scale
+  mosaic: 'ordinal, / first, nothing last, 92 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, 1 empty (#a400a06c)'
+  brightfield: linear 0 to 143
+  cause: grid-colours
+- layer: 3
+  at: plot 1, opacity scale
+  mosaic: linear 0 to 25
+  brightfield: none
+  cause: grid-colours
 - layer: 3
   at: plot 2, color scale
   mosaic: 'ordinal, / first, /{redacted} last, 91 values, 91 different: / x1, /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1 (#e03cb0fe)'
@@ -16,8 +41,8 @@
 - layer: 4
   at: plot 1, interactor 1, brush
   mosaic: $filter is [[1706378158080, 1706680074240], [6.06498, 857.718]]
-  brightfield: its plot is not drawn
-  cause: failing-queries
+  brightfield: the gesture has no column to filter by
+  cause: gesture-columns
 - layer: 4
   at: plot 2, interactor 2, click
   mosaic: $highlight is [[/]]
