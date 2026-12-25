@@ -4463,6 +4463,17 @@ mod tests {
         channels.insert(Channel::X, "x".to_string());
         channels.insert(Channel::Y, "y".to_string());
         let mut plot = plot(scales, kind);
+        // The data area is the whole plot, so a region can miss every bar.
+        plot.layout = ChartLayout::with_margins(
+            100.0,
+            100.0,
+            brightfield_render::layout::Margins {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            },
+        );
         plot.gestures[0].pick = Some(Pick {
             source: PickSource {
                 mark: ComponentPath("root/plot[0]/mark[barY]".to_string()),
@@ -4515,7 +4526,7 @@ mod tests {
         let one = clause(click(south, None, false));
         assert_eq!(one.to_string(), "\"x\" = 'South'");
         let two = clause(click(north, Some(&one), true));
-        assert_eq!(two.to_string(), "\"x\" IN ('South', 'North')");
+        assert_eq!(two.to_string(), "(\"x\" = 'South' OR \"x\" = 'North')");
         assert_eq!(
             clause(click(south, Some(&two), true)).to_string(),
             "\"x\" = 'North'"

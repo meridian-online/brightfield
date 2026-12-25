@@ -1239,10 +1239,6 @@ mod tests {
                 interactor: s("region"),
                 channel: s("z"),
             },
-            W::InteractorChannelMissing {
-                interactor: s("toggle"),
-                channel: s("channels"),
-            },
             W::LegendBindingMissing { name: s("brush") },
             W::LegendBindingNonSelection { name: s("brush") },
             W::UnknownAggregate {
@@ -1390,10 +1386,15 @@ mod tests {
     /// standard retires, and stays short enough for a tile's note band.
     #[test]
     fn every_warning_is_a_plain_sentence() {
-        let all = one_of_each();
+        let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 47, "one of each variant");
+        assert_eq!(all.len(), 48, "one of each variant");
+        // Said in other words when it is `channels:` itself that is missing.
+        all.push(ParseWarning::InteractorChannelMissing {
+            interactor: "toggle".to_string(),
+            channel: "channels".to_string(),
+        });
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

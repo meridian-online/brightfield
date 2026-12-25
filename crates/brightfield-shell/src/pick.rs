@@ -196,8 +196,8 @@ pub fn as_value(tuple: &Tuple) -> SpecValue {
 /// rows have no such column or hold a kind of value no clause can compare.
 ///
 /// A date, a decimal and every other kind with no literal of its own here is
-/// written as text, which DuckDB reads as the column's own type
-/// (`every_kind_of_value_matches_the_row_it_was_read_from`).
+/// written as DuckDB writes it, which it matches with the column alone and in a
+/// pair (`every_kind_of_value_matches_the_row_it_was_read_from`).
 fn value_at(rows: &RecordBatch, column: &str, row: usize) -> Option<Option<ScalarValue>> {
     let cell = rows.column_by_name(column)?.slice(row, 1);
     if cell.is_null(0) || matches!(cell.data_type(), DataType::Null) {
@@ -223,7 +223,7 @@ fn value_at(rows: &RecordBatch, column: &str, row: usize) -> Option<Option<Scala
                 ScalarValue::Float(number)
             } else {
                 // Only a quoted name says these in SQL.
-                ScalarValue::Text(number.to_string())
+                ScalarValue::Text(number.to_string().to_lowercase())
             }
         }
         DataType::Timestamp(unit, zone) if *unit != TimeUnit::Nanosecond => {
@@ -243,15 +243,32 @@ fn value_at(rows: &RecordBatch, column: &str, row: usize) -> Option<Option<Scala
         | DataType::Struct(_)
         | DataType::Map(..)
         | DataType::Union(..) => return None,
-        _ => ScalarValue::Text(
-            cast(&DataType::Utf8)?
-                .as_any()
-                .downcast_ref::<StringArray>()?
-                .value(0)
-                .to_string(),
-        ),
+        kind => {
+            let text = cast(&DataType::Utf8)?;
+            let text = text.as_any().downcast_ref::<StringArray>()?.value(0);
+            ScalarValue::Text(match kind {
+                DataType::Time32(_) | DataType::Time64(_) | DataType::Timestamp(..) => {
+                    time_as_duckdb_writes(text)
+                }
+                _ => text.to_string(),
+            })
+        }
     };
     Some(Some(value))
+}
+
+/// A time of day or an instant with no zone, in the text DuckDB writes for it.
+/// DuckDB compares one value with quoted text by reading the text as the
+/// column's type, but compares a pair of values as text.
+fn time_as_duckdb_writes(text: &str) -> String {
+    let text = text.replace('T', " ");
+    match text.split_once('.') {
+        Some((whole, fraction)) => match fraction.trim_end_matches('0') {
+            "" => whole.to_string(),
+            kept => format!("{whole}.{kept}"),
+        },
+        None => text,
+    }
 }
 
 #[cfg(test)]

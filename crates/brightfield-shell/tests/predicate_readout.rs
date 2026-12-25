@@ -812,8 +812,8 @@ fn two_contributors_to_one_selection_read_back_combined() {
     );
 }
 
-/// A view filtered by a selection the file never declares, beside one that only
-/// a highlight reads.
+/// A view filtered by a selection the file never declares, beside the one whose
+/// brush publishes it. A highlight there reads another such selection.
 const UNDECLARED: &str = "
 data: { t: [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }] }
 hconcat:
@@ -821,6 +821,7 @@ hconcat:
   - { mark: dot, data: { from: t, filterBy: $picked }, x: x, y: y }
 - plot:
   - { mark: dot, data: { from: t }, x: x, y: y }
+  - { select: intervalX, as: $picked }
   - { select: highlight, by: $lit }
 ";
 
@@ -1123,7 +1124,7 @@ fn three_interactions_in_one_plot_each_hold_their_own_clause() {
     brush_xy(&mut app, &ctx, 0, 0.4, 0.6);
     let line = readout(app.chart_doc()).expect("three are held");
     assert!(line.starts_with("$first = (\"g\" = 'b') \u{b7} $second = (\"g\" = 'b')"));
-    assert!(line.contains("$third = (\"v\" >= "), "{line}");
+    assert!(line.contains("$third = ((\"v\" >= "), "{line}");
 }
 
 /// **A second click on the same bar takes the cross-filter off.** The gesture
@@ -1290,22 +1291,13 @@ fn a_multi_value_point_reads_back_as_the_or_chain_it_emits() {
     );
 }
 
-/// **`$name = FALSE` is not reachable from a gesture** — the fact the
-/// `TRUE`-only guard in `LiveDashboard::selection_clauses` rests on, and the
-/// reason an empty `Point` is not filtered out there.
+/// **A click never holds an empty clause**, which reads `$pick = FALSE` and
+/// keeps no row. Every clause a click makes here carries one value, and a click
+/// on no bar at all clears the selection.
 ///
-/// A `Point` with no values renders as `FALSE`, so a readout could in principle
-/// rail `$pick = FALSE`. It cannot today, and this pins why: every point a
-/// click produces carries exactly one value, and a click that resolves nothing
-/// — past the last band, or before the first — dispatches no interaction at all
-/// rather than an empty clause, leaving the previous selection standing.
-///
-/// Only a pixel OUTSIDE the axis range resolves nothing. Band slots tile the
-/// range contiguously and `band_category` floors into them, ignoring the
-/// scale's `padding` — so a click in the visible gap between two bars still
-/// lands in the slot it falls in. That is why the click below is at 0.99.
-/// If a producer ever does hold an empty clause, this test goes red and the
-/// comment on the guard has to be revisited rather than quietly outlived.
+/// The guard in `LiveDashboard::selection_clauses` drops only `TRUE`, so an empty
+/// clause would be shown. A region drawn over nothing does hold one, and is
+/// meant to: it asked for rows and none answer to it.
 #[test]
 fn a_point_gesture_can_never_hold_an_empty_clause() {
     let path = example("point-select-categorical.yaml");
@@ -1343,13 +1335,12 @@ fn a_point_gesture_can_never_hold_an_empty_clause() {
         );
     }
 
-    // A click on no band at all — past the right-hand end of the last bar — is
-    // not a selection of nothing. It is not a selection.
+    // A click past the last bar is on no bar, so it clears.
     click_x(&mut app, &ctx, 0, 0.99);
     assert_eq!(
         readout(app.chart_doc()).as_deref(),
-        Some("$pick = (\"region\" = 'East')"),
-        "a click that resolved no category disturbed the held selection"
+        None,
+        "a click on no bar clears the selection"
     );
 }
 

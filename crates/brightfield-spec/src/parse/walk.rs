@@ -525,9 +525,11 @@ impl Walker {
             }
         };
         let mut plot_items = Vec::with_capacity(seq.len());
+        let said_before = self.warnings.len();
         for item in seq {
             plot_items.push(self.walk_component(item)?);
         }
+        self.keep_quiet_of_picked_channels(&plot_items, said_before);
         // Plot-level inset attributes (axis-inset round). Distinct
         // from the mark-level `inset*` names in the attribute allowlist — these
         // resolve into positional-scale range insets.
@@ -713,6 +715,30 @@ impl Walker {
         self.warn_plot_projection(&node);
         self.warn_plot_split(&node);
         Ok(node)
+    }
+
+    /// Take back, from the warnings after the first `said_before`, that a mark's
+    /// channel is not read where a click, a hover or a region of the same plot
+    /// reads it: `z: shop` on a dot groups nothing drawn, and is the column a
+    /// region with `channels: [z]` filters by.
+    fn keep_quiet_of_picked_channels(&mut self, items: &[Component], said_before: usize) {
+        let picked: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                Component::Interactor(i)
+                    if crate::analysis::BrushKind::from_interactor_kind(i.kind)
+                        .is_some_and(crate::analysis::BrushKind::picks_elements) =>
+                {
+                    crate::analysis::pick_channels(i)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let said = self.warnings.split_off(said_before);
+        self.warnings.extend(said.into_iter().filter(|warning| {
+            !matches!(warning, ParseWarning::UnconsumedMarkOption { key, .. } if picked.contains(key))
+        }));
     }
 
     /// Name what a plot's `fx` / `fy` split does not do: the split itself, on
@@ -2664,14 +2690,14 @@ plot:
     as: $sel
 "#;
         let out = parse_spec(dots, Format::Yaml).expect("parses");
+        let bindings = crate::analysis::validate_interactor_bindings(&out.spec);
         assert!(
-            out.warnings.iter().any(|w| matches!(
+            bindings.iter().any(|w| matches!(
                 w,
                 ParseWarning::InteractorChannelMissing { interactor, channel }
                     if interactor == "toggle" && channel == "channels"
             )),
-            "{:?}",
-            out.warnings
+            "{bindings:?}"
         );
         assert!(
             out.warnings.iter().any(|w| matches!(
@@ -2682,5 +2708,24 @@ plot:
             out.warnings
         );
         assert!(crate::analysis::build_brushable_bindings(&out.spec).is_empty());
+    }
+
+    /// A `z` that nothing drawn reads is named, unless a region of the same plot
+    /// filters by it.
+    #[test]
+    fn a_channel_only_a_region_reads_is_not_named_as_unread() {
+        let unread = |channels: &str| {
+            let yaml = format!(
+                "params:\n  sel: {{ select: crossfilter }}\nplot:\n\
+                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b, z: shop }}\n\
+                 - {{ select: region, channels: [{channels}], as: $sel }}\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            out.warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "z"))
+        };
+        assert!(unread("x"));
+        assert!(!unread("z"));
     }
 }

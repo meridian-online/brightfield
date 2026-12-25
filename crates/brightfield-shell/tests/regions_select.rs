@@ -271,7 +271,11 @@ impl Live {
 
     /// The clause the map holds in its selection now.
     fn held(&self) -> Option<SqlPredicate> {
-        let path = self.doc().composed.plots[0].gestures[0].contributor.clone();
+        let path = self.doc().composed.plots[0]
+            .gestures
+            .first()?
+            .contributor
+            .clone();
         self.doc().held_clause(SELECTION, &path)
     }
 
@@ -571,10 +575,10 @@ fn clause_columns(clause: &SqlPredicate) -> Vec<String> {
     }
 }
 
-/// Two square clusters drawn as dots over `x` and `y`, under a first layer
-/// that draws the same rows over `u` and `v`, which the plot's brush takes its
-/// columns from.
-const OTHER_FIRST_LAYER: &str = r"params:
+/// Two square clusters drawn as dots over `x` and `y`, under a layer that draws
+/// the same rows over `u` and `v`. It is the one just before the plot's brush,
+/// which takes its columns from it.
+const OTHER_BRUSH_LAYER: &str = r"params:
   sel: { select: crossfilter }
 data:
   t:
@@ -582,14 +586,14 @@ data:
       SELECT 20 + i % 10 AS x, 20 + (i // 10) % 10 AS y, 20 + i % 10 AS u, 20 + (i // 10) % 10 AS v FROM range(100) r(i)
       UNION ALL SELECT 75 + i % 10, 75 + (i // 10) % 10, 75 + i % 10, 75 + (i // 10) % 10 FROM range(100) r(i)
 plot:
-  - mark: line
-    data: { from: t }
-    x: u
-    y: v
   - mark: dot
     data: { from: t }
     x: x
     y: y
+  - mark: line
+    data: { from: t }
+    x: u
+    y: v
   - select: intervalXY
     as: $sel
 xDomain: [0, 100]
@@ -615,7 +619,7 @@ fn a_click_names_the_columns_the_brush_does() {
 
     // Where the brush takes its columns from another layer than the regions,
     // a click selects no cells of columns the brush does not name.
-    let mut live = Live::open("other-columns", OTHER_FIRST_LAYER);
+    let mut live = Live::open("other-columns", OTHER_BRUSH_LAYER);
     let at = live.region_point(0, 0);
     live.drag(at, at + egui::vec2(40.0, 30.0));
     let brushed = live.held().expect("the drag committed a brush");

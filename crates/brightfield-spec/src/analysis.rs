@@ -1843,7 +1843,7 @@ fn names_option(interactor: &Interactor, key: &str) -> Option<Vec<String>> {
 
 /// The channels a pick publishes, or `None` when the file has to name them and
 /// does not.
-fn pick_channels(interactor: &Interactor) -> Option<Vec<String>> {
+pub(crate) fn pick_channels(interactor: &Interactor) -> Option<Vec<String>> {
     let fixed = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
     match interactor.kind {
         InteractorKind::ToggleX => fixed(&["x"]),
@@ -5392,7 +5392,7 @@ plot:
             .into_iter()
             .map(|b| (b.contributor.0, b.pick.expect("it picks")))
             .collect();
-        (picks, out.warnings)
+        (picks, validate_interactor_bindings(&out.spec))
     }
 
     fn columns(pick: &PickSource) -> Vec<&str> {

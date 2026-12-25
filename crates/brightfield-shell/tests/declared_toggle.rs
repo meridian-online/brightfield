@@ -38,7 +38,7 @@ fn a_click_on_a_bar_filters_the_other_view_and_a_second_click_lets_go() {
 
     let other = stage.at(0, On::Number(2.0), On::Band("c"));
     stage.click(other, SHIFT);
-    assert_eq!(stage.held("pick"), ["\"kind\" IN ('a', 'c')"]);
+    assert_eq!(stage.held("pick"), ["(\"kind\" = 'a' OR \"kind\" = 'c')"]);
     assert_eq!(stage.rows(dots), 3);
 
     stage.click(other, PLAIN);
@@ -145,7 +145,7 @@ fn a_single_selection_holds_the_last_click_of_any_plot() {
     // Shift adds to what stands, though the other plot chose it.
     let second = stage.at(1, On::Number(1.0), On::Band("c"));
     stage.click(second, SHIFT);
-    assert_eq!(stage.held("pick"), ["\"kind\" IN ('a', 'c')"]);
+    assert_eq!(stage.held("pick"), ["(\"kind\" = 'a' OR \"kind\" = 'c')"]);
     assert_eq!(stage.rows(2), 3);
     stage.click(second, PLAIN);
     stage.click(second, PLAIN);
