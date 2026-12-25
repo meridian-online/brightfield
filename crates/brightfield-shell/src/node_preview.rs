@@ -35,7 +35,7 @@ pub const NOT_SAMPLEABLE: &str =
 /// names are kept here, and a bump of arc that adds one adds it here. `reconcile` is one that
 /// sends as well as reads: it posts a column's values to its service, so a node that stands
 /// on it waits for a full run, and a preview run leaves it out besides
-/// ([`crate::preview_writes::SENDS_ROWS`]).
+/// (`SENDS_ROWS` in `preview_writes.rs`).
 pub const NETWORK_OPS: &[&str] = &[
     "http_fetch",
     "opendal_fetch",
@@ -177,7 +177,16 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
         .iter()
         .enumerate()
         .filter_map(|(at, step)| {
-            let op = step.op.as_deref().filter(|op| is_network_op(op))?;
+            // A nested Protocol that sends rows waits for a full run as a network
+            // operator does.
+            let nested = step
+                .with
+                .as_ref()
+                .and_then(|with| with.get("protocol"))
+                .and_then(serde_yaml::Value::as_str);
+            let op = step.op.as_deref().filter(|op| {
+                is_network_op(op) || crate::preview_writes::sends_rows(dir, op, nested)
+            })?;
             let out = written_by(step);
             if !needs.needs(&step.name, out.as_deref()) {
                 return None;

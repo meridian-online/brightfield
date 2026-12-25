@@ -643,6 +643,23 @@ fn international_addresses_say_what_a_run_downloads_before_it_starts() {
         win.app.missing_packs_banner().is_some(),
         "the band is back after Cancel"
     );
+
+    // The Protocol still opens, and its previews still run, with the step saved and the
+    // pack absent: a preview leaves the step to Run, where arc would refuse the whole run.
+    assert_eq!(
+        brightfield_shell::own_files::run_preview_for_open(&folder, &runner()),
+        Ok(None),
+        "the open's preview runs over the other tables"
+    );
+    assert_eq!(
+        brightfield_shell::own_files::run_preview(&folder, &runner()),
+        Ok(())
+    );
+    assert_eq!(rows(&folder, "SELECT count(*) FROM suppliers"), ["3"]);
+    assert!(
+        !assets.join("packs").join("libpostal").exists(),
+        "a preview downloads nothing"
+    );
 }
 
 /// Runs the saved international address step with libpostal's real model, read from the store

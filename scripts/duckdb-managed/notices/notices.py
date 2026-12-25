@@ -111,7 +111,7 @@ VENDORED_LICENCES = {
 }
 # Source files such a crate compiles whose copyright and permission notice is
 # only the comment at their head, with no licence file of their own: libpostal
-# builds utf8proc and klib into its library. The notice is copied from the
+# builds utf8proc, klib and geohash into its library. The notice is copied from the
 # comment. A file named here that is absent, or has no such comment, stops the
 # build.
 VENDORED_NOTICES = {
@@ -121,6 +121,7 @@ VENDORED_NOTICES = {
         "libpostal/src/klib/ksort.h",
         "libpostal/src/klib/kvec.h",
         "libpostal/src/klib/drand48.c",
+        "libpostal/src/geohash/geohash.h",
     ],
 }
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([.\-_].*)?$", re.I)
