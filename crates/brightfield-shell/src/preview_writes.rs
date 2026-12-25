@@ -118,6 +118,24 @@ fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<Stri
         .collect())
 }
 
+/// What arc says of a run it refuses because a step's pack is not installed and the run may
+/// not download it (`LocalAssetDownloadRefused` in arc's `error.rs`, at the revision
+/// `Cargo.toml` pins).
+const ARC_REFUSES_A_DOWNLOAD: &str = "this run may not download packs";
+
+/// The preview `finished` as the window is told of it: one arc refused for a pack that is
+/// not installed is a preview that was not run ([`NOT_PREVIEWED_ONLY_RUN`]), so an open
+/// carries on over the tables the last run made. The preflight names the steps that lack a
+/// pack by what the Protocol's own manifest would run, and the stand-in may run more: a step
+/// run without its writing is new to arc, and so is each step after it. Nothing has run when
+/// arc refuses, since it does so before the first step.
+fn past_a_missing_pack(dir: &Path, finished: Finished) -> Finished {
+    if finished.succeeded || !finished.log.contains(ARC_REFUSES_A_DOWNLOAD) {
+        return finished;
+    }
+    held(dir, &finished.log, false)
+}
+
 /// How many Protocols deep a nested one is looked into for a step that sends rows; past it
 /// the nested Protocol counts as sending.
 const NESTED_DEPTH: usize = 8;
@@ -205,6 +223,14 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     let lock = crate::run_lock::wait(dir);
     let packless = match steps_without_their_pack(dir, runner) {
         Ok(packless) => packless,
+        // A file the system refuses is the window's to name, as it is when the run meets it.
+        Err(why) if crate::refusal::refusal_in_engine_text(&why).is_some() => {
+            return Finished {
+                record: None,
+                log: why,
+                succeeded: false,
+            };
+        }
         Err(why) => return held(dir, &why, false),
     };
     // Whether a step writes a file, for what a held preview says.
@@ -216,7 +242,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
             drop(lock);
             let finished = Run::begin(runner, dir, || {}).wait();
             crate::run::mark_preview(dir, &finished);
-            return finished;
+            return past_a_missing_pack(dir, finished);
         }
         Err(why) => return held(dir, &why, writes),
     };
@@ -261,7 +287,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         finished.log = format!("Brightfield could not finish the preview: {e}");
     }
     drop(lock);
-    finished
+    past_a_missing_pack(dir, finished)
 }
 
 /// The steps the run `finished` has a record of and did not skip; `None` when it
@@ -1439,6 +1465,25 @@ mod tests {
         let held = Without::reading(dir.path(), false, &BTreeSet::new(), &mut writes);
         assert!(held.is_err(), "the preview is held");
         assert!(writes, "since the step may write a file");
+    }
+
+    #[test]
+    fn a_preview_arc_refuses_for_a_missing_pack_is_one_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let finished = |succeeded, log: &str| Finished {
+            record: None,
+            log: log.to_string(),
+            succeeded,
+        };
+        let refused = "error: local assets: this run may not download packs\n  cause: needs \
+                       libpostal, which is not installed";
+        let told = past_a_missing_pack(dir.path(), finished(false, refused));
+        assert_eq!(told.log, NOT_PREVIEWED_ONLY_RUN);
+        assert!(!told.succeeded);
+        // Any other failure, and a run that succeeded, are told as they are.
+        let other = past_a_missing_pack(dir.path(), finished(false, "Catalog Error: no table"));
+        assert_eq!(other.log, "Catalog Error: no table");
+        assert!(past_a_missing_pack(dir.path(), finished(true, refused)).succeeded);
     }
 
     #[test]
