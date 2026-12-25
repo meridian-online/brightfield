@@ -49,16 +49,17 @@ An option is counted once for each mark that takes it, and those not supported a
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
 | `legends` | 3 | 14 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
-| `gesture-columns` | 2 | 2 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `DEV-0005` | 1 | 1 | Deliberate: see `DEVIATIONS.md` |
 | `category-order` | 1 | 1 | A colour scale holds the categories drawn, where Mosaic's holds every category. |
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
+| `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
 | `marks-outside-a-plot` | 1 | 4 | A mark written outside a plot is not drawn. |
 | `one-gesture-per-plot` | 1 | 1 | A plot keeps one brush or click, and any other selects nothing. |
 | `parameter-columns` | 1 | 8 | A channel whose column is named by a parameter is not read. |
+| `rows-past-a-limit` | 1 | 3 | The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
 | `written-labels` | 1 | 2 | Labels listed in the spec itself, as `text: ['2019']`, are not drawn. |
@@ -98,7 +99,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | moving-average | 6 | 1 |
 | normalize | 6 | 1 |
 | nyc-taxi-rides | 1 | 1 |
-| observable-latency | 8 | 2 |
+| observable-latency | 8 | 4 |
 | overview-detail | 0 | 0 |
 | pan-zoom | 8 | 0 |
 | population-arrows | 6 | 1 |

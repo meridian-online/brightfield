@@ -55,3 +55,5 @@
   missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
 - id: shared-counts
   missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
+- id: rows-past-a-limit
+  missing: The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.
