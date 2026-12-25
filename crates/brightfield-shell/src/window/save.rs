@@ -194,7 +194,13 @@ impl MeridianApp {
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
         if self.charts.doc.making().is_some() {
-            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+            if self.charts.doc.making().is_some_and(|m| m.edits.is_some()) {
+                // A saved step open in its form is written in place by arc. One that
+                // cannot be saved stays open, saying why, and nothing else is written.
+                if !self.save_sink_edit(ctx) {
+                    return;
+                }
+            } else if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
                 self.commit_pending_patch_and_keep(ctx);
                 if self.operation.pending_patch_keep.is_some() {
                     self.operation.pending_patch_save = true;
@@ -768,7 +774,10 @@ impl MeridianApp {
                             );
                         }
                     } else if let Some(request) = &step.operation {
-                        crate::operation::record_step(&runner, &dir, &step.name, request)?;
+                        let secrets = self.sink_secrets(&dir, &step);
+                        crate::operation::record_step_with_secrets(
+                            &runner, &dir, &step.name, request, &secrets,
+                        )?;
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
@@ -905,6 +914,88 @@ impl MeridianApp {
             }
         }
         Ok(recorded)
+    }
+
+    /// **The entries of the Protocol file's `secrets:` the kept step `step` names**
+    /// when it is recorded: the one its saved credential set is declared under, written
+    /// now when the file holds none that stands for it
+    /// ([`crate::sink_secret::ensure_remote_sink_secret_binding`]), and none for a step
+    /// with no set picked. A set that cannot be declared leaves the step to be saved
+    /// without it, and a banner says so: the step and its destination are still the
+    /// reader's work, and a run asks for what it lacks.
+    fn sink_secrets(
+        &mut self,
+        dir: &std::path::Path,
+        step: &crate::typed_sql::TypedStep,
+    ) -> Vec<String> {
+        let Some((entry, service)) = step.destination.as_ref().and_then(|chosen| {
+            Some((
+                chosen.credential.as_deref()?,
+                crate::destination_picker::RemoteService::of_address(&chosen.path)?,
+            ))
+        }) else {
+            return Vec::new();
+        };
+        match self.declare_sink_secret(dir, entry, service) {
+            Ok(name) => vec![name],
+            Err(why) => {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
+                        Severity::Warning,
+                        crate::sink_secret::NOT_DECLARED_TITLE,
+                    )
+                    .body(format!(
+                        "{} is saved, but a run cannot sign in to where it writes: {why}",
+                        step.name
+                    )),
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Declare the saved credential set `entry` in the Protocol in `dir` for a step that
+    /// writes to `service`, and answer the entry's name. A variable that could not be bound
+    /// on this computer is said in a banner, with the entry kept.
+    ///
+    /// # Errors
+    ///
+    /// Why the set could not be declared, with the file as it was.
+    pub(super) fn declare_sink_secret(
+        &mut self,
+        dir: &std::path::Path,
+        entry: &str,
+        service: crate::destination_picker::RemoteService,
+    ) -> Result<String, String> {
+        if let Some(why) = self.credentials_load_error.clone() {
+            return Err(format!(
+                "your saved credentials could not be read on this computer ({why})."
+            ));
+        }
+        let declared = crate::sink_secret::ensure_remote_sink_secret_binding(
+            dir,
+            &mut self.credentials_vault,
+            entry,
+            service,
+        )?;
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+        if !declared.unbound.is_empty() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(crate::sink_secret::NOT_DECLARED_BANNER),
+                    Severity::Warning,
+                    crate::sink_secret::NOT_BOUND_TITLE,
+                )
+                .body(format!(
+                    "The Protocol file names the credentials, but they could not be kept for \
+                     it on this computer, so a run will ask for them: {}",
+                    declared.unbound.join("; ")
+                )),
+            );
+        }
+        Ok(declared.name)
     }
 
     /// **Record the applied grid view through arc as generated steps**: the

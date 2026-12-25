@@ -24,6 +24,9 @@ use crate::storage_browser::{
     ArcStorageLister, StorageCancel, StorageFailure, StorageLister, StorageListing, StorageRequest,
 };
 
+/// The headline of the banner over a Run held for a folder one of its steps writes to.
+pub const RUN_NEEDS_FOLDER: &str = "Run needs access to a folder";
+
 /// An operation waiting on where it writes, with what it was started from.
 pub(super) type Starting = (
     &'static OperationUi,
@@ -361,6 +364,73 @@ impl MeridianApp {
         crate::ask_grant::begin_ask_for_destination(&on, &proposed, directory, move || {
             wake.request_repaint();
         })
+    }
+
+    /// **Hold a Run for the folders its steps write to**, in an edition that needs access
+    /// to them: a Protocol opened again, or written elsewhere, may hold a step whose
+    /// destination outside its folder no ask has covered, and DuckDB's refusal part way
+    /// through a run says less than the ask does. `None` when every such folder is
+    /// allowed, which is always so in an edition that reads any path. `Some(true)` when
+    /// the run waits on the ask, to start once each folder is allowed
+    /// ([`GrantThen::Run`]); a folder not allowed leaves the run unstarted with the
+    /// banner raised here. `Some(false)` when another folder is already being asked for.
+    pub(super) fn hold_run_for_destinations(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &Path,
+        protocol: &str,
+        kind: super::asset_gate::RunKind,
+    ) -> Option<bool> {
+        use meridian_egui::{Notification, NotificationId, Severity};
+        let folders = crate::grants::store().needs(&destination_picker::local_writes_outside(dir));
+        if folders.is_empty() {
+            return None;
+        }
+        if let Some(ask) = &self.grant_ask {
+            // A second press while this run's own ask stands is the same press.
+            let this_run = matches!(&ask.then, GrantThen::Run { dir: held, .. } if held == dir);
+            if !this_run {
+                self.note_run_not_started();
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("run-protocol"),
+                        Severity::Warning,
+                        RUN_NEEDS_FOLDER,
+                    )
+                    .body(
+                        "Brightfield is waiting for you to choose another folder. Run again \
+                         once that prompt closes.",
+                    ),
+                );
+                ctx.request_repaint();
+            }
+            return Some(this_run);
+        }
+        let named: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new("run-protocol"),
+                Severity::Warning,
+                RUN_NEEDS_FOLDER,
+            )
+            .body(format!(
+                "A step of this Protocol writes to {}. Allow access to run it.",
+                named.join(" and ")
+            )),
+        );
+        self.grant_ask = Some(GrantAsk {
+            folders,
+            why: crate::ask_grant::why_destination,
+            then: GrantThen::Run {
+                dir: dir.to_path_buf(),
+                protocol: protocol.to_string(),
+                kind,
+            },
+            granted: Vec::new(),
+            waiting: None,
+        });
+        ctx.request_repaint();
+        Some(true)
     }
 
     /// **Keep access to where a step outside the Protocol's folder writes**, in an edition

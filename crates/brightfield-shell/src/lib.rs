@@ -258,6 +258,7 @@ pub mod share_menu;
 pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;
+pub mod sink_secret;
 pub mod sources_browser;
 pub mod sources_browser_view;
 pub mod spine;

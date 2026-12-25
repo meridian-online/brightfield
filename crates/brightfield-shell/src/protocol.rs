@@ -815,6 +815,10 @@ pub struct ProtocolDoc {
     /// place. Set by the window each frame, read by the Step section and the
     /// spine's step menu.
     pub edit_step_refusal: Option<String>,
+    /// The saved steps that write a file and whose operation has a form to edit
+    /// them in, which **Edit step** opens beside an operator's. Set by the window
+    /// each frame.
+    pub editable_sinks: std::collections::BTreeSet<String>,
     /// Whether the Protocol has a file on disk for **Step settings** to read. A
     /// data file opened and not saved has none. Set by the window each frame.
     pub holds_manifest: bool,
@@ -1549,6 +1553,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            editable_sinks: std::collections::BTreeSet::new(),
             holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,
@@ -1605,6 +1610,7 @@ impl ProtocolDoc {
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
+            editable_sinks: std::collections::BTreeSet::new(),
             holds_manifest: false,
             edit_step_ask: None,
             step_settings: None,

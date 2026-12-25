@@ -3784,6 +3784,7 @@ mod save;
 mod secret_gate;
 mod share;
 mod shelf_host;
+mod sink_edit;
 mod situation;
 mod sources;
 mod start;
@@ -3818,6 +3819,7 @@ pub use closing::{
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
 use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
+pub use destination::RUN_NEEDS_FOLDER;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
     ReportExportWorker, ReportPdfToSave, RowsToSave,

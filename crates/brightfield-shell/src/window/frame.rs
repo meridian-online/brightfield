@@ -1528,6 +1528,7 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            self.protocol.doc.editable_sinks = self.editable_sink_steps();
             self.protocol.doc.holds_manifest = self
                 .step_values_dir()
                 .is_some_and(|dir| dir.join(arc::spec::MANIFEST_FILENAME).is_file());
@@ -2954,7 +2955,7 @@ impl MeridianApp {
         }
         // **Edit step** from the Step section or a step row's menu.
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {
-            self.start_edit_operator_step(&step, &ctx);
+            self.start_edit_step(&step, &ctx);
         }
         // **Step settings** from the same two places.
         if let Some(step) = self.protocol.doc.take_step_settings_ask() {
