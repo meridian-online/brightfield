@@ -134,9 +134,8 @@ pub fn touching(elements: &[Element], area: Rect) -> Vec<usize> {
 /// one.
 const OFF_AXIS: f64 = 0.01;
 
-/// The row whose point lies nearest `p`, or `None` when none is within
-/// `max_radius` pixels. `points` holds each row's position, `None` for a row
-/// that has none. Of two equally near, the later row is picked.
+/// The row whose point lies nearest `p` and within `max_radius` pixels of it.
+/// `points` holds the rows' positions, `None` for a row without one. Of two equally near, the later row is picked.
 #[must_use]
 pub fn nearest(points: &[Option<Point>], p: Point, along: Along, max_radius: f64) -> Option<usize> {
     let (sx, sy) = match along {

@@ -422,7 +422,7 @@ struct RegionDrawn {
 
 impl RegionDrawn {
     /// The rectangle on the page, over `plot`: the part of it inside the data
-    /// area, or `None` when none of it is, as after a zoom elsewhere.
+    /// area, or `None` when it lies outside, as after a zoom elsewhere.
     fn on(&self, plot: &PlotHandle) -> Option<kurbo::Rect> {
         let (x0, x1) = self.x.on(plot, Channel::X)?;
         let (y0, y1) = self.y.on(plot, Channel::Y)?;
@@ -3712,8 +3712,8 @@ fn resolve_click(
 }
 
 /// The rectangle a region drag covers, in the plot's own pixels, and the clause
-/// for the elements it touches. One that touches none keeps no row. `None` for
-/// a drag that covers none of the data area, as one along the tick labels.
+/// for the elements it touches. `None` for a drag outside the data area, such
+/// as one along the tick labels.
 fn region_clause(
     kind: BrushKind,
     pick: &Pick,

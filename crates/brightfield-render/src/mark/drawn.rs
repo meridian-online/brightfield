@@ -471,8 +471,8 @@ mod tests {
         Arc::new(StringArray::from(values.to_vec()))
     }
 
-    /// Every kind this build draws either has an arm in [`elements`] or draws a
-    /// summary, which `elements` itself asserts.
+    /// A kind this build draws has an arm in [`elements`] or draws a summary,
+    /// which `elements` itself asserts of the kind it is given.
     #[test]
     fn every_drawn_kind_has_elements_or_draws_a_summary() {
         let batch = RecordBatch::try_from_iter([("a", numbers(&[Some(1.0)]))]).expect("a row");

@@ -1706,8 +1706,7 @@ impl LiveDashboard {
     /// `$name = FALSE` is the honest line for it: the selection admits no rows,
     /// which is a fact to show rather than a rest state to hide. A click never
     /// holds one, since the click that takes the last value away clears the
-    /// clause. `TRUE` is filtered because it is the one value that means
-    /// "nothing is held", which is what `compile_selection` returns for a
+    /// clause. `TRUE` is filtered because `compile_selection` returns it for a
     /// selection with no live contributor.
     ///
     /// A selection created only by an `as:` binding and never declared in

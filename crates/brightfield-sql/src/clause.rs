@@ -54,7 +54,7 @@ fn joined(parts: Vec<String>, with: &str) -> String {
 }
 
 /// Rows whose `fields` equal one of `tuples`, a null equalling a null. No tuples
-/// is `FALSE`: something was asked for, and nothing answers to it.
+/// is `FALSE`: rows were asked for, and there are none to give.
 pub(crate) fn point_set_sql(fields: &[String], tuples: &[Vec<Option<ScalarValue>>]) -> String {
     let (whole, with_null): (Vec<_>, Vec<_>) = tuples
         .iter()

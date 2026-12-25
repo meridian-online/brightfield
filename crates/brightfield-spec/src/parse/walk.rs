@@ -719,8 +719,8 @@ impl Walker {
 
     /// Take back, from the warnings after the first `said_before`, that a mark's
     /// channel is not read where a click, a hover or a region of the same plot
-    /// reads it: `z: shop` on a dot groups nothing drawn, and is the column a
-    /// region with `channels: [z]` filters by.
+    /// reads it: `z: shop` on a dot is the column a region with `channels: [z]`
+    /// filters by.
     fn keep_quiet_of_picked_channels(&mut self, items: &[Component], said_before: usize) {
         let picked: Vec<String> = items
             .iter()

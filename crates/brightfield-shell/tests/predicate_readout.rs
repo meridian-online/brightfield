@@ -1295,8 +1295,8 @@ fn a_multi_value_point_reads_back_as_the_or_chain_it_emits() {
 /// keeps no row. Every clause a click makes here carries one value, and a click
 /// on no bar at all clears the selection.
 ///
-/// The guard in `LiveDashboard::selection_clauses` drops only `TRUE`, so an empty
-/// clause would be shown. A region drawn over nothing does hold one, and is
+/// The guard in `LiveDashboard::selection_clauses` drops `TRUE` and keeps `FALSE`,
+/// so an empty clause would be shown. A region drawn over nothing does hold one, and is
 /// meant to: it asked for rows and none answer to it.
 #[test]
 fn a_point_gesture_can_never_hold_an_empty_clause() {

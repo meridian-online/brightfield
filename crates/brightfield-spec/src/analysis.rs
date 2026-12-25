@@ -1730,11 +1730,11 @@ pub enum Along {
 
 impl BrushKind {
     /// Map an `InteractorKind` to the gesture that drives it. Returns `None` for
-    /// the kinds that publish nothing (Highlight) and for Pan*.
+    /// Highlight, which reads a selection, and for Pan*.
     ///
     /// A `toggle` with no `channels` on a plot that draws shapes is
-    /// [`Self::Shape`] instead, which only the plot can say
-    /// ([`build_brushable_bindings`]).
+    /// [`Self::Shape`] instead, which [`build_brushable_bindings`] settles from
+    /// the plot.
     #[must_use]
     pub fn from_interactor_kind(kind: InteractorKind) -> Option<Self> {
         match kind {
@@ -2157,8 +2157,8 @@ fn collect_brushable_bindings(
                         let Some(ValueOrParamRef::Param(pr)) = intc.options.get("as") else {
                             continue;
                         };
-                        // A channel no mark draws leaves nothing to publish,
-                        // which `ParseWarning::InteractorChannelMissing` says.
+                        // A channel no mark draws is named to the author by
+                        // `ParseWarning::InteractorChannelMissing`.
                         let pick = if kind.picks_elements() {
                             match pick_source(&p.items, i, intc, path, params) {
                                 Ok(pick) => Some(pick),

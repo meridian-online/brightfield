@@ -35,7 +35,8 @@ const ALLOWED: &[(&str, Option<&str>)] = &[
     ("a brush on a split plot", Some("facet-interval.yaml")),
 ];
 
-/// What `warning` says does nothing, or `None` when it is about something else.
+/// The interaction, input or legend `warning` says has no effect. `None` for a
+/// warning about something else.
 fn unanswered(warning: &ParseWarning) -> Option<String> {
     use ParseWarning as W;
     match warning {

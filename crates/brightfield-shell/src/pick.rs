@@ -1,8 +1,8 @@
 //! What a click, a resting pointer or a swept region picks from the marks a plot
 //! drew, and the clause that makes of it.
 //!
-//! A [`Pick`] holds the rows a mark was drawn from, so nothing is queried to find
-//! what is under the pointer: the elements are placed by the scales on screen
+//! A [`Pick`] holds the rows a mark was drawn from, and finds what is under the
+//! pointer in them without a query: the elements are placed by the scales on screen
 //! ([`brightfield_render::mark::elements`]) and the values are read off their rows.
 
 use arrow::array::{
@@ -73,7 +73,7 @@ impl Pick {
             .collect()
     }
 
-    /// The values of the row nearest `p`, or `None` when none is within reach.
+    /// The values of the row nearest `p` within the pick's reach.
     #[must_use]
     pub fn nearest(&self, scales: &ScaleSet, along: Along, p: kurbo::Point) -> Option<Tuple> {
         let mark = self.mark.as_ref()?;
@@ -108,8 +108,8 @@ impl Pick {
     /// no row, as a region drawn over nothing does.
     ///
     /// Values of one field with no null among them make a
-    /// [`SqlPredicate::Point`], the clause a click on a bar has always
-    /// published, so what is served from a pre-aggregated table still is.
+    /// [`SqlPredicate::Point`], the clause that can be served from a
+    /// pre-aggregated table.
     #[must_use]
     pub fn clause(&self, tuples: Vec<Tuple>) -> SqlPredicate {
         let mut fields = self.fields();

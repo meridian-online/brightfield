@@ -376,8 +376,8 @@ fn render_predicate(predicate: &Predicate, bindings: &mut Vec<Binding>) -> Strin
                 format!("({})", parts.join(" OR "))
             }
         },
-        // No binding to record: every value in these is a literal, so each
-        // renders the way `Display` does.
+        // No binding to record: the values in these are literals, so they
+        // render the way `Display` does.
         Predicate::Cells { .. }
         | Predicate::PointSet { .. }
         | Predicate::Match { .. }
