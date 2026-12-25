@@ -130,7 +130,7 @@ fn closes(mut rest: std::iter::Peekable<std::str::Chars<'_>>, sep: char) -> bool
     let alone = sep == '\t' && matches!(rest.peek(), Some('\t' | '\n' | '\r'));
     let mut blank = true;
     while let Some(c) = rest.next() {
-        if alone && (c == '\t' || (c == '"' && blank)) {
+        if alone && c == '\t' {
             return false;
         }
         if c != '"' {
@@ -140,7 +140,9 @@ fn closes(mut rest: std::iter::Peekable<std::str::Chars<'_>>, sep: char) -> bool
         match rest.peek() {
             Some('"') => {
                 rest.next();
+                blank = false;
             }
+            _ if alone && blank => return false,
             after => return after.is_none_or(|c| *c == sep || matches!(c, '\n' | '\r')),
         }
     }
@@ -471,6 +473,8 @@ mod tests {
         // A cell that starts with a line break is still one cell.
         let table = read("a\tb\n\"\nfoo\"\t1");
         assert_eq!(table.rows(), [["\nfoo", "1"]]);
+        let table = read("a\tb\n\"\n\"\"foo\"\"\"\t1");
+        assert_eq!(table.rows(), [["\n\"foo\"", "1"]]);
         let table = read("a\tb\n\"\"\t\"x\"\n");
         assert_eq!(table.rows(), [["", "x"]]);
     }

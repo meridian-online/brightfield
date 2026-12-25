@@ -11,7 +11,7 @@
 use brightfield_engine::{RowsAudience, RowsView};
 
 use crate::app::ChartDoc;
-use crate::data_grid::{fetch_page, CellInk, CellText, GridColumn};
+use crate::data_grid::{fetch_page, tabulate, CellInk, CellText, GridColumn, Shown};
 use crate::pipeline::LiveDashboard;
 
 /// Copy the cell under the grid's cursor.
@@ -68,9 +68,45 @@ fn stored(cell: &CellText) -> &str {
     }
 }
 
+/// Whether `cell` stands for a value the grid cannot print, such as an object
+/// read from a JSON file.
+fn unprinted(cell: &CellText) -> bool {
+    cell.ink == CellInk::Muted && cell.text == "?"
+}
+
+/// The columns of `rows` that hold a value the grid cannot print.
+fn unprinted_columns<'a>(columns: &'a [GridColumn], rows: &[Vec<CellText>]) -> Vec<&'a str> {
+    columns
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| rows.iter().any(|row| row.get(*at).is_some_and(unprinted)))
+        .map(|(_, column)| column.name.as_str())
+        .collect()
+}
+
 /// `cells` as one line.
 fn line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
     cells.map(field).collect::<Vec<_>>().join("\t")
+}
+
+/// Refuse a copy of `rows`, or of their column `only`, that would hold the
+/// grid's placeholder in place of a value. A preview's page has no other text
+/// for one.
+fn all_printed(
+    columns: &[GridColumn],
+    rows: &[Vec<CellText>],
+    only: Option<usize>,
+) -> Result<(), String> {
+    let only = only.and_then(|col| columns.get(col)).map(|c| &c.name);
+    match unprinted_columns(columns, rows)
+        .into_iter()
+        .find(|name| only.is_none_or(|only| only == name))
+    {
+        Some(name) => Err(format!(
+            "The column {name} holds lists or objects, which cannot be copied from a preview."
+        )),
+        None => Ok(()),
+    }
 }
 
 impl ChartDoc {
@@ -107,9 +143,35 @@ impl ChartDoc {
             .ok_or("Open a table in the grid first.")?
             .session();
         let window = from..total.min(from.saturating_add(limit(columns)));
-        let page = fetch_page(session, mark, window, RowsAudience::Reader, &view)
+        let page = fetch_page(session, mark, window.clone(), RowsAudience::Reader, &view)
             .map_err(|e| e.to_string())?;
-        Ok((page.columns, page.rows, Some(total)))
+        let nested = unprinted_columns(&page.columns, &page.rows);
+        if nested.is_empty() {
+            return Ok((page.columns, page.rows, Some(total)));
+        }
+        // Read again with those columns as the text DuckDB writes them in.
+        let as_text: Vec<String> = nested
+            .into_iter()
+            .map(crate::flat_cast::sql_ident)
+            .map(|name| format!("{name}::VARCHAR AS {name}"))
+            .collect();
+        let sql = session
+            .step_rows_window_view_sql(
+                mark,
+                window.start,
+                window.end.saturating_sub(window.start),
+                RowsAudience::Reader,
+                &view,
+            )
+            .map_err(|e| e.to_string())?;
+        let sql = format!("SELECT * REPLACE ({}) FROM ({sql})", as_text.join(", "));
+        let batches = session
+            .region_reader()
+            .map_err(|e| e.to_string())?
+            .query(&sql)
+            .map_err(|e| e.to_string())?;
+        let (columns, rows) = tabulate(&batches, session.hidden_columns(), &Shown::new());
+        Ok((columns, rows, Some(total)))
     }
 
     /// The text `verb`, one of [`COPY_VERBS`], puts on the clipboard, or why it
@@ -124,7 +186,9 @@ impl ChartDoc {
         let thousands = brightfield_model::profile_model::thousands;
         if matches!(verb, COPY_CELL | COPY_ROW) {
             let at = self.grid_cursor.ok_or(NO_CELL)?;
-            let (_, rows, _) = self.shown_rows(at.row, |_| 1)?;
+            let (columns, rows, _) = self.shown_rows(at.row, |_| 1)?;
+            let only = (verb == COPY_CELL).then_some(at.col);
+            all_printed(&columns, &rows, only)?;
             let row = rows.first().ok_or(NO_CELL)?;
             return Ok(if verb == COPY_ROW {
                 Copied {
@@ -146,6 +210,7 @@ impl ChartDoc {
         if rows.is_empty() {
             return Err("The grid shows no rows to copy.".to_owned());
         }
+        all_printed(&columns, &rows, only)?;
         let kept = |at: usize| only.is_none_or(|col| col == at);
         let mut text = line(
             columns

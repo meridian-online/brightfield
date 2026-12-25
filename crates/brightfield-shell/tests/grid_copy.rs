@@ -168,6 +168,24 @@ fn text_highlighted_in_a_label_is_what_the_copy_key_takes() {
     assert_eq!(text, Some(value));
 }
 
+/// The grid cannot print an object read from JSON, and draws a `?` for it.
+#[test]
+fn an_object_is_copied_as_its_text_and_not_as_the_grids_placeholder() {
+    let dir = scenes::scratch().join("copy-objects");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("people.json");
+    let rows = r#"[{"n": 1, "at": {"town": "Hay", "km": 4}}, {"n": 2, "at": {"town": "Orange", "km": 9}}]"#;
+    std::fs::write(&file, rows).unwrap();
+    let boot = brightfield_shell::window::Boot::data_file(&file.to_string_lossy());
+    let mut win = scenes::Window::open(boot.expect("the file opens"));
+    win.press("cmd-alt-g");
+    win.settle();
+    let copied = win.app.chart_doc_mut().copy_from_grid("copy-rows");
+    let text = copied.expect("the rows copy").text;
+    assert!(text.contains("Hay") && text.contains("Orange"), "{text}");
+    assert!(!text.contains('?'), "{text}");
+}
+
 #[test]
 fn a_copy_key_with_no_cell_says_what_it_needs() {
     let mut win = scenes::data_file();

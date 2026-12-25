@@ -85,7 +85,7 @@ pub(crate) fn raw_name(column: &str) -> String {
 }
 
 /// `name` as a SQL identifier.
-fn sql_ident(name: &str) -> String {
+pub(crate) fn sql_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
