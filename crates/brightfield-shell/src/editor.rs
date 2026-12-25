@@ -1131,10 +1131,12 @@ impl EditorPane {
         if matches!(report, SaveReport::Written | SaveReport::ForcedWrite) {
             if let Some(path) = self.path().map(std::path::Path::to_path_buf) {
                 doc.watch.note_own_write(&path);
-                if doc.spec_path.as_deref() == Some(path.as_path())
-                    && crate::data_file::is_generated_spec(&path)
-                {
-                    doc.note_generated_text_saved();
+                if crate::data_file::is_generated_spec(&path) {
+                    if doc.spec_path.as_deref() == Some(path.as_path()) {
+                        doc.note_generated_text_saved();
+                    } else {
+                        doc.note_text_saved_behind_draft(&path);
+                    }
                 }
             }
             doc.note_editor_saved();
@@ -1178,9 +1180,9 @@ impl Item<ChartDoc> for EditorPane {
         }
         Some(EmptyState::new(
             ICON_EDITOR,
-            "No spec open",
-            "The dashboards that ship with Brightfield are built in, so there \
-             is no spec file to edit here.",
+            "No chart file open",
+            "Open a saved chart to edit its YAML here. The dashboards that \
+             ship with Brightfield are built in, so they have no file to edit.",
         ))
     }
 
@@ -1276,7 +1278,23 @@ impl Item<ChartDoc> for EditorPane {
         // never carried into the new buffer and never written anywhere
         // unasked — it is abandoned with a warning naming the path it was
         // lost from.
-        if let Some(path) = doc.spec_path.clone() {
+        // Under a draft, which has no file, a pane already open stays on the
+        // file of the chart behind it, and follows that chart to the file a
+        // Save wrote it to
+        // (`cmd_s_in_the_editor_under_a_new_chart_writes_the_text_into_the_dashboard`).
+        let behind = doc.behind_draft_path().filter(|_| self.file.is_some());
+        let open = doc.spec_path.as_deref().or(behind).map(PathBuf::from);
+        // A generated file no chart the window holds is drawn from, as after a
+        // move to another table, is let go: text saved into it would reach no
+        // Protocol and no version
+        // (`the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move`).
+        if open.is_none()
+            && !matches!(self.dirty(), Dirty::Edited)
+            && self.path().is_some_and(crate::data_file::is_generated_spec)
+        {
+            self.file = None;
+        }
+        if let Some(path) = open {
             let current = self.file.as_ref().map(|f| f.path.clone());
             if current.as_deref() != Some(path.as_path()) {
                 let abandoned = current.filter(|_| matches!(self.dirty(), Dirty::Edited));

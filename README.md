@@ -6,9 +6,11 @@ GPU-native desktop application for interactive data visualisation over large tab
 
 The goal is a tool that can interactively visualise and explore datasets from thousands to billions of records with fluid, GPU-rendered interactions, without the performance ceiling of browser-based rendering or the overhead of a webview shell — reached today for aggregating marks and not for row-level ones, which is the split [what makes an interaction fast](docs/interaction-speed.md) sets out and [`benchmarks/results/`](benchmarks/results/) measures.
 
+On the `main` branch, this README can describe changes that are not in a release yet. [`CHANGELOG.md`](CHANGELOG.md) says which release each change is in, and the README at a release's tag is the one for that release.
+
 ## Quick Start
 
-Install the released app on macOS with Homebrew. This puts the notarised `Brightfield Studio.app` in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
+Install the released app on macOS with Homebrew. This puts the notarised `Brightfield.app` (`Brightfield Studio.app` from the first release after 0.1.11) in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
 
 ```sh
 brew install meridian-online/tap/brightfield
@@ -17,7 +19,7 @@ brew install meridian-online/tap/brightfield
 brightfield path/to/protocol/arcform.yaml
 ```
 
-The same binary exports a Protocol with no window, for an agent or a script. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
+The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from 0.1.11 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
 
 ```sh
 # The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
@@ -60,12 +62,12 @@ The live window and the headless shot both run on the egui/wgpu stack. macOS (Me
 ## Features
 
 - **Mosaic spec compatibility** — author dashboards as portable YAML/JSON spec files; specs authored for Mosaic's web environment should work unchanged
-- **Reactive params** — single-value variables shared across components; slider, menu, search, and table widgets drive live re-queries
+- **Reactive params** — single-value variables shared across components; slider and menu widgets drive live re-queries
 - **Cross-filtered selections** — first-class query predicates combine filters from multiple interactors across multiple views, with `intersect`, `union`, `single`, and cross-filter resolution
-- **Grammar-of-graphics marks** — dot, bar, rect, cell, text, tick, rule, line, area, density (KDE), regression, geo (GeoJSON), hexbin, contour, raster/heatmap
+- **Grammar-of-graphics marks** — dot, bar, rect, cell, text, rule, line, area, density (KDE), regression, geo (GeoJSON), hexbin, contour, raster/heatmap ([how much of Mosaic's published schema is supported, and which marks are not yet](docs/mosaic-support.md))
 - **Interactive navigation** — pan, zoom, brush (`intervalX/Y/XY`), toggle, nearest-point hover, highlight
 - **Multi-view composition** — `hconcat`, `vconcat`, `hspace`, `vspace` arrange plots, inputs, and legends into dashboards
-- **Query optimisation** — automatic pre-aggregation at pixel resolution, M4 downsampling for line/area marks, result caching, priority queuing. Interaction cost stops tracking row count *where a summary can be pre-computed*: 0.6 to 5.8 ms per gesture at ten million rows on an aggregating mark, against 65.7 to 91.2 ms without one (p50 to p95). [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
+- **Query optimisation** — automatic pre-aggregation at pixel resolution, result caching, and interactions coalesced to the newest, with the query in flight interrupted. Interaction cost stops tracking row count *where a summary can be pre-computed*: 0.6 to 5.8 ms per gesture at ten million rows on an aggregating mark, against 65.7 to 91.2 ms without one (p50 to p95). [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
 - **Direct data loading** — Parquet, CSV, JSON, inline data, and DuckDB database files
 - **Your own files as a model** — a folder of CSV, TSV or Parquet files, an Excel workbook, or a DuckDB or SQLite database opens with each table typed by FineType and cleaned through FineType's casts, and the tables drawn as an [Apache Ossie](https://github.com/apache/ossie) model you reshape
 - **Single native binary** — no webview, no HTTP server, no runtime dependencies beyond system graphics drivers
@@ -119,7 +121,7 @@ The system comprises four layers:
 
 **Query engine.** A Rust equivalent of Mosaic's `mosaic-sql` package. Translates AST marks and encodings into DuckDB-dialect SQL, handling aggregates, window functions, bin calculations, and dynamic parameter substitution via Mosaic's `$param` expression syntax.
 
-**Coordinator.** A Rust equivalent of Mosaic's `mosaic-core` package. Manages reactive params, first-class selections with resolution strategies, SQL-keyed result caching, automatic pre-aggregation, M4 downsampling, and priority queuing for interactive vs background queries. Data flows as Arrow record batches via `duckdb-rs`, staying in Rust memory throughout.
+**Coordinator.** A Rust equivalent of Mosaic's `mosaic-core` package. Manages reactive params, first-class selections with resolution strategies, SQL-keyed result caching, automatic pre-aggregation, and an interaction loop that coalesces a backlog to the newest interaction and interrupts the query in flight. Data flows as Arrow record batches via `duckdb-rs`, staying in Rust memory throughout.
 
 **Renderer.** A framework-free `brightfield-render` crate turns marks, scales (linear/log/sqrt/band/ordinal/time/colour), axes, legends, interactors, and layout primitives into a [Vello](https://github.com/linebender/vello) `Scene` — no UI-framework dependency, so the same scene builder feeds both the live window and the headless PNG path. The egui/eframe shell (`brightfield-shell`) rasterises the Vello scene on the shared wgpu device and presents it, wiring pointer events into the interaction transitions. Text is shaped and rendered with [skrifa](https://github.com/googlefonts/fontations).
 
@@ -202,7 +204,7 @@ Brightfield opens Protocols, not files. The Protocol is the native file format o
 
 Hugh's rulings on the keys: `l` and `Enter` are one action, as his own yazi's smart-enter binds `l`; a join is accepted by key, since he expected one where the prototype took a click, with `j` `k` between joins and `Space` accepting as it marks a file; and `a` adds a whole folder without going into it. Every key also has a click, for the stranger who has not learnt them: a row is clicked to move to it and double-clicked as `Enter`, a join is clicked as `Space` on it, and the keys the focused column answers stand along the browser's foot, where a click on one does what the key does. The keys live in the key registry's own browser context, so they do not fire while a text field holds the keyboard and do not collide with the chart's own `Space`, `a` and `v`; each is a default that a keymap file will let an explorer change, as Hugh ruled, which is separate work.
 
-Marks follow yazi: they survive a change of folder, and with files marked, `a` or `Enter` on a file adds the marks. Text typed after `/` that holds no `*`, `?` or `/` is a name to find: the list keeps the folder's own rows whose names hold it, ignoring case, and `a` and `Enter` act on the row under the cursor as they do in the whole folder. `s` puts the most recently modified first, folders among the files, so a file just downloaded is at the top; the order holds from folder to folder and for a glob's matches until `s` is pressed again. A glob takes `*` and `?` within a name and `**` across folders, ignores case and matches data files only. Its walk stops after 2,000 folders, and a glob that stopped refuses the add and asks for a narrower one, so a partial set is never written; a glob's matches are added each as its own source. `Tab` and `g t` reach the canvas only while a folder with proposed joins is previewed as its canvas. An add is kept in the Protocol at once, with no Save, and carries only the joins accepted on that folder's canvas; a table added beside one of the same name takes `_2`, and its accepted joins follow the new name. The browser closes when the Protocol it adds to is replaced. `o`, to organise an open Protocol's joins with dovetail as the browser's canvas does a folder's, is planned and not built yet.
+Marks follow yazi: they survive a change of folder, and with files marked, `a` or `Enter` on a file adds the marks. Text typed after `/` that holds no `*`, `?` or `/` is a name to find: the list keeps the folder's own rows whose names hold it, ignoring case, and `a` and `Enter` act on the row under the cursor as they do in the whole folder. `s` puts the most recently modified first, folders among the files, so a file just downloaded is at the top; the order holds from folder to folder and for a glob's matches until `s` is pressed again. A glob takes `*` and `?` within a name and `**` across folders, ignores case and matches data files only. Its walk stops after 2,000 folders, and a glob that stopped refuses the add and asks for a narrower one, so a partial set is never written; a glob's matches are added each as its own source. `Tab` and `g t` reach the canvas only while a folder with proposed joins is previewed as its canvas. An add is kept in the Protocol at once, with no Save, and carries only the joins accepted on that folder's canvas; a table added beside one of the same name takes `_2`, and its accepted joins follow the new name. The browser closes when the Protocol it adds to is replaced.
 
 **Organising a Protocol's joins.** `o` on a Protocol's spine or graph opens a sheet over the joins its model holds: the Protocol's tables down the left, one curve per join, and a row per join, every key column shown on each side, so a join on two columns reads `orders.customer_id, region → customers.id, region`. A join that is part of the model opens ticked and reads "kept"; a possible join dovetail proposed and the explorer has not kept opens unticked and reads "proposed", the same test the model pane uses to offer Keep. The keys are the sources browser's canvas keys: `j` `k` between joins, `Space` or a click on a row to tick or untick, `Enter` (or `l`, or `a`) to apply, and `Esc` or a click on the backdrop to close changing nothing. A Protocol of fewer than two tables has no joins to organise, and `o` says so in a toast. The Protocol palette lists the verb as `organise-joins`, but that palette is drawn over the graph, which holds the canvas only for a Protocol of one source; over several the model pane holds it, and its own palette lists the model's verbs, so there the sheet is reached by `o` with the spine holding the keys. Applying makes the model pane's own Keep or Drop for each changed join, reported in a toast as the pane's buttons report them: a proposal ticked is kept as the explorer's, and a join unticked is dropped to the model's rejected joins. The changes are applied in order and saved with one save and one run of the Protocol, so organising several joins at once runs arc once. A drop the model refuses, such as the only join folding one table into another, is reported and the other changes still land. The sheet adds no join, changes no keys, brings back no rejected join and runs no new discovery.
 
@@ -322,7 +324,7 @@ Every command is one entry in the key registry (`crates/brightfield-keys`): its 
 - **On macOS the menus are native, and they claim no key.** An item shows its command's key, or a chord written after its title ("Remove step  D D"), and the menus answer AppKit that none of them has a key equivalent for an event. So each key keeps the one path it had, through the window's own handlers: a letter typed into a text field is typed, and ⌘S with the YAML editor holding the keys is the editor's. The cost is that Minimize carries no working ⌘M. As a menu opens, its items are greyed from what the window last published, with the command's sentence as the tooltip. The Brightfield menu is the app menu winit makes, with Preferences… and Quit routed to the window as before.
 - **On a host with no menu bar, the mark in the title band opens the same menus,** on the front door too, with keys written as that host writes them (Ctrl+O). There the mark cannot also lead home, so Home is the File menu's third item and ⇧⌘H. On macOS the mark still goes home.
 - **A command chosen from a menu goes to the window on its open queue,** as a file opened from the Finder does, and is applied with the frame's own requests. The window performs it where it is available and says its sentence in a toast where it is not. A command chosen under the palette, the Keys sheet or quick open closes that picker first. While a sheet waits on an answer (Preferences, the sources browser, the close question) each menu item is greyed with one sentence and a chosen command is dropped, except Quit and Save, whose keys are read under a sheet too; Save stands down under the close question, which asks about saving itself.
-- **Every key the Keys sheet lists reaches a handler.** The window records the command each key performed, and `tests/keys_answered.rs` presses every binding of a built command, in each of the eight contexts a binding can name, in a window where the command can act; it fails on a key no handler took, and on a context no sweep presses. Four listed keys reached nothing before this and are wired: ⌘⇧P opens the palette Space opens, ⌘⇧U stops trusting the open Protocol, ⌘⇧R reads its data file again, and Esc lets go of the chart's selection, after an overlay, a field holding the keyboard and the shelf have had the key. `tests/menu_commands.rs` chooses every menu command where it is available and fails on one nothing performed.
+- **Every key the Keys sheet lists reaches a handler.** The window records the command each key performed, and `tests/keys_answered.rs` presses every binding of a built command, in each of the contexts a binding can name, in a window where the command can act; it fails on a key no handler took, and on a context no sweep presses. Four listed keys reached nothing before this and are wired: ⌘⇧P opens the palette Space opens, ⌘⇧U stops trusting the open Protocol, ⌘⇧R reads its data file again, and Esc lets go of the chart's selection, after an overlay, a field holding the keyboard and the shelf have had the key. `tests/menu_commands.rs` chooses every menu command where it is available and fails on one nothing performed.
 - **A command whose feature is not built is reserved, and is on no menu and not in the Keys sheet.** Reserved today: the chart's mark verbs and its colour scheme cycle (editing a chart from the keys), the moves between a chart's plots (a focus that moves between them), and presentation, the spec reload and the gallery (the workspace shell). A reserved verb binds no key, so its old key is free. A command joins the menus when the feature behind it is built.
 
 ## Platform Support
@@ -362,8 +364,9 @@ scripts/package.sh
 scripts/verify-airgapped.sh dist/brightfield-*.tar.gz
 ```
 
-The tarball contains the binary, LICENSE, a README and the self-contained
-examples — everything its own verification opens. Tag pushes run the same
+The tarball contains the binary, `LICENSE`, the third-party notices in `licenses/`,
+a README, the DuckDB engine, the FineType bundle and the examples: everything its
+own verification opens. Tag pushes run the same
 `package.sh` per target in CI (`.github/workflows/release.yml`) and lift the
 results onto a GitHub release; the `<tool>-<version>-<target>.tar.gz` +
 `.sha256` asset naming is the contract the `install.meridian.online`
@@ -373,7 +376,7 @@ A release tag is `v` and three numbers, and it must match `version` in `crates/b
 
 ### Editions and the Mac App Store
 
-Brightfield ships two desktop editions from the same code base, both free and MIT-licensed, differing in what they may run:
+Brightfield ships two desktop editions from the same code base, both free and MIT-licensed, differing in what they may run. The Mac App Store edition is not in the Store yet; install Brightfield Studio with Homebrew or the `.dmg`.
 
 | Edition | Channel | Bundle ID | What it runs |
 | --- | --- | --- | --- |
@@ -436,7 +439,7 @@ The three libraries are designed to compose: Arcform prepares data, FineType typ
 Brightfield's look — every colour, gap, radius, and the egui `Style`/`Visuals`/font
 bridge — comes from the [Meridian design system](https://github.com/meridian-online/design),
 consumed as two git dependencies: `meridian-design` (the framework-neutral tokens) and
-`meridian-egui` (the egui emitter). Both are pinned in the crates that use them.
+`meridian-egui` (the egui emitter). Both are pinned once, in the workspace root `Cargo.toml`, and the crates that use them inherit that entry.
 
 To iterate on a token or the theme bridge without a publish-and-bump round trip, clone the
 design repo **beside** this one so the two sit side by side:
@@ -447,11 +450,11 @@ meridian-online/
   design/           ← git clone of meridian-online/design
 ```
 
-The workspace root `Cargo.toml` carries a `[patch."https://github.com/meridian-online/design"]`
-section that redirects both crates to `../design/meridian-design` and `../design/meridian-egui`.
-With the sibling clone present, a change there is picked up on the next `cargo build` here.
-(`meridian-egui` is a newer crate; until it is published, the patch is also what makes it
-resolve at all, so the sibling checkout is required to build a branch that depends on it.)
+Both crates resolve from the git revision the workspace root `Cargo.toml` pins, so no sibling
+clone is needed to build. To work on the two together, add a local, uncommitted
+`[patch."https://github.com/meridian-online/design"]` section there that redirects both crates to
+`../design/meridian-design` and `../design/meridian-egui`. A change in the clone is then picked
+up on the next `cargo build` here.
 
 The fastest way to *see* a design-system change in context is the in-app gallery: run the
 shell with `BRIGHTFIELD_GALLERY=1` and a **Gallery** tab joins the chart view, rendering

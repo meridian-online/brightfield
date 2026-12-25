@@ -932,7 +932,7 @@ impl Session {
         limit: u64,
     ) -> String {
         if self.stored_row_order {
-            if let Some(source) = rows_source(&self.spec, index) {
+            if let Some(source) = rows_source(&self.spec, index, Some(&self.param_state)) {
                 return stored_order_window_sql(rows_sql, source, offset, limit);
             }
         }

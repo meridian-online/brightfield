@@ -52,6 +52,15 @@ pub enum ParseWarning {
         key: String,
     },
 
+    /// A `data:` entry sets a loading option that what it loads does not use
+    /// ([`crate::source_options::unused_source_options`]).
+    UnusedDataOption {
+        /// The entry's name under `data:`.
+        source: String,
+        /// The option's key.
+        key: String,
+    },
+
     /// A known-but-unimplemented mark / interactor / input / component /
     /// legend-channel name was encountered. Parse produced an AST stub with
     /// `ImplStatus::Unimplemented` or `Planned`.
@@ -91,7 +100,8 @@ pub enum ParseWarning {
     },
 
     /// An interactor's `as:` references a param name that is not declared
-    /// in `params:`. Non-fatal because Mosaic may create selections implicitly.
+    /// in `params:` and that nothing filters by or highlights on. Non-fatal
+    /// because the interactor makes the selection, as it does in Mosaic.
     InteractorBindingMissing {
         /// The undeclared param name.
         name: String,
@@ -835,6 +845,11 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The setting `{key}` under `{path}` is not recognised, so Brightfield ignored it."
             ),
+            Self::UnusedDataOption { source, key } => write!(
+                f,
+                "The setting `{key}` has no effect on the data `{source}`, so Brightfield ignored \
+                 it."
+            ),
             Self::Unimplemented { name, surface, .. } => write!(
                 f,
                 "The {} `{name}` is not supported yet, so it was not drawn.",
@@ -1189,6 +1204,10 @@ mod tests {
                 path: s("meta"),
                 key: s("credit"),
             },
+            W::UnusedDataOption {
+                source: s("orders"),
+                key: s("where"),
+            },
             W::Unimplemented {
                 name: s("voronoi"),
                 surface: NameSurface::Mark,
@@ -1356,7 +1375,7 @@ mod tests {
         let all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 47, "one of each variant");
+        assert_eq!(all.len(), 48, "one of each variant");
         for warning in &all {
             let said = warning.to_string();
             let first = said.chars().next().expect("a sentence");

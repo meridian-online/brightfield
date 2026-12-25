@@ -74,7 +74,7 @@ Brightfield ships 12 typed, allowlisted events. Every event name and property va
 | `lake_dataset_opened` | When a dataset hosted on `openlake.meridian.online` is opened. | `dataset` (published `<collection>/<dataset>` slug from `openlake.meridian.online`, never arbitrary user URLs) |
 | `chart_exported` | When a chart image is exported. | None |
 
-Planned future additions not yet shipped: `share_used` (will be added when Share lands) and optional Meridian account linking (will wait until sign-in exists in Brightfield).
+Planned future additions not yet shipped: `share_used` (Share shipped in 0.1.10 without it) and optional Meridian account linking (will wait until sign-in exists in Brightfield).
 
 ## What is never sent
 

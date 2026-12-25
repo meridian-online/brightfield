@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::ast::{
     AggregateFunc, BinOperand, Component, DataSource, DataSourceKind, Input, Interactor, Mark,
@@ -365,9 +365,18 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
     // so subscribing on other extras would trigger re-executions that change
     // nothing; scope the walk to `filter`.
     if let Some(crate::ast::MarkData::From {
-        filter_by, extras, ..
+        source,
+        filter_by,
+        extras,
     }) = &mark.data
     {
+        // `from: $param`: another value is another table.
+        if let Some(name) = crate::ast::table_param(source) {
+            graph
+                .entry(name.to_string())
+                .or_default()
+                .push(ComponentPath(mark_path.clone()));
+        }
         if let Some(pr) = filter_by {
             graph
                 .entry(pr.0.clone())
@@ -744,16 +753,17 @@ fn check_type_mismatches_in(
 // ---------------------------------------------------------------------------
 
 /// Collect all param/selection names that are created by `as:` bindings
-/// on interactors and input widgets (implicit param creation in Mosaic).
-fn collect_as_bound_names(spec: &Spec) -> HashSet<String> {
-    let mut names = HashSet::new();
+/// on interactors and input widgets (implicit param creation in Mosaic), in
+/// the order the file binds them.
+fn collect_as_bound_names(spec: &Spec) -> IndexSet<String> {
+    let mut names = IndexSet::new();
     if let Some(root) = &spec.root {
         collect_as_names(root, &mut names);
     }
     names
 }
 
-fn collect_as_names(component: &Component, names: &mut HashSet<String>) {
+fn collect_as_names(component: &Component, names: &mut IndexSet<String>) {
     match component {
         Component::Interactor(i) => {
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
@@ -777,6 +787,23 @@ fn collect_as_names(component: &Component, names: &mut HashSet<String>) {
         }
         _ => {}
     }
+}
+
+/// The selections an `as:` makes without a `params:` entry and that a mark or
+/// an input filters by, in the order the file binds them. One a highlight
+/// alone reads is left out: it dims rows and filters none.
+#[must_use]
+pub fn undeclared_filter_selections(spec: &Spec) -> Vec<String> {
+    let bound = collect_as_bound_names(spec);
+    let known: HashSet<String> = bound.iter().cloned().collect();
+    let mut filtered = SelectionSubscriberGraph::new();
+    if let Some(root) = &spec.root {
+        collect_selection_subscribers(root, "root", &known, &mut filtered);
+    }
+    bound
+        .into_iter()
+        .filter(|name| !spec.params.contains_key(name) && filtered.contains_key(name))
+        .collect()
 }
 
 /// Validate that every `filterBy` reference in the component tree points to
@@ -1124,6 +1151,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
         return None;
     };
+    // A `select:` is SQL, so what it leaves is for DuckDB to say.
+    if ds.extras.contains_key("select") {
+        return None;
+    }
     match rows.first()? {
         SpecValue::Object(first) => Some(first.keys().cloned().collect()),
         SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
@@ -1313,12 +1344,43 @@ pub struct InteractorBinding {
 
 /// Validate interactor `as:` bindings and collect warnings for missing or
 /// non-selection targets.
+///
+/// An undeclared target is a selection the interactor makes, as it is in
+/// Mosaic, so it is missing only when no mark or input filters by it and no
+/// highlight reads it: then the name is most likely misspelt.
 pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
     let mut warnings = Vec::new();
     if let Some(root) = &spec.root {
         validate_interactor_bindings_in(root, &spec.params, "root", &mut warnings);
     }
+    let subscribers = build_selection_subscriber_graph(spec);
+    warnings.retain(|warning| match warning {
+        ParseWarning::InteractorBindingMissing { name } => {
+            subscribers.get(name).is_none_or(Vec::is_empty)
+                && !spec
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| highlight_names(root, name))
+        }
+        _ => true,
+    });
     warnings
+}
+
+/// Whether a plot's `highlight` names `selection`, whether or not the plot has
+/// a mark that can dim for it. A name a highlight reads is not misspelt, which
+/// is what this answers. Whether the highlight can act is a separate check, and
+/// one that warns of aggregating marks and not of a plain line.
+fn highlight_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Plot(p) => {
+            plot_highlight_by(&p.items).is_some_and(|by| by.0 == selection)
+                || p.items.iter().any(|c| highlight_names(c, selection))
+        }
+        Component::HConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        Component::VConcat(c) => c.items.iter().any(|c| highlight_names(c, selection)),
+        _ => false,
+    }
 }
 
 fn validate_interactor_bindings_in(
@@ -1767,9 +1829,9 @@ impl From<&BinOperand> for ChannelField {
 /// expression. The private `positional_column` in this module states why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelColumns {
-    /// Field for the x channel (the first child mark's `x:` slot).
+    /// Field for the x channel (the first child mark whose `x:` names one).
     pub x: Option<ChannelField>,
-    /// Field for the y channel (the first child mark's `y:` slot).
+    /// Field for the y channel (the first child mark whose `y:` names one).
     pub y: Option<ChannelField>,
 }
 
@@ -1791,13 +1853,13 @@ pub struct BrushableBinding {
     pub selection: String,
     /// Brush kind.
     pub kind: BrushKind,
-    /// Resolved x/y channel columns from the parent plot's first child mark.
+    /// Resolved x/y channel columns of the parent plot's marks.
     pub channels: ChannelColumns,
 }
 
 /// Walk the spec tree and build the list of brushable interactor bindings.
 /// Each `(Plot, brushable Interactor)` pair produces one entry; the parent
-/// plot's first child Mark's `x:` and `y:` options become the channels.
+/// plot's child marks' `x:` and `y:` options become the channels.
 pub fn build_brushable_bindings(spec: &Spec) -> Vec<BrushableBinding> {
     let mut bindings = Vec::new();
     if let Some(root) = &spec.root {
@@ -1813,10 +1875,10 @@ fn collect_brushable_bindings(
 ) {
     match component {
         Component::Plot(p) => {
-            // Resolve channels once per plot from the first child Mark.
+            // Resolve channels once per plot from its child marks.
             // Channels are shared across all brushable interactors in this
             // plot — they describe the plot's data axes, not the interactor's.
-            let channels = first_mark_channels(&p.items);
+            let channels = axis_columns(&p.items);
             // A projection whose two axes do not invert separately gets no
             // interval brush. `axis_interval` (brightfield-shell) inverts each
             // axis's pixel independently to build `column BETWEEN lo AND hi`;
@@ -1906,26 +1968,29 @@ fn collect_brushable_bindings(
     }
 }
 
-/// Inspect the first `Mark` child of a plot's items list and pull its `x:`
-/// and `y:` channel options. Skips non-mark items (interactors, legends), and
-/// `geo` marks, whose outlines carry no `x` or `y` channel: the countries drawn
-/// behind a map's points leave the brush the points' columns
+/// The columns a plot's axes carry: for each axis, the column of the first
+/// `Mark` child that names one on it (see [`positional_column`]).
+///
+/// Each axis is looked up on its own, so a mark that names no column, such as a
+/// `frame`, or names one on the other axis alone, leaves the axis to a later
+/// mark (`a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it`,
+/// `a_brush_looks_up_each_axis_on_its_own`).
+///
+/// Skips non-mark items (interactors, legends), and `geo` marks, whose outlines
+/// carry no `x` or `y` channel: the countries drawn behind a map's points leave
+/// the brush the points' columns
 /// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
-/// Returns empty `ChannelColumns` when there is no such mark, or when neither
-/// positional channel resolves to a column (see [`positional_column`]).
-fn first_mark_channels(items: &[Component]) -> ChannelColumns {
-    for item in items {
-        if let Component::Mark(m) = item {
-            if m.kind == MarkKind::Geo {
-                continue;
-            }
-            return ChannelColumns {
-                x: positional_column(m, "x"),
-                y: positional_column(m, "y"),
-            };
-        }
+fn axis_columns(items: &[Component]) -> ChannelColumns {
+    let first = |key: &str| {
+        items.iter().find_map(|item| match item {
+            Component::Mark(m) if m.kind != MarkKind::Geo => positional_column(m, key),
+            _ => None,
+        })
+    };
+    ChannelColumns {
+        x: first("x"),
+        y: first("y"),
     }
-    ChannelColumns::default()
 }
 
 /// The data field a **positional** channel's pixels invert to: the column
@@ -2001,18 +2066,24 @@ pub struct LegendBinding {
     /// Selection name the legend writes to (`as: $sel` → `"sel"`).
     pub selection: String,
     /// The colour column category predicates compare against, resolved from
-    /// the `for:` plot's first mark's `fill:` (else `stroke:`) channel.
+    /// the `fill:` (else `stroke:`) channel of the `for:` plot's first mark
+    /// that names a column there.
     pub colour_column: String,
 }
 
-/// The colour column of a plot's FIRST mark child: its `fill:` channel,
-/// falling back to `stroke:` (fill takes precedence, mirroring the app
-/// resolver's `colour_scale_of`). String-valued options only — a literal or
-/// param-bound colour channel is not a data column, so no binding forms.
+/// The colour column of a plot: that of its first mark that has one, its
+/// `fill:` channel before its `stroke:`. A colour written out
+/// (`stroke: '#ccc'`) or bound to a param is not a data column, so a mark with
+/// nothing else, such as a frame drawn first, is passed over.
 fn plot_colour_column(plot: &crate::ast::PlotNode) -> Option<String> {
     for item in &plot.items {
         if let Component::Mark(m) = item {
-            return option_string(m, "fill").or_else(|| option_string(m, "stroke"));
+            let column = ["fill", "stroke"].into_iter().find_map(|channel| {
+                option_string(m, channel).filter(|name| !crate::vocab::is_colour_literal(name))
+            });
+            if column.is_some() {
+                return column;
+            }
         }
     }
     None
@@ -2025,7 +2096,7 @@ fn plot_colour_column(plot: &crate::ast::PlotNode) -> Option<String> {
 /// attribute (last-wins on a duplicate name, matching the resolver); an
 /// absent `for:` falls back to the dashboard's sole colour-encoded plot; a
 /// non-literal `for:` (a param) never binds. "Colour-encoded" here means the
-/// plot's first mark carries a string `fill:`/`stroke:` column — the static
+/// plot has a mark whose `fill:` or `stroke:` names a column — the static
 /// mirror of the resolver's live colour-scale check.
 ///
 /// The `as:` target is validated against `spec.params`: only a declared
@@ -2791,6 +2862,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
 
     // Type mismatch warnings.
     warnings.extend(check_param_type_mismatches(spec));
+
+    // A loading option under `data:` that the source's reader does not use.
+    warnings.extend(crate::source_options::unused_source_options(spec));
 
     // A plot whose file asks for a scale this build does not draw.
     warnings.extend(check_undrawn_scales(spec));
@@ -3773,6 +3847,40 @@ plot:
         );
     }
 
+    /// An undeclared selection a mark filters by or highlights on is a working
+    /// one, so nothing is said about it.
+    #[test]
+    fn an_undeclared_selection_something_reads_raises_nothing() {
+        for reader in [
+            "  - mark: dot\n    data: { from: t, filterBy: $brush }\n    x: delay\n",
+            "  - mark: dot\n    data: { from: t }\n    x: delay\n  - select: highlight\n    by: $brush\n",
+        ] {
+            let yaml = format!("plot:\n{reader}  - select: intervalX\n    as: $brush\n");
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+            assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+        }
+    }
+
+    #[test]
+    fn an_undeclared_selection_a_heatmap_highlight_reads_is_not_missing() {
+        let yaml = "plot:\n  - mark: heatmap\n    data: { from: t }\n    x: delay\n    y: dist\n  - select: intervalX\n    as: $brush\n  - select: highlight\n    by: $brush\n";
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let warnings = analyse_spec(&out.spec).expect("analysis succeeds").warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::HighlightOnAggregate { .. })),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::InteractorBindingMissing { .. })),
+            "{warnings:?}"
+        );
+    }
+
     // interactor as: value param → warning
     #[test]
     fn interactor_binding_non_selection() {
@@ -3988,6 +4096,51 @@ plot:
                 Some(ChannelField::Column("latitude".into()))
             )
         );
+    }
+
+    /// The columns a brush on a plot of `marks` sweeps, as `(x, y)` names.
+    fn swept(marks: &str) -> (Option<String>, Option<String>) {
+        let yaml = format!(
+            "params:\n  sel: {{ select: crossfilter }}\nplot:\n{marks}  \
+             - {{ select: intervalXY, as: $sel }}\n"
+        );
+        let bindings =
+            build_brushable_bindings(&parse_spec(&yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        let name = |field: &Option<ChannelField>| field.as_ref().map(|f| f.name().to_string());
+        (name(&bindings[0].channels.x), name(&bindings[0].channels.y))
+    }
+
+    /// A frame is drawn around a plot's marks and names no column, so a brush over one sweeps
+    /// the columns of the marks inside it.
+    #[test]
+    fn a_brush_over_a_frame_reads_the_columns_of_the_marks_inside_it() {
+        assert_eq!(
+            swept(
+                "  - { mark: frame, stroke: '#ccc' }\n  \
+                 - { mark: dot, data: { from: t }, x: bill_length, y: body_mass }\n"
+            ),
+            (Some("bill_length".into()), Some("body_mass".into()))
+        );
+    }
+
+    /// Each axis is looked up on its own, so a mark that names a column on one axis alone
+    /// leaves the other to a later mark, and the first mark to name an axis keeps it.
+    #[test]
+    fn a_brush_looks_up_each_axis_on_its_own() {
+        assert_eq!(
+            swept(
+                "  - { mark: ruleX, data: { from: t }, x: day }\n  \
+                 - { mark: dot, data: { from: t }, x: other, y: price }\n"
+            ),
+            (Some("day".into()), Some("price".into()))
+        );
+    }
+
+    /// A plot whose marks name no column on an axis has nothing there to sweep.
+    #[test]
+    fn a_brush_over_marks_with_no_columns_reads_none() {
+        assert_eq!(swept("  - { mark: frame }\n"), (None, None));
     }
 
     #[test]
@@ -4423,6 +4576,39 @@ hconcat:
             subs.iter().all(|p| !p.0.contains("/legend")),
             "regression: `as:` must not wire the legend as a subscriber: {subs:?}"
         );
+    }
+
+    /// A colour written out is not a column: the legend filters by the first
+    /// mark that has one, past a frame drawn first in grey.
+    #[test]
+    fn a_legend_passes_over_a_mark_with_only_a_written_colour() {
+        let yaml = r##"
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - name: scatter
+    plot:
+    - mark: frame
+      stroke: "#ccc"
+    - mark: dot
+      data: { from: t }
+      x: x
+      y: y
+      fill: steelblue
+      stroke: version
+  - legend: color
+    for: scatter
+    as: $sel
+"##;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert_eq!(analysis.legend_bindings.len(), 1);
+        assert_eq!(analysis.legend_bindings[0].colour_column, "version");
+
+        let uncoloured = yaml.replace("stroke: version", "stroke: gray");
+        let out = parse_spec(&uncoloured, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis succeeds");
+        assert!(analysis.legend_bindings.is_empty());
     }
 
     /// For:-resolution matches resolve_legends semantics: with
