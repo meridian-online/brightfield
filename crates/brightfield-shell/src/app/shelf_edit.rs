@@ -121,6 +121,8 @@ struct PageLoad {
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
+    /// The pictures already read, which the rebuilt page draws from too.
+    pictures: crate::pictures::PictureStore,
     placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     named_chart_paths: Vec<String>,
     /// The grid's `where`, as the page's selections hold it
@@ -139,6 +141,7 @@ fn load_page(load: PageLoad) -> LoadedPage {
         live.set_viewport(load.viewport);
         live.set_mode(load.mode);
         live.set_region_columns(load.region_columns);
+        live.set_pictures(load.pictures);
         live.set_named_chart_paths(load.named_chart_paths);
         let _ = live.set_plot_placements(load.placements);
         live.present_holding(load.clauses)
@@ -852,6 +855,7 @@ impl ChartDoc {
         // The open profiled the table once; the spec's edit did not change it,
         // so the region names keep reading the columns as typed.
         let region_columns = live.region_columns().to_vec();
+        let pictures = live.pictures().clone();
         // The base the FIRST load resolved this spec's relative `file:` sources
         // against, carried on the dashboard itself — see
         // [`LiveDashboard::base_dir`]. NOT the parent of `spec_path`, which for
@@ -869,6 +873,7 @@ impl ChartDoc {
             viewport,
             mode,
             region_columns,
+            pictures,
             placements,
             named_chart_paths,
             clauses,
@@ -1252,6 +1257,7 @@ impl ChartDoc {
         let viewport = live.viewport();
         let mode = live.mode();
         let region_columns = live.region_columns().to_vec();
+        let pictures = live.pictures().clone();
         let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
@@ -1264,6 +1270,7 @@ impl ChartDoc {
                 viewport,
                 mode,
                 region_columns,
+                pictures,
                 placements,
                 named_chart_paths,
                 clauses,
@@ -2052,6 +2059,7 @@ impl ChartDoc {
         let viewport = live.viewport();
         let mode = live.mode();
         let region_columns = live.region_columns().to_vec();
+        let pictures = live.pictures().clone();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
         let clauses = self.grid_clauses_for(&spec);
@@ -2063,6 +2071,7 @@ impl ChartDoc {
                 viewport,
                 mode,
                 region_columns,
+                pictures,
                 placements,
                 named_chart_paths,
                 clauses,

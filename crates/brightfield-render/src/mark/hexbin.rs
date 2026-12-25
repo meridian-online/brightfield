@@ -68,8 +68,8 @@ impl HexbinRenderer {
 }
 
 impl MarkRenderer for HexbinRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Fill)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill]
     }
 
     fn render(

@@ -132,19 +132,26 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
 | `cell.rs` | `CellRenderer` (`cell` categorical grid). |
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
+| `delaunay.rs` | `DelaunayRenderer` (`voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink` and `hull`), over the triangulation in `src/delaunay.rs`. |
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
+| `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
 | `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
+| `image.rs` | `ImageRenderer` (`image`), `Picture`, `Pictures`, and `Fit` (`preserveAspectRatio`). |
 | `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
+| `pixel_grid.rs` | `PixelGridRenderer` (`denseLine` and `rasterTile`) and the smoothing of their cells. |
 | `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
 | `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
 | `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
 | `regression.rs` | `RegressionRenderer` (`regressionY` and `regressionX`) and confidence-band drawing. |
 | `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
+| `specialist.rs` | `SpecialistOptions`, where a row is placed (`places`) and its ink, shared by the marks above and below. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
+| `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |
+| `waffle.rs` | `WaffleRenderer` (`waffleX` and `waffleY`). |
 
 `crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its four child modules under `crates/brightfield-render/src/scale/` hold:
 
@@ -256,6 +263,8 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
 | `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
 | `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
+
+In `crates/brightfield-shell/src/pipeline.rs`, private `OneShot` groups what a page composed once is loaded and drawn with for `compose_with`.
 
 In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` groups the read-only composition inputs shared by one-shot `compose_with` and `LiveDashboard::present` into `compose_from_results` (keeping `&mut PlotPins` and `&mut Option<Vec<RightBand>>` as explicit mutable parameters), and private `PlotAxisSettings` groups the five resolved per-plot axis instruction values checked by `inert_axis_instructions`.
 

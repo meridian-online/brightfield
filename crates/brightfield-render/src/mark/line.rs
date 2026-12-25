@@ -36,8 +36,8 @@ pub struct LineRenderer {
 }
 
 impl MarkRenderer for LineRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Stroke)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Stroke]
     }
 
     /// Put a number `stroke` column on a sequential ramp.

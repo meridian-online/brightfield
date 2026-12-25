@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use brightfield_conformance::AdvisoryKind;
 use meridian_egui::{Notification, NotificationId, Severity};
 
 use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry};
@@ -17,7 +18,10 @@ const READING_REFUSED_REMEDY: &str = "Fix arcform.yaml, then open the Protocol a
 /// (raised as the window opens a Protocol, and after its runs).
 pub const REFUSED_BANNER: &str = "refused-access";
 
-/// That banner's title.
+/// The banner over a chart some of whose pictures were not drawn.
+const PICTURES_BANNER: &str = "chart-pictures";
+
+/// The title of [`REFUSED_BANNER`].
 pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
 
 impl MeridianApp {
@@ -28,7 +32,7 @@ impl MeridianApp {
     /// its plain name where it has one and its Mosaic **wire name**, the
     /// string the reader wrote in their own file and can search for. Its body
     /// says what that costs, and how often the file uses it when that is more
-    /// than once. Nine `voronoi` marks are one problem, so nine occurrences
+    /// than once. Nine `rule` marks are one problem, so nine occurrences
     /// make one banner; two different features are two problems and make two.
     ///
     /// Then one banner carrying every advisory: the parse and analysis
@@ -53,6 +57,9 @@ impl MeridianApp {
         // narrow, since any fault-free frame resets it, but free to close here
         // beside the banners it travels with.
         self.last_chart_fault = None;
+        self.last_pictures_note = None;
+        self.notifications
+            .dismiss(NotificationId::new(PICTURES_BANNER));
         let diagnostics = self.charts.doc.composed.diagnostics.clone();
         let document = diagnostics
             .source
@@ -86,6 +93,10 @@ impl MeridianApp {
 
         let mut lines: Vec<String> = Vec::new();
         for d in diagnostics.advisory() {
+            // Said by a banner of its own (`say_pictures_left_out`).
+            if d.advisory_kind == Some(AdvisoryKind::Pictures) {
+                continue;
+            }
             let line = d.to_string();
             if !lines.contains(&line) {
                 lines.push(line);
@@ -159,6 +170,36 @@ impl MeridianApp {
         }
         self.check_banners = active_ids;
         self.last_check_state = current;
+    }
+
+    /// Raise a banner for pictures an `image` mark could not draw, and take it
+    /// down once there are none. A picture is read after its chart is drawn, so
+    /// this is read each frame and not at the load. A note already said and
+    /// dismissed is not said again until it says something else.
+    pub(super) fn say_pictures_left_out(&mut self) {
+        let id = NotificationId::new(PICTURES_BANNER);
+        let note = self
+            .charts
+            .doc
+            .composed
+            .diagnostics
+            .diagnostics
+            .iter()
+            .find(|d| d.advisory_kind == Some(AdvisoryKind::Pictures))
+            .map(ToString::to_string);
+        if note == self.last_pictures_note {
+            return;
+        }
+        match &note {
+            Some(said) => self.notifications.raise(
+                Notification::new(id, Severity::Warning, "Some pictures were not drawn")
+                    .body(said.clone()),
+            ),
+            None => {
+                self.notifications.dismiss(id);
+            }
+        }
+        self.last_pictures_note = note;
     }
 
     /// Raise a banner for a chart the engine would not fully draw, and take it

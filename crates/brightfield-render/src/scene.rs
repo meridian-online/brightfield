@@ -3,6 +3,7 @@
 
 mod facet;
 
+use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
@@ -230,6 +231,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             data.layout.y_range(),
         );
     }
+    show_the_globe(&mut scales, &[data]);
 
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
@@ -273,12 +275,12 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     }
 
     // A projected plot's graticule, as `draw_multi_mark_scene` draws it.
-    let graticule = crate::mark::PlotGraticule::of(&scales);
+    let graticule = plot_graticule(&scales, &[data]);
 
     // Marks, clipped to the plot area so geometry can't spill onto axes/margins.
     let plot_clip = plot_area_rect(&data.layout);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
     render_entry(&mut scene, data, &scales);
@@ -304,7 +306,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             );
         }
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, &data.layout, &meridians, &parallels, ink);
     }
@@ -449,8 +451,8 @@ impl RampDomain {
 
 /// The ramps a plot's complete render draws, for [`UnsampledDomains::ramps`].
 ///
-/// `measured` runs beside `entries`: for a sampled mark that names a number
-/// column on a colour channel, the channel and the column's unsampled ends.
+/// `measured` runs beside `entries`: for each colour channel a sampled mark
+/// names a number column on, the channel and the column's unsampled ends.
 ///
 /// The plot's own scale inference is run again with each such mark's rows
 /// replaced by their ends. Layers join, keep or replace a ramp by their order
@@ -462,7 +464,7 @@ impl RampDomain {
 #[must_use]
 pub fn complete_ramps(
     entries: &[ChartData<'_>],
-    measured: &[Option<(Channel, Option<RampExtent>)>],
+    measured: &[Vec<(Channel, Option<RampExtent>)>],
 ) -> Vec<(Channel, Option<RampDomain>)> {
     let mut fed: Vec<(Channel, bool)> = Vec::new();
     for (channel, extent) in measured.iter().flatten() {
@@ -478,16 +480,22 @@ pub fn complete_ramps(
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let (channel, extent) = measured.get(i).copied().flatten()?;
-            let column = entry.channel_map.get(channel)?;
-            let kind = entry
-                .batch
-                .schema()
-                .field_with_name(column)
-                .ok()?
-                .data_type()
-                .clone();
-            extent?.as_rows(column, &kind)
+            let schema = entry.batch.schema();
+            let mut columns: Vec<(&str, ArrayRef)> = Vec::new();
+            for (channel, extent) in measured.get(i)? {
+                let (Some(column), Some(extent)) = (entry.channel_map.get(*channel), extent) else {
+                    continue;
+                };
+                // One column on both channels is one column of the rows.
+                if columns.iter().any(|(held, _)| *held == column) {
+                    continue;
+                }
+                let kind = schema.field_with_name(column).ok()?.data_type();
+                columns.push((column, extent.as_rows(kind)));
+            }
+            (!columns.is_empty())
+                .then(|| RecordBatch::try_from_iter(columns).ok())
+                .flatten()
         })
         .collect();
     let stand_ins: Vec<ChartData<'_>> = entries
@@ -514,27 +522,27 @@ pub fn complete_ramps(
 }
 
 impl RampExtent {
-    /// The ends as the rows of a number column named `column`, standing in for
-    /// one of type `kind`.
+    /// The ends as the rows of a number column, standing in for one of type
+    /// `kind`. There are three whatever the ends are, so two columns of one mark
+    /// stand side by side: with no positive value the high end is given twice.
     ///
     /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
     /// mark still draws a ramp from one. A raster listed before that mark finds
     /// the channel empty and puts its counts in the ramp. So those columns' ends
     /// stay in a type inference does not read either. Each conversion is exact,
     /// since the ends are values of the column.
-    fn as_rows(self, column: &str, kind: &DataType) -> Option<RecordBatch> {
-        use arrow::array::{ArrayRef, Float32Array, Float64Array, Int8Array, UInt64Array};
+    fn as_rows(self, kind: &DataType) -> ArrayRef {
+        use arrow::array::{Float32Array, Float64Array, Int8Array, UInt64Array};
         use std::sync::Arc;
-        let ends = [self.min, self.max].into_iter().chain(self.least_positive);
-        let rows: ArrayRef = match kind {
+        let ends = [self.min, self.max, self.least_positive.unwrap_or(self.max)].into_iter();
+        match kind {
             DataType::Float32 => Arc::new(Float32Array::from_iter_values(ends.map(|v| v as f32))),
             DataType::Int8 => Arc::new(Int8Array::from_iter_values(ends.map(|v| v as i8))),
             DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
                 Arc::new(UInt64Array::from_iter_values(ends.map(|v| v as u64)))
             }
             _ => Arc::new(Float64Array::from_iter_values(ends)),
-        };
-        RecordBatch::try_from_iter([(column, rows)]).ok()
+        }
     }
 }
 
@@ -1065,7 +1073,8 @@ pub fn colour_override_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorDomain` and `colorRange` set its **categorical** colour
-/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell or text.
+/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell, text, a
+/// `denseLine` or a `rasterTile`.
 ///
 /// These marks take their categories from a `stroke` or `fill` column, and an
 /// author who writes the colours (one for the series that matters, grey for the
@@ -1090,12 +1099,15 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::RectX
                 | MarkKind::RectY
                 | MarkKind::Text
+                | MarkKind::DenseLine
+                | MarkKind::RasterTile
         )
     })
 }
 
 /// Whether a plot's `colorReverse` runs its colour the other way: when a dot is
-/// among the marks the plot drew.
+/// among the marks the plot drew, or a specialist mark that builds its colours
+/// by a dot's rule.
 ///
 /// A dot builds its fill ramp and its categories from the scheme the plot names,
 /// and the key reverses what it built. A raster, a heatmap, a cell and a hexbin
@@ -1111,7 +1123,22 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
     marks.iter().any(|kind| {
         matches!(
             kind,
-            MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
+            MarkKind::Dot
+                | MarkKind::DotX
+                | MarkKind::DotY
+                | MarkKind::Circle
+                | MarkKind::Hexagon
+                | MarkKind::WaffleX
+                | MarkKind::WaffleY
+                | MarkKind::Vector
+                | MarkKind::VectorX
+                | MarkKind::VectorY
+                | MarkKind::Spike
+                | MarkKind::Voronoi
+                | MarkKind::VoronoiMesh
+                | MarkKind::DelaunayMesh
+                | MarkKind::DelaunayLink
+                | MarkKind::Hull
         )
     })
 }
@@ -1599,6 +1626,8 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         );
     }
 
+    show_the_globe(&mut scales, entries);
+
     // Anchor value axes at zero for any mark that needs it (e.g. bars).
     let mut zero_channels: Vec<Channel> = Vec::new();
     for entry in entries {
@@ -1693,6 +1722,42 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     }
 
     scales
+}
+
+/// Give a plot that draws its globe (a `sphere` or a `graticule`) the frame the
+/// projection has with no data on it, as Observable Plot gives every projected
+/// plot, so the outline is in view whatever its other layers hold. A projected
+/// plot with neither mark keeps the frame its data fits.
+fn show_the_globe(scales: &mut ScaleSet, entries: &[&ChartData<'_>]) {
+    let projection = entries
+        .iter()
+        .filter(|entry| entry.renderer.globe().is_some())
+        .find_map(|entry| entry.channel_map.projection());
+    if let (Some(projection), Some(entry)) = (projection, entries.first()) {
+        crate::mark::fit_globe(
+            scales,
+            projection,
+            entry.layout.x_range(),
+            entry.layout.y_range(),
+        );
+    }
+}
+
+/// The graticule a projected plot draws and labels by itself, and whether it is
+/// still to be drawn: a `graticule` mark among `entries` draws its own lines, and
+/// takes the labels.
+fn plot_graticule(
+    scales: &ScaleSet,
+    entries: &[&ChartData<'_>],
+) -> Option<(crate::mark::PlotGraticule, bool)> {
+    let graticule = crate::mark::PlotGraticule::of(scales)?;
+    let marked = entries
+        .iter()
+        .any(|entry| entry.renderer.globe() == Some(crate::mark::GlobeMark::Graticule));
+    Some(match scales.projection().filter(|_| marked) {
+        Some(projection) => (graticule.every_ten(projection), false),
+        None => (graticule, true),
+    })
 }
 
 /// Frame-drawing options shared across axis layout, gridlines, and multi-mark
@@ -1906,13 +1971,13 @@ fn draw_multi_mark_scene(
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
     let graticule = (!frame.strip_chrome)
-        .then(|| crate::mark::PlotGraticule::of(scales))
+        .then(|| plot_graticule(scales, entries))
         .flatten();
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, true)) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
     let mut blank = Vec::new();
@@ -1935,7 +2000,7 @@ fn draw_multi_mark_scene(
     if !suppress_frame {
         draw_axes(&mut scene, layout, scales, frame, ink);
     }
-    if let Some(graticule) = &graticule {
+    if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
         crate::axis::render_graticule_labels(&mut scene, layout, &meridians, &parallels, ink);
     }
@@ -4325,7 +4390,7 @@ mod tests {
                 ..Default::default()
             };
             let layers = [(); 2].map(|()| layer(&drawn, &map, &dot, None));
-            let ramps = complete_ramps(&layers, &measured.map(|m| Some((Channel::Fill, m))));
+            let ramps = complete_ramps(&layers, &measured.map(|m| vec![(Channel::Fill, m)]));
             assert_eq!(ramps.len(), 1);
             ramps[0].1
         };
@@ -4412,13 +4477,59 @@ mod tests {
                 assert_eq!(
                     complete_ramps(
                         &layers(&sampled),
-                        &[None, Some((Channel::Fill, Some(ends)))]
+                        &[vec![], vec![(Channel::Fill, Some(ends))]]
                     ),
                     vec![(Channel::Fill, drawn)],
                     "{kind}"
                 );
             }
         }
+    }
+
+    /// A vector can put one number column on its fill and another on its stroke.
+    /// Each ramp is put back to its own column's ends, and one that was not
+    /// measured is unknown and leaves the other known.
+    #[test]
+    fn a_mark_with_two_ramps_has_each_put_back() {
+        let numbers = |v: Vec<f64>| std::sync::Arc::new(arrow::array::Float64Array::from(v)) as _;
+        let drawn = RecordBatch::try_from_iter([
+            ("v", numbers(vec![4.0, 5.0])),
+            ("w", numbers(vec![40.0, 50.0])),
+        ])
+        .unwrap();
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Fill, "v".to_string());
+        map.insert(Channel::Stroke, "w".to_string());
+        let registry = crate::mark::default_renderers();
+        let vector =
+            crate::mark::find_renderer(&registry, brightfield_spec::vocab::MarkKind::Vector)
+                .expect("a vector is drawn");
+        assert_eq!(vector.ramp_channels(), [Channel::Fill, Channel::Stroke]);
+        let ends = |min, max| {
+            Some(RampExtent {
+                min,
+                max,
+                least_positive: None,
+            })
+        };
+        let ramps = |fill, stroke| {
+            complete_ramps(
+                &[layer(&drawn, &map, vector, None)],
+                &[vec![(Channel::Fill, fill), (Channel::Stroke, stroke)]],
+            )
+        };
+        let linear = |min, max| Some(RampDomain::Linear { min, max });
+        assert_eq!(
+            ramps(ends(-9.0, 9.0), ends(-90.0, 90.0)),
+            [
+                (Channel::Fill, linear(-9.0, 9.0)),
+                (Channel::Stroke, linear(-90.0, 90.0))
+            ]
+        );
+        assert_eq!(
+            ramps(ends(-9.0, 9.0), None),
+            [(Channel::Fill, linear(-9.0, 9.0)), (Channel::Stroke, None)]
+        );
     }
 
     /// **The union across a plot's marks is built by the same rule the drawn

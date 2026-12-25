@@ -80,7 +80,7 @@ impl Surface {
 }
 
 /// The plain name of a Mosaic feature this build does not draw, for the
-/// sentence and the banner that say so: `voronoi` is a "Voronoi diagram". A
+/// sentence and the banner that say so: `errorbarY` is an "error bar layer". A
 /// singular noun phrase that reads after "the" and after "Cannot show".
 ///
 /// `None` for a name with no plain form here, which a caller shows as the
@@ -89,20 +89,9 @@ impl Surface {
 #[must_use]
 pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
     Some(match wire_name {
-        "voronoi" => "Voronoi diagram",
-        "voronoiMesh" => "Voronoi mesh",
-        "delaunayMesh" => "Delaunay mesh",
-        "delaunayLink" => "Delaunay link layer",
-        "hull" => "convex hull",
-        "waffleX" | "waffleY" => "waffle chart",
         "errorbarX" | "errorbarY" => "error bar layer",
-        "image" => "image layer",
         "arrow" => "arrow layer",
         "link" => "link layer",
-        "vector" | "vectorX" | "vectorY" => "vector layer",
-        "denseLine" => "line density layer",
-        "sphere" => "globe outline",
-        "graticule" => "map grid",
         "rule" => "rule line",
         "tickX" | "tickY" => "tick mark layer",
         "textX" | "textY" => "text label layer",
@@ -133,10 +122,9 @@ mod tests {
 
     #[test]
     fn dfconf_identity_status_flows_through() {
-        // MarkKind::Voronoi is genuinely Unimplemented (no renderer/lowerer), so
-        // it proves Unimplemented status flows through ComponentIdentity. (Geo is
-        // now Implemented and renders end-to-end — the swap stand-in is voronoi.)
-        let id = ComponentIdentity::Mark(MarkKind::Voronoi);
+        // MarkKind::Rule has no renderer or lowerer, so it proves Unimplemented
+        // status flows through ComponentIdentity.
+        let id = ComponentIdentity::Mark(MarkKind::Rule);
         assert_eq!(id.status(), brightfield_spec::ImplStatus::Unimplemented);
     }
 
@@ -182,8 +170,8 @@ mod tests {
 
     #[test]
     fn plain_feature_name_knows_common_features_and_no_implemented_one() {
-        assert_eq!(plain_feature_name("voronoi"), Some("Voronoi diagram"));
-        assert_eq!(plain_feature_name("waffleY"), Some("waffle chart"));
+        assert_eq!(plain_feature_name("rule"), Some("rule line"));
+        assert_eq!(plain_feature_name("errorbarY"), Some("error bar layer"));
         assert_eq!(plain_feature_name("barY"), None);
         assert_eq!(plain_feature_name("no-such-feature"), None);
     }
@@ -193,7 +181,7 @@ mod tests {
     #[test]
     fn every_plain_feature_name_is_an_unimplemented_registry_name() {
         let unimplemented = unimplemented_names();
-        assert!(unimplemented.contains(&"voronoi"));
+        assert!(unimplemented.contains(&"rule"));
         let mut named = 0;
         for name in MarkKind::all()
             .iter()
@@ -210,6 +198,6 @@ mod tests {
                 );
             }
         }
-        assert!(named >= 40, "only {named} registry names have a plain name");
+        assert!(named >= 30, "only {named} registry names have a plain name");
     }
 }

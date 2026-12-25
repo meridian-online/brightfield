@@ -151,6 +151,17 @@ fn moved(at: &str, action: &Action, plot: Option<&PlotHandle>, out: &mut Vec<Dif
     }
 }
 
+/// What a mark holds at one value. A pixel grid's `bandwidth` is left out: Mosaic
+/// smooths the cells once it has them, and the capture keeps the cells as they
+/// were counted.
+fn held<'a>(mark: &'a Encoded, theirs: &Mark) -> Vec<(&'a String, &'a Value)> {
+    let smoothed = theirs.grid.is_some();
+    mark.constants
+        .iter()
+        .filter(|(key, _)| !(smoothed && key.as_str() == "bandwidth"))
+        .collect()
+}
+
 /// Each mark Mosaic changed must hold the same new rows, and each it left alone
 /// must be as it opened.
 fn changes(
@@ -172,7 +183,7 @@ fn changes(
             let at = format!("{at}, plot {} mark {} ({})", p + 1, m + 1, was.kind);
             let changed = action.changed.iter().find(|c| c.plot == p && c.mark == m);
             let moved = was.columns != is.columns
-                || was.constants != is.constants
+                || held(was, opening) != held(is, opening)
                 || was.counts != is.counts
                 || is.not_drawn.is_some();
             match changed {
@@ -502,4 +513,32 @@ fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<
     n.and_then(|v| v.first().and_then(Value::as_f64))
         .map(|n| n as u64)
         .ok_or_else(|| "no count".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mosaic smooths a grid after the capture has read its cells, so a slider
+    /// on `bandwidth` changes nothing the capture can show. On any other mark a
+    /// changed option is a change.
+    #[test]
+    fn a_grids_smoothing_is_no_change_to_its_cells() {
+        let holding = |key: &str, value: i64| {
+            let mut mark = Encoded::default();
+            mark.constants.insert(key.to_string(), value.into());
+            mark
+        };
+        let grid: Mark =
+            serde_json::from_str(r#"{"type":"image","channels":{},"grid":{"bins":[4,4]}}"#)
+                .expect("a grid reads");
+        let plain: Mark =
+            serde_json::from_str(r#"{"type":"dot","channels":{}}"#).expect("a mark reads");
+        let same = |key: &str, theirs: &Mark| {
+            held(&holding(key, 0), theirs) == held(&holding(key, 5), theirs)
+        };
+        assert!(same("bandwidth", &grid));
+        assert!(!same("pixelSize", &grid));
+        assert!(!same("bandwidth", &plain));
+    }
 }

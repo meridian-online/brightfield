@@ -292,9 +292,53 @@ pub struct DotRenderer {
     pub colour_scale: ColourScale,
 }
 
+/// Widen a mark's linear X and Y domains so a unit is as long on both, for a
+/// mark that asked for equal aspect or is drawn through a projection. Any other
+/// mark's are left alone.
+pub(super) fn fit_to_frame(
+    scales: &mut ScaleSet,
+    channel_map: &ChannelMap,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    // A projected mark aspect-fits for the same reason an equal-aspect one
+    // does, and by the same arithmetic: the difference is the UNITS its
+    // domains are already in, which `infer_scales` decided — degrees for an
+    // equal-aspect mark, the projection's planar units for a projected one
+    // (`project_positional_domains`). Neither may be true of the other, and
+    // `ChannelMap::equal_aspect` is what guarantees it: it answers `false`
+    // whenever a projection is set, so a mark that wrote both takes this
+    // branch once, through the projection, rather than widening degrees
+    // against projected units.
+    if !(channel_map.equal_aspect() || channel_map.projection().is_some()) {
+        return;
+    }
+    let (
+        Some(Scale::Linear {
+            domain_min: x0,
+            domain_max: x1,
+            ..
+        }),
+        Some(Scale::Linear {
+            domain_min: y0,
+            domain_max: y1,
+            ..
+        }),
+    ) = (scales.get(Channel::X), scales.get(Channel::Y))
+    else {
+        // No linear pair to fit — a table with nothing bound on one axis
+        // draws nothing either way, and there is no bbox to widen.
+        return;
+    };
+    let bbox = (*x0, *x1, *y0, *y1);
+    let ((nx0, nx1), (ny0, ny1)) = aspect_fit_domains(bbox, x_range, y_range);
+    merge_linear_scale(scales, Channel::X, nx0, nx1, x_range);
+    merge_linear_scale(scales, Channel::Y, ny0, ny1, y_range);
+}
+
 impl MarkRenderer for DotRenderer {
-    fn ramp_channel(&self) -> Option<Channel> {
-        Some(Channel::Fill)
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill]
     }
 
     /// Build the fill ramp a number-column fill paints along
@@ -323,39 +367,7 @@ impl MarkRenderer for DotRenderer {
         y_range: (f64, f64),
     ) {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
-        // A projected mark aspect-fits for the same reason an equal-aspect one
-        // does, and by the same arithmetic: the difference is the UNITS its
-        // domains are already in, which `infer_scales` decided — degrees for an
-        // equal-aspect mark, the projection's planar units for a projected one
-        // (`project_positional_domains`). Neither may be true of the other, and
-        // `ChannelMap::equal_aspect` is what guarantees it: it answers `false`
-        // whenever a projection is set, so a mark that wrote both takes this
-        // branch once, through the projection, rather than widening degrees
-        // against projected units.
-        if !(channel_map.equal_aspect() || channel_map.projection().is_some()) {
-            return;
-        }
-        let (
-            Some(Scale::Linear {
-                domain_min: x0,
-                domain_max: x1,
-                ..
-            }),
-            Some(Scale::Linear {
-                domain_min: y0,
-                domain_max: y1,
-                ..
-            }),
-        ) = (scales.get(Channel::X), scales.get(Channel::Y))
-        else {
-            // No linear pair to fit — a table with nothing bound on one axis
-            // draws nothing either way, and there is no bbox to widen.
-            return;
-        };
-        let bbox = (*x0, *x1, *y0, *y1);
-        let ((nx0, nx1), (ny0, ny1)) = aspect_fit_domains(bbox, x_range, y_range);
-        merge_linear_scale(scales, Channel::X, nx0, nx1, x_range);
-        merge_linear_scale(scales, Channel::Y, ny0, ny1, y_range);
+        fit_to_frame(scales, channel_map, x_range, y_range);
     }
 
     fn render(

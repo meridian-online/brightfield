@@ -752,3 +752,37 @@ fn colour_reverse_turns_what_the_file_wrote() {
         "the ends read as the file wrote them"
     );
 }
+
+/// The marks drawn as shapes take the file's colours as a dot does: a waffle by
+/// name, a vector along its ramp and turned by `colorReverse`. A line density
+/// split by name takes its colours too.
+#[test]
+fn the_specialist_marks_take_the_files_colours() {
+    let plot = |layer: &str, attrs: &str| {
+        compose(&format!(
+            "data:\n  t:\n    - {{ g: a, x: 0, y: 1, v: 0 }}\n    - {{ g: a, x: 3, y: 2, v: 5 }}\n    \
+             - {{ g: b, x: 0, y: 3, v: 10 }}\n    - {{ g: b, x: 3, y: 5, v: 10 }}\nplot:\n  \
+             - data: {{ from: t }}\n{layer}width: 420\nheight: 300\n{attrs}"
+        ))
+    };
+    let names = "colorDomain: [b, a]\ncolorRange: ['#ff0000', '#0000ff']\n";
+    let waffle = "    mark: waffleY\n    x: g\n    y: { sum: y }\n    fill: g\n";
+    assert_eq!(points_in(&plot(waffle, ""), RED), 0);
+    let drawn = plot(waffle, names);
+    assert!(points_in(&drawn, RED) > 0 && points_in(&drawn, BLUE) > 0);
+
+    let vector = "    mark: vector\n    x: x\n    y: y\n    stroke: v\n";
+    let ramp = "colorDomain: [0, 10]\ncolorRange: ['#ff0000', '#00ff00', '#0000ff']\n";
+    let count = |c: &Composed| (points_in(c, RED), points_in(c, GREEN), points_in(c, BLUE));
+    assert_eq!(count(&plot(vector, ramp)), (1, 1, 2));
+    let turned = plot(vector, &format!("{ramp}colorReverse: true\n"));
+    assert_eq!(count(&turned), (2, 1, 1));
+
+    let lines = "    mark: denseLine\n    x: x\n    y: y\n    z: g\n    fill: g\n";
+    let scale = |attrs: &str| match plot(lines, attrs).plots[0].scales.get(Channel::Fill) {
+        Some(Scale::Colour { categories, .. }) => categories.clone(),
+        other => panic!("a column of names has a colour for each: {other:?}"),
+    };
+    assert_eq!(scale(""), ["a", "b"]);
+    assert_eq!(scale(names), ["b", "a"]);
+}

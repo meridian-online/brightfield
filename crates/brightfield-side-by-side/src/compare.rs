@@ -100,7 +100,7 @@ pub fn encoding(
             }
             mark(
                 &format!("{plot}, mark {} ({})", m + 1, ours.kind),
-                &in_view(theirs, scales_of),
+                &over_its_scales(in_view(theirs, scales_of), scales_of),
                 &ours,
                 warnings,
                 &mut out,
@@ -170,6 +170,21 @@ fn in_view(mark: &Mark, scales: &IndexMap<String, Scale>) -> Mark {
                 .retain(|_| kept.next().copied().unwrap_or(true));
         }
         data.rows = keep.iter().filter(|k| **k).count();
+    }
+    mark
+}
+
+/// The mark with the ends of its grid filled in. The capture writes none for a
+/// dense line, which covers the plot's scales, and with no ends its cells could
+/// not be compared (`a_dense_lines_cells_are_held_to_the_plots_scales`).
+fn over_its_scales(mut mark: Mark, scales: &IndexMap<String, Scale>) -> Mark {
+    let ends = |axis: &str| match scales.get(axis)?.domain.as_slice() {
+        [lo, hi] => Some([lo.as_f64()?, hi.as_f64()?]),
+        _ => None,
+    };
+    if let Some(grid) = mark.grid.as_mut() {
+        grid.x = grid.x.or_else(|| ends("x"));
+        grid.y = grid.y.or_else(|| ends("y"));
     }
     mark
 }
@@ -628,6 +643,45 @@ mod tests {
         assert_eq!(grid_with([2.0, 2.0, 2.0], true), ["a mark, counts"]);
         assert_eq!(grid_with([2.0, 1.0, 3.0], true), ["a mark, rows"]);
         assert_eq!(grid_with([1.0, 2.0, 4.0], true), ["a mark, total"]);
+    }
+
+    /// Mosaic's dense line has three cells a side over scales from 0 to 3, and
+    /// ours has its cells' middles at `x`, on the same y.
+    fn dense_line_at(x: [f64; 3]) -> Vec<String> {
+        let cells = json!({ "type": "value", "values": [0.0, 1.0, 2.0] });
+        let theirs: Mark = serde_json::from_value(json!({
+            "type": "image",
+            "channels": {},
+            "grid": { "counts": true, "bins": [3, 3] },
+            "data": { "rows": 3, "columns": { "cell_x": cells, "cell_y": cells, "value": cells } },
+        }))
+        .expect("a mark reads");
+        let scale = Scale {
+            kind: "linear".to_string(),
+            domain: vec![json!(0.0), json!(3.0)],
+        };
+        let scales = IndexMap::from([("x".to_string(), scale.clone()), ("y".to_string(), scale)]);
+        let ours = Encoded {
+            kind: "denseLine".to_string(),
+            rows: 3,
+            columns: BTreeMap::from([
+                ("x".to_string(), x.map(|v| json!(v)).to_vec()),
+                ("y".to_string(), [0.5, 1.5, 2.5].map(|v| json!(v)).to_vec()),
+            ]),
+            ..Encoded::default()
+        };
+        let mut out = Vec::new();
+        let theirs = over_its_scales(theirs, &scales);
+        mark("a mark", &theirs, &ours, &[], &mut out);
+        out.into_iter().map(|d| d.at).collect()
+    }
+
+    #[test]
+    fn a_dense_lines_cells_are_held_to_the_plots_scales() {
+        let none: [&str; 0] = [];
+        assert_eq!(dense_line_at([0.5, 1.5, 2.5]), none);
+        assert_eq!(dense_line_at([1.5, 2.5, 3.5]), ["a mark, x cells"]);
+        assert_eq!(dense_line_at([0.25, 0.75, 1.25]), ["a mark, x cells"]);
     }
 
     #[test]

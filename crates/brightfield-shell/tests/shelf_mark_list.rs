@@ -24,7 +24,8 @@ use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
-    offer_marks, Binding, ListMark, MARK_QUERY_PLACEHOLDER, NOW_TAG, UNIMPLEMENTED_MARK_REASON,
+    offer_marks, Binding, ListMark, DRAWN_FROM_A_FILE_REASON, MARK_QUERY_PLACEHOLDER, NOW_TAG,
+    UNIMPLEMENTED_MARK_REASON,
 };
 use brightfield_shell::shelf_edit::put_mark;
 use brightfield_shell::startup::default_layout;
@@ -213,6 +214,34 @@ plot:
             assert_eq!(entry.reason.as_deref(), Some(UNIMPLEMENTED_MARK_REASON));
         }
     }
+}
+
+/// A mark the shelf cannot set up is listed and cannot be picked, unless the
+/// chart is one already.
+#[test]
+fn a_mark_the_shelf_cannot_set_up_is_greyed_out() {
+    let table = [col("a", "DOUBLE"), col("b", "DOUBLE")];
+    let source = |mark: &str| {
+        format!("plot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    y: b\n")
+    };
+    let from_dot = offer_marks(&parse_plot(&source("dot")), &table);
+    for kind in [
+        MarkKind::WaffleY,
+        MarkKind::Vector,
+        MarkKind::Spike,
+        MarkKind::Hexagon,
+        MarkKind::Voronoi,
+        MarkKind::Hull,
+    ] {
+        assert_eq!(kind.status(), ImplStatus::Implemented);
+        assert_eq!(
+            find_mark(&from_dot, kind).reason.as_deref(),
+            Some(DRAWN_FROM_A_FILE_REASON),
+            "{kind}"
+        );
+    }
+    let from_vector = offer_marks(&parse_plot(&source("vector")), &table);
+    assert!(find_mark(&from_vector, MarkKind::Vector).available());
 }
 
 #[test]

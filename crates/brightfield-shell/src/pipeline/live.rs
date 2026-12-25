@@ -39,6 +39,7 @@ use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
 use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed};
 use crate::design::Mode;
+use crate::pictures::PictureStore;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 
 /// A live, session-holding dashboard — the push-down seam at the presentation
@@ -151,6 +152,11 @@ pub struct LiveDashboard {
     /// that every re-present draws them, and a dashboard rebuilt from a new
     /// spec starts with none.
     regions: RegionsWorker,
+    /// The pictures the `image` marks draw, shared with a page rebuilt from
+    /// this one so an edit reads none of them again.
+    pictures: PictureStore,
+    /// The pictures' revision the last page was drawn with, and when.
+    pictures_drawn: (u64, std::time::Instant),
     /// The table's columns as the open profiled them, with how each one's
     /// axis prints it, which the region names are read through. Empty for a
     /// dashboard no data file was opened into; a region run then profiles the
@@ -357,6 +363,8 @@ impl LiveDashboard {
                 mode: Mode::Light,
                 composes: 0,
                 regions: RegionsWorker::default(),
+                pictures: PictureStore::new(spec_dir, false),
+                pictures_drawn: (0, std::time::Instant::now()),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
@@ -468,6 +476,8 @@ impl LiveDashboard {
                 mode: Mode::Light,
                 composes: 0,
                 regions: RegionsWorker::default(),
+                pictures: PictureStore::new(spec_dir, false),
+                pictures_drawn: (0, std::time::Instant::now()),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
@@ -1077,6 +1087,12 @@ impl LiveDashboard {
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
         let duckdb_query_ms = pre_query_ms + query_started.elapsed().as_secs_f64() * 1000.0;
         let compose_started = std::time::Instant::now();
+        // A picture not read yet is drawn by a later page, once it has landed.
+        let wanted = crate::pictures::wanted(&self.spec, &results);
+        self.pictures.let_go_of_others(&wanted);
+        self.pictures.request(&wanted);
+        let (pictures, revision) = self.pictures.snapshot();
+        self.pictures_drawn = (revision, compose_started);
         let mut composed = compose_from_results(
             &self.spec,
             results,
@@ -1089,12 +1105,19 @@ impl LiveDashboard {
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
                 mark_query_ms: &mark_query_ms,
+                pictures,
                 unselected: &unselected,
             },
             &mut self.pins,
             &mut self.right_legends,
         )?
-        .with_diagnostics(self.diagnostics.clone())
+        .with_diagnostics(
+            self.diagnostics
+                .clone()
+                .merged(LoadDiagnostics::from_composition(
+                    self.pictures.left_out(&wanted).as_slice(),
+                )),
+        )
         .with_row_count(rows);
         self.count_unmatched(&mut composed.plots);
         let dead = dead_shape_toggles(&composed.plots, &self.source_columns);
@@ -1449,6 +1472,25 @@ impl LiveDashboard {
             plots,
             &self.region_columns,
         );
+    }
+
+    /// The pictures the `image` marks draw.
+    #[must_use]
+    pub fn pictures(&self) -> &PictureStore {
+        &self.pictures
+    }
+
+    /// Draw from `pictures` in place of this dashboard's own: what a page
+    /// rebuilt from another does before its first [`Self::present`].
+    pub fn set_pictures(&mut self, pictures: PictureStore) {
+        self.pictures = pictures;
+    }
+
+    /// Whether pictures have landed that the page drawn last does not show.
+    #[must_use]
+    pub fn owes_pictures(&self) -> bool {
+        let (revision, since) = self.pictures_drawn;
+        self.pictures.owes_a_redraw(revision, since)
     }
 
     /// The table's columns as the open profiled them, for the region names.

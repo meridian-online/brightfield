@@ -1,0 +1,642 @@
+//! What the specialist marks (vectors, images, waffles, the Delaunay family)
+//! share: the options only they read, where a row is placed, and the ink it is
+//! painted in.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::vocab::MarkKind;
+use indexmap::IndexMap;
+use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
+use peniko::{Color, Fill};
+use vello::Scene;
+
+use crate::channel::{Channel, ChannelMap};
+use crate::scale::{ColourScale, Scale, ScaleSet, SequentialScheme};
+
+use super::dot::DotRenderer;
+use super::image::Pictures;
+use super::{
+    apply_highlight, column_as_f64, position_keys, resolve_position, scale_alpha, CategoryColumn,
+    HighlightState, MarkOpacity,
+};
+
+/// The options these marks read that no [`Channel`] carries.
+const OPTIONS: &[&str] = &[
+    "anchor",
+    "bandwidth",
+    "fillOpacity",
+    "frameAnchor",
+    "gap",
+    "height",
+    "imageRendering",
+    "length",
+    "multiple",
+    "preserveAspectRatio",
+    "rotate",
+    "round",
+    "rx",
+    "ry",
+    "shape",
+    "src",
+    "strokeOpacity",
+    "strokeWidth",
+    "unit",
+    "width",
+    "z",
+];
+
+/// The options a specialist mark wrote, each `$param` already replaced by the
+/// value it holds.
+#[derive(Debug, Clone, Default)]
+pub struct SpecialistOptions {
+    values: HashMap<&'static str, SpecValue>,
+    length_unit: Option<f64>,
+    length_in_pixels: bool,
+    plot_has_scheme: bool,
+    pictures: Option<Arc<Pictures>>,
+}
+
+/// Whether marks of `kind` are drawn from [`SpecialistOptions`].
+#[must_use]
+pub fn is_specialist(kind: MarkKind) -> bool {
+    use MarkKind as M;
+    matches!(
+        kind,
+        M::WaffleX
+            | M::WaffleY
+            | M::Vector
+            | M::VectorX
+            | M::VectorY
+            | M::Spike
+            | M::Image
+            | M::Voronoi
+            | M::VoronoiMesh
+            | M::DelaunayMesh
+            | M::DelaunayLink
+            | M::Hull
+            | M::Hexagon
+            | M::DenseLine
+            | M::RasterTile
+            | M::Sphere
+            | M::Graticule
+    )
+}
+
+impl SpecialistOptions {
+    /// The options `mark` wrote, read through `params`. A `$param` that holds
+    /// no value reads as an option that was not written.
+    #[must_use]
+    pub fn of(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Self {
+        let values = OPTIONS
+            .iter()
+            .filter_map(|&key| {
+                // The parser lifts a `$param` to `ValueOrParamRef::Param` for
+                // the keys it lists, and holds it as a value for the others.
+                let value = match mark.options.get(key)? {
+                    ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
+                        match params.get(&p.0)? {
+                            ParamNode::Value(v) => v,
+                            _ => return None,
+                        }
+                    }
+                    ValueOrParamRef::Value(v) => v,
+                };
+                Some((key, value.clone()))
+            })
+            .collect();
+        Self {
+            values,
+            length_unit: None,
+            length_in_pixels: false,
+            plot_has_scheme: false,
+            pictures: None,
+        }
+    }
+
+    /// Each option written that these marks read, with its value.
+    pub fn written(&self) -> impl Iterator<Item = (&'static str, &SpecValue)> {
+        self.values.iter().map(|(key, value)| (*key, value))
+    }
+
+    /// Hand an `image` mark the pictures read so far.
+    pub fn set_pictures(&mut self, pictures: Arc<Pictures>) {
+        self.pictures = Some(pictures);
+    }
+
+    /// The pictures an `image` mark draws from.
+    pub(super) fn pictures(&self) -> Option<&Pictures> {
+        self.pictures.as_deref()
+    }
+
+    /// Say whether the mark's plot writes `lengthScale: identity`, so a `length`
+    /// column holds pixels.
+    pub fn set_length_in_pixels(&mut self, on: bool) {
+        self.length_in_pixels = on;
+    }
+
+    /// Whether a `length` column holds pixels.
+    pub(super) fn length_in_pixels(&self) -> bool {
+        self.length_in_pixels
+    }
+
+    /// Say whether the mark's plot names a `colorScheme`.
+    pub fn set_plot_has_scheme(&mut self, has: bool) {
+        self.plot_has_scheme = has;
+    }
+
+    /// Whether the mark's plot names a `colorScheme`.
+    pub(super) fn plot_has_scheme(&self) -> bool {
+        self.plot_has_scheme
+    }
+
+    /// Hold the scale of a `length` column to every row of `batch`, for a layer
+    /// drawn a panel at a time, so a length means the same in each.
+    pub(super) fn hold_length(&mut self, batch: &RecordBatch) {
+        if let Some(Numbers::Column(values)) = self.numbers("length", batch) {
+            self.length_unit = super::vector::length_unit(&values);
+        }
+    }
+
+    /// The scale [`Self::hold_length`] held, if any.
+    pub(super) fn held_length_unit(&self) -> Option<f64> {
+        self.length_unit
+    }
+
+    /// The option as a constant number.
+    pub(super) fn number(&self, key: &str) -> Option<f64> {
+        match self.values.get(key)? {
+            #[allow(clippy::cast_precision_loss)]
+            SpecValue::Integer(i) => Some(*i as f64),
+            SpecValue::Float(f) if f.is_finite() => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// The option as a word: a keyword, a column's name or an address.
+    pub(super) fn text(&self, key: &str) -> Option<&str> {
+        match self.values.get(key)? {
+            SpecValue::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Whether the option is written `true`.
+    pub(super) fn is_on(&self, key: &str) -> bool {
+        matches!(self.values.get(key), Some(SpecValue::Bool(true)))
+    }
+
+    /// The option as a number for each row: a constant or a column of `batch`.
+    /// `None` when it is not written, or names no number column.
+    pub(super) fn numbers(&self, key: &str, batch: &RecordBatch) -> Option<Numbers> {
+        self.number(key)
+            .map(Numbers::Constant)
+            .or_else(|| column_as_f64(batch, self.text(key)?).map(Numbers::Column))
+    }
+}
+
+/// A number for each row.
+pub(super) enum Numbers {
+    Constant(f64),
+    Column(Vec<Option<f64>>),
+}
+
+impl Numbers {
+    /// The number at `row`; `None` where a column is empty there.
+    pub(super) fn at(&self, row: usize) -> Option<f64> {
+        match self {
+            Self::Constant(v) => Some(*v),
+            Self::Column(v) => v.get(row).copied().flatten().filter(|v| v.is_finite()),
+        }
+    }
+}
+
+/// The rectangle the plot's x and y axes run over: its frame. An axis with no
+/// scale, because no layer names a column on it, takes the plot's own pixels.
+/// `None` when there are neither.
+pub(super) fn frame(scales: &ScaleSet) -> Option<Rect> {
+    let plot = scales.plot_frame();
+    let run = |channel: Channel, own: Option<(f64, f64)>| {
+        scales
+            .get(channel)
+            .map(|s| (s.range_start(), s.range_end()))
+            .or(own)
+    };
+    let (x0, x1) = run(Channel::X, plot.map(|(x, _)| x))?;
+    let (y0, y1) = run(Channel::Y, plot.map(|(_, y)| y))?;
+    Some(Rect::from_points((x0, y0), (x1, y1)))
+}
+
+/// The point of `frame` a `frameAnchor` names; its middle when none is written.
+pub(super) fn frame_anchor(frame: Rect, anchor: Option<&str>) -> (f64, f64) {
+    let anchor = anchor.unwrap_or("middle").to_ascii_lowercase();
+    let x = if anchor.ends_with("left") {
+        frame.x0
+    } else if anchor.ends_with("right") {
+        frame.x1
+    } else {
+        frame.center().x
+    };
+    let y = if anchor.starts_with("top") {
+        frame.y0
+    } else if anchor.starts_with("bottom") {
+        frame.y1
+    } else {
+        frame.center().y
+    };
+    (x, y)
+}
+
+/// Where each row is placed, in pixels, through the plot's projection when it
+/// has one. A channel the mark does not write sits at its `frameAnchor`. `None`
+/// for a row with no place: a missing value, or a coordinate the projection
+/// does not show.
+pub(super) fn places(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Option<(f64, f64)>> {
+    let rows = batch.num_rows();
+    let Some(frame) = frame(scales) else {
+        return vec![None; rows];
+    };
+    let anchor = frame_anchor(frame, channel_map.specialist().text("frameAnchor"));
+    let x = Place::of(Channel::X, anchor.0, batch, channel_map, scales);
+    let y = Place::of(Channel::Y, anchor.1, batch, channel_map, scales);
+    let moved = (
+        channel_map.dx().unwrap_or(0.0),
+        channel_map.dy().unwrap_or(0.0),
+    );
+    (0..rows)
+        .map(|i| {
+            let (px, py) = match (channel_map.projection(), x.raw(i), y.raw(i)) {
+                (Some(projection), Some(lon), Some(lat)) => {
+                    let (u, v) = projection.project(lon, lat)?;
+                    (
+                        scales.get(Channel::X)?.map_f64(u),
+                        scales.get(Channel::Y)?.map_f64(v),
+                    )
+                }
+                _ => (x.pixel(i)?, y.pixel(i)?),
+            };
+            (px.is_finite() && py.is_finite()).then_some((px + moved.0, py + moved.1))
+        })
+        .collect()
+}
+
+/// Where one axis puts each row.
+enum Place<'a> {
+    Fixed(f64),
+    Literal(f64, &'a Scale),
+    Column {
+        scale: &'a Scale,
+        numbers: Option<Vec<Option<f64>>>,
+        names: Option<Vec<Option<String>>>,
+    },
+    Nowhere,
+}
+
+impl<'a> Place<'a> {
+    fn of(
+        channel: Channel,
+        anchor: f64,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &'a ScaleSet,
+    ) -> Self {
+        let scale = scales.get(channel);
+        match (
+            channel_map.get(channel),
+            channel_map.literal(channel),
+            scale,
+        ) {
+            (Some(column), _, Some(scale)) => Self::Column {
+                scale,
+                numbers: column_as_f64(batch, column),
+                names: position_keys(batch, column, scale),
+            },
+            (None, Some(v), Some(scale)) => Self::Literal(v, scale),
+            (None, None, _) => Self::Fixed(anchor),
+            _ => Self::Nowhere,
+        }
+    }
+
+    fn raw(&self, row: usize) -> Option<f64> {
+        match self {
+            Self::Literal(v, _) => Some(*v),
+            Self::Column { numbers, .. } => numbers.as_ref()?.get(row).copied().flatten(),
+            Self::Fixed(_) | Self::Nowhere => None,
+        }
+    }
+
+    fn pixel(&self, row: usize) -> Option<f64> {
+        match self {
+            Self::Fixed(v) => Some(*v),
+            Self::Literal(v, scale) => resolve_position(scale, Some(*v), None),
+            Self::Column { scale, names, .. } => resolve_position(
+                scale,
+                self.raw(row),
+                names.as_ref().and_then(|v| v[row].as_deref()),
+            ),
+            Self::Nowhere => None,
+        }
+    }
+}
+
+/// The rows of each `z` group that have a place, groups in the order their
+/// first row comes; one group of all of them when `z` names no column.
+pub(super) fn groups(
+    batch: &RecordBatch,
+    z: Option<&str>,
+    places: &[Option<(f64, f64)>],
+) -> Vec<Vec<usize>> {
+    let keys = z.and_then(|column| super::column_as_labels(batch, column));
+    let mut order: HashMap<Option<&str>, usize> = HashMap::new();
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for row in (0..places.len()).filter(|&i| places[i].is_some()) {
+        let key = keys.as_ref().and_then(|k| k[row].as_deref());
+        let group = *order.entry(key).or_insert_with(|| {
+            out.push(Vec::new());
+            out.len() - 1
+        });
+        out[group].push(row);
+    }
+    out
+}
+
+/// What a mark is painted in when its file does not say.
+pub(super) struct Defaults {
+    /// Whether it is filled; `None` for a mark that takes no fill, even
+    /// when its file writes one.
+    pub fill: Option<bool>,
+    /// Whether it is outlined.
+    pub stroke: bool,
+    /// Whether its lines have round ends and corners.
+    pub round: bool,
+    pub stroke_width: f64,
+    pub fill_opacity: f64,
+    pub stroke_opacity: f64,
+}
+
+/// One of a mark's two colours, for each row.
+enum Source<'a> {
+    Constant(Color),
+    Ramp {
+        scale: &'a Scale,
+        values: Vec<Option<f64>>,
+        null: Color,
+    },
+    Names {
+        column: &'a dyn arrow::array::Array,
+        colours: CategoryColumn<'a>,
+        null: Color,
+        other: Color,
+    },
+}
+
+impl<'a> Source<'a> {
+    /// The colour written on `channel`, or `None` when it is not written or is
+    /// written as `none`.
+    fn of(
+        channel: Channel,
+        batch: &'a RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &'a ScaleSet,
+    ) -> Option<Self> {
+        let ink = scales.ink();
+        if let Some(colour) = channel_map.colour_in(channel, ink) {
+            return (colour.components[3] > 0.0).then_some(Self::Constant(colour));
+        }
+        let name = channel_map.get(channel)?;
+        let (Some(scale), Ok(at)) = (scales.get(channel), batch.schema().index_of(name)) else {
+            return Some(Self::Constant(ink.mark_default));
+        };
+        let column = batch.column(at).as_ref();
+        if let Some(colours) = CategoryColumn::of(scale, column) {
+            return Some(Self::Names {
+                column,
+                colours,
+                null: ink.null,
+                other: ink.mark_default,
+            });
+        }
+        Some(match column_as_f64(batch, name) {
+            Some(values) => Self::Ramp {
+                scale,
+                values,
+                null: ink.null,
+            },
+            None => Self::Constant(ink.mark_default),
+        })
+    }
+
+    fn at(&self, row: usize) -> Color {
+        match self {
+            Self::Constant(colour) => *colour,
+            Self::Ramp {
+                scale,
+                values,
+                null,
+            } => values
+                .get(row)
+                .copied()
+                .flatten()
+                .map_or(*null, |v| Color::new(scale.map_continuous(v))),
+            Self::Names {
+                column,
+                colours,
+                null,
+                other,
+            } => {
+                if column.is_null(row) {
+                    *null
+                } else {
+                    colours.colour(row).unwrap_or(*other)
+                }
+            }
+        }
+    }
+}
+
+/// The ink of a specialist mark: its fill and its outline, row by row.
+pub(super) struct Ink<'a> {
+    fill: Option<Source<'a>>,
+    stroke: Option<Source<'a>>,
+    stroke_width: Numbers,
+    fill_opacity: Numbers,
+    stroke_opacity: Numbers,
+    round: bool,
+    opacity: MarkOpacity,
+    highlight: Option<&'a HighlightState>,
+}
+
+impl<'a> Ink<'a> {
+    /// As Observable Plot paints: a mark outlined by default loses its outline
+    /// when the file writes a fill, and one filled by default loses its fill
+    /// when the file writes an outline.
+    pub(super) fn of(
+        batch: &'a RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &'a ScaleSet,
+        highlight: Option<&'a HighlightState>,
+        defaults: &Defaults,
+    ) -> Self {
+        let options = channel_map.specialist();
+        let written = |channel: Channel| {
+            channel_map.has(channel) || channel_map.colour_in(channel, scales.ink()).is_some()
+        };
+        let mut fill = defaults
+            .fill
+            .and_then(|_| Source::of(Channel::Fill, batch, channel_map, scales));
+        let mut stroke = Source::of(Channel::Stroke, batch, channel_map, scales);
+        let default = || Some(Source::Constant(scales.ink().mark_default));
+        let (filled, outlined) = (fill.is_some(), stroke.is_some());
+        let filled_by_default = defaults.fill == Some(true);
+        if filled_by_default && !written(Channel::Fill) && (defaults.stroke || !outlined) {
+            fill = default();
+        }
+        if defaults.stroke && !written(Channel::Stroke) && (filled_by_default || !filled) {
+            stroke = default();
+        }
+        let number = |key: &str, default: f64| {
+            options
+                .numbers(key, batch)
+                .unwrap_or(Numbers::Constant(default))
+        };
+        Self {
+            fill,
+            stroke,
+            stroke_width: number("strokeWidth", defaults.stroke_width),
+            fill_opacity: number("fillOpacity", defaults.fill_opacity),
+            stroke_opacity: number("strokeOpacity", defaults.stroke_opacity),
+            round: defaults.round,
+            opacity: MarkOpacity::of(channel_map, batch),
+            highlight,
+        }
+    }
+
+    fn colour(&self, source: &Source<'_>, opacity: &Numbers, row: usize) -> Color {
+        #[allow(clippy::cast_possible_truncation)]
+        let alpha = opacity.at(row).unwrap_or(0.0) as f32;
+        let colour = scale_alpha(apply_highlight(source.at(row), row, self.highlight), alpha);
+        self.opacity.apply(colour, row)
+    }
+
+    /// The colour `row` is filled in, or `None` for a mark with no fill.
+    pub(super) fn fill(&self, row: usize) -> Option<Color> {
+        let fill = self.fill.as_ref()?;
+        Some(self.colour(fill, &self.fill_opacity, row))
+    }
+
+    /// Fill `path`, then outline it, in the ink of `row`. A line with square
+    /// corners is cut off at them, as Plot's miter limit of 1 cuts it.
+    pub(super) fn paint(&self, scene: &mut Scene, path: &BezPath, at: Affine, row: usize) {
+        if path.elements().is_empty() {
+            return;
+        }
+        if let Some(colour) = self.fill(row) {
+            scene.fill(Fill::NonZero, at, colour, None, path);
+        }
+        let (Some(stroke), Some(width)) = (&self.stroke, self.stroke_width.at(row)) else {
+            return;
+        };
+        if width > 0.0 {
+            let style = if self.round {
+                Stroke::new(width)
+                    .with_caps(Cap::Round)
+                    .with_join(Join::Round)
+            } else {
+                Stroke::new(width)
+                    .with_caps(Cap::Butt)
+                    .with_join(Join::Bevel)
+            };
+            let colour = self.colour(stroke, &self.stroke_opacity, row);
+            scene.stroke(&style, at, colour, None, path);
+        }
+    }
+}
+
+/// The plot's colour scheme and scale, which each of these marks paints a
+/// number column along.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Colouring {
+    /// The plot's `colorScheme`.
+    pub scheme: SequentialScheme,
+    /// The plot's `colorScale`.
+    pub colour_scale: ColourScale,
+}
+
+impl Colouring {
+    /// The channels [`Self::augment`] builds a ramp under.
+    pub(super) const RAMPS: &'static [Channel] = &[Channel::Fill, Channel::Stroke];
+
+    /// Build the ramps a number column on `fill` or `stroke` is painted along,
+    /// and fit a projected plot's axes to the shape of its frame, as a dot's
+    /// are.
+    pub(super) fn augment(
+        self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        use super::MarkRenderer;
+        let Self {
+            scheme,
+            colour_scale,
+        } = self;
+        DotRenderer {
+            scheme,
+            colour_scale,
+        }
+        .augment_scales(scales, batch, channel_map, x_range, y_range);
+        let Some(column) = channel_map.get(Channel::Stroke) else {
+            return;
+        };
+        // The dot's ramp is a fill's. The stroke's is made by the same rule, on
+        // a set of its own whose fill is this stroke.
+        let mut as_fill = ChannelMap::new();
+        as_fill.insert(Channel::Fill, column.to_string());
+        let mut own = ScaleSet::in_ink(scales.ink());
+        if let Some(scale) = scales.get(Channel::Stroke) {
+            own.insert(Channel::Fill, scale.clone());
+        }
+        DotRenderer::augment_fill_ramp(scheme, colour_scale, &mut own, batch, &as_fill);
+        if let Some(scale) = own.get(Channel::Fill) {
+            scales.insert(Channel::Stroke, scale.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SpecialistOptions, OPTIONS};
+    use brightfield_spec::ast::{Component, SpecValue};
+    use brightfield_spec::{parse_spec, Format};
+
+    /// A menu or a slider bound to any of the options reaches the mark. The
+    /// parser holds a `$param` in one of two places, by the option's name.
+    #[test]
+    fn a_param_is_read_on_each_option() {
+        for key in OPTIONS {
+            let text = format!(
+                "params: {{ p: 7 }}\nplot:\n  - mark: vector\n    data: {{ from: t }}\n    \
+                 {key}: $p\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml)
+                .expect("the chart parses")
+                .spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let read = SpecialistOptions::of(mark, &spec.params);
+            assert_eq!(read.values.get(key), Some(&SpecValue::Integer(7)), "{key}");
+        }
+    }
+}

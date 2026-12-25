@@ -14,12 +14,13 @@ use vello::Scene;
 
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::mark::{
-    AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer, HighlightState,
-    HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer, RuleAxis,
-    RuleRenderer, TextRenderer,
+    default_renderers, AreaAxis, AreaRenderer, BarAxis, BarRenderer, CellRenderer, DotRenderer,
+    HighlightState, HighlightStyle, LineAxis, LineRenderer, MarkRenderer, RectKind, RectRenderer,
+    RuleAxis, RuleRenderer, TextRenderer,
 };
 use brightfield_render::scale::{infer_scales, Scale};
 use brightfield_render::scene::{unrestorable_under_sampling, Unrestorable, UnsampledDomains};
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Component, Format};
 
 const X_RANGE: (f64, f64) = (40.0, 440.0);
@@ -73,6 +74,14 @@ fn parse_first_mark_cm(yaml: &str) -> ChannelMap {
         panic!("expected mark item");
     };
     ChannelMap::from_mark_in_spec(mark, Some(plot), &parsed.spec.params)
+}
+
+/// The renderer a chart draws `kind` with.
+fn renderer(kind: MarkKind) -> Box<dyn MarkRenderer + Send + Sync> {
+    let mut all = default_renderers().into_iter();
+    all.find(|(k, _)| *k == kind)
+        .expect("a renderer for the mark")
+        .1
 }
 
 #[test]
@@ -871,4 +880,79 @@ fn sqrt_radius_scale_is_refused_under_sampling() {
         unrestorable_under_sampling(&fixed_scales, &UnsampledDomains::default()).is_empty(),
         "a bubble plot with both rDomain and rRange fixed must stay sampleable"
     );
+}
+
+/// A hexagon turned by a column turns row by row, and a row whose column is
+/// empty is not drawn, as Plot leaves one out.
+#[test]
+fn a_hexagon_is_turned_by_a_column_and_by_a_number() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("turn", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![Some(0.0), Some(90.0), None])),
+        ],
+    )
+    .unwrap();
+    let sines = |rotate: &str| -> Vec<f32> {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: hexagon\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             rotate: {rotate}\n"
+        ));
+        let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        renderer(MarkKind::Hexagon).render(&mut scene, &batch, &cm, &scales, None);
+        let turns = &scene.encoding().transforms;
+        turns.iter().map(|t| t.matrix[1]).collect()
+    };
+    let near = |got: Vec<f32>, want: &[f32]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(
+            got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+            "{got:?}"
+        );
+    };
+    near(sines("turn"), &[0.0, 1.0]);
+    near(sines("90")[..1].to_vec(), &[1.0]);
+}
+
+/// `lengthScale: identity` draws a `length` column's numbers as pixels, where
+/// the default scale makes the middle one twelve.
+#[test]
+fn a_vectors_length_is_in_pixels_when_the_plot_says_so() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("len", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![0.0, 5.0, 10.0])),
+            Arc::new(Float64Array::from(vec![30.0, 30.0, 30.0])),
+        ],
+    )
+    .unwrap();
+    // The path of an unturned vector is as tall as it is long.
+    let tall = |scale: &str| {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: vector\n    data: {{ from: t }}\n    x: x\n    y: y\n    \
+             length: len\n{scale}"
+        ));
+        let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        renderer(MarkKind::Vector).render(&mut scene, &batch, &cm, &scales, None);
+        let (_, _, y0, y1) = scene_pixel_bounds(&scene);
+        y1 - y0
+    };
+    assert!((tall("") - 12.0).abs() < 0.1, "{}", tall(""));
+    let pixels = tall("lengthScale: identity\n");
+    assert!((pixels - 30.0).abs() < 0.1, "{pixels}");
 }

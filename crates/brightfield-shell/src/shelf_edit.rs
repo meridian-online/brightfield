@@ -1511,6 +1511,32 @@ const IMPLEMENTED_MARK_ORDER: [MarkKind; 26] = [
     MarkKind::Hexgrid,
 ];
 
+/// Marks Brightfield draws from a chart's file and the shelf greys out: it has
+/// no way to set what each needs, such as a waffle's `unit`, a vector's
+/// `length` or a hull's `z`.
+const DRAWN_FROM_A_FILE_ALONE: [MarkKind; 17] = [
+    MarkKind::WaffleX,
+    MarkKind::WaffleY,
+    MarkKind::Vector,
+    MarkKind::VectorX,
+    MarkKind::VectorY,
+    MarkKind::Spike,
+    MarkKind::Hexagon,
+    MarkKind::Voronoi,
+    MarkKind::VoronoiMesh,
+    MarkKind::DelaunayMesh,
+    MarkKind::DelaunayLink,
+    MarkKind::Hull,
+    MarkKind::DenseLine,
+    MarkKind::RasterTile,
+    MarkKind::Sphere,
+    MarkKind::Graticule,
+    MarkKind::Image,
+];
+
+/// Reason shown on marks the chart's file can hold and the shelf cannot set up.
+pub const DRAWN_FROM_A_FILE_REASON: &str = "written in the chart's file";
+
 /// Reason shown on Mosaic marks Brightfield does not render yet.
 pub const UNIMPLEMENTED_MARK_REASON: &str = "not yet drawn by Brightfield";
 
@@ -1521,6 +1547,12 @@ pub fn default_marks() -> Vec<ListMark> {
     let mut out = Vec::with_capacity(MarkKind::all().len());
     for kind in IMPLEMENTED_MARK_ORDER {
         out.push(ListMark { kind, reason: None });
+    }
+    for kind in DRAWN_FROM_A_FILE_ALONE {
+        out.push(ListMark {
+            kind,
+            reason: Some(DRAWN_FROM_A_FILE_REASON.to_string()),
+        });
     }
     for &kind in MarkKind::all() {
         if kind.status() != ImplStatus::Implemented {
@@ -2072,6 +2104,9 @@ fn mark_reason_for_layer(
     };
     if kind == primary.kind {
         return None;
+    }
+    if DRAWN_FROM_A_FILE_ALONE.contains(&kind) {
+        return Some(DRAWN_FROM_A_FILE_REASON.to_string());
     }
     if plot.attributes.contains_key(PROJECTION_KEY) && !kind.draws_through_a_projection() {
         return Some("cannot draw on a map projection".to_string());

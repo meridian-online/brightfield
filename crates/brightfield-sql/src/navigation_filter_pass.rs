@@ -114,6 +114,8 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // shapes' and the aggregates', never a row-level column an extent
         // could name.
         QueryPlan::AttachShapes { .. } => Pushdown::Decline,
+        // A cell is a whole number, not a value of the column.
+        QueryPlan::PixelGrid { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
     }
 }

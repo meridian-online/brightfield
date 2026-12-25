@@ -1843,7 +1843,7 @@ steps:
             column: "c".into(),
         }));
         assert!(!blocks_data_export(&PanelProblem::Unsupported(vec![
-            "waffleY".into()
+            "rule".into()
         ])));
         assert!(!blocks_data_export(&PanelProblem::Failed(
             "parse error".into()

@@ -162,7 +162,7 @@ use crate::shelf_edit::{
 };
 pub use crate::shelf_edit::{
     default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
-    UNIMPLEMENTED_MARK_REASON,
+    DRAWN_FROM_A_FILE_REASON, UNIMPLEMENTED_MARK_REASON,
 };
 use crate::text_ink;
 pub use card::{

@@ -69,6 +69,18 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::RuleX
             | MarkKind::RuleY
             | MarkKind::Text
+            | MarkKind::WaffleX
+            | MarkKind::WaffleY
+            | MarkKind::Hexagon
+            | MarkKind::Vector
+            | MarkKind::VectorX
+            | MarkKind::VectorY
+            | MarkKind::Spike
+            | MarkKind::Voronoi
+            | MarkKind::VoronoiMesh
+            | MarkKind::DelaunayMesh
+            | MarkKind::DelaunayLink
+            | MarkKind::Hull
     )
 }
 

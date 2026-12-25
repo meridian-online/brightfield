@@ -57,6 +57,9 @@ kurbo = { workspace = true }
 peniko = { workspace = true }
 pollster = { workspace = true }
 image = "0.25"
+# An `image` mark's SVG pictures and `data:` addresses.
+resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+data-url = "0.3"
 # RecordBatch + batch concat for the mark-execution pipeline.
 arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.

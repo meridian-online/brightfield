@@ -9,11 +9,6 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 1, mark 2 (sphere)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: sphere'
-  cause: specialist-marks
-- layer: 3
   at: plot 1, mark 3 (dot), fillOpacity
   mosaic: '0.2'
   brightfield: not read

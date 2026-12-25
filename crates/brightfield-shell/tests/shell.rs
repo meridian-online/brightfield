@@ -46,6 +46,7 @@ mod chart_contract;
 mod chart_module;
 mod chart_nodes;
 mod chart_picture;
+mod chart_pictures;
 mod chart_save_close_asks;
 mod chart_save_records_version;
 mod chart_save_reopens_chart;

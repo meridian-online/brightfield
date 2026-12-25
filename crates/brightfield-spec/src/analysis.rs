@@ -2244,12 +2244,12 @@ pub struct HighlightBinding {
     pub style: HighlightStyle,
 }
 
-/// Honouring mark families — the four whose renderer reads the highlight state
-/// (`apply_highlight`) and therefore dims. Every one lowers via `SimpleLowerer`
-/// (row-level `SELECT * FROM table`), so the `__bf_selected` membership
-/// projection over them evaluates against the full source table and is always
-/// SQL-safe (the correctness anchor). The other 12 families
-/// stay highlight no-ops.
+/// Honouring mark families — the ones whose renderer reads the highlight state
+/// (`apply_highlight`) and draws a shape for each row, and therefore dims. They
+/// lower via `SimpleLowerer` (row-level `SELECT * FROM table`), so the
+/// `__bf_selected` membership projection over them evaluates against the full
+/// source table and is safe in SQL (the correctness anchor). The other
+/// families stay highlight no-ops.
 pub fn mark_honours_highlight(kind: MarkKind) -> bool {
     matches!(
         kind,
@@ -2260,6 +2260,15 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
             | MarkKind::RectX
             | MarkKind::RectY
             | MarkKind::Text
+            | MarkKind::WaffleX
+            | MarkKind::WaffleY
+            | MarkKind::Hexagon
+            | MarkKind::Vector
+            | MarkKind::VectorX
+            | MarkKind::VectorY
+            | MarkKind::Spike
+            | MarkKind::Voronoi
+            | MarkKind::DelaunayLink
     )
 }
 
@@ -2434,6 +2443,8 @@ fn mark_kind_aggregates(kind: MarkKind) -> bool {
             | MarkKind::Raster
             | MarkKind::Cell
             | MarkKind::Hexbin
+            | MarkKind::DenseLine
+            | MarkKind::RasterTile
             | MarkKind::RegressionX
             | MarkKind::RegressionY
     )

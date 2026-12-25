@@ -1,10 +1,25 @@
 - layer: 3
-  at: example
+  at: plot 1, mark 1 (ruleY)
   mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: ruleY; Mark 1 did not run: emit failed: unsupported mark kind: image'
+  brightfield: 'not drawn: emit failed: unsupported mark kind: ruleY'
   cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (image), y
+  mosaic: 45 values, 25 to 95, sum 2583 (#696f8d2b)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 2 (image), title
+  mosaic: '45 values, 45 different: Abraham Lincoln x1, Andrew Jackson x1, Andrew Johnson x1 (#a8370821)'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 95
+  brightfield: none
+  cause: channel-expressions
 - layer: 4
-  at: example
-  mosaic: 1 actions
-  brightfield: not drawn
-  cause: common-marks
+  at: input 1 (menu), choose
+  mosaic: $sign is -1
+  brightfield: no control drawn
+  cause: inputs

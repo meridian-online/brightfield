@@ -25,6 +25,9 @@ vello = { workspace = true, features = ["wgpu"] }
 kurbo = { workspace = true }
 peniko = { workspace = true }
 skrifa = "0.42"
+# The triangulation under the Voronoi and Delaunay marks: a port of the library
+# Observable Plot draws them with.
+delaunator = "1"
 indexmap = { workspace = true }
 # Blocking wait on wgpu adapter/device creation + readback polls (VelloRenderer).
 pollster = { workspace = true }

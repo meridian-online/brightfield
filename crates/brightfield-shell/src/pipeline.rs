@@ -49,6 +49,7 @@ use brightfield_workbench::subject::RunState;
 use vello::Scene;
 
 use crate::design::Mode;
+use crate::pictures::PictureStore;
 pub(crate) use compose::page_has_no_charts;
 use compose::{
     compose_from_results, marks_beyond_frame, resolved_sample, rows_without_selection,
@@ -709,13 +710,48 @@ pub fn compose_spec_str_confined(
     mode: Mode,
     allowed: &[PathBuf],
 ) -> Result<Composed, String> {
+    compose_panel(
+        source,
+        base_dir,
+        viewport,
+        mode,
+        Some(allowed),
+        &PictureStore::new(base_dir, true),
+    )
+}
+
+/// [`compose_spec_str_confined`] with `allowed`, or [`compose_spec_str_in`]
+/// without, drawing from `pictures`: what a chart composed again at another size
+/// is drawn through, so its pictures are not read again.
+pub(crate) fn compose_panel(
+    source: &str,
+    base_dir: Option<&Path>,
+    viewport: Rect,
+    mode: Mode,
+    allowed: Option<&[PathBuf]>,
+    pictures: &PictureStore,
+) -> Result<Composed, String> {
     let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
-    let options = brightfield_engine::LoadOptions {
-        network: brightfield_engine::NetworkPolicy::Disabled,
-        confined_to: Some(allowed.to_vec()),
-        ..brightfield_engine::LoadOptions::default()
+    let options = match allowed {
+        Some(allowed) => brightfield_engine::LoadOptions {
+            network: brightfield_engine::NetworkPolicy::Disabled,
+            confined_to: Some(allowed.to_vec()),
+            ..brightfield_engine::LoadOptions::default()
+        },
+        None => brightfield_engine::LoadOptions::default(),
     };
-    compose_with(parsed, None, base_dir, None, viewport, mode, &options)
+    compose_with(
+        parsed,
+        &OneShot {
+            source: None,
+            spec_dir: base_dir,
+            sample: None,
+            viewport,
+            mode,
+            options: &options,
+            pictures,
+        },
+    )
 }
 
 /// The name a diagnostic cites for a spec loaded from a path: its file name,
@@ -744,28 +780,47 @@ fn compose(
 ) -> Result<Composed, String> {
     compose_with(
         parsed,
+        &OneShot {
+            source,
+            spec_dir,
+            sample,
+            viewport,
+            mode,
+            options: &brightfield_engine::LoadOptions::default(),
+            pictures: &PictureStore::new(spec_dir, false),
+        },
+    )
+}
+
+/// What a page composed once, with no session kept, is drawn with.
+struct OneShot<'a> {
+    source: Option<String>,
+    spec_dir: Option<&'a Path>,
+    sample: Option<SampleRate>,
+    viewport: Rect,
+    mode: Mode,
+    options: &'a brightfield_engine::LoadOptions,
+    /// The pictures its `image` marks draw, each of which it waits for.
+    pictures: &'a PictureStore,
+}
+
+/// [`compose()`], loading the session with `page.options` and drawing from
+/// `page.pictures`.
+fn compose_with(parsed: ParseOutput, page: &OneShot<'_>) -> Result<Composed, String> {
+    let OneShot {
         source,
         spec_dir,
         sample,
         viewport,
         mode,
-        &brightfield_engine::LoadOptions::default(),
-    )
-}
-
-/// [`compose()`], loading the session with `options`.
-fn compose_with(
-    parsed: ParseOutput,
-    source: Option<String>,
-    spec_dir: Option<&Path>,
-    sample: Option<SampleRate>,
-    viewport: Rect,
-    mode: Mode,
-    options: &brightfield_engine::LoadOptions,
-) -> Result<Composed, String> {
+        options,
+        pictures,
+    } = page;
+    let (spec_dir, sample, viewport, mode) = (*spec_dir, *sample, *viewport, *mode);
     let spec = parsed.spec;
     let analysis = analyse_spec(&spec).map_err(|e| format!("analysis error: {e}"))?;
-    let diagnostics = LoadDiagnostics::collect(source, &spec, &parsed.warnings, &analysis.warnings);
+    let diagnostics =
+        LoadDiagnostics::collect(source.clone(), &spec, &parsed.warnings, &analysis.warnings);
 
     let engine = Engine::new();
     let load = engine
@@ -791,6 +846,10 @@ fn compose_with(
     // Read BEFORE `results` is moved into `compose_from_results` below.
     let rows = compute_row_count(&session, &spec);
     let extents = ViewExtents::new();
+    let wanted = crate::pictures::wanted(&spec, &results);
+    pictures.request(&wanted);
+    pictures.wait();
+    let left_out: Vec<_> = pictures.left_out(&wanted).into_iter().collect();
     Ok(compose_from_results(
         &spec,
         results,
@@ -807,12 +866,13 @@ fn compose_with(
             session: Some(&session),
             plot_placements: None,
             mark_query_ms: &mark_query_ms,
+            pictures: pictures.snapshot().0,
             unselected: &unselected,
         },
         &mut PlotPins::new(),
         &mut None,
     )?
-    .with_diagnostics(diagnostics)
+    .with_diagnostics(diagnostics.merged(LoadDiagnostics::from_composition(&left_out)))
     .with_row_count(rows))
 }
 

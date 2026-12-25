@@ -23,41 +23,58 @@ mod area;
 mod bar;
 mod cell;
 mod contour;
+mod delaunay;
 mod density;
 mod dot;
 mod geo;
+mod globe;
 mod heatmap;
 mod hexbin;
 mod hexgrid;
+mod image;
 mod line;
+mod pixel_grid;
 mod projection;
 mod raster;
 mod rect;
 mod regression;
 mod rule;
+mod specialist;
 mod text;
+mod vector;
+mod waffle;
 
 pub use area::{AreaAxis, AreaRenderer};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
+pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
 };
+pub(crate) use globe::fit_globe;
+pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
+pub use image::{is_picture_address, picture_sources, Fit, ImageRenderer, Picture, Pictures};
 pub use line::{LineAxis, LineRenderer};
+pub use pixel_grid::{density_grids, DensityGrid, PixelGridRenderer};
 pub use projection::{Projection, MERCATOR_CLIP_LAT};
 pub use raster::RasterRenderer;
 pub use rect::{RectKind, RectRenderer};
 pub use regression::RegressionRenderer;
 pub use rule::{RuleAxis, RuleRenderer};
+pub use specialist::{is_specialist, Colouring, SpecialistOptions};
 pub use text::TextRenderer;
+pub use vector::{
+    hexagon, length_unit, vector_placement, HexagonRenderer, VectorRenderer, VectorShape,
+};
+pub use waffle::{waffle_outline, WaffleGrid, WaffleRenderer};
 
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
@@ -414,15 +431,15 @@ pub trait MarkRenderer {
         None
     }
 
-    /// The colour channel this mark builds a ramp under when the channel names
-    /// a number column: `fill` for a dot, `stroke` for a line. `None` for a mark
-    /// that takes no ramp from its own column, whose numbers therefore do not
-    /// move the ends of a ramp it shares a plot with.
+    /// The colour channels this mark builds a ramp under when the channel names
+    /// a number column: `fill` for a dot, `stroke` for a line, both for a
+    /// vector. Empty for a mark that takes no ramp from its own column, whose
+    /// numbers therefore do not move the ends of a ramp it shares a plot with.
     ///
     /// A sampled plot asks it to know which ramps its sampled marks feed
     /// ([`crate::scene::complete_ramps`]).
-    fn ramp_channel(&self) -> Option<Channel> {
-        None
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[]
     }
 
     /// How far, in pixels, this mark's drawing reaches past the place its row
@@ -471,6 +488,23 @@ pub trait MarkRenderer {
     fn suppresses_frame(&self, _channel_map: &ChannelMap) -> bool {
         false
     }
+
+    /// Which part of the globe this mark draws, for the two that draw one. The
+    /// plot that holds it shows the projection's whole frame
+    /// ([`globe_frame`]), and a [`GlobeMark::Graticule`] takes the place of the
+    /// graticule a projected plot draws by itself.
+    fn globe(&self) -> Option<GlobeMark> {
+        None
+    }
+}
+
+/// The marks drawn from a projection alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobeMark {
+    /// `sphere`: the outline of the globe.
+    Outline,
+    /// `graticule`: its lines of longitude and latitude.
+    Graticule,
 }
 
 /// The channel whose value-axis domain must include zero for `kind`
@@ -482,8 +516,8 @@ pub trait MarkRenderer {
 #[must_use]
 pub fn zero_baseline_channel_for(kind: MarkKind) -> Option<Channel> {
     match kind {
-        MarkKind::BarY | MarkKind::AreaY | MarkKind::RectY => Some(Channel::Y),
-        MarkKind::BarX | MarkKind::AreaX | MarkKind::RectX => Some(Channel::X),
+        MarkKind::BarY | MarkKind::WaffleY | MarkKind::AreaY | MarkKind::RectY => Some(Channel::Y),
+        MarkKind::BarX | MarkKind::WaffleX | MarkKind::AreaX | MarkKind::RectX => Some(Channel::X),
         _ => None,
     }
 }
@@ -1152,6 +1186,7 @@ pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) 
     {
         held.set_opacity_range(range);
     }
+    held.specialist_mut().hold_length(batch);
     held
 }
 
@@ -1303,7 +1338,7 @@ impl<'a> StrokeColour<'a> {
 /// TODO(card-runtime-reactivity): downstream registry will own per-mark
 /// lifecycle and re-render policy; for now this is a stateless lookup.
 pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
-    vec![
+    let mut renderers: Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>)> = vec![
         (MarkKind::Dot, Box::new(DotRenderer::default())),
         (MarkKind::DotX, Box::new(DotRenderer::default())),
         (MarkKind::DotY, Box::new(DotRenderer::default())),
@@ -1391,7 +1426,58 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         // the mark's `ChannelMap`, so the registry default carries that
         // behaviour and the colour scheme is what `configured_renderer` adds.
         (MarkKind::Geo, Box::new(GeoRenderer::default())),
-    ]
+    ];
+    renderers.extend(specialist_renderers(Colouring::default()));
+    renderers
+}
+
+/// The specialist marks' renderers, in the plot's colours.
+fn specialist_renderers(
+    colouring: Colouring,
+) -> impl Iterator<Item = (MarkKind, Box<dyn MarkRenderer + Send + Sync>)> {
+    MarkKind::all()
+        .iter()
+        .filter_map(move |&kind| Some((kind, specialist_renderer(kind, colouring)?)))
+}
+
+/// The renderer of a specialist mark, or `None` for any other kind.
+fn specialist_renderer(
+    kind: MarkKind,
+    colouring: Colouring,
+) -> Option<Box<dyn MarkRenderer + Send + Sync>> {
+    let delaunay = |kind| {
+        Some(Box::new(DelaunayRenderer { kind, colouring }) as Box<dyn MarkRenderer + Send + Sync>)
+    };
+    match kind {
+        MarkKind::WaffleX => Some(Box::new(WaffleRenderer {
+            axis: BarAxis::X,
+            colouring,
+        })),
+        MarkKind::WaffleY => Some(Box::new(WaffleRenderer {
+            axis: BarAxis::Y,
+            colouring,
+        })),
+        MarkKind::Vector | MarkKind::VectorX | MarkKind::VectorY | MarkKind::Spike => {
+            Some(Box::new(VectorRenderer {
+                spike: kind == MarkKind::Spike,
+                colouring,
+            }))
+        }
+        MarkKind::Hexagon => Some(Box::new(HexagonRenderer { colouring })),
+        MarkKind::Image => Some(Box::new(ImageRenderer)),
+        MarkKind::Sphere | MarkKind::Graticule => Some(Box::new(GlobeRenderer {
+            graticule: kind == MarkKind::Graticule,
+        })),
+        MarkKind::DenseLine | MarkKind::RasterTile => {
+            Some(Box::new(PixelGridRenderer { colouring }))
+        }
+        MarkKind::Voronoi => delaunay(DelaunayKind::Voronoi),
+        MarkKind::VoronoiMesh => delaunay(DelaunayKind::VoronoiMesh),
+        MarkKind::DelaunayMesh => delaunay(DelaunayKind::DelaunayMesh),
+        MarkKind::DelaunayLink => delaunay(DelaunayKind::DelaunayLink),
+        MarkKind::Hull => delaunay(DelaunayKind::Hull),
+        _ => None,
+    }
 }
 
 /// Build the scheme/attribute-configured renderer for a ramp-fill or contour
@@ -1453,7 +1539,13 @@ pub fn configured_renderer(
             scheme,
             colour_scale: ColourScale::Linear,
         })),
-        _ => None,
+        _ => specialist_renderer(
+            kind,
+            Colouring {
+                scheme,
+                colour_scale: ColourScale::default(),
+            },
+        ),
     }
 }
 
@@ -1484,7 +1576,7 @@ pub fn default_renderers_at(
 /// plot wrote, which [`ColourScale::Diverging`] carries.
 ///
 /// A plot that draws `Linear` gets what [`default_renderers_at`] gives, byte for
-/// byte. Only the dot kinds and a choropleth read the scale: a raster, a heatmap,
+/// byte. Only the dot kinds, a choropleth and the specialist marks read the scale: a raster, a heatmap,
 /// a cell and a hexbin keep the ramp they draw today under a diverging, log or
 /// quantile scale, and a choropleth reads the log and the quantile scale only.
 #[must_use]
@@ -1508,7 +1600,15 @@ pub fn default_renderers_scaled(
                     scheme,
                     colour_scale,
                 }),
-                _ => configured_renderer(kind, scheme, None, None, None).unwrap_or(default),
+                _ => specialist_renderer(
+                    kind,
+                    Colouring {
+                        scheme,
+                        colour_scale,
+                    },
+                )
+                .or_else(|| configured_renderer(kind, scheme, None, None, None))
+                .unwrap_or(default),
             };
             (kind, renderer)
         })
@@ -1570,8 +1670,8 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.zero_baseline_channel()
     }
 
-    fn ramp_channel(&self) -> Option<Channel> {
-        self.inner.ramp_channel()
+    fn ramp_channels(&self) -> &'static [Channel] {
+        self.inner.ramp_channels()
     }
 
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
@@ -1593,6 +1693,10 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         self.inner.suppresses_frame(channel_map)
+    }
+
+    fn globe(&self) -> Option<GlobeMark> {
+        self.inner.globe()
     }
 }
 
@@ -2255,16 +2359,16 @@ mod tests {
         assert!(find_renderer(&registry, MarkKind::Hexbin).is_some());
         // Geo is registered as of the geo mark.
         assert!(find_renderer(&registry, MarkKind::Geo).is_some());
-        // Unimplemented kinds should return None (no silent fallback). Voronoi is
+        // Unimplemented kinds should return None (no silent fallback). Rule is
         // the always-unimplemented census stand-in (geo's former role).
-        assert!(find_renderer(&registry, MarkKind::Voronoi).is_none());
+        assert!(find_renderer(&registry, MarkKind::Rule).is_none());
     }
 
     /// Every renderer that turns a number column into a ramp says so, and no
     /// other does: a sampled plot restores and judges ramps by the answer, so a
     /// mark left out would draw colours a sample had moved.
     #[test]
-    fn a_renderer_names_the_channel_it_builds_a_ramp_under() {
+    fn a_renderer_names_the_channels_it_builds_a_ramp_under() {
         let schema = Arc::new(Schema::new(
             ["x", "y", "v"]
                 .map(|name| Field::new(name, DataType::Float64, false))
@@ -2284,7 +2388,7 @@ mod tests {
                 let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
                 assert_eq!(
                     built,
-                    renderer.ramp_channel() == Some(channel),
+                    renderer.ramp_channels().contains(&channel),
                     "{kind:?} on {channel:?}"
                 );
                 named += usize::from(built);

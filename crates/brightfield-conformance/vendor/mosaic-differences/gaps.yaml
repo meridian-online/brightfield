@@ -2,9 +2,9 @@
 # as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: common-marks
-  missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
-- id: specialist-marks
-  missing: The marks sphere, denseLine, densityX, densityY, voronoi, hull, delaunayMesh, vector and waffleY are not drawn.
+  missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
+- id: density-curves
+  missing: The marks densityX and densityY are not drawn.
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
@@ -28,7 +28,7 @@
 - id: legends
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
-  missing: Rasters, heatmaps, contours and density marks count into cells of a different size from Mosaic's.
+  missing: Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's.
 - id: raster-extent
   missing: A raster spreads over every row, not the `xDomain` and `yDomain` its plot sets, so its cells are wider and it counts rows Mosaic leaves out.
 - id: hexagons

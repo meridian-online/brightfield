@@ -269,6 +269,8 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
     pub(super) mark_query_ms: &'a [f64],
+    /// The pictures read so far, for the `image` marks.
+    pub(super) pictures: std::sync::Arc<brightfield_render::mark::Pictures>,
     /// From [`rows_without_selection`]: what a mark in a plot its selection
     /// emptied draws without that selection. The plot takes its scales, its
     /// margins and its legend from these rows and draws none of them.
@@ -304,8 +306,9 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
-/// as emptied.
+/// `hexgrid` draws a mesh over no data, as `sphere` and `graticule` draw a
+/// globe, so none of these keeps a plot from counting as emptied
+/// (`a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame`).
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -326,7 +329,11 @@ pub(super) fn rows_without_selection(
             .mark_indices
             .iter()
             .filter(|&&mi| {
-                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
+                !super::is_countries_backdrop(marks[mi])
+                    && !matches!(
+                        marks[mi].kind,
+                        MarkKind::Hexgrid | MarkKind::Sphere | MarkKind::Graticule
+                    )
             })
             .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
             .collect();
@@ -395,6 +402,7 @@ pub(super) fn compose_from_results(
         session,
         plot_placements,
         mark_query_ms,
+        ref pictures,
         unselected,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
@@ -439,11 +447,15 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
-        channel_maps.push(ChannelMap::from_mark_in_spec(
+        let mut channels = ChannelMap::from_mark_in_spec(
             marks[i],
             mark_plots.get(i).copied().flatten(),
             &spec.params,
-        ));
+        );
+        if marks[i].kind == brightfield_spec::vocab::MarkKind::Image {
+            channels.set_pictures(std::sync::Arc::clone(pictures));
+        }
+        channel_maps.push(channels);
         kinds.push(marks[i].kind);
     }
     // Whether ANYTHING in this composition actually drew a row — the gate the
@@ -639,9 +651,9 @@ pub(super) fn compose_from_results(
             let mut navigated_empty = false;
             let mut plot_marks: Vec<MarkKind> = Vec::new();
             let mut plot_domains = UnsampledDomains::default();
-            // Index for index with `chart_data`: the colour channel a sampled
+            // Index for index with `chart_data`: each colour channel a sampled
             // mark names a number column on, and that column's unsampled ends.
-            let mut ramp_ends: Vec<Option<(Channel, Option<RampExtent>)>> = Vec::new();
+            let mut ramp_ends: Vec<Vec<(Channel, Option<RampExtent>)>> = Vec::new();
             let mut measured_facets = MeasuredFacets::default();
             let mut plot_x_column: Option<String> = None;
             let mut plot_y_column: Option<String> = None;
@@ -702,7 +714,7 @@ pub(super) fn compose_from_results(
                     of: f.rows,
                 });
                 let at = ramp_ends.len();
-                ramp_ends.push(None);
+                ramp_ends.push(Vec::new());
                 if let Some(f) = mark_facts {
                     // Unioned across the plot's marks for the reason the categories
                     // below are, and it bites harder here: the colour channel has a
@@ -745,12 +757,14 @@ pub(super) fn compose_from_results(
                         };
                         plot_domains.merge_band_categories(channel, cats);
                     }
-                    // The number column this mark puts on a colour ramp, with
-                    // its unsampled ends when they were measured. A text or
+                    // The number columns this mark puts on colour ramps, with
+                    // their unsampled ends when they were measured. A text or
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channel()
+                        .ramp_channels()
+                        .iter()
+                        .copied()
                         .filter(|&c| {
                             channel_maps[mi].colour(c).is_none()
                                 && channel_maps[mi]
@@ -768,7 +782,8 @@ pub(super) fn compose_from_results(
                                     least_positive: extent.least_positive,
                                 });
                             (channel, ends)
-                        });
+                        })
+                        .collect();
                 }
                 frame_only.push(without_selection.map(|unselected| unselected.rows.slice(0, 0)));
                 chart_data.push(ChartData {
@@ -1199,8 +1214,9 @@ pub(super) fn compose_from_results(
 
             // Whether this plot's spec asked its colour to run the other way —
             // `colorReverse`, read from the spec this composition draws so a param
-            // that holds it is read as it stands now. The dots are the marks that
-            // turn it: a plot that draws none keeps the ramp it draws today.
+            // that holds it is read as it stands now.
+            // `colour_reverse_applies` says which marks turn it, and a plot of other
+            // marks keeps the ramp it draws today.
             let colour_reverse = plot_node
                 .is_some_and(|node| resolve_colour_reverse(node, &spec.params))
                 && colour_reverse_applies(&plot_marks);
@@ -1209,11 +1225,11 @@ pub(super) fn compose_from_results(
             // `colorDomain` and `colorRange` — and the steps it cuts the ramp into,
             // `colorScale: quantize` with `colorN`, read from the spec this
             // composition draws so a param that holds any of them is read as it
-            // stands now. Dots and hexbins take all of them; a plot with neither
-            // keeps the ramp it draws today
-            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). A line, an area, a
-            // bar, a rectangle, a cell or text takes the categories and colours the
-            // plot writes for a categorical colour scale and leaves a fill ramp
+            // stands now. `colour_override_applies` says which marks take all of them;
+            // a cell, a heatmap or a raster keeps the ramp it draws today
+            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
+            // `colour_categories_apply` names take the categories and colours the
+            // plot writes for a categorical colour scale and leave a fill ramp
             // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
@@ -1267,6 +1283,11 @@ pub(super) fn compose_from_results(
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
                 .filter(|&&k| refs[k].batch.num_rows() > 0)
+                // A picture still being read, or left out, has a note of its own.
+                .filter(|&&k| {
+                    plot_marks[k] != brightfield_spec::vocab::MarkKind::Image
+                        || !crate::pictures::lacks_one(refs[k].batch, refs[k].channel_map, pictures)
+                })
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -2325,6 +2346,7 @@ plot:
             session: None,
             plot_placements: None,
             mark_query_ms: &[],
+            pictures: Default::default(),
             unselected: &[],
         };
         let full = compose_from_results(
@@ -2417,6 +2439,7 @@ plot:
                 session: None,
                 plot_placements: None,
                 mark_query_ms: &[],
+                pictures: Default::default(),
                 unselected: &[],
             },
             &mut PlotPins::new(),

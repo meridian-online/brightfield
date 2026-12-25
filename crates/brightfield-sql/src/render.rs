@@ -291,6 +291,12 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
             let inner = render_query(input, bindings);
             format!("SELECT * FROM ({inner}) AS _s WHERE hash(_s) % {modulus} = 0")
         }
+        QueryPlan::PixelGrid { input, grid } => {
+            // The ends come first in the text, so their bindings do too.
+            let rows = render_query(&grid.rows, bindings);
+            let inner = render_query(input, bindings);
+            grid.sql(&inner, &rows)
+        }
         QueryPlan::AttachShapes {
             input,
             shapes,

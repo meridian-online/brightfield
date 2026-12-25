@@ -759,6 +759,10 @@ impl ChartItem {
         if doc.tend_regions(Some(ctx)) {
             repaint = true;
         }
+        // So are pictures, which the page is drawn again with as they land.
+        if doc.tend_pictures(Some(ctx)) {
+            repaint = true;
+        }
 
         if released {
             if let Some(drag) = self.drag.take() {

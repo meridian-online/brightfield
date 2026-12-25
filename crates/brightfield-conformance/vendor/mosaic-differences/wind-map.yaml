@@ -1,10 +1,40 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: vector'
-  cause: specialist-marks
+  at: plot 1, mark 1 (vector), rotate
+  mosaic: 4800 values, -179.997 to 179.932, sum 25592.5
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (vector), length
+  mosaic: 4800 values, 0.0146598 to 24.369, sum 43568.9
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (vector), stroke
+  mosaic: 4800 values, 0.00732992 to 12.1845, sum 21784.4
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (vector), id
+  mosaic: 4800 values, 1 to 4800, sum 11522400
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, color scale
+  mosaic: linear 0 to 12.1845
+  brightfield: none
+  cause: channel-expressions
 - layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
-  cause: specialist-marks
+  at: plot 1, interactor 1, sweep over
+  mosaic: $selected is [[1000]]
+  brightfield: no gesture on the plot
+  cause: interactions
+- layer: 4
+  at: plot 1, legend 1, brush
+  mosaic: $selected is [3.04613, 9.13838]
+  brightfield: the legend selects nothing
+  cause: legends
+- layer: 4
+  at: input 1 (slider), move to, plot 1 mark 1 (vector)
+  mosaic: changed
+  brightfield: as it opened
+  cause: channel-expressions
