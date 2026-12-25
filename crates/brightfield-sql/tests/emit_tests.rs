@@ -268,7 +268,7 @@ fn dfsql_inline_nested_object_keys_are_single_quoted_and_escaped() {
 
 #[test]
 fn dfsql_csv_unknown_extra_warns() {
-    // Unknown extras like 'encoding' produce a ParseWarning::UnknownOption
+    // An option the CSV reader is not given, like 'encoding', is reported
     let mut extras = IndexMap::new();
     extras.insert(
         "encoding".to_string(),
@@ -692,5 +692,150 @@ fn dfsql_ducklake_relative_uri_resolves_inner_path() {
             .contains("'ducklake:/base/meta.ducklake'"),
         "inner path resolves against base_dir: {}",
         output.statements[0].sql
+    );
+}
+
+// ── A file's `select:` and `where:` ─────────────────────────────────
+
+/// The DDL for the one source `d` a YAML `data:` entry declares.
+fn ddl_for(entry: &str) -> Result<brightfield_sql::emit::EmitOutput, EmitError> {
+    let text = format!("data:\n  d: {entry}\nplot: []\n");
+    let parsed = brightfield_spec::parse::parse_spec(&text, brightfield_spec::parse::Format::Yaml)
+        .expect("the spec parses");
+    emit_sources(&parsed.spec, None)
+}
+
+#[test]
+fn dfsql_every_file_reader_applies_select_and_where() {
+    for (file, read) in [
+        ("file: d.parquet", "read_parquet('d.parquet')"),
+        ("file: d.csv", "read_csv('d.csv', auto_detect=true)"),
+        ("file: d.tsv", "read_csv('d.tsv', auto_detect=true)"),
+        ("file: d.json", "read_json_auto('d.json', format='auto')"),
+        (
+            "file: d.ndjson",
+            "read_json_auto('d.ndjson', format='auto')",
+        ),
+        (
+            "file: d.gpkg, type: spatial, layer: l",
+            "ST_Read('d.gpkg', layer='l')",
+        ),
+    ] {
+        let output = ddl_for(&format!(
+            "{{ {file}, select: [a, 'b + 1 AS c'], where: \"a = 'x' OR b > 2\" }}"
+        ))
+        .expect("emits");
+        assert_eq!(
+            output.statements[0].sql,
+            format!(
+                "CREATE OR REPLACE VIEW \"d\" AS SELECT a, b + 1 AS c FROM {read} \
+                 WHERE a = 'x' OR b > 2"
+            )
+        );
+        assert!(output.warnings.is_empty(), "{file}: {:?}", output.warnings);
+    }
+}
+
+/// The published format reads a `where:` that is empty or null as no filter,
+/// and leaves a `$` inside the text for DuckDB rather than for a param.
+#[test]
+fn dfsql_where_text_is_passed_as_written() {
+    let sql = |entry: &str| ddl_for(entry).expect("emits").statements[0].sql.clone();
+    for entry in [
+        "{ file: d.parquet, where: '' }",
+        "{ file: d.parquet, where: null }",
+        "{ file: d.parquet, where: [] }",
+    ] {
+        assert!(!sql(entry).contains("WHERE"), "{entry}");
+    }
+    assert!(
+        sql("{ file: d.parquet, where: \"regexp_matches(a, '^x$') AND b = $$y$$\" }")
+            .ends_with(" WHERE regexp_matches(a, '^x$') AND b = $$y$$")
+    );
+}
+
+/// The published format also takes a list of conditions. An `OR` inside one
+/// does not loosen the next.
+#[test]
+fn dfsql_a_list_of_where_conditions_is_met_in_full() {
+    let sql = |entry: &str| ddl_for(entry).expect("emits").statements[0].sql.clone();
+    assert!(sql("{ file: d.parquet, where: ['a > 1'] }").ends_with(" WHERE a > 1"));
+    assert!(
+        sql("{ file: d.parquet, where: ['a > 1 OR b > 1', 'c > 1'] }")
+            .ends_with(" WHERE (a > 1 OR b > 1) AND (c > 1)")
+    );
+}
+
+#[test]
+fn dfsql_a_select_or_where_of_the_wrong_shape_is_refused() {
+    for (entry, key) in [
+        ("{ file: d.parquet, select: a }", "select"),
+        ("{ file: d.parquet, select: [] }", "select"),
+        ("{ file: d.parquet, select: [{ a: b }] }", "select"),
+        ("{ file: d.parquet, where: { a: b } }", "where"),
+    ] {
+        let error = ddl_for(entry).expect_err(entry).to_string();
+        assert!(error.contains(&format!("`{key}`")), "{entry}: {error}");
+        assert!(error.contains("'d'"), "{entry}: {error}");
+    }
+}
+
+/// An attached database is not one table, so neither option has rows to act
+/// on. It says so rather than dropping them.
+#[test]
+fn dfsql_an_attached_database_warns_that_select_and_where_are_unused() {
+    for file in ["d.duckdb", "d.ducklake"] {
+        let output =
+            ddl_for(&format!("{{ file: {file}, select: [a], where: a > 1 }}")).expect("emits");
+        assert_eq!(output.warnings.len(), 2, "{file}: {:?}", output.warnings);
+    }
+}
+
+// ── The rest of a source's loading options ──────────────────────────
+
+fn sql_for(entry: &str) -> String {
+    let output = ddl_for(entry).expect("emits");
+    assert!(output.warnings.is_empty(), "{entry}: {:?}", output.warnings);
+    output.statements[0].sql.clone()
+}
+
+#[test]
+fn dfsql_a_csvs_delimiter_and_sample_size_reach_the_reader() {
+    assert_eq!(
+        sql_for("{ file: d.csv, sample_size: -1, delimiter: ';' }"),
+        "CREATE OR REPLACE VIEW \"d\" AS SELECT * FROM \
+         read_csv('d.csv', auto_detect=true, delim=';', sample_size=-1)"
+    );
+    // The published name wins over DuckDB's own, which is reported.
+    let both = ddl_for("{ file: d.csv, delim: ',', delimiter: ';' }").expect("emits");
+    assert!(both.statements[0].sql.contains("delim=';'"));
+    assert!(!both.statements[0].sql.contains("delim=','"));
+    assert_eq!(both.warnings.len(), 1);
+}
+
+#[test]
+fn dfsql_a_type_picks_the_reader_over_the_suffix() {
+    for (entry, read) in [
+        ("{ file: d.txt, type: csv }", "read_csv('d.txt'"),
+        ("{ type: parquet, file: d.data }", "read_parquet('d.data'"),
+        ("{ file: d.csv, type: json }", "read_json_auto('d.csv'"),
+        ("{ file: d.json, type: spatial }", "ST_Read('d.json'"),
+    ] {
+        assert!(sql_for(entry).contains(read), "{entry}: {}", sql_for(entry));
+    }
+}
+
+#[test]
+fn dfsql_rows_under_data_take_a_select() {
+    let sql = sql_for("{ type: json, data: [{ a: 1, b: 2 }, { a: 3, b: 4 }], select: [b] }");
+    assert_eq!(
+        sql,
+        "CREATE OR REPLACE VIEW \"d\" AS SELECT b FROM \
+         (VALUES (1, 2), (3, 4)) AS t(\"a\", \"b\")"
+    );
+    assert_eq!(
+        sql_for("{ data: [{ a: 1 }] }"),
+        sql_for("[{ a: 1 }]"),
+        "the long form with no options loads as the short one"
     );
 }
