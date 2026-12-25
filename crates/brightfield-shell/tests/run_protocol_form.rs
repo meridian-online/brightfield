@@ -505,7 +505,11 @@ fn a_protocol_from_the_registry_is_given_its_names_in_the_shared_table() {
     let proto = root.join("proto");
     parent_protocol(&proto, "registry_reference");
     child_protocol(&root.join("child"));
-    let from_registry = "Brightfield reads a Protocol from the registry when the step runs, so this form cannot list its parameters, inputs and outputs. Enter each by name.";
+    let from_registry = run_protocol::FROM_THE_REGISTRY;
+    assert_eq!(
+        from_registry,
+        "A Protocol from the registry cannot be run yet, and this form cannot list its parameters, inputs and outputs. Type a folder's path, such as ../shared."
+    );
 
     let mut win = Window::empty(&root.join("history"));
     win.open_protocol(&proto);

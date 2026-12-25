@@ -7,9 +7,11 @@
 //! So the slot reads the other Protocol's file when the step names a folder
 //! that holds one, draws a row for each thing it declares in place of a table
 //! of names typed from memory, and reports before the step is kept what arc
-//! would refuse at Run. A Protocol the form cannot read, such as one fetched
-//! from the registry when the step runs, is left to the shared form's table
-//! and raises no fault here.
+//! would refuse at Run. A Protocol the form cannot read, such as one named in
+//! the registry, is left to the shared form's table and raises no fault here.
+//! The form asks for a folder's path and offers no registry name, since the
+//! arc Brightfield runs Protocols with refuses to run a Protocol from the
+//! registry.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -186,13 +188,20 @@ fn protocol_folders_for_drawing(dir: &Path) -> ProtocolFolders {
     found
 }
 
+/// What the form says under a reference that is not a folder's path. arc reads
+/// such a reference as a name in the registry, and the arc Brightfield runs
+/// Protocols with refuses to run one, so the note asks for a folder's path. It
+/// is a note and not a fault, so a step holding such a reference still keeps
+/// (`a_protocol_from_the_registry_is_given_its_names_in_the_shared_table`).
+pub const FROM_THE_REGISTRY: &str = "A Protocol from the registry cannot be run yet, and this form cannot list its parameters, inputs and outputs. Type a folder's path, such as ../shared.";
+
 /// What the `protocol` field says in place of its chips when a look found no
 /// folder holding a Protocol.
 fn no_folders_sentence(cut_short: bool) -> &'static str {
     if cut_short {
         "Brightfield found no Protocol in the folders it read here, and there are more than it reads. Type the Protocol's path, such as ../shared."
     } else {
-        "No folder in this Protocol's folder, or beside it, holds a Protocol yet. Type a path such as ../shared, or a name from the registry."
+        "No folder in this Protocol's folder, or beside it, holds a Protocol yet. Type a folder's path, such as ../shared."
     }
 }
 
@@ -655,7 +664,7 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
         .id(field_id("protocol"))
         .font(mono_font())
         .text_color(chrome::colour(sem.text.primary))
-        .hint_text("A folder such as ../shared, or a name from the registry")
+        .hint_text("A folder's path, such as ../shared")
         .desired_width(f32::INFINITY)
         .show(ui);
     if text != current {
@@ -719,8 +728,7 @@ fn draw_protocol(dir: &Path, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
                 "Brightfield cannot read a Protocol at {reference}, so this form cannot list its parameters, inputs and outputs. Enter each by name."
             )
         } else {
-            "Brightfield reads a Protocol from the registry when the step runs, so this form cannot list its parameters, inputs and outputs. Enter each by name."
-                .to_string()
+            FROM_THE_REGISTRY.to_string()
         };
         ui.label(egui::RichText::new(note).font(font).color(muted));
     }
