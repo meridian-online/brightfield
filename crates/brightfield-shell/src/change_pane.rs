@@ -135,6 +135,7 @@ pub struct ChangePane {
     wanted: Vec<String>,
     slots: Vec<Option<(String, Raster)>>,
     take_focus: bool,
+    in_view: bool,
     bring_cursor: bool,
     pointer_was: Option<egui::Pos2>,
     pointed_at: Option<String>,
@@ -176,6 +177,7 @@ impl ChangePane {
             wanted: Vec::new(),
             slots: (0..SLOTS).map(|_| None).collect(),
             take_focus,
+            in_view: true,
             bring_cursor: false,
             pointer_was: None,
             pointed_at: None,
@@ -192,6 +194,7 @@ impl ChangePane {
         self.cursor = None;
         self.asking = None;
         self.take_focus |= take_focus;
+        self.in_view = true;
         self.read_from = None;
     }
 
@@ -264,6 +267,7 @@ impl ChangePane {
     /// Give the section the keys, on the part and the search it is on.
     pub fn take_keys(&mut self) {
         self.take_focus = true;
+        self.in_view = true;
     }
 
     /// Let go of the outcome the cursor or an open field is on. Returns whether
@@ -273,10 +277,21 @@ impl ChangePane {
         self.asking.take().is_some() || held
     }
 
-    /// Leave the keys alone while the section is out of view, even where they
-    /// were to be taken as it was next drawn.
-    pub fn out_of_view(&mut self, ctx: &egui::Context) -> bool {
+    /// Whether the section was in view in the last frame.
+    #[must_use]
+    pub const fn in_view(&self) -> bool {
+        self.in_view
+    }
+
+    /// Say whether the section is in view. Out of view it holds no key, wants
+    /// no picture and is on no outcome. Returns whether it was on one.
+    pub fn set_in_view(&mut self, ctx: &egui::Context, in_view: bool) -> bool {
+        self.in_view = in_view;
+        if in_view {
+            return false;
+        }
         self.take_focus = false;
+        self.wanted.clear();
         ctx.memory_mut(|m| {
             m.surrender_focus(search_id());
             m.surrender_focus(field_id());

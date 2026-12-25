@@ -454,6 +454,20 @@ fn another_layer_lists_what_that_layer_could_become() {
     assert!(offers(&win, "sort-biggest"));
 }
 
+/// Have the shelf's list for x draw another column, unkept.
+fn preview_another_column(win: &mut Window, was: &Spec) {
+    win.press("e");
+    win.press("x");
+    win.press("j");
+    win.settle();
+    if drawn_spec(win) == *was {
+        win.press("k");
+        win.press("k");
+        win.settle();
+    }
+    assert_ne!(drawn_spec(win), *was, "the list draws another column");
+}
+
 /// A column the shelf's list was only drawing goes when the reader leaves the
 /// chart, with the section open as without it.
 #[test]
@@ -462,16 +476,7 @@ fn leaving_the_shelf_puts_its_column_back_with_the_section_open() {
     let was = drawn_spec(&win);
     win.press("shift-e");
     keys_to_the_chart(&mut win);
-    win.press("e");
-    win.press("x");
-    win.press("j");
-    win.settle();
-    if drawn_spec(&win) == was {
-        win.press("k");
-        win.press("k");
-        win.settle();
-    }
-    assert_ne!(drawn_spec(&win), was, "the list draws another column");
+    preview_another_column(&mut win, &was);
     assert!(part(&win).is_some(), "the section is still open");
     assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
         brightfield_shell::protocol::OUTLINE,
@@ -525,4 +530,62 @@ fn a_section_out_of_view_draws_nothing_on_the_chart() {
     win.settle();
     assert_eq!(drawn_spec(&win), was, "closed at its header");
     assert!(part(&win).is_some(), "and still there to open again");
+}
+
+/// The section closes when the canvas leaves the chart, so nothing is done to
+/// a chart out of sight, and the rail turns to what the canvas shows.
+#[test]
+fn leaving_the_chart_for_its_grid_closes_the_section() {
+    use brightfield_shell::window::RightRailTab;
+    let mut win = crate::support::scenes::data_file_of("changegrid", "daily_weather.csv");
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART,
+    ));
+    win.settle();
+    let was = drawn_spec(&win);
+    win.press("shift-e");
+    win.key(egui::Key::ArrowDown);
+    win.settle();
+    assert_ne!(drawn_spec(&win), was, "the arrow draws it");
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    assert_eq!(part(&win), None);
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(drawn_spec(&win), was);
+}
+
+/// Esc on the chart does not reach a section folded out of view.
+#[test]
+fn escape_leaves_a_section_out_of_view_as_it_is() {
+    use brightfield_shell::inspector::Section;
+    let mut win = weather_bars("changeesc");
+    win.press("shift-e");
+    win.app.toggle_inspector_section(Section::Change);
+    win.settle();
+    keys_to_the_chart(&mut win);
+    win.press("escape");
+    assert_eq!(part(&win), Some(Part::Marks));
+    win.press("shift-e");
+    win.settle();
+    assert!(searching(&win));
+    win.press("escape");
+    assert_eq!(part(&win), None, "in view, it closes");
+}
+
+/// The command for the section, picked while the shelf has the keys, closes the
+/// shelf's list and puts back the column it was drawing.
+#[test]
+fn turning_from_the_shelf_to_the_section_puts_its_column_back() {
+    let mut win = weather_bars("changeturnto");
+    let was = drawn_spec(&win);
+    win.press("shift-e");
+    keys_to_the_chart(&mut win);
+    preview_another_column(&mut win, &was);
+    win.app.open_queue().ask_verb("change-chart");
+    win.settle();
+    assert!(!win.app.shelf_holds_keys());
+    assert_eq!(drawn_spec(&win), was);
+    assert!(searching(&win));
 }

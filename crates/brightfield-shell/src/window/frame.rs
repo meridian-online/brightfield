@@ -1426,6 +1426,8 @@ impl MeridianApp {
             // Read before the borrows below take this app apart field by
             // field, so each rail's block has a plain `bool` rather than a
             // second borrow of `self`.
+            // Before the rail's state is read, which this can put back.
+            self.end_change_off_the_chart();
             let ledger_collapsed = self.collapsed.contains(&ledger.id);
             let navigator_collapsed = self.collapsed.contains(&navigator.id);
             let inspector_collapsed = self.collapsed.contains(&inspector.id);
@@ -1525,9 +1527,7 @@ impl MeridianApp {
             let change_in_view = !inspector_collapsed
                 && rail_tab == RightRailTab::Inspector
                 && inspector_sections.contains(&(crate::inspector::Section::Change, true));
-            if !change_in_view {
-                self.rest_change(ui.ctx());
-            }
+            self.change_in_view(ui.ctx(), change_in_view);
             let step_section_open = !inspector_collapsed
                 && rail_tab == RightRailTab::Inspector
                 && inspector_sections

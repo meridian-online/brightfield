@@ -53,7 +53,11 @@ impl ChartDoc {
             }
             Change::Edits(edits) => {
                 let held = held_as(name);
-                if self.shelf_load.as_ref().is_some_and(|l| l.column == held) {
+                if self
+                    .shelf_load
+                    .as_ref()
+                    .is_some_and(|l| l.layer == layer && l.column == held)
+                {
                     return false;
                 }
                 self.settle_shelf_keep();
@@ -61,7 +65,7 @@ impl ChartDoc {
                 if self
                     .shelf_preview
                     .as_ref()
-                    .is_some_and(|p| p.column == held)
+                    .is_some_and(|p| p.layer == layer && p.column == held)
                 {
                     self.cancel_shelf_load();
                     return false;
@@ -116,14 +120,18 @@ impl ChartDoc {
             Change::Edits(_) => {
                 self.preview_change(plot, layer, name, change, table);
                 let held = held_as(name);
-                if let Some(load) = self.shelf_load.as_mut().filter(|l| l.column == held) {
+                if let Some(load) = self
+                    .shelf_load
+                    .as_mut()
+                    .filter(|l| l.layer == layer && l.column == held)
+                {
                     load.keep = Some(ShelfKeep::Edits {
                         words: label.to_string(),
                     });
                     return true;
                 }
                 match self.shelf_preview.take() {
-                    Some(preview) if preview.column == held => {
+                    Some(preview) if preview.layer == layer && preview.column == held => {
                         self.keep_preview_as(preview, label.to_string());
                         true
                     }

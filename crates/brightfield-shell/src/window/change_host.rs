@@ -41,13 +41,38 @@ impl MeridianApp {
     /// Close the Change section: what it was drawing and nobody kept goes, and
     /// the rail and the keys go back.
     pub(super) fn close_change(&mut self) {
+        if self.end_change() {
+            self.ws_mut().set_focus(PaneKey::new(CHART));
+        }
+    }
+
+    /// Close the section and put the rail back, leaving the keys where they
+    /// are. Returns whether it was open.
+    fn end_change(&mut self) -> bool {
         if self.charts.change.take().is_none() {
-            return;
+            return false;
         }
         self.charts.change_worker.withdraw();
         self.charts.doc.drop_shelf_preview();
         self.restore_rail_after_ask();
-        self.ws_mut().set_focus(PaneKey::new(CHART));
+        true
+    }
+
+    /// Close the section when the canvas has left the chart it changes, for a
+    /// grid, a report, the graph or a new chart not yet picked, so that nothing
+    /// is done to a chart out of sight. Run before the rail picks its tab for
+    /// what the canvas now holds, which an open section would hold it from.
+    pub(super) fn end_change_off_the_chart(&mut self) {
+        if self.charts.change.is_none() {
+            return;
+        }
+        let on_chart = self
+            .window_situation()
+            .selected
+            .contains(&brightfield_keys::Selected::Chart);
+        if !on_chart || !self.charts.shelf.enabled {
+            self.end_change();
+        }
     }
 
     /// The Change section's keys, ahead of the shelf's and the frame's, and the
@@ -73,7 +98,8 @@ impl MeridianApp {
             }
             return;
         }
-        let Some(change) = self.charts.change.as_mut() else {
+        // A section out of view takes no key, Esc included.
+        let Some(change) = self.charts.change.as_mut().filter(|c| c.in_view()) else {
             return;
         };
         change.keys(ctx);
@@ -99,6 +125,10 @@ impl MeridianApp {
             Some(brightfield_keys::Availability::Available)
         ) {
             return false;
+        }
+        if self.charts.change.is_some() {
+            // The shelf's list closes, and a column it was drawing goes.
+            self.shelf_release();
         }
         if let Some(change) = self.charts.change.as_mut() {
             change.take_keys();
@@ -176,12 +206,13 @@ impl MeridianApp {
         self.picture_changes(ctx, mode);
     }
 
-    /// Put the chart back when the section that says what it is drawing is no
-    /// longer in view: the rail folded, its other tab picked, the section
-    /// closed at its header. The part stays, for when it is opened again.
-    pub(super) fn rest_change(&mut self, ctx: &egui::Context) {
+    /// Say whether the section is in view this frame. Out of view, with the
+    /// rail folded, its other tab picked or the section closed at its header,
+    /// what it was drawing on the chart goes. The part stays, for when it is
+    /// opened again.
+    pub(super) fn change_in_view(&mut self, ctx: &egui::Context, in_view: bool) {
         let held = self.charts.change.as_mut();
-        if held.is_some_and(|change| change.out_of_view(ctx)) {
+        if held.is_some_and(|change| change.set_in_view(ctx, in_view)) {
             self.charts.doc.drop_shelf_preview();
         }
     }
