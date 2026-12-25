@@ -2002,30 +2002,27 @@ fn channel_slot<'a>(
     None
 }
 
-/// Whether a clause's `column` is what a plot draws on one axis, given the
-/// name the axis was bound to and the field the plot's own gesture sweeps there.
+/// Whether a clause's `column` lies on one of a plot's axes, given the name the
+/// axis was bound to and the field the plot's own gesture sweeps there.
 ///
-/// A binned expression is matched on the spelling its gesture writes,
-/// `("revenue" / 1e9)`, against the plot whose axis carries that expression's
-/// text — the name its bin is aliased to. A plot draws the clause it
-/// contributed ([`plot_selection`]), so the gesture that wrote such a clause is
-/// this plot's own; `a_sweep_over_a_binned_expression_filters_and_draws_its_band`
-/// draws one. Every other axis is matched on the column's name, as above.
+/// A swept column is matched on its name, beside the name the axis was bound
+/// to. The two differ when the axis takes its name from an earlier mark: bars
+/// of row counts under a dot plot name the axis by their count, and the brush
+/// sweeps the dots' column (`a_sweep_over_a_later_marks_column_draws_its_band`).
+///
+/// A swept expression is matched on the spelling its gesture writes, such as
+/// `("revenue" / 1e9)`
+/// (`a_sweep_over_a_binned_expression_filters_and_draws_its_band`), and on
+/// nothing else: the axis is in the expression's units, not a column's.
 fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelField>) -> bool {
-    let Some(drawn) = drawn else {
-        return false;
-    };
-    match swept {
-        // A computed channel's column is the plot's own, so the clause is
-        // matched on what the plot's gesture sweeps.
-        Some(field) if brightfield_spec::transform::is_computed_column(drawn) => {
-            field.clause(crate::sql_ident::quote) == column
-        }
-        Some(field @ ChannelField::Expression(expr)) => {
-            expr == drawn && field.clause(crate::sql_ident::quote) == column
-        }
-        _ => crate::sql_ident::name_of(column) == drawn,
+    if let Some(field @ ChannelField::Expression(_)) = swept {
+        return field.clause(crate::sql_ident::quote) == column;
     }
+    let name = crate::sql_ident::name_of(column);
+    [drawn, swept.and_then(ChannelField::column)]
+        .into_iter()
+        .flatten()
+        .any(|axis| name == axis)
 }
 
 /// A bound's position in the units its scale reads — microseconds for the two

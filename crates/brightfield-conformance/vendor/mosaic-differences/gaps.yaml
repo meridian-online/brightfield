@@ -1,5 +1,5 @@
-# What Brightfield does not do yet, each cited as the cause of recorded
-# differences. A gap is work still to do. A difference that is meant is a
+# What Brightfield does not do yet, or the check cannot compare yet, each cited
+# as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: common-marks
   missing: The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, image, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them.
@@ -22,7 +22,7 @@
 - id: one-gesture-per-plot
   missing: A plot keeps one brush or click, and any other selects nothing.
 - id: gesture-columns
-  missing: A brush takes its columns from the plot's first mark, so it does nothing when that mark has none.
+  missing: A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing.
 - id: legends
   missing: A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered.
 - id: cell-size
@@ -51,3 +51,5 @@
   missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
 - id: shared-counts
   missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
+- id: rows-past-a-limit
+  missing: The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.

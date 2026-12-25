@@ -4916,6 +4916,60 @@ hconcat:
         );
     }
 
+    /// A brush can sweep a later mark's column than the one that named the axis:
+    /// here bars of row counts name x, and the brush takes the dots' `price`.
+    /// Its committed band is still drawn, over the range swept.
+    #[test]
+    fn a_sweep_over_a_later_marks_column_draws_its_band() {
+        const SPEC: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    - { shop: a, price: 1.0 }
+    - { shop: a, price: 2.0 }
+    - { shop: b, price: 3.0 }
+    - { shop: b, price: 4.0 }
+plot:
+  - { mark: barX, data: { from: t }, x: { count: }, y: shop }
+  - { mark: dot, data: { from: t }, x: price, y: shop }
+  - { select: intervalX, as: $brush }
+"#;
+        let mut live = crate::pipeline::LiveDashboard::load_str(SPEC, None).expect("loads");
+        let composed = live.present().expect("presents");
+        let plot = &composed.plots[0];
+        let binding = plot.gesture.clone().expect("the plot carries the brush");
+        assert_eq!(
+            binding.x_field.as_ref().and_then(ChannelField::column),
+            Some("price")
+        );
+        assert!(
+            plot.x_column.as_deref().is_some_and(|c| c != "price"),
+            "the bars name the axis, got {:?}",
+            plot.x_column
+        );
+        let scale = plot.scales.get(Channel::X).expect("an x scale");
+        let at = |v: f64| kurbo::Point::new(plot.rect.x + scale.map_f64(v), plot.rect.y);
+        let predicate = interval_predicate(&binding, plot, at(1.5), at(3.5), Cut::Outward)
+            .expect("a sweep inverts");
+        let swept = (at(1.5).x, at(3.5).x);
+
+        let composed = live
+            .apply(Interaction::Select {
+                name: binding.selection.clone(),
+                contributor: binding.contributor.clone(),
+                predicate,
+            })
+            .expect("the plot re-presents under the brush");
+        let band = composed.plots[0]
+            .committed_rect
+            .expect("the committed band is drawn");
+        assert!(
+            (band.x - swept.0).abs() < 1.0 && (band.x + band.width - swept.1).abs() < 1.0,
+            "the band spans the swept x range {swept:?}, got {band:?}"
+        );
+    }
+
     #[test]
     fn axis_bar_and_tint_rects_stay_outside_the_data_area() {
         let tile = egui::pos2(240.0, 100.0);
