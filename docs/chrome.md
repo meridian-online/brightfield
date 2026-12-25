@@ -211,7 +211,7 @@ Hugh's:
 - **A kept filter or sort shows on the thin spine at once as a pending mark, and Save makes it a step.** Writing the step to the Protocol the moment the filter is kept would give the same feedback, but would take away the one place where the analyst decides what the Protocol records.
 - **Columns are shaded in layers:** text ink by storage type, a faint resting wash by type family, and a stronger wash for a column an operation reads, a filter names or a preview adds. Ink alone left a wide table hard to scan by column; washes alone left a number stored as text looking like its neighbours; and without resting washes the role washes had nothing to stand out from.
 - **A table's failed rows are never hidden by a thin spine.** They show as a mark on it and as a count beside the activity switcher.
-- **An encoding is edited on the chart's own shelf cell,** in a card hung from it (`docs/charts-and-dashboards.md`). The screen has failed if a click on `mark`, `x`, `y` or `colour` moves the focus across the window or opens a list with no visible row.
+- **An encoding is edited on the chart's own shelf cell,** in a card hung from it (`docs/charts-and-dashboards.md`). A click on the chart itself, on a mark, an axis, the legend, the title or empty space, opens the Inspector's Change section instead (`docs/inspector.md`), since what a part could become needs pictures and room the card does not have. The screen has failed if a click on `mark`, `x`, `y` or `colour` moves the focus across the window or opens a list with no visible row.
 
 Made on Hugh's behalf, each of which can be changed without undoing the rest:
 

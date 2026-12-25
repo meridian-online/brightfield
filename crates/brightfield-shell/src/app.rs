@@ -245,6 +245,17 @@ pub struct Authored {
     pub block: String,
 }
 
+/// A click on a part of the hero, which opens the Inspector's Change section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartRequest {
+    /// The part.
+    pub part: crate::outcomes::Part,
+    /// Which part of the axis, when it is one.
+    pub lead: Option<crate::pipeline::AxisPart>,
+    /// Whether the section takes the keyboard.
+    pub keys: bool,
+}
+
 /// One uncommitted exploratory move held in memory that `Step back` peels off
 /// in reverse order without touching the saved Protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -660,10 +671,10 @@ pub struct ChartDoc {
     /// this frame.** Cleared at the head of every frame and on document swaps,
     /// and populated by the chart pane from the exact rects it paints.
     pub axis_chrome: AxisChromeDrawn,
-    /// The axis part a press landed on, waiting for the window, which opens that
-    /// axis's settings on the part's row. Written by the chart pane's gesture
-    /// machine, taken by [`Self::take_axis_request`].
-    axis_request: Option<crate::pipeline::AxisHit>,
+    /// The part of the chart a click landed on, waiting for the window, which
+    /// opens the Inspector's Change section on it. Written by the chart pane's
+    /// gesture machine, taken by [`Self::take_part_request`].
+    part_request: Option<PartRequest>,
     /// The rect the raster was presented into last frame, in window-space
     /// logical points — the box the legend must never enter. Recorded for the
     /// reason [`Self::viewport`] is: the no-legend-overlaps-data exercise
@@ -1023,7 +1034,7 @@ impl ChartDoc {
             shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
-            axis_request: None,
+            part_request: None,
             raster_rect: None,
             legend_rect: None,
             scale_switches: Vec::new(),
@@ -1142,7 +1153,7 @@ impl ChartDoc {
             shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
-            axis_request: None,
+            part_request: None,
             raster_rect: None,
             legend_rect: None,
             scale_switches: Vec::new(),
@@ -2084,14 +2095,14 @@ impl ChartDoc {
         &self.tile_columns
     }
 
-    /// Ask the window to open the settings of the axis part `hit` names.
-    pub fn request_axis(&mut self, hit: crate::pipeline::AxisHit) {
-        self.axis_request = Some(hit);
+    /// Ask the window to open the Change section on the part `request` names.
+    pub fn request_part(&mut self, request: PartRequest) {
+        self.part_request = Some(request);
     }
 
-    /// The axis part a press landed on since the window last asked, once.
-    pub fn take_axis_request(&mut self) -> Option<crate::pipeline::AxisHit> {
-        self.axis_request.take()
+    /// The part a click landed on since the window last asked, once.
+    pub fn take_part_request(&mut self) -> Option<PartRequest> {
+        self.part_request.take()
     }
 
     /// Select the column tile `plot` draws. Out-of-range indices select

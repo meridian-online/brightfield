@@ -86,6 +86,11 @@
 //!   a comment on or above the line stays
 //!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
 //!
+//! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
+//!   their side. The `select:` value of each interactor that reads one axis is
+//!   rewritten in place, as a retyped mark's is
+//!   (`turning_the_selections_rewrites_each_one_in_place`).
+//!
 //! Add mark is refused by kind until it has a writer of its own.
 //!
 //! The splices are arcform's, so a placement move nests and lifts lines rather
@@ -249,6 +254,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
+        ChartEdit::TurnSelections { plot } => (plot, "select"),
         ChartEdit::AddColourLegend { plot }
         | ChartEdit::RemoveColourLegend { plot }
         | ChartEdit::PlaceColourLegend { plot, .. } => (plot, LEGEND_KEY),
@@ -464,6 +470,31 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
             }
             splices.push(vec![set_key(text, mark, "mark", spelled)]);
             splices
+        }
+        ChartEdit::TurnSelections { .. } => {
+            let items = plot_at_path(&parsed, &plot.0).map_or(&[][..], |p| p.items.as_slice());
+            let (mut in_place, mut rewritten) = (Vec::new(), Vec::new());
+            for (index, item) in items.iter().enumerate() {
+                let Component::Interactor(interactor) = item else {
+                    continue;
+                };
+                let Some(turned) = interactor.kind.on_the_other_axis() else {
+                    continue;
+                };
+                let mut item = route.clone();
+                item.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+                let wire = turned.wire_name().to_string();
+                let spelled = one_line("select", &SpecValue::String(wire.clone()))?;
+                let mut path = item.clone();
+                path.push(PathPart::from("select"));
+                in_place.push(SpecEdit::RewriteFragment {
+                    path,
+                    from: interactor.kind.wire_name().to_string(),
+                    to: wire,
+                });
+                rewritten.push(set_key(text, item, "select", spelled));
+            }
+            vec![in_place, rewritten]
         }
         ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
@@ -1220,6 +1251,18 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
             "" => format!("{{ {}: }}", func.wire_name()),
             of => format!("{{ {}: {of} }}", func.wire_name()),
         });
+    }
+    // A sort is a mapping too, and is written in braces for the same reason.
+    if let SpecValue::Sort {
+        channel,
+        by,
+        descending,
+        limit,
+    } = value
+    {
+        let sign = if *descending { "-" } else { "" };
+        let limit = limit.map_or_else(String::new, |n| format!(", limit: {n}"));
+        return Ok(format!("{{ {channel}: {sign}{by}{limit} }}"));
     }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {

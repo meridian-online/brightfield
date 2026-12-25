@@ -905,12 +905,26 @@ pub fn put_colour_layer(
     }
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let painted = colour_painted(target, layer_index)?;
     let marks = marks_of(target);
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// The marks a colour put on the layer at `layer_index` of `plot` paints: the
+/// ones that read the selection, or the layer's first in a layer without one.
+fn colour_painted(plot: &PlotNode, layer_index: usize) -> Result<Vec<usize>, ShelfRefusal> {
+    let marks = marks_of(plot);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
-    let layers = shelf_layers(target);
-    let painted = if layers.len() <= 1 && layer_index == 0 {
+    let layers = shelf_layers(plot);
+    Ok(if layers.len() <= 1 && layer_index == 0 {
         let highlighted: Vec<usize> = (0..marks.len())
             .filter(|&i| reads_selection(marks[i]))
             .collect();
@@ -934,15 +948,18 @@ pub fn put_colour_layer(
         } else {
             highlighted
         }
-    };
+    })
+}
 
-    if let Some(counts_rows) = painted
-        .iter()
-        .find_map(|&i| summary::colour_splits(marks[i], column))
-    {
-        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
-    }
-    paint_marks(spec, plot, &painted, column, table)
+/// Whether [`put_colour_layer`] takes `column` on the layer at `layer_index` of
+/// `plot`, rather than refusing it for splitting the layer's summary.
+pub(crate) fn takes_colour(plot: &PlotNode, layer_index: usize, column: &str) -> bool {
+    let marks = marks_of(plot);
+    colour_painted(plot, layer_index).is_ok_and(|painted| {
+        painted
+            .iter()
+            .all(|&i| summary::colour_splits(marks[i], column).is_none())
+    })
 }
 
 /// The edit that takes `key` off the plot at `plot`: its line taken out, or,

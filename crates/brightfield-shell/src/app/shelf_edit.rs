@@ -19,6 +19,8 @@ use crate::design::Mode;
 use crate::pipeline::{Composed, LiveDashboard};
 use crate::shelf::{Binding, RowEdit, ShelfChannels};
 
+mod change;
+
 /// The headline over an edit to a chart a dashboard shows from a saved chart
 /// file.
 pub const NAMED_CHARTS_REFUSAL: &str = "Cannot change a saved chart here";
@@ -41,6 +43,9 @@ pub(super) enum ShelfKeep {
     /// Keeping a settings-row edit applied on `plot` through
     /// [`ChartDoc::set_axis_row`].
     AxisRow(Box<AxisRowKeep>),
+    /// Keeping edits no row, mark or column writes ([`change`]), named by what
+    /// the outcome picked says it does.
+    Edits { words: String },
 }
 
 /// One settings-row edit queued on [`AxisRowKeep`] so rapid consecutive steps
@@ -802,7 +807,7 @@ impl ChartDoc {
     /// their whole page
     /// (`a_page_loaded_again_composes_its_hero_alone_only_on_a_generated_tile_grid`).
     /// The window's own placements replace these at its next reflow.
-    pub(super) fn opening_placements_for(
+    pub(crate) fn opening_placements_for(
         &self,
         spec: &brightfield_spec::ast::Spec,
     ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
@@ -1413,6 +1418,14 @@ impl ChartDoc {
                     self.shelf_keep_landed = true;
                 }
             }
+            Some(ShelfKeep::Edits { words }) => {
+                if self.show_shelf_page(page, layer, channel, column, row, edits) {
+                    if let Some(preview) = self.shelf_preview.take() {
+                        self.keep_preview_as(preview, words);
+                        self.shelf_keep_landed = true;
+                    }
+                }
+            }
             None => {
                 self.show_shelf_page(page, layer, channel, column, row, edits);
             }
@@ -1714,13 +1727,22 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let before = preview.kept.0.spec().clone();
-        let before_named_chart_paths = preview.kept.0.named_chart_paths().to_vec();
+        let before = preview.kept.0.spec();
         let words = format!(
             "{}{}",
-            Self::shelf_words(plot, layer, channel, &preview.kept.1, &before, column),
-            self.range_note(plot, channel, &preview.kept.1, &before, &preview.edits)
+            Self::shelf_words(plot, layer, channel, &preview.kept.1, before, column),
+            self.range_note(plot, channel, &preview.kept.1, before, &preview.edits)
         );
+        self.keep_preview_as(preview, words);
+        true
+    }
+
+    /// Keep the page `preview` drew, which is on screen, as one move that
+    /// `words` name: one entry on the shelf's undo, and its edits join the
+    /// edits Save writes.
+    fn keep_preview_as(&mut self, preview: ShelfPreview, words: String) {
+        let before = preview.kept.0.spec().clone();
+        let before_named_chart_paths = preview.kept.0.named_chart_paths().to_vec();
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
@@ -1735,7 +1757,6 @@ impl ChartDoc {
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
-        true
     }
 
     /// **Write one settings row of the plot's `channel` axis and draw the chart**:
@@ -2938,12 +2959,13 @@ impl ChartDoc {
     }
 
     /// The column the shelf's list is drawing and has not kept, and the
-    /// channel it is drawn on.
+    /// channel it is drawn on. The column is empty for a preview of a settings
+    /// row, or of an outcome of the Change section that no row writes.
     #[must_use]
     pub fn shelf_preview(&self) -> Option<(ShelfChannel, &str)> {
         self.shelf_preview
             .as_ref()
-            .map(|p| (p.channel, p.column.as_str()))
+            .map(|p| (p.channel, change::previewed_column(&p.column)))
     }
 }
 

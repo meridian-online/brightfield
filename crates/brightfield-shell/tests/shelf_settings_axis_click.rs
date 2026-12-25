@@ -1,21 +1,22 @@
-//! **A click on a part of an axis opens that axis's settings on the row the part
-//! belongs to.**
+//! **A click on a part of an axis opens the Inspector's Change section on that
+//! axis, with what the part could become at the top.**
 //!
-//! The title goes to `title`, the tick labels to `format` and the axis line to
-//! `range`, the way `x` or `y`, `Tab` and the `j`s down to the row would. The
-//! parts are the rects the render crate reports from the axes it drew, carried
-//! on the plot's handle; these tests click the middle of each in a headless
-//! window over the housing sample and read the list the window then holds.
+//! The title leads with rewording it, the tick labels with their formats and the
+//! axis line with where it starts and ends. The parts are the rects the render
+//! crate reports from the axes it drew, carried on the plot's handle; these
+//! tests click the middle of each in a headless window over the housing sample
+//! and read the section the window then holds.
 //!
-//! Three things keep a click the canvas's. A press where a mark is under the
+//! Three things keep a click off the axes. A press where a mark is under the
 //! pointer is the mark's, even inside the axis line's reach into the data area.
 //! A window that draws no shelf band has no axes that are targets. And a press
-//! on no axis part is not heard by the settings at all.
+//! on no axis part is not heard by them at all.
 
 use crate::support::harness::{button, housing, key_down};
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
+use brightfield_shell::outcomes::Part;
 use brightfield_shell::pipeline::{live_spec, AxisPart, PlotHandle};
 use brightfield_shell::shelf::{ColumnList, ListTab, FORMAT_ROW, RANGE_ROW, TITLE_ROW};
 use brightfield_shell::startup::default_layout;
@@ -199,9 +200,18 @@ impl Window {
         self.at(at)
     }
 
-    fn open_row(&self) -> Option<(ShelfChannel, ListTab, &'static str)> {
-        let list = self.list()?;
-        Some((list.channel(), list.tab(), list.setting_cursor()?.name))
+    /// The part the Change section is open on.
+    fn changing(&self) -> Option<Part> {
+        self.app.change_section().map(|c| c.part())
+    }
+
+    /// The id of the outcome the open section lists first.
+    fn leads_with(&self) -> String {
+        self.app
+            .change_section()
+            .and_then(|c| c.shown().next())
+            .map(|o| o.id.clone())
+            .expect("the section lists an outcome")
     }
 
     /// Two points three pixels inside the data area along x's line, found by
@@ -251,93 +261,95 @@ impl Window {
     }
 }
 
-/// A click on x's tick labels opens x's settings on format, on its title on
-/// title, and on its axis line on range, with no list open before it.
+/// Whether `id` is an outcome of `part` of the axis named `axis`.
+fn is_of(axis: &str, part: AxisPart, id: &str) -> bool {
+    let Some(name) = id.strip_prefix(axis).and_then(|r| r.strip_prefix('-')) else {
+        return false;
+    };
+    match part {
+        AxisPart::Title => name == "title",
+        AxisPart::Labels => name.starts_with("format-") || name.starts_with("ticks-"),
+        AxisPart::Line => ["zero", "fit", "ends", "log", "linear", "reverse"].contains(&name),
+    }
+}
+
+/// A click on each part of x opens the Change section on x, that part's
+/// outcomes first, and leaves the shelf's list shut.
 #[test]
-fn a_click_on_each_part_of_x_opens_its_row() {
-    for (part, row) in [
-        (AxisPart::Labels, FORMAT_ROW),
-        (AxisPart::Title, TITLE_ROW),
-        (AxisPart::Line, RANGE_ROW),
-    ] {
+fn a_click_on_each_part_of_x_opens_what_it_could_become() {
+    for part in [AxisPart::Labels, AxisPart::Title, AxisPart::Line] {
         let mut win = Window::open();
         let at = win.part(Channel::X, part);
         win.click(at);
-        assert_eq!(
-            win.open_row(),
-            Some((ShelfChannel::X, ListTab::Settings, row)),
-            "a click on x's {part:?} at {at:?}"
-        );
+        assert_eq!(win.changing(), Some(Part::X), "x's {part:?} at {at:?}");
+        let first = win.leads_with();
+        assert!(is_of("x", part, &first), "x's {part:?} led with {first}");
+        assert!(win.list().is_none(), "the shelf's list opened as well");
     }
 }
 
 /// The same for y, whose parts are laid out the other way round: its title is
 /// rotated, its labels are right-aligned and its line's strip reaches right.
 #[test]
-fn a_click_on_each_part_of_y_opens_its_row() {
-    for (part, row) in [
-        (AxisPart::Labels, FORMAT_ROW),
-        (AxisPart::Title, TITLE_ROW),
-        (AxisPart::Line, RANGE_ROW),
-    ] {
+fn a_click_on_each_part_of_y_opens_what_it_could_become() {
+    for part in [AxisPart::Labels, AxisPart::Title, AxisPart::Line] {
         let mut win = Window::open();
         let at = win.part(Channel::Y, part);
         win.click(at);
-        assert_eq!(
-            win.open_row(),
-            Some((ShelfChannel::Y, ListTab::Settings, row)),
-            "a click on y's {part:?} at {at:?}"
-        );
+        assert_eq!(win.changing(), Some(Part::Y), "y's {part:?} at {at:?}");
+        let first = win.leads_with();
+        assert!(is_of("y", part, &first), "y's {part:?} led with {first}");
     }
 }
 
-/// With the navigator rail shut the list is the card hung from the cell, and a
-/// click on an axis part opens it the same way.
+/// With the inspector rail shut, a click on an axis opens it for the section,
+/// and Esc shuts it again.
 #[test]
-fn with_the_rail_shut_the_hung_card_opens_on_the_same_row() {
+fn a_shut_rail_opens_for_the_section_and_shuts_after_it() {
     let mut win = Window::open();
-    let collapse = win
-        .app
-        .rail_collapse_rect(arrangement::NAVIGATOR_RAIL)
-        .expect("the navigator rail drew a collapse control")
-        .center();
-    win.click(collapse);
+    if !win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+        let collapse = win
+            .app
+            .rail_collapse_rect(arrangement::INSPECTOR_RAIL)
+            .expect("the inspector rail drew a collapse control")
+            .center();
+        win.click(collapse);
+        win.settle();
+    }
     assert!(
-        win.app.rail_is_collapsed(arrangement::NAVIGATOR_RAIL),
+        win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL),
         "fixture check: the rail is shut"
     );
-    win.settle();
 
     let at = win.part(Channel::X, AxisPart::Labels);
     win.click(at);
-    assert_eq!(
-        win.open_row(),
-        Some((ShelfChannel::X, ListTab::Settings, FORMAT_ROW))
-    );
-    assert!(
-        win.app.shelf_card_drawn().is_some(),
-        "with the rail shut the list is drawn as the card"
-    );
+    assert_eq!(win.changing(), Some(Part::X));
+    assert!(!win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL));
+
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert_eq!(win.changing(), None);
+    assert!(win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL));
 }
 
 /// Where the axis line's strip reaches into the data area, a mark under the
-/// pointer takes the click: a pointer resting on a mark reads it out, and a click
-/// there opens nothing, while the same strip where no mark is opens `range`.
+/// pointer takes the click: it opens what the marks could become, while the same
+/// strip where no mark is opens the axis's.
 #[test]
-fn a_mark_in_the_axis_lines_reach_takes_the_click_and_the_settings_stay_shut() {
+fn a_mark_in_the_axis_lines_reach_takes_the_click() {
     let mut win = Window::open();
     let (on_mark, off_mark) = win.dot_and_gap_on_x_line();
 
     win.click(on_mark);
     assert_eq!(
-        win.open_row(),
-        None,
-        "a click on a dot 3 px inside the data area at {on_mark:?} opened settings"
+        win.changing(),
+        Some(Part::Marks),
+        "a click on a dot 3 px inside the data area at {on_mark:?}"
     );
     win.click(off_mark);
     assert_eq!(
-        win.open_row(),
-        Some((ShelfChannel::X, ListTab::Settings, RANGE_ROW)),
+        win.changing(),
+        Some(Part::X),
         "the control: the same strip with no dot under the pointer at {off_mark:?}"
     );
 }
@@ -370,7 +382,7 @@ fn a_press_on_a_mark_in_the_axis_lines_reach_starts_the_canvas_brush() {
 
 /// A window that draws no shelf band has no axes that are targets, and a click
 /// where the axis line's strip is opens nothing; draw the band and the same click
-/// opens `range`.
+/// opens the axis's section.
 #[test]
 fn with_no_band_drawn_the_axes_are_not_targets() {
     let mut win = Window::open();
@@ -380,15 +392,15 @@ fn with_no_band_drawn_the_axes_are_not_targets() {
     win.settle();
     assert!(!win.app.chart_doc().axis_targets_live);
     win.click(at);
-    assert_eq!(win.open_row(), None, "a click opened settings with no band");
+    assert_eq!(win.changing(), None, "a click opened it with no band");
 
     win.app.set_shelf_band_drawn(true);
     win.settle();
     assert!(win.app.chart_doc().axis_targets_live);
     win.click(at);
     assert_eq!(
-        win.open_row(),
-        Some((ShelfChannel::X, ListTab::Settings, RANGE_ROW)),
+        win.changing(),
+        Some(Part::X),
         "the control: the same click with the band drawn"
     );
 }
@@ -419,7 +431,7 @@ fn a_document_with_no_live_dashboard_has_no_axis_targets() {
 
     let at = win.part(Channel::X, AxisPart::Labels);
     win.click(at);
-    assert_eq!(win.open_row(), None, "a click opened settings at {at:?}");
+    assert_eq!(win.changing(), None, "a click opened it at {at:?}");
     assert!(
         !win.app.chart_doc().axis_targets_live,
         "the axes are targets where a band is drawn, and none is drawn here"
@@ -451,9 +463,9 @@ fn with_no_band_drawn_a_press_on_an_axis_part_starts_the_canvas_brush() {
     win.run(vec![button(to, false)]);
     win.settle();
     assert_eq!(
-        win.open_row(),
+        win.changing(),
         None,
-        "a sweep from an axis part opened settings"
+        "a sweep from an axis part opened the section"
     );
 }
 
@@ -494,16 +506,16 @@ fn a_bandless_picture_opened_in_a_banded_window_keeps_the_canvas_brush() {
     win.run(vec![button(to, false)]);
     win.settle();
     assert_eq!(
-        win.open_row(),
+        win.changing(),
         None,
-        "a sweep from an axis part opened settings"
+        "a sweep from an axis part opened the section"
     );
 }
 
 /// A click that lands on no axis part, in the middle of the plot's data area
-/// where no part reaches, opens no settings.
+/// where no part reaches, is not an axis's.
 #[test]
-fn a_click_on_no_axis_part_opens_no_settings() {
+fn a_click_on_no_axis_part_is_not_an_axiss() {
     let mut win = Window::open();
     let area = win.hero().data_area();
     let centre = win.tile_origin()
@@ -512,7 +524,11 @@ fn a_click_on_no_axis_part_opens_no_settings() {
             (area.y - win.hero().rect.y + area.height / 2.0) as f32,
         );
     win.click(centre);
-    assert_eq!(win.open_row(), None);
+    assert!(
+        matches!(win.changing(), Some(Part::Marks | Part::Space)),
+        "the middle of the plot opened {:?}",
+        win.changing()
+    );
 }
 
 /// The hit test on the handle: the parts are tried x's title, labels and line,
@@ -756,15 +772,16 @@ fn opening_an_axis_list_draws_the_axis_marker_and_clears_on_close() {
         }
     }
 
-    // Clicking y's title moves the marker to y's outer edge.
-    let y_title = win.part(Channel::Y, AxisPart::Title);
-    win.click(y_title);
+    // Opening y's list moves the marker to y's outer edge.
+    win.press(egui::Key::Escape);
+    win.type_letter(egui::Key::Y, "y");
+    win.settle();
     let (ch, bar) = win
         .app
         .chart_doc()
         .axis_chrome
         .open_marker
-        .expect("y marker after clicking y title");
+        .expect("y marker after opening y's list");
     assert_eq!(ch, Channel::Y);
     assert!(!overlaps_interior(bar, data));
     assert!((bar.width() - brightfield_shell::chart_item::AXIS_BAR_WIDTH).abs() < 0.01);
@@ -1055,16 +1072,18 @@ fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
     assert_eq!(list.channel(), ShelfChannel::X);
     assert_eq!(list.tab(), ListTab::Settings);
 
-    // 3. Click x's labels so x's Settings tab is open: hovering x shows no
+    // 3. Open x's Settings tab by its keys: hovering x shows no
     // key chip (already on x's Settings), and hovering y shows `y`, which
     // switches straight to y's Settings tab.
     let mut win = Window::open();
-    let x_labels = win.part(Channel::X, AxisPart::Labels);
-    win.click(x_labels);
+    win.press(egui::Key::Escape);
+    win.settle();
+    send_keys(&mut win, "e x Tab");
     assert_eq!(
         win.list().map(|l| (l.channel(), l.tab())),
         Some((ShelfChannel::X, ListTab::Settings))
     );
+    let x_labels = win.part(Channel::X, AxisPart::Labels);
     win.point(x_labels);
     assert_eq!(
         win.app

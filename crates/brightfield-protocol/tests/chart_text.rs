@@ -81,6 +81,47 @@ fn remove(plot: &str, key: &str) -> ChartEdit {
     }
 }
 
+/// Each selection on one axis goes to the other in its own line, whatever
+/// quotes and comment it has, and turning them again gives the text back.
+#[test]
+fn turning_the_selections_rewrites_each_one_in_place() {
+    let text = "\
+params:
+  picked: { select: crossfilter }
+data:
+  t: SELECT 1 AS a, 2 AS b
+plot:
+  - mark: barY
+    data: { from: t }
+    x: a
+    y: b
+  - select: toggleX # a click picks a bar
+    as: $picked
+  - { select: 'intervalY', as: $picked }
+  - select: highlight
+    by: $picked
+width: 300
+";
+    let turn = ChartEdit::TurnSelections {
+        plot: ComponentPath("root".to_string()),
+    };
+    let turned = write_all(text, std::slice::from_ref(&turn));
+    assert_eq!(
+        changed_lines(text, &turned),
+        [
+            (
+                Some("  - select: toggleX # a click picks a bar".to_string()),
+                Some("  - select: toggleY # a click picks a bar".to_string()),
+            ),
+            (
+                Some("  - { select: 'intervalY', as: $picked }".to_string()),
+                Some("  - { select: 'intervalX', as: $picked }".to_string()),
+            ),
+        ]
+    );
+    assert_eq!(write_all(&turned, &[turn]), text);
+}
+
 /// `text` with each of `edits` written into the text the one before it left,
 /// the way Save places the edits since the last Save.
 fn write_all(text: &str, edits: &[ChartEdit]) -> String {
@@ -725,6 +766,37 @@ fn a_short_array_of_numbers_is_written_on_one_line() {
         vec![(
             Some("    xDomain: [0, 10]   # the ends the analyst fixed".to_string()),
             Some("    xDomain: [-5, 100]   # the ends the analyst fixed".to_string()),
+        )]
+    );
+}
+
+/// A sort goes on one line in braces, with its limit where it has one, on a mark
+/// that lacks a sort and on one that carries one.
+#[test]
+fn a_sort_is_written_on_one_line() {
+    const BARS: &str = "data:\n  sales: { file: sales.parquet }\nplot:\n  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { sum: price }\nwidth: 300\n";
+    let sort = |descending, limit| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "sort".to_string(),
+        value: SpecValue::Sort {
+            channel: "x".to_string(),
+            by: "y".to_string(),
+            descending,
+            limit,
+        },
+    };
+    let ranked = write_chart_edit(BARS, &sort(true, Some(10))).expect("the edit is written");
+    assert_eq!(
+        changed_lines(BARS, &ranked),
+        vec![(None, Some("    sort: { x: -y, limit: 10 }".to_string()))]
+    );
+    let smallest = write_chart_edit(&ranked, &sort(false, None)).expect("the edit is written");
+    assert_eq!(
+        changed_lines(&ranked, &smallest),
+        vec![(
+            Some("    sort: { x: -y, limit: 10 }".to_string()),
+            Some("    sort: { x: y }".to_string()),
         )]
     );
 }

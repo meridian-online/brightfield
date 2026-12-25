@@ -1,0 +1,346 @@
+//! Every outcome offered over each kind of chart is drawn, saved, opened again
+//! and taken back, through the document the window drives.
+
+use brightfield_engine::ColumnProfile;
+use brightfield_protocol::chart_text::write_chart_edit;
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::Spec;
+use brightfield_spec::{parse_spec, Format};
+
+use super::{every_outcome, outcomes, Ask, Change, Facts, Outcome, Part};
+use crate::app::ChartDoc;
+use crate::pipeline::LiveDashboard;
+use crate::shelf::{ChannelSettings, ShelfChannels};
+
+/// The rows most of these charts read: a category of a dozen values, two
+/// numbers and a date.
+const ROWS: &str = "SELECT 'g' || (i % 12) AS region, i % 7 + i / 10.0 AS price, \
+                    i * 3 % 50 + 1 AS quantity, DATE '2024-01-01' + CAST(i AS INTEGER) AS sold \
+                    FROM range(60) r(i)";
+
+fn chart(marks: &str) -> String {
+    format!("params:\n  picked: {{ select: crossfilter }}\ndata:\n  sales: \"{ROWS}\"\nplot:\n{marks}width: 480\nheight: 300\n")
+}
+
+struct Chart {
+    doc: ChartDoc,
+    text: String,
+    table: Vec<ColumnProfile>,
+}
+
+impl Chart {
+    fn open(marks: &str) -> Self {
+        let text = chart(marks);
+        let mut live = LiveDashboard::load_str(&text, None).expect("the chart loads");
+        let composed = live.present().expect("the chart draws");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        let table = doc
+            .layer_table_profiles("sales")
+            .expect("the table is profiled")
+            .to_vec();
+        Self { doc, text, table }
+    }
+
+    fn spec(&self) -> Spec {
+        self.doc.live_spec().expect("the chart is live").clone()
+    }
+
+    fn with_facts<R>(&self, read: impl FnOnce(&Facts<'_>) -> R) -> R {
+        let spec = self.spec();
+        let hero = &self.doc.composed.plots[0];
+        let path = ComponentPath(hero.path.clone());
+        let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("a plot");
+        let channels = ShelfChannels::of_plot(plot).expect("a mark");
+        let settings =
+            ChannelSettings::of_plot_drawn(&spec, plot, &path.0, &channels, &hero.scales)
+                .with_mark_layer(plot, 0, &hero.scales);
+        read(&Facts {
+            spec: &spec,
+            path: &path,
+            layer: 0,
+            channels: &channels,
+            settings: &settings,
+            table: &self.table,
+        })
+    }
+
+    fn every(&self) -> Vec<Outcome> {
+        self.with_facts(every_outcome)
+    }
+
+    fn named(&self, id: &str) -> Outcome {
+        self.every()
+            .into_iter()
+            .find(|o| o.id == id)
+            .unwrap_or_else(|| panic!("{id} is offered: {:?}", self.ids()))
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.every().into_iter().map(|o| o.id).collect()
+    }
+
+    /// The change an outcome makes, with a value typed where it asks for one.
+    fn change(&self, outcome: &Outcome) -> Change {
+        let typed = match outcome.ask() {
+            None => return outcome.change().expect("it writes").clone(),
+            Some(Ask::Words) => "Some words",
+            Some(Ask::Number) => "4",
+            Some(Ask::Ends) => "0 to 80",
+        };
+        self.with_facts(|facts| outcome.answered(facts, typed))
+            .expect("the value is taken")
+    }
+
+    fn keep(&mut self, outcome: &Outcome) -> bool {
+        let change = self.change(outcome);
+        let table = self.table.clone();
+        self.doc
+            .keep_change(0, 0, &outcome.id, &outcome.label, &change, &table)
+    }
+
+    /// The chart's file with the edits kept written into it.
+    fn saved(&self) -> String {
+        self.doc
+            .pending_edits()
+            .iter()
+            .fold(self.text.clone(), |text, edit| {
+                write_chart_edit(&text, edit)
+                    .unwrap_or_else(|refusal| panic!("{edit:?} is not written: {refusal}"))
+            })
+    }
+}
+
+fn read(text: &str) -> Spec {
+    parse_spec(text, Format::Yaml).expect("it parses").spec
+}
+
+/// Keep, save, open again and take back each outcome in turn, from the chart
+/// as it opened.
+fn each_outcome_holds(marks: &str) {
+    let mut chart = Chart::open(marks);
+    let before = chart.spec();
+    let all = chart.every();
+    assert!(all.len() > 8, "a chart has things to change: {all:?}");
+    for outcome in all {
+        let id = &outcome.id;
+        let change = chart.change(&outcome);
+        let pictured = chart
+            .doc
+            .changed_spec(0, 0, &change, &chart.table)
+            .unwrap_or_else(|| panic!("{id} changes nothing"));
+        assert!(
+            chart.keep(&outcome),
+            "{id} is kept: {:?}",
+            chart.doc.chart_fault()
+        );
+        let after = chart.spec();
+        assert_ne!(after, before, "{id} changes the chart");
+        let blank = |spec: &Spec| brightfield_spec::parse::serialise_spec(spec).expect("it writes");
+        assert_eq!(
+            blank(&pictured),
+            blank(&after),
+            "{id}'s picture is of what keeping it draws"
+        );
+        // What is listed next is read from the chart as it now is, so each
+        // outcome with nothing to type still changes something.
+        for next in chart.every().iter().filter(|o| o.ask().is_none()) {
+            let next_change = next.change().expect("it writes");
+            assert!(
+                chart
+                    .doc
+                    .changed_spec(0, 0, next_change, &chart.table)
+                    .is_some(),
+                "after {id}, {} is offered and changes nothing",
+                next.id
+            );
+        }
+        let text = chart.saved();
+        assert_eq!(
+            blank(&read(&text)),
+            blank(&after),
+            "{id} opens again as it was drawn\n{text}"
+        );
+        assert!(chart.doc.undo_shelf_edit().is_some(), "{id} is one move");
+        assert_eq!(chart.spec(), before, "one step back takes {id} back");
+        assert!(chart.doc.pending_edits().is_empty(), "{id} leaves no edit");
+    }
+}
+
+const BARS: &str =
+    "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { avg: price }\n";
+const CLICKED: &str = "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { avg: price }\n  - select: toggleX\n    as: $picked\n  - select: highlight\n    by: $picked\n";
+const RANKED: &str = "  - mark: barX\n    data: { from: sales }\n    y: region\n    x: { sum: quantity }\n    sort: { y: -x }\n    fill: region\n";
+const DOTS: &str = "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n";
+const LINE: &str = "  - mark: lineY\n    data: { from: sales }\n    x: sold\n    y: price\n";
+const HISTOGRAM: &str =
+    "  - mark: rectY\n    data: { from: sales }\n    x: { bin: price }\n    y: { count: }\n";
+const COLOURED: &str =
+    "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n    fill: quantity\n  - legend: color\n";
+const DIVERGING: &str =
+    "  - mark: dot\n    data: { from: sales }\n    x: price\n    y: quantity\n    fill: quantity\n  - legend: color\ncolorScale: diverging\n";
+
+#[test]
+fn each_outcome_of_bars_holds() {
+    each_outcome_holds(BARS);
+}
+
+#[test]
+fn each_outcome_of_bars_that_are_clicked_holds() {
+    each_outcome_holds(CLICKED);
+}
+
+/// A click on a bar selects its category whichever way the bars lie.
+#[test]
+fn bars_turned_on_their_side_are_still_selected_by_category() {
+    use brightfield_spec::analysis::BrushKind;
+    let mut chart = Chart::open(CLICKED);
+    let reads = |chart: &Chart| {
+        let hero = &chart.doc.composed.plots[0];
+        let gesture = hero.gesture.as_ref().expect("a click selects");
+        match gesture.kind {
+            BrushKind::PointX => gesture.x_field.as_ref(),
+            BrushKind::PointY => gesture.y_field.as_ref(),
+            other => panic!("{other:?} is not a click"),
+        }
+        .map(|field| field.clause(crate::sql_ident::quote))
+    };
+    let before = reads(&chart);
+    assert!(before.is_some());
+    assert!(chart.keep(&chart.named("turn")));
+    let hero = &chart.doc.composed.plots[0];
+    assert_eq!(hero.gesture.as_ref().unwrap().kind, BrushKind::PointY);
+    assert_eq!(reads(&chart), before);
+}
+
+#[test]
+fn each_outcome_of_ranked_bars_holds() {
+    each_outcome_holds(RANKED);
+}
+
+#[test]
+fn each_outcome_of_dots_holds() {
+    each_outcome_holds(DOTS);
+}
+
+#[test]
+fn each_outcome_of_a_line_holds() {
+    each_outcome_holds(LINE);
+}
+
+#[test]
+fn each_outcome_of_a_histogram_holds() {
+    each_outcome_holds(HISTOGRAM);
+}
+
+#[test]
+fn each_outcome_of_coloured_dots_holds() {
+    each_outcome_holds(COLOURED);
+}
+
+/// Dots on a diverging scale are offered the two pairs it can run through, and
+/// not the schemes of one hue.
+#[test]
+fn each_outcome_of_diverging_dots_holds() {
+    each_outcome_holds(DIVERGING);
+    let ids = Chart::open(DIVERGING).ids();
+    let schemes: Vec<&String> = ids.iter().filter(|id| id.starts_with("scheme-")).collect();
+    assert_eq!(schemes, ["scheme-rdbu"]);
+}
+
+/// Bars turned on their side keep their order, their figures and each axis's
+/// own settings.
+#[test]
+fn bars_turned_on_their_side_take_their_axes_with_them() {
+    let mut chart = Chart::open(
+        "  - mark: barY\n    data: { from: sales }\n    x: region\n    y: { avg: price }\n    sort: { x: -y }\n",
+    );
+    chart.keep(&chart.named("y-format-currency"));
+    chart.keep(&chart.named("turn"));
+    let text = chart.saved();
+    let spec = serde_yaml::from_str::<serde_yaml::Value>(&text).expect("yaml");
+    let mark = &spec["plot"][0];
+    assert_eq!(mark["mark"], "barX");
+    assert_eq!(mark["y"], "region");
+    assert_eq!(mark["x"]["avg"], "price");
+    assert_eq!(mark["sort"]["y"], "-x");
+    assert_eq!(spec["xTickFormat"], "$,f");
+    assert!(spec.get("yTickFormat").is_none(), "{text}");
+}
+
+/// A preview adds nothing to what Save writes, and backing out of it puts the
+/// chart back.
+#[test]
+fn a_preview_is_not_an_edit() {
+    let mut chart = Chart::open(BARS);
+    let before = chart.spec();
+    let biggest = chart.named("sort-biggest");
+    let change = chart.change(&biggest);
+    let table = chart.table.clone();
+    assert!(chart.doc.preview_change(0, 0, &biggest.id, &change, &table));
+    assert_ne!(chart.spec(), before, "the preview is drawn");
+    assert!(chart.doc.pending_edits().is_empty());
+    assert!(
+        !chart.doc.preview_change(0, 0, &biggest.id, &change, &table),
+        "a preview already drawn is not loaded again"
+    );
+    assert!(chart.doc.drop_shelf_preview());
+    assert_eq!(chart.spec(), before);
+}
+
+/// A search finds an outcome by the analyst's word and by Mosaic's.
+#[test]
+fn a_search_finds_an_outcome_by_plain_words_and_by_mosaics() {
+    let chart = Chart::open(BARS);
+    let found = |query: &str| -> Vec<String> {
+        chart
+            .every()
+            .into_iter()
+            .filter(|o| o.matches(query))
+            .map(|o| o.id)
+            .collect()
+    };
+    assert!(found("horizontal").contains(&"turn".to_string()));
+    assert!(found("barX").contains(&"turn".to_string()));
+    assert!(found("Goal").contains(&"y-target".to_string()));
+    assert!(found("largest order").contains(&"sort-biggest".to_string()));
+    assert!(found("zzz").is_empty());
+}
+
+/// A typed value that is not the kind asked for says what to type.
+#[test]
+fn a_value_that_cannot_be_read_says_what_to_type() {
+    let chart = Chart::open(DOTS);
+    for (id, text) in [
+        ("y-target", "lots"),
+        ("x-ends", "5"),
+        ("x-ends", "9 to 2"),
+        ("title", " "),
+    ] {
+        let outcome = chart.named(id);
+        let refused = chart
+            .with_facts(|facts| outcome.answered(facts, text))
+            .expect_err("it is refused");
+        assert!(refused.ends_with('.'), "{id}: {refused}");
+        assert_eq!(
+            refused.contains("two") || refused.contains("second"),
+            id == "x-ends",
+            "{id}: {refused}"
+        );
+    }
+}
+
+/// Each part has something to offer, and no part offers one outcome twice.
+#[test]
+fn each_part_offers_its_outcomes_once() {
+    let chart = Chart::open(COLOURED);
+    for part in Part::ALL {
+        let offered = chart.with_facts(|facts| outcomes(facts, part));
+        assert!(!offered.is_empty(), "{part:?} offers something");
+        let mut ids: Vec<&str> = offered.iter().map(|o| o.id.as_str()).collect();
+        ids.sort_unstable();
+        let count = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{part:?}: {ids:?}");
+    }
+}

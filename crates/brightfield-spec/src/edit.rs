@@ -54,13 +54,14 @@ const INHERITED_CHANNELS: &[&str] = &["x", "y", "x1", "x2", "y1", "y2"];
 /// [`ChartEdit::AddColourLegend`] and [`ChartEdit::RemoveColourLegend`] put a
 /// legend into the plot's list of items and take it out, and
 /// [`ChartEdit::PlaceColourLegend`] moves it between the plot's items, a
-/// `vconcat` under the plot, and out of the file. [`ChartEdit::AddMark`]
+/// `vconcat` under the plot, and out of the file.
+/// [`ChartEdit::TurnSelections`] targets the plot's interactors. [`ChartEdit::AddMark`]
 /// and [`ChartEdit::RemoveMark`] are count-CHANGING; [`ChartEdit::ChangeMarkType`],
 /// [`ChartEdit::SetChannel`], [`ChartEdit::SetPlotAttribute`],
 /// [`ChartEdit::RemovePlotAttribute`], [`ChartEdit::SetMarkOption`],
 /// [`ChartEdit::RemoveMarkOption`], [`ChartEdit::AddColourLegend`],
-/// [`ChartEdit::RemoveColourLegend`] and [`ChartEdit::PlaceColourLegend`] are
-/// count-STABLE. The transient apply
+/// [`ChartEdit::RemoveColourLegend`], [`ChartEdit::PlaceColourLegend`] and
+/// [`ChartEdit::TurnSelections`] are count-STABLE. The transient apply
 /// treats the two groups differently (the coordinator flat-index rebuild). The
 /// count is the plot's marks: a legend is not one.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +258,17 @@ pub enum ChartEdit {
         /// Where the plot's colour legend goes.
         at: LegendPlacement,
     },
+    /// Give each interactor of the focused plot that reads one axis the same
+    /// kind on the other: `select: toggleX` becomes `toggleY`, and `intervalY`
+    /// becomes `intervalX`. Count-stable, and targets no mark. The edit that
+    /// goes with a plot whose x and y change places, so a click or a sweep
+    /// still picks out the column it did. An interactor on neither axis alone,
+    /// such as `highlight`, stays as it is, and the same edit twice leaves the
+    /// spec equal.
+    TurnSelections {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+    },
 }
 
 /// Where a plot's colour legend is drawn, as the legend row's three values
@@ -311,6 +323,7 @@ impl ChartEdit {
             | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
+            | ChartEdit::TurnSelections { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot.0.as_str(),
         }
     }
@@ -329,6 +342,7 @@ impl ChartEdit {
             | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
+            | ChartEdit::TurnSelections { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot,
         }
     }
@@ -351,6 +365,7 @@ impl ChartEdit {
             ChartEdit::AddColourLegend { .. } => "add-colour-legend",
             ChartEdit::RemoveColourLegend { .. } => "remove-colour-legend",
             ChartEdit::PlaceColourLegend { .. } => "place-colour-legend",
+            ChartEdit::TurnSelections { .. } => "turn-selections",
         }
     }
 
@@ -383,6 +398,7 @@ impl ChartEdit {
             | ChartEdit::RemovePlotAttribute { .. }
             | ChartEdit::AddColourLegend { .. }
             | ChartEdit::RemoveColourLegend { .. }
+            | ChartEdit::TurnSelections { .. }
             | ChartEdit::PlaceColourLegend { .. } => 0,
         }
     }
@@ -405,7 +421,8 @@ impl ChartEdit {
             }
             ChartEdit::RemoveMark { .. }
             | ChartEdit::AddColourLegend { .. }
-            | ChartEdit::RemoveColourLegend { .. } => kind.to_string(),
+            | ChartEdit::RemoveColourLegend { .. }
+            | ChartEdit::TurnSelections { .. } => kind.to_string(),
             ChartEdit::SetPlotAttribute { key, value, .. }
             | ChartEdit::SetMarkOption { key, value, .. } => match value {
                 SpecValue::String(s) => format!("{kind}: {key} -> {s}"),
@@ -640,6 +657,16 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
                     .map_or(p.items.len(), |last| last + 1)
             });
             p.items.insert(at, Component::Mark((**mark).clone()));
+        }
+        ChartEdit::TurnSelections { .. } => {
+            for item in &mut p.items {
+                if let Component::Interactor(i) = item {
+                    if let Some(turned) = i.kind.on_the_other_axis() {
+                        i.kind = turned;
+                        i.status = turned.status();
+                    }
+                }
+            }
         }
         // Placed above, before the plot is looked up: the edit reaches past
         // the plot into the tree it sits in.
