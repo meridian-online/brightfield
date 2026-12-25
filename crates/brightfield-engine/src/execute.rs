@@ -1705,6 +1705,43 @@ plot:
         assert_eq!(y_domain(&mut session), Some((1.0, 1.0)));
     }
 
+    /// A zoom along the totals of an area split through a param takes no row out
+    /// of its stack, and filters the rows of the one area a `null` param leaves.
+    #[test]
+    fn a_zoom_on_the_value_axis_keeps_a_stack_split_through_a_param() {
+        let mut session = bar_session(
+            "params: { series: c }
+data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: areaY
+    data: { from: t }
+    x: k
+    y: v
+    z: $series
+",
+        );
+        let plot = session.mark_plot_path(0).expect("the area is in a plot");
+        let totals_only = NavigationExtent {
+            x: None,
+            y: Some(AxisExtent {
+                column: "v".to_string(),
+                min: 1.5,
+                max: 2.5,
+            }),
+        };
+        session.navigate(&plot, totals_only);
+        let totals = place_totals(&mut session);
+        assert_eq!(totals.len(), 512);
+        assert!(totals.values().all(|total| *total == 2.0), "{totals:?}");
+
+        session.set_param_state("series", brightfield_spec::ast::SpecValue::Null);
+        assert!(place_totals(&mut session).is_empty());
+    }
+
     // --- a stacked bar under a rate and under a zoom ---
 
     /// 4,096 rows of one unit over four categories and two colours.

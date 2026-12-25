@@ -453,7 +453,7 @@ deviations:
       `errorbarX`, `errorbarY`, `frame`, `axisX`, `axisY`, `axisFx`, `axisFy`,
       `gridX`, `gridY`, `gridFx`, `gridFy`, `geo`, `sphere`, `graticule`,
       `voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink`, `hull`,
-      `image`. A binned, raster or aggregating
+      `image`, `hexagon`, `spike`, `rasterTile`. A binned, raster or aggregating
       mark among them (a `rectY` or a `barY` over a bin or a reducer, a
       `hexbin`, a `heatmap`, a `raster`, a `contour`, the densities, the
       regressions) holds bins, cells or summary rows in its batch rather than
