@@ -4495,6 +4495,46 @@ mod tests {
         plot
     }
 
+    /// A chart set aside for a draft comes back with its region where it was
+    /// drawn, and the draft shows none.
+    #[test]
+    fn a_region_comes_back_with_a_chart_that_was_set_aside() {
+        let spec = "data:\n  t: [{ a: 1, b: 1, name: p }, { a: 9, b: 9, name: q }]\n\
+                    width: 400\nheight: 300\nplot:\n\
+                    - { mark: dot, data: { from: t }, x: a, y: b, z: name }\n\
+                    - { select: region, channels: [z], as: $pick }\n";
+        let spec = brightfield_spec::parse_spec(spec, brightfield_spec::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let mut live = crate::pipeline::LiveDashboard::load(spec, None).expect("loads");
+        let composed = live.present().expect("composes");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+
+        let plot = doc.composed.plots[0].clone();
+        let area = plot.data_area();
+        // The whole plot, so both rows are in it.
+        let whole = from_to(
+            (area.x + 1.0, area.y + 1.0),
+            (area.x + area.width - 1.0, area.y + area.height - 1.0),
+        );
+        let binding = plot.gestures[0].clone();
+        let pick = binding.pick.clone().expect("a region picks");
+        let chosen = resolve_region(&binding, &pick, &plot, whole, None).expect("publishes");
+        doc.keep_region(RegionDrawn::of(&binding, &pick, &plot, whole).expect("has a rectangle"));
+        assert!(doc.apply_interaction(chosen));
+        let drawn = ChartItem::region_on(&doc, &binding, &doc.composed.plots[0]);
+        assert!(drawn.is_some());
+
+        let aside = doc.stash();
+        assert!(doc.regions_drawn().is_empty());
+        doc.unstash(aside);
+        assert_eq!(
+            ChartItem::region_on(&doc, &binding, &doc.composed.plots[0]),
+            drawn
+        );
+    }
+
     fn from_to(start: (f64, f64), current: (f64, f64)) -> Drag {
         Drag {
             plot: 0,

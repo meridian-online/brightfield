@@ -1850,7 +1850,9 @@ fn grouping_channels(mark: &Mark) -> Option<&'static [&'static str]> {
     let summed = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Aggregate { .. }));
     let binned = |channel: &str| holds(channel, |v| matches!(v, SpecValue::Bin { .. }));
     match mark.kind {
-        MarkKind::RegressionX | MarkKind::RegressionY => Some(&["stroke"]),
+        // A fitted line's rows are its coefficients, and a mesh has none, so
+        // neither holds a row's place for a hover to find.
+        MarkKind::RegressionX | MarkKind::RegressionY | MarkKind::Hexgrid => Some(&[]),
         kind if kind.draws_a_summary() => Some(&["x", "y"]),
         MarkKind::Rect | MarkKind::RectX | MarkKind::RectY => {
             (binned("x") || binned("y")).then_some(&["x", "y", "fill"])
@@ -5634,18 +5636,23 @@ plot:
             );
         }
         // A fitted line has no row to be nearest to, and a hover takes the dots.
-        let line = "- { mark: regressionY, data: { from: t }, x: a, y: b }\n";
-        let hover = "- { select: nearestX, as: $sel }\n";
-        let (found, _) = picks(&format!("{dot}{line}{hover}"));
-        assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]");
-        let (found, warnings) = picks(&format!("{line}{hover}"));
-        assert!(found.is_empty(), "{found:?}");
-        assert!(
-            warnings
-                .iter()
-                .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
-            "{warnings:?}"
-        );
+        let dots = "- { mark: dot, data: { from: t }, x: a, y: b, fill: kind }\n";
+        let line = "- { mark: regressionY, data: { from: t }, x: a, y: b, stroke: kind }\n";
+        for hover in [
+            "- { select: nearestX, as: $sel }\n",
+            "- { select: nearest, channels: [color], as: $sel }\n",
+        ] {
+            let (found, _) = picks(&format!("{dots}{line}{hover}"));
+            assert_eq!(found[0].1.mark.0, "root/plot[0]/mark[dot]", "{hover}");
+            let (found, warnings) = picks(&format!("{line}{hover}"));
+            assert!(found.is_empty(), "{hover}: {found:?}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InteractorChannelMissing { .. })),
+                "{hover}: {warnings:?}"
+            );
+        }
         // A count of a dot's size does not group its rows.
         let (found, _) = picks(&format!(
             "- {{ mark: dot, data: {{ from: t }}, x: a, y: b, r: {{ count: }}, z: shop }}\n{by_z}"
