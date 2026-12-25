@@ -15,7 +15,7 @@
 //! such a step uses, what arc recorded of the step in an earlier run is marked out
 //! of date, so the next Run does not skip it as current (`Without::to_run_again`).
 //!
-//! A step only the analyst's Run runs is left out the same way, in the same
+//! A step left to the analyst's Run is left out the same way, in the same
 //! stand-in: one whose operator sends rows to a service (`SENDS_ROWS`), one
 //! that runs a nested Protocol holding such a step, and one that reads a
 //! downloaded asset pack this machine does not have, which arc would refuse the
@@ -374,16 +374,16 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 }
 
 impl Without {
-    /// [`Without::reading`] with every pack the steps read on this machine.
+    /// [`Without::reading`] with no step short of its pack.
     #[cfg(test)]
     fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, String> {
         Self::reading(dir, a_copy, &BTreeSet::new(), &mut false)
     }
 
-    /// The manifest of the Protocol in `dir` without its writing and without the steps only
-    /// Run runs: those that send rows to a service ([`sends_rows`]) and those named in
-    /// `packless`, which read a pack this machine lacks. `None` when no step or hook writes a
-    /// file and none is left to Run, or when arc would refuse to load it. In `a_copy`, a write
+    /// The manifest of the Protocol in `dir` without its writing and without the steps left
+    /// to Run: those that send rows to a service ([`sends_rows`]) and those named in
+    /// `packless`, which read a pack this machine lacks. `None` when it has neither a step or
+    /// hook that writes a file nor a step left to Run, or when arc would refuse to load it. In `a_copy`, a write
     /// that stays inside the folder is not left out. `writes` is set when a step or hook
     /// writes a file, whatever the outcome.
     fn reading(
