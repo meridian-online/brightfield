@@ -644,7 +644,7 @@ impl MeridianApp {
     }
 
     /// Whether `?` would open the Keys sheet on this frame: the key is bound, no overlay is
-    /// open, and nothing else takes the typing. An egui text field takes it, and so do three
+    /// open, and no owner listed here takes the typing. An egui text field takes it, and so do three
     /// owners that are not egui fields and that the frame hands the keys to before
     /// `overlay_open_keys` reads them: an operation's field in place on a header, the
     /// shelf's column list, and the mark's open menus. A folder panel standing over the
@@ -855,8 +855,7 @@ impl MeridianApp {
         if let Some(run) = self.run_status_entry() {
             entries.push(run);
         }
-        // `?` opens the sheet where no overlay is open and nothing else takes the typing
-        // (`overlay_open_keys`), and the band names the key where it acts.
+        // The band names the key where `question_mark_opens_the_keys_sheet` says it acts.
         if self.question_mark_opens_the_keys_sheet(ui.ctx()) {
             entries.push(StatusEntry {
                 id: KEYS_HINT_STATUS_ID,
