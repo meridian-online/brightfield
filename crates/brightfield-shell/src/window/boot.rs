@@ -252,8 +252,9 @@ pub fn protocol_window_size(layout: &Layout) -> (f32, f32) {
 /// tiers have — they photograph one picture, and it is the picture their script
 /// produced. The live window has to fit something no `Layout` describes: the
 /// componentwise envelope of the states it is sized for, because a window is
-/// sized once at boot and this binary has neither a zoom nor a fit-to-view to
-/// recover with. See
+/// sized once at boot and the graph opens at full size. A state larger than
+/// that scrolls until the reader fits it to the pane
+/// ([`fit-graph`](crate::protocol::FIT_GRAPH)). See
 /// [`ProtocolModel::boot_extent`](crate::protocol::ProtocolModel::boot_extent),
 /// which defines that envelope over the resting folded graph and its
 /// CTE-expanded twin while leaving an unfolded graph to scroll.

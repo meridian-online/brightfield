@@ -1139,13 +1139,13 @@ impl ProtocolModel {
     pub fn show_column_list_card(
         &mut self,
         ctx: &egui::Context,
-        cells: &[egui::Rect; 4],
+        cells: &[egui::Rect],
         bounds: egui::Rect,
         mode: Mode,
         allow_outside_close: bool,
     ) -> Option<CardDrawn> {
         let list = self.column_list.as_mut()?;
-        let cell = cells[list.channel().index()];
+        let cell = *cells.get(list.channel().index())?;
         let mut card = list.show_card_with_dismiss(ctx, cell, bounds, mode, allow_outside_close);
         if !card.list.reports.is_empty() {
             ctx.request_repaint();

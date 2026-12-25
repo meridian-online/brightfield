@@ -338,7 +338,7 @@ pub fn readout(received: u64, declared: Option<u64>) -> String {
 ///
 /// Both shapes a spec can name a file in are read: the `file:` key that parses
 /// to [`DataSourceKind::File`], and the `file:` that rides in `extras` under a
-/// `type:`-discriminated source. `brightfield_sql::source::emit_file_typed`
+/// `type:`-discriminated source. `brightfield_sql::emit::emit_sources`
 /// resolves the second the way it resolves the first, so a fetch that read the
 /// first and stopped would leave a typed remote source to be bound eagerly on
 /// the UI thread — the freeze this module exists to end, one source over.

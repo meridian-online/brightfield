@@ -18,6 +18,7 @@ pub mod expr;
 pub mod layout;
 pub mod number_format;
 pub mod parse;
+pub mod source_options;
 pub mod transform;
 pub mod vocab;
 

@@ -132,6 +132,7 @@ const fn entry(longname: &'static str, icon: &'static str) -> RibbonEntry {
 const CONNECT: &[Group] = &[&[
     entry("open", "folder"),
     entry("open-sources-browser", "database"),
+    entry("paste-table", "file-import"),
 ]];
 const SHAPE: &[Group] = &[&[
     entry("derive-by-example", "code-dots"),
@@ -159,6 +160,19 @@ const PUBLISH: &[Group] = &[
 
 const GRID: &[Group] = &[
     &[entry("show-stored-values", "code")],
+    &[
+        entry("copy-cell", "copy"),
+        entry("copy-row", "copy"),
+        entry("copy-column", "copy"),
+        entry("copy-rows", "copy"),
+    ],
+    &[
+        entry("mark-row-selected", "checkbox"),
+        entry("mark-row-flagged", "bookmark"),
+        entry("mark-row-starred", "bookmark"),
+        entry("mark-rows-shown", "list-details"),
+        entry("show-marked-rows", "filter"),
+    ],
     &[entry("step-back", "chevron-left")],
 ];
 const CHART: &[Group] = &[
@@ -197,6 +211,7 @@ const GRAPH: &[Group] = &[
     &[
         entry("toggle-fold", "fold"),
         entry("open-steps-sheet", "list"),
+        entry("fit-graph", "maximize"),
     ],
     &[entry("yank-address", "copy"), entry("remove-step", "trash")],
 ];

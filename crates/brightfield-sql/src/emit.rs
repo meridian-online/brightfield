@@ -7,6 +7,7 @@ use std::path::Path;
 use brightfield_spec::analysis::SELECTED_COLUMN;
 use brightfield_spec::ast::{DataSourceKind, ParamNode, SelectionNode, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
+use brightfield_spec::source_options::unused_source_options;
 use indexmap::IndexMap;
 
 use brightfield_spec::ast::{Component, Mark, PlotNode, ValueOrParamRef};
@@ -75,7 +76,9 @@ pub struct SourceDdl {
 pub struct EmitOutput {
     /// The emitted DDL statements.
     pub statements: Vec<SourceDdl>,
-    /// Non-fatal observations (e.g. unknown CSV extras).
+    /// The loading options no reader uses
+    /// ([`brightfield_spec::source_options::unused_source_options`]), which the
+    /// spec's analysis reports too.
     pub warnings: Vec<ParseWarning>,
 }
 
@@ -91,31 +94,11 @@ pub struct EmitOutput {
 /// inline row limit exceeded, invariant violation).
 pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, EmitError> {
     let mut results = Vec::with_capacity(spec.data.len());
-    let mut warnings = Vec::new();
 
     for (name, data_source) in &spec.data {
-        // Collect warnings for CSV unknown extras
-        if matches!(&data_source.kind, DataSourceKind::File(f) if {
-            let ext = file_extension(f).unwrap_or_default();
-            ext == "csv" || ext == "tsv"
-        }) {
-            for key in data_source.extras.keys() {
-                if !CSV_ALLOW_LIST.contains(&key.as_str())
-                    && key != "type"
-                    && key != "where"
-                    && key != "select"
-                {
-                    warnings.push(ParseWarning::UnknownOption {
-                        path: format!("data.{name}"),
-                        key: key.clone(),
-                    });
-                }
-            }
-        }
-
         let ddl = match &data_source.kind {
             DataSourceKind::File(file_value) => {
-                source::emit_file(name, file_value, &data_source.extras, base_dir)?
+                source::emit_file(name, file_value, data_source, base_dir)?
             }
             DataSourceKind::Query(sql) => SourceDdl {
                 view_name: name.clone(),
@@ -135,13 +118,7 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
             DataSourceKind::Typed(type_name) => {
                 // Typed without a file: key — check if there's a file in extras
                 if let Some(SpecValue::String(file_value)) = data_source.extras.get("file") {
-                    source::emit_file_typed(
-                        name,
-                        file_value,
-                        type_name,
-                        &data_source.extras,
-                        base_dir,
-                    )?
+                    source::emit_file(name, file_value, data_source, base_dir)?
                 } else {
                     return Err(EmitError::InvariantViolation {
                         detail: format!(
@@ -165,13 +142,9 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
 
     Ok(EmitOutput {
         statements: results,
-        warnings,
+        warnings: unused_source_options(spec),
     })
 }
-
-/// CSV option allow-list. Extras outside this list produce a warning, not an error.
-pub(crate) const CSV_ALLOW_LIST: &[&str] =
-    &["columns", "delim", "header", "nullstr", "skip", "types"];
 
 /// Resolve a file path against a base directory.
 ///
@@ -243,27 +216,6 @@ pub(crate) fn file_extension(file_value: &str) -> Option<String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
-}
-
-/// Format kwargs from an extras map, filtering to an allow-list and sorting
-/// alphabetically. Returns pairs suitable for appending to a function call.
-pub(crate) fn format_kwargs(
-    extras: &IndexMap<String, SpecValue>,
-    allow_list: &[&str],
-) -> Vec<String> {
-    let mut kwargs: Vec<(String, String)> = Vec::new();
-
-    for key in allow_list {
-        if let Some(val) = extras.get(*key) {
-            kwargs.push(((*key).to_string(), spec_value_to_sql_literal(val)));
-        }
-    }
-
-    kwargs.sort_by(|a, b| a.0.cmp(&b.0));
-    kwargs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect()
 }
 
 /// Render a string as a single-quoted SQL literal, doubling embedded `'`.
@@ -2022,6 +1974,39 @@ fn mark_filter_by_name(mark: &Mark) -> Option<&str> {
     }
 }
 
+/// `spec` with the `filterBy` of the mark at `index` taken off, so the mark
+/// reads its whole source whatever the selection holds. `None` for a mark that
+/// names no selection.
+///
+/// The name is removed, rather than the selection's clauses, so the answer does
+/// not depend on what a selection with no clause lets through.
+#[must_use]
+pub fn without_filter_by(spec: &Spec, index: usize) -> Option<Spec> {
+    mark_filter_by_name(collect_marks(spec).get(index)?)?;
+    let mut spec = spec.clone();
+    let mut left = index;
+    let mark = nth_mark_mut(spec.root.as_mut()?, &mut left)?;
+    if let Some(brightfield_spec::ast::MarkData::From { filter_by, .. }) = &mut mark.data {
+        *filter_by = None;
+    }
+    Some(spec)
+}
+
+/// The mark `left` places on from here, in [`collect_marks`]' order.
+fn nth_mark_mut<'a>(component: &'a mut Component, left: &mut usize) -> Option<&'a mut Mark> {
+    let items = match component {
+        Component::Mark(mark) if *left == 0 => return Some(mark),
+        Component::Mark(_) => {
+            *left -= 1;
+            return None;
+        }
+        Component::Plot(plot) => &mut plot.items,
+        Component::HConcat(concat) | Component::VConcat(concat) => &mut concat.items,
+        _ => return None,
+    };
+    items.iter_mut().find_map(|item| nth_mark_mut(item, left))
+}
+
 /// Emit queries for all marks in the spec.
 ///
 /// Returns one `Result` per mark. Unimplemented marks return
@@ -2987,6 +2972,47 @@ plot:
             emitted.sql
         );
         assert!(emitted.sql.contains("a > 1"));
+    }
+
+    /// The mark asked for loses its selection and the others keep theirs,
+    /// counted across plots as [`collect_marks`] counts.
+    #[test]
+    fn without_filter_by_takes_the_selection_off_one_mark() {
+        let spec = brightfield_spec::parse_spec(
+            r"
+params:
+  brush: { select: crossfilter }
+data:
+  t: [{ v: 1 }]
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: v }
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+          - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: v }
+",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let names = |spec: &Spec| -> Vec<bool> {
+            collect_marks(spec)
+                .into_iter()
+                .map(|mark| mark_filter_by_name(mark).is_some())
+                .collect()
+        };
+        assert_eq!(names(&spec), [false, true, true]);
+        assert!(without_filter_by(&spec, 0).is_none());
+        assert_eq!(
+            names(&without_filter_by(&spec, 1).expect("mark 1 is filtered")),
+            [false, false, true]
+        );
+        assert_eq!(
+            names(&without_filter_by(&spec, 2).expect("mark 2 is filtered")),
+            [false, true, false]
+        );
+        assert!(without_filter_by(&spec, 3).is_none());
     }
 
     /// A selection named only by `as:` and `filterBy:` filters as the same file

@@ -52,6 +52,15 @@ pub enum ParseWarning {
         key: String,
     },
 
+    /// A `data:` entry sets a loading option that what it loads does not use
+    /// ([`crate::source_options::unused_source_options`]).
+    UnusedDataOption {
+        /// The entry's name under `data:`.
+        source: String,
+        /// The option's key.
+        key: String,
+    },
+
     /// A known-but-unimplemented mark / interactor / input / component /
     /// legend-channel name was encountered. Parse produced an AST stub with
     /// `ImplStatus::Unimplemented` or `Planned`.
@@ -845,6 +854,11 @@ impl fmt::Display for ParseWarning {
                 f,
                 "The setting `{key}` under `{path}` is not recognised, so Brightfield ignored it."
             ),
+            Self::UnusedDataOption { source, key } => write!(
+                f,
+                "The setting `{key}` has no effect on the data `{source}`, so Brightfield ignored \
+                 it."
+            ),
             Self::Unimplemented { name, surface, .. } => write!(
                 f,
                 "The {} `{name}` is not supported yet, so it was not drawn.",
@@ -1203,6 +1217,10 @@ mod tests {
             W::UnknownOption {
                 path: s("meta"),
                 key: s("credit"),
+            },
+            W::UnusedDataOption {
+                source: s("orders"),
+                key: s("where"),
             },
             W::Unimplemented {
                 name: s("voronoi"),

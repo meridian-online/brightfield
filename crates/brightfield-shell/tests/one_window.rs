@@ -396,10 +396,11 @@ const ULTRAWIDE: (f32, f32) = (3440.0, 1440.0);
 /// It used to be measured against the **boot** canvas, and it fitted that by
 /// construction and by nothing else — 1034×1120 into a 1034.4×1120.0 content
 /// box, under a point of slack in both axes. Every state one fold gesture away
-/// overflowed it and stayed overflowed, because a window is sized once at boot
-/// and nothing resizes it, and this binary has neither a zoom nor a fit-to-view
-/// to recover with. So the measure is now [`ProtocolModel::boot_extent`], the
-/// envelope of the states this view spends its time in.
+/// overflowed it, because a window is sized once at boot, nothing resizes it, and
+/// the graph opens at full size: a state larger than the window scrolls until
+/// the reader fits it to the pane with `f`. So the measure is now
+/// [`ProtocolModel::boot_extent`], the envelope of the states this view spends
+/// its time in.
 ///
 /// The no-fudge-factor rule is unchanged and is what keeps this honest: the
 /// slack against the envelope must still be under a logical point.

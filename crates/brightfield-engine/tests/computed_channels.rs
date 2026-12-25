@@ -572,6 +572,31 @@ plot:
     assert_eq!(numbers(&drawn, "__bf_ch_y"), [3.0, 10.0, 21.0]);
 }
 
+/// A label worked out over the groups comes back under the name the renderer
+/// reads it by, with a calculated channel beside it or without.
+#[test]
+fn a_label_over_groups_keeps_its_name_beside_a_calculation() {
+    let labels = |more: &str| {
+        let mut session = session(&format!(
+            "
+plot:
+  - mark: text
+    data: {{ from: t }}
+    x: kind
+    y: {{ sum: v }}
+    text: {{ max: v }}
+{more}"
+        ));
+        let drawn = session.execute_mark(0).expect("the labels draw");
+        numbers(&drawn, "__bf_label")
+    };
+    assert_eq!(labels(""), [2.0, 4.0, 6.0]);
+    assert_eq!(
+        labels("    fill: { sql: 'month(day::DATE)' }\n"),
+        [2.0, 4.0, 6.0]
+    );
+}
+
 /// A histogram keeps its bins when another channel measures them too. Its
 /// edges are the ones it has alone.
 #[test]

@@ -30,8 +30,8 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
-    axis_summary, holds_no_numbers, mark_cell_marks, marks_of, number_value, reads_selection,
-    summary_word, NO_SUMMARY, SUMMARY_STEPS,
+    axis_summary, column_of, holds_no_numbers, mark_cell_marks, marks_of, number_value,
+    reads_selection, summary_word, NO_SUMMARY, SUMMARY_STEPS,
 };
 
 // ---------------------------------------------------------------------------
@@ -466,6 +466,10 @@ const SIZE_DOTS: &str = "Size applies only to dots";
 const SIZE_THE_FILES: &str =
     "The chart's file sets this size, and the chart shelf leaves it as written";
 
+/// Why the size row leaves a size the file binds to one column, which the shelf's
+/// size cell names and changes.
+const SIZE_A_COLUMN: &str = "A column sets this size, on the chart shelf's size cell";
+
 /// Why the opacity row leaves an opacity the file writes that is not one number,
 /// such as a column or a `$param`.
 const OPACITY_THE_FILES: &str =
@@ -582,13 +586,14 @@ const DOMAIN_THE_FILES: &str =
 /// muted, and warns where the chart cannot draw the file's word
 /// ([`SettingRow::warns`]), as
 /// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
-const LEFT_AS_WRITTEN: [&str; 7] = [
+const LEFT_AS_WRITTEN: [&str; 8] = [
     SCHEME_NAMES_THE_FILES,
     SUMMARY_COUNTS_ROWS,
     SUMMARY_NO_NUMBERS,
     SCALE_THE_FILES,
     DOMAIN_THE_FILES,
     SIZE_THE_FILES,
+    SIZE_A_COLUMN,
     OPACITY_THE_FILES,
 ];
 
@@ -992,6 +997,7 @@ pub fn row_key(axis: ShelfChannel, row: &str) -> Option<&'static str> {
                 _ => None,
             }
         }
+        ShelfChannel::Label | ShelfChannel::Size => return None,
         ShelfChannel::Mark => {
             return match row {
                 SIZE_ROW => Some("r"),
@@ -1666,7 +1672,7 @@ impl ChannelSettings {
 
     /// Every channel that has a settings list, in the order the band draws
     /// them: mark, x, y, colour.
-    pub const CHANNELS: [ShelfChannel; 4] = ShelfChannel::ALL;
+    pub const CHANNELS: [ShelfChannel; 4] = ShelfChannel::STANDING;
 
     /// `channel`'s rows, in the order the list draws them. Empty for a channel
     /// with no settings list.
@@ -1677,6 +1683,7 @@ impl ChannelSettings {
             ShelfChannel::Y => &self.y,
             ShelfChannel::Colour => &self.colour,
             ShelfChannel::Mark => &self.mark,
+            ShelfChannel::Label | ShelfChannel::Size => &[],
         }
     }
 
@@ -1759,6 +1766,11 @@ fn mark_rows(plot: &PlotNode, layer: usize) -> Vec<SettingRow> {
         _ => None,
     };
     let dots = mark_option_is_consumed_by(kind.wire_name(), "r");
+    let size_left = if column_of(mark, "r").is_some() {
+        SIZE_A_COLUMN
+    } else {
+        SIZE_THE_FILES
+    };
     vec![
         SettingRow {
             drawn_instead: (dots && no_dots).then_some("no dots"),
@@ -1768,7 +1780,7 @@ fn mark_rows(plot: &PlotNode, layer: usize) -> Vec<SettingRow> {
                 DOT_RADIUS,
                 SIZE_SAYS,
                 (!dots).then_some(SIZE_DOTS),
-                SIZE_THE_FILES,
+                size_left,
             )
         },
         SettingRow {

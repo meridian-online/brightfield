@@ -58,7 +58,6 @@ An option is counted once for each mark that takes it, and those not supported a
 | `rows-past-a-limit` | 1 | 3 | The check cannot compare a chart sorted to its top few after a brush. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws. |
 | `shared-counts` | 1 | 1 | A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges. |
 | `slider-density` | 1 | 1 | A slider that sets a mark's option does not change the mark. |
-| `written-labels` | 1 | 2 | Labels listed in the spec itself, as `text: ['2019']`, are not drawn. |
 
 | Example | Differences in what is drawn | Differences in what an interaction selects |
 | --- | ---: | ---: |
@@ -86,7 +85,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | flights-hexbin | 8 | 7 |
 | gaia | 8 | 0 |
 | legends | 11 | 1 |
-| line | 3 | no interaction |
+| line | 0 | no interaction |
 | line-density | 1 | 1 |
 | line-multi-series | 10 | 1 |
 | linear-regression | 1 | 0 |
@@ -117,5 +116,5 @@ An option is counted once for each mark that takes it, and those not supported a
 | walmart-openings | 4 | no interaction |
 | weather | 2 | 1 |
 | wind-map | 1 | 1 |
-| window-frame | 7 | no interaction |
+| window-frame | 2 | no interaction |
 | wnba-shots | 13 | 2 |

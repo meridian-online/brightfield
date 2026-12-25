@@ -34,8 +34,8 @@ use crate::bins::{bin, lifted_bin, lifted_date_bin, Bin, Binned};
 use crate::error::EmitError;
 use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SortDir};
 use crate::lower::{
-    aggregate_output_column, apply_split_sort, data_filter_sql, grouping_fill, opt_aggregate,
-    opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
+    aggregate_output_column, apply_split_sort, data_filter_sql, grouping_fill, label_aggregate,
+    opt_aggregate, opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
     POSITIONAL_CHANNEL_KEYS,
 };
 
@@ -442,6 +442,9 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                         in_place: windowed,
                     });
                 }
+            }
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) if key == "text" => {
+                aggregates.extend(label_aggregate(mark));
             }
             Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => {
                 aggregates.extend(opt_aggregate(&mark.options, key));
