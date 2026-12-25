@@ -189,15 +189,14 @@ ignore = [
   # their own inside the signed-in session. It arrives with arcform, which
   # moves files to and from an FTP server through it, and with opendal's FTP
   # service, which arcform lists a server's folders through. Both ask for
-  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The strings
-  # come from a Protocol's own steps and the credentials the analyst binds to
-  # them, and a folder's names from the server a step names. So the exposure
-  # is a Protocol someone else wrote, run by an analyst against a server with
-  # the analyst's own sign-in: its author already chooses that server and the
-  # paths read or written there, and a line break in a path would let them
-  # send it other commands, a delete for one, as the analyst. A server that
-  # returns such a name is only sent its own text back. The repair is
-  # arcform's, by refusing a line break in these strings or moving to suppaftp
-  # 10.0.2; drop this waiver when the pinned arcform has either.
+  # suppaftp 8, so the fixed 10.0.2 cannot be chosen from here. The pinned
+  # arcform refuses a control character in the address a step gives for a
+  # store (`parse_store_url`), which every FTP step is read through, so a
+  # Protocol's author cannot put a line break in the server or path a step
+  # names. What still reaches the client unchecked is the user name and
+  # password, which the analyst binds and the Protocol's author does not; the
+  # names a server returns in a listing, which are only sent back to that
+  # server; and the names of the files on this computer a step sends. Drop
+  # this waiver when arcform and opendal move to suppaftp 10.0.2 or later.
   "RUSTSEC-2026-0271",
 ]
