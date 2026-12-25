@@ -178,6 +178,25 @@ pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String>
     written_by(step).or_else(|| exported_by(dir, step).flatten())
 }
 
+/// Whether `step`, of the Protocol in `dir`, is a `lake_descriptor` that reads
+/// nothing over the network now: its catalogue is a file and not an http(s)
+/// address, or the list of tables it writes (`all`) is already on disk
+/// (`a_lake_described_from_a_file_or_already_listed_is_no_network_step`).
+fn describes_a_lake_on_this_computer(dir: &Path, step: &arc::spec::Step) -> bool {
+    let is_descriptor = step
+        .op
+        .as_deref()
+        .is_some_and(|op| op.split_once('@').map_or(op, |(name, _)| name) == "lake_descriptor");
+    let Some(with) = step.with.as_ref().filter(|_| is_descriptor) else {
+        return false;
+    };
+    let text = |key: &str| with.get(key).and_then(serde_yaml::Value::as_str);
+    let catalog = text("catalog").unwrap_or_default();
+    let catalog = catalog.strip_prefix("ducklake:").unwrap_or(catalog);
+    let remote = catalog.starts_with("http://") || catalog.starts_with("https://");
+    !remote || text("all").is_some_and(|all| dir.join(all).exists())
+}
+
 /// The steps of `manifest`, run in `dir`, that the node standing on `needs`
 /// needs and that read over the network for a file not on disk.
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
@@ -192,6 +211,9 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
                 return None;
             }
             if out.as_deref().is_some_and(|out| dir.join(out).exists()) {
+                return None;
+            }
+            if describes_a_lake_on_this_computer(dir, step) {
                 return None;
             }
             let url = step
@@ -682,6 +704,32 @@ mod tests {
                 "{step}"
             );
         }
+    }
+
+    #[test]
+    fn a_lake_described_from_a_file_or_already_listed_is_no_network_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let rest = "  - name: a\n    sql: models/a.sql\n";
+        let needs = Upstream::new(["a".to_string(), "describe".to_string()], Vec::new());
+        let local = manifest(&format!(
+            "name: p\nsteps:\n  - name: describe\n    op: lake_descriptor@1\n    with:\n      \
+             catalog: ducklake:build/lake/open.ducklake\n      table: census.fips\n      \
+             out: build/fips.json\n{rest}"
+        ));
+        assert_eq!(preview_plan(dir.path(), &local, &needs), PreviewPlan::Run);
+        let listed = manifest(&format!(
+            "name: p\nsteps:\n  - name: describe\n    op: lake_descriptor@1\n    with:\n      \
+             catalog: https://h/open.ducklake\n      all: build/tables.json\n{rest}"
+        ));
+        assert_eq!(
+            preview_plan(dir.path(), &listed, &needs),
+            PreviewPlan::CannotSample {
+                source: "https://h/open.ducklake".to_string()
+            }
+        );
+        std::fs::create_dir_all(dir.path().join("build")).unwrap();
+        std::fs::write(dir.path().join("build/tables.json"), "[]").unwrap();
+        assert_eq!(preview_plan(dir.path(), &listed, &needs), PreviewPlan::Run);
     }
 
     #[test]
