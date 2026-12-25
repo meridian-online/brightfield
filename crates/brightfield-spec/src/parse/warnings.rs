@@ -889,16 +889,16 @@ impl fmt::Display for ParseWarning {
                 channel,
             } if channel == "channels" => write!(
                 f,
-                "`{interactor}` needs `channels:` to say which columns it filters by, so it does \
-                 nothing."
+                "The interaction `{interactor}` needs `channels:` to say which columns it \
+                 filters by, so it does nothing."
             ),
             Self::InteractorChannelMissing {
                 interactor,
                 channel,
             } => write!(
                 f,
-                "`{interactor}` filters by `{channel}`, which no mark it can pick from sets to a \
-                 column, so it does nothing."
+                "The interaction `{interactor}` filters by `{channel}`, which no mark it can \
+                 pick from sets to a column, so it does nothing."
             ),
             Self::LegendBindingMissing { name } => write!(
                 f,

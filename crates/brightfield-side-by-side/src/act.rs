@@ -65,7 +65,7 @@ pub fn interactions(
             let source = action
                 .plot
                 .and_then(|p| plots.get(p))
-                .and_then(|(_, marks)| table(dash, marks));
+                .and_then(|(_, marks)| table(dash, marks, action.interactor.is_some()));
             match source
                 .ok_or_else(|| "no table to count".to_string())
                 .and_then(|t| count(dash, &t, predicate))
@@ -534,15 +534,22 @@ fn undone(dash: &LiveDashboard, step: &Interaction) -> Option<Interaction> {
     })
 }
 
-/// The table the first of these marks that reads one draws from.
-fn table(dash: &LiveDashboard, marks: &[usize]) -> Option<String> {
+/// The table one of these marks draws from: the last that reads one for an
+/// interactor, which acts on the mark written before it, and else the first. A
+/// map's earthquakes are drawn over its land, and a region picks earthquakes.
+fn table(dash: &LiveDashboard, marks: &[usize], by_interactor: bool) -> Option<String> {
     let all = collect_marks(dash.spec());
-    marks.iter().find_map(|i| match &all[*i].data {
+    let mut tables = marks.iter().filter_map(|i| match &all[*i].data {
         Some(MarkData::From { source, .. }) => {
             Some(declared_table(source, &dash.spec().params).to_string())
         }
         _ => None,
-    })
+    });
+    if by_interactor {
+        tables.next_back()
+    } else {
+        tables.next()
+    }
 }
 
 fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<u64, String> {
