@@ -64,10 +64,15 @@ pub enum ScalarValue {
     Text(String),
     /// A naive-`TIMESTAMP` microsecond epoch — `make_timestamp(us)`.
     TimestampMicros(i64),
-    /// A `TIMESTAMPTZ` UTC microsecond epoch, written as text with its offset:
-    /// `AT TIME ZONE` is a function of an extension, which DuckDB would have to
-    /// download first.
+    /// A `TIMESTAMPTZ` UTC microsecond epoch.
     TimestampTzMicros(i64),
+}
+
+/// SQL for the `TIMESTAMPTZ` at `micros`, a SQL integer of microseconds since
+/// 1970 in UTC. It is written as text with its offset, since `AT TIME ZONE` is
+/// a function of an extension, which DuckDB would have to download first.
+pub(crate) fn zoned_instant(micros: &str) -> String {
+    format!("CAST(make_timestamp({micros})::VARCHAR || '+00' AS TIMESTAMPTZ)")
 }
 
 impl ScalarValue {
@@ -80,9 +85,7 @@ impl ScalarValue {
             Self::Int(i) => i.to_string(),
             Self::Text(s) => format!("'{}'", s.replace('\'', "''")),
             Self::TimestampMicros(us) => format!("make_timestamp({us})"),
-            Self::TimestampTzMicros(us) => {
-                format!("CAST(make_timestamp({us})::VARCHAR || '+00' AS TIMESTAMPTZ)")
-            }
+            Self::TimestampTzMicros(us) => zoned_instant(&us.to_string()),
         }
     }
 }

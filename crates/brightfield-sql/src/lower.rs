@@ -868,7 +868,7 @@ fn equiwidth_bin_centre(table: &str, col: &str, axis: GridAxis, bins: i64) -> St
         GridAxis::Number => format!("CAST({centre} AS DOUBLE)"),
         GridAxis::Time { zoned: false } => format!("make_timestamp(CAST({centre} AS BIGINT))"),
         GridAxis::Time { zoned: true } => {
-            format!("make_timestamp(CAST({centre} AS BIGINT)) AT TIME ZONE 'UTC'")
+            crate::ir::zoned_instant(&format!("CAST({centre} AS BIGINT)"))
         }
     }
 }

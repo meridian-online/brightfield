@@ -89,55 +89,15 @@
   brightfield: not drawn
   cause: inputs
 - layer: 4
-  at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), x1
-  mosaic: 76 values, 73.5 to 87.5, sum 6168.5
-  brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), x2
-  mosaic: 76 values, 74 to 88, sum 6206.5
-  brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), y
-  mosaic: 76 values, 1 to 264, sum 1909
-  brightfield: not read
-  cause: channel-expressions
-- layer: 4
   at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), z
   mosaic: '76 values, 3 different: v1 x28, v2 x28, v3 x20'
   brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 1 mark 1 (rectY), fill
-  mosaic: '76 values, 3 different: v1 x28, v2 x28, v3 x20'
-  brightfield: '1909 values, 3 different: v1 x1404, v3 x340, v2 x165 (#e21c4869)'
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 3 mark 1 (rectX), x
-  mosaic: 73 values, 1 to 81, sum 1909
-  brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 3 mark 1 (rectX), y1
-  mosaic: 73 values, 11 to 23, sum 1229
-  brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 3 mark 1 (rectX), y2
-  mosaic: 73 values, 11.5 to 23.5, sum 1265.5
-  brightfield: not read
-  cause: channel-expressions
+  cause: grouping-column
 - layer: 4
   at: plot 2, interactor 1, brush, plot 3 mark 1 (rectX), z
   mosaic: '73 values, 3 different: v1 x25, v2 x24, v3 x24'
   brightfield: not read
-  cause: channel-expressions
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 3 mark 1 (rectX), fill
-  mosaic: '73 values, 3 different: v1 x25, v2 x24, v3 x24'
-  brightfield: '1909 values, 3 different: v1 x1404, v3 x340, v2 x165 (#e21c4869)'
-  cause: channel-expressions
+  cause: grouping-column
 - layer: 4
   at: plot 2, legend 1, click, plot 1 mark 1 (rectY), z
   mosaic: '53 values, 1 different: v1 x53'
