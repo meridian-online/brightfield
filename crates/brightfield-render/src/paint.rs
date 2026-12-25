@@ -104,9 +104,10 @@ impl Paint {
             .apply(self.opacity.apply(colour, row), row)
     }
 
-    /// `colour` on what goes with `row`'s shape: a line's marker, a bar's label.
-    /// The mark's `opacity` covers it, and `fillOpacity` and `strokeOpacity` the
-    /// shape alone.
+    /// `colour` on what goes with `row`'s shape, a line's marker or a bar's
+    /// label, with the mark's `opacity` on it. [`Paint::draw_marker`] adds what
+    /// a marker takes of `fillOpacity` and `strokeOpacity`; a label takes
+    /// neither.
     pub(crate) fn marker_colour(&self, colour: Color, row: usize) -> Color {
         self.opacity.apply(colour, row)
     }
@@ -162,8 +163,9 @@ impl Paint {
     }
 
     /// The stroke `marker` is outlined with: the mark's own, dashes included,
-    /// in the marker's units. An arrow is round whatever the line is, and a
-    /// tick is as wide as the line.
+    /// in the marker's units. An arrow is round whatever the line is. A
+    /// tick is as wide as the line, within the 6 by 6 units an SVG marker cuts
+    /// it to: its ends are flat, and it is no wider than it is long.
     fn marker_stroke(&self, marker: &MarkerShape) -> Stroke {
         let mut line = self.stroke.clone();
         for dash in &mut line.dash_pattern {
@@ -180,7 +182,8 @@ impl Paint {
                     Some(RowNumber::Column(_)) => 1.0,
                     _ => self.stroke.width,
                 };
-                line.width = of_mark * marker.scale;
+                line = line.with_caps(Cap::Butt);
+                line.width = of_mark.min(TICK_LENGTH) * marker.scale;
             }
             Marker::Dot | Marker::CircleFill | Marker::CircleStroke => {}
         }
@@ -267,6 +270,9 @@ impl Paint {
         self.draw(scene, row, shape, None, Some(colour));
     }
 }
+
+/// How long a tick marker is, in its own units.
+const TICK_LENGTH: f64 = 6.0;
 
 /// The opacity `option` sets for the whole mark, or 1 where it sets none.
 fn one_number(option: Option<&NumberOrColumn>) -> f32 {
@@ -357,14 +363,15 @@ mod tests {
         )])
         .expect("a batch");
         let mut map = ChannelMap::new();
-        map.set_style(MarkStyle {
+        let style = MarkStyle {
             stroke_width: Some(NumberOrColumn::Number(3.0)),
             stroke_opacity: Some(NumberOrColumn::Number(0.5)),
             fill_opacity: Some(NumberOrColumn::Column("w".to_string())),
             dashes: Some(vec![4.0, 2.0]),
-            line_cap: Some(LineCap::Butt),
+            line_cap: Some(LineCap::Round),
             ..MarkStyle::default()
-        });
+        };
+        map.set_style(style.clone());
         let paint = Paint::of(&map, &batch, Stroke::new(1.5));
         assert_eq!(paint.group_opacity, (1.0, 0.5));
         let outlined = |marker| {
@@ -383,9 +390,25 @@ mod tests {
             near(circle.dash_pattern[0], 4.0 * 0.667 * 3.0),
             "{circle:?}"
         );
-        assert_eq!(circle.start_cap, Cap::Butt);
+        assert_eq!(circle.start_cap, Cap::Round);
         assert_eq!(outlined(Marker::Arrow).start_cap, Cap::Round);
-        assert!(near(outlined(Marker::Tick).width, 9.0));
+        // An SVG marker cuts what it holds to its box, so a tick is flat ended
+        // on a round line, and on a wide one no wider than the box.
+        let tick = outlined(Marker::Tick);
+        assert!(near(tick.width, 9.0));
+        assert_eq!((tick.start_cap, tick.end_cap), (Cap::Butt, Cap::Butt));
+        map.set_style(MarkStyle {
+            stroke_width: Some(NumberOrColumn::Number(8.0)),
+            ..style
+        });
+        let wide = Paint::of(&map, &batch, Stroke::new(1.5));
+        let vertex = Vertex {
+            at: kurbo::Point::ZERO,
+            angle: 0.0,
+            position: Position::End,
+        };
+        let tick = wide.marker_stroke(&marker_shape(Marker::Tick, &vertex, 8.0));
+        assert!(near(tick.width, 6.0 * 8.0), "{tick:?}");
     }
 
     /// A layer split into panels holds each opacity option to the range of its
