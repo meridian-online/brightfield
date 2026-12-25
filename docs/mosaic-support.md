@@ -46,14 +46,13 @@ An option is counted once for each mark that takes it, and those not supported a
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `legends` | 4 | 15 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
+| `scale-options` | 3 | 8 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `density-curves` | 2 | 4 | The marks densityX and densityY are not drawn. |
 | `fit-band` | 2 | 2 | The y axis does not reach over a fitted line's confidence band. |
-| `scale-options` | 2 | 6 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `written-labels` | 2 | 4 | Labels listed in the spec itself, as `text: ['2019']` or as rows under the mark's own `data`, are not drawn. |
 | `DEV-0005` | 1 | 1 | Deliberate: see `DEVIATIONS.md` |
 | `category-order` | 1 | 1 | A colour scale holds the categories drawn, where Mosaic's holds every category. |
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
-| `data-file-options` | 1 | 6 | Deliberate: see `DEVIATIONS.md` |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |
 | `gesture-columns` | 1 | 1 | A brush over an axis whose column is worked out in the spec, such as a date's month and day, does nothing. |
@@ -92,7 +91,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | gaia | 8 | 0 |
 | legends | 11 | 1 |
 | line | 0 | no interaction |
-| line-density | 8 | 2 |
+| line-density | 4 | 2 |
 | line-multi-series | 10 | 1 |
 | linear-regression | 1 | 0 |
 | linear-regression-10m | 5 | 0 |
