@@ -240,7 +240,10 @@ mod tests {
                 vec!["delimiter", "sample_size"],
             ),
             ("{ file: d.json, layer: l }", vec!["layer"]),
-            ("{ file: d.gpkg, type: spatial, layer: 2020 }", vec!["layer"]),
+            (
+                "{ file: d.gpkg, type: spatial, layer: 2020 }",
+                vec!["layer"],
+            ),
             ("{ file: d.csv, encoding: utf8 }", vec!["encoding"]),
             ("{ file: d.csv, delim: ',', delimiter: ';' }", vec!["delim"]),
             ("{ file: d.csv, type: arrow }", vec!["type"]),
