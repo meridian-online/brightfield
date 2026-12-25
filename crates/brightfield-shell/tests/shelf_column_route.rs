@@ -959,6 +959,15 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no sheet"
                 );
             }
+            "fit-graph" => {
+                let mut at = Window::crosswalk();
+                assert!(!at.app.protocol_model().fits_graph());
+                at.confirm(verb);
+                assert!(
+                    at.app.protocol_model().fits_graph(),
+                    "{verb} fitted no graph"
+                );
+            }
             "yank-address" => {
                 let mut at = Window::crosswalk();
                 at.jump_to(1);
