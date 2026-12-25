@@ -778,6 +778,17 @@ impl MeridianApp {
         // last frame would answer a test about a pane that is not there.
         self.canvas_panes = CanvasPanes::default();
 
+        // Refresh the model pane's spine before the title band draws so `filled_button()` reads
+        // this frame's step marks rather than the previous frame's (for example after a key
+        // handler invalidated the spine or a manifest edit landed on disk). On an unchanged
+        // frame this is a cache hit against the build `sync_places` already checked.
+        if !door {
+            if let Some(model) = self.model.as_mut() {
+                let _ = model.spine(&mut self.protocol.doc.model.fold_state, &[]);
+            }
+        }
+        let filled_for_title = self.filled_button();
+
         let mut bar = TopBar::default();
         let title = plan.expect_region(arrangement::TITLE_BAND);
         // The keys held back for the mark's open menus, given to the frame
@@ -1039,6 +1050,9 @@ impl MeridianApp {
         } else {
             None
         };
+        if self.filled_button() != filled_for_title {
+            ctx.request_repaint();
+        }
         // The status band is a fixed bottom band, added before the ledger rail
         // so it spans full width along the window's foot on every workspace
         // frame. Its panel reserves the band and paints `band_frame`; its text
@@ -1367,6 +1381,9 @@ impl MeridianApp {
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
             model_row_clicked = rail_clicked;
+            if self.filled_button() != filled_for_title {
+                ctx.request_repaint();
+            }
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
             }
@@ -1838,7 +1855,7 @@ impl MeridianApp {
                 .running_here()
                 .map(|pending| pending.fetching.clone())
                 .or_else(|| self.asset_run_fetching());
-            let report_run_filled_in_band = self.filled_button() == super::Filled::Run;
+            let report_screen_has_filled = self.filled_button() != super::Filled::None;
             let report_can_run = self.restricted.is_none()
                 && self.held_untrusted().is_none()
                 && !self.run_in_progress();
@@ -2351,7 +2368,7 @@ impl MeridianApp {
                                         export_unavailable_reason: report_export_unavailable_reason,
                                         can_run: report_can_run,
                                         run_unavailable_reason: report_run_unavailable_reason,
-                                        run_filled_in_band: report_run_filled_in_band,
+                                        screen_has_filled: report_screen_has_filled,
                                         has_panels: tiles.is_some(),
                                         mode,
                                     },

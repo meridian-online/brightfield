@@ -240,6 +240,8 @@ impl ModelDoc {
                 }
                 self.spine_load_count = self.spine_load_count.saturating_add(1);
                 self.spine_model = Some((base_key.clone(), model, compact_fold));
+                self.spine = None;
+                self.reveal_spine = None;
             }
             let (_, model, compact_fold_ref) = self.spine_model.as_mut().expect("loaded above");
             let compact_fold = compact_fold_ref.clone();
@@ -387,14 +389,17 @@ impl ModelDoc {
         }
     }
 
-    /// Each step's mark on the Protocol's resting spine, as last built on a frame: `None`
-    /// before one has been.
+    /// Each step's mark on the Protocol's spine, as last built on a frame: `None` before one
+    /// has been. Falls back to the pick-revealed spine when only that slot holds a build.
     pub(super) fn spine_marks(
         &self,
     ) -> Option<
         &std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
     > {
-        self.spine.as_ref().map(|spine| &spine.marks)
+        self.spine
+            .as_ref()
+            .or(self.reveal_spine.as_ref())
+            .map(|spine| &spine.marks)
     }
 
     /// Whether the pane is on the canvas, rather than waiting behind the grid.
