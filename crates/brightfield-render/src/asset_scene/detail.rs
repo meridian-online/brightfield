@@ -12,13 +12,13 @@ use vello::Scene;
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_protocol::collapse::StageBand;
-use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetNode, StepId};
 use brightfield_protocol::layout::{EdgeRoute, Layout, Rect as LayoutRect};
+use meridian_design::marks::{glyph, StepMark};
 
 use super::{
-    orthogonal_path, picked_part_nodes, render_asset_graph_with_marks, AssetInk, GraphMarks,
-    FILTER_DIM_ALPHA,
+    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks, AssetInk, GraphMarks,
+    FILTER_DIM_ALPHA, STATUS_FAILED,
 };
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 
@@ -41,7 +41,7 @@ const LINE_HEIGHT: f64 = 1.2;
 pub enum GraphDetail {
     /// One shape per stage, and none per node.
     Stages,
-    /// Each node as its name on a plane tinted by how its step ran.
+    /// Each node as its name on a plane tinted by its step's mark.
     Names,
     /// Each node's whole card.
     Cards,
@@ -83,10 +83,10 @@ impl StageHull {
         self.rect.width * self.rect.height
     }
 
-    /// How the stage ran: the worst of its steps, as its folded tile shows. A
-    /// file or chart no step makes has no part in it.
-    fn status(&self, statuses: &BTreeMap<StepId, SeamStatus>) -> SeamStatus {
-        steps_status(&self.steps, statuses)
+    /// The mark the stage shows: the worst of its steps. A file or chart no
+    /// step makes has no part in it.
+    fn mark(&self, marks: &BTreeMap<StepId, StepMark>) -> StepMark {
+        worst_mark(&self.steps, marks)
     }
 }
 
@@ -211,7 +211,7 @@ pub fn render_asset_graph_at_scale(
             let shape = Shape {
                 rect: scaled(&hull.rect, s),
                 name: &hull.label,
-                status: hull.status(marks.status),
+                tint: tint(hull.mark(marks.marks), dark),
                 in_part: holds_pick,
                 is_stage: true,
             };
@@ -233,7 +233,7 @@ pub fn render_asset_graph_at_scale(
         let shape = Shape {
             rect: scaled(rect, s),
             name: &node.label,
-            status: node_status(node, marks.status),
+            tint: tint(node_mark(node, marks.marks), dark),
             in_part: in_part.contains(id),
             is_stage: false,
         };
@@ -254,7 +254,8 @@ pub fn render_asset_graph_at_scale(
 struct Shape<'a> {
     rect: Rect,
     name: &'a str,
-    status: SeamStatus,
+    /// The ink the plane is tinted with, from [`tint`].
+    tint: Option<Color>,
     in_part: bool,
     /// Whether the name sits at the top of the box, clear of a smaller stage
     /// drawn over its middle, in place of the centre.
@@ -297,16 +298,13 @@ fn paint_plane(scene: &mut Scene, shape: &Shape<'_>, palette: AssetInk) {
     let r = shape.rect;
     let radius = (r.width().min(r.height()) / 2.0).min(5.0);
     let plane = RoundedRect::from_rect(r, radius);
-    let tint = match shape.status {
-        // Neither says the step ran, so neither tints the plane.
-        SeamStatus::NotRun | SeamStatus::Skipped => None,
-        ran => Some(palette.status(ran)),
-    };
-    let fill = tint.map_or(palette.node_fill, |t| mix(palette.node_fill, t, 0.18));
+    let fill = shape
+        .tint
+        .map_or(palette.node_fill, |t| mix(palette.node_fill, t, 0.18));
     let (border, width) = if shape.in_part {
         (palette.part_border(), 2.0)
     } else {
-        (tint.unwrap_or(palette.node_border), 1.0)
+        (shape.tint.unwrap_or(palette.node_border), 1.0)
     };
     scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &plane);
     scene.stroke(&Stroke::new(width), Affine::IDENTITY, border, None, &plane);
@@ -406,32 +404,44 @@ fn mix(base: Color, over: Color, share: f32) -> Color {
     Color::new([m(br, or), m(bg, og), m(bb, ob), ba])
 }
 
-/// How the step behind `node` ran, or the worst of the steps folded into it.
-fn node_status(node: &AssetNode, statuses: &BTreeMap<StepId, SeamStatus>) -> SeamStatus {
-    steps_status(node.tile_steps.iter().chain(&node.step), statuses)
+/// The ink a plane showing `mark` is tinted with, or `None` for a step that has
+/// not run. It is the mark's own ink, but for a failure, which takes the one
+/// status red in both themes, as a failed step's chevron does.
+fn tint(mark: StepMark, dark: bool) -> Option<Color> {
+    match mark {
+        StepMark::NotRun => None,
+        StepMark::Failed => Some(STATUS_FAILED),
+        ran => Some(ink(glyph(ran, dark).ink)),
+    }
 }
 
-/// The status `steps` show together, by [`worst_status`]; one with no status
-/// recorded has not run.
-fn steps_status<'a>(
+/// The mark of the step behind `node`, or the worst of the steps folded into
+/// it. A source takes the mark of the step that fetches it, though its full card
+/// draws none: here the plane is all there is to say how the fetch went.
+fn node_mark(node: &AssetNode, marks: &BTreeMap<StepId, StepMark>) -> StepMark {
+    worst_mark(node.tile_steps.iter().chain(&node.step), marks)
+}
+
+/// The mark `steps` show together, ranked as the spine ranks a folded header: a
+/// failure over a step still running, that over a stale one, that over one that
+/// has not run, and success only when nothing is outstanding. A step with no
+/// mark has not run.
+fn worst_mark<'a>(
     steps: impl IntoIterator<Item = &'a StepId>,
-    statuses: &BTreeMap<StepId, SeamStatus>,
-) -> SeamStatus {
-    let of = |step: &StepId| statuses.get(step).copied().unwrap_or(SeamStatus::NotRun);
-    worst_status(steps.into_iter().map(of))
-}
-
-/// The status a group of steps shows: a failure over a step still running, that
-/// over one that has not run, and success only when nothing is outstanding.
-fn worst_status(statuses: impl Iterator<Item = SeamStatus>) -> SeamStatus {
-    let rank = |s: &SeamStatus| match s {
-        SeamStatus::Failed => 4,
-        SeamStatus::Running => 3,
-        SeamStatus::NotRun => 2,
-        SeamStatus::Ok => 1,
-        SeamStatus::Skipped => 0,
+    marks: &BTreeMap<StepId, StepMark>,
+) -> StepMark {
+    let rank = |m: &StepMark| match m {
+        StepMark::Failed => 4,
+        StepMark::Running => 3,
+        StepMark::Stale => 2,
+        StepMark::NotRun => 1,
+        StepMark::Ok => 0,
     };
-    statuses.max_by_key(rank).unwrap_or(SeamStatus::NotRun)
+    steps
+        .into_iter()
+        .map(|step| marks.get(step).copied().unwrap_or(StepMark::NotRun))
+        .max_by_key(rank)
+        .unwrap_or(StepMark::NotRun)
 }
 
 #[cfg(test)]
@@ -481,15 +491,107 @@ mod tests {
 
     #[test]
     fn a_group_reads_as_succeeded_only_when_nothing_is_outstanding() {
-        use SeamStatus::{Failed, NotRun, Ok, Running, Skipped};
+        use StepMark::{Failed, NotRun, Ok, Running, Stale};
         for (steps, shown) in [
-            (vec![Ok, Skipped], Ok),
+            (vec![Ok, Ok], Ok),
             (vec![Ok, NotRun], NotRun),
-            (vec![Ok, Running, NotRun], Running),
+            (vec![Ok, NotRun, Stale], Stale),
+            (vec![Ok, Running, Stale], Running),
             (vec![Running, Failed, Ok], Failed),
             (vec![], NotRun),
         ] {
-            assert_eq!(worst_status(steps.clone().into_iter()), shown, "{steps:?}");
+            let marks: BTreeMap<StepId, StepMark> = steps
+                .iter()
+                .enumerate()
+                .map(|(at, mark)| (format!("s{at}"), *mark))
+                .collect();
+            assert_eq!(worst_mark(marks.keys(), &marks), shown, "{steps:?}");
+        }
+        assert_eq!(
+            worst_mark(&["unknown".to_string()], &BTreeMap::new()),
+            NotRun
+        );
+    }
+
+    /// The run's own status says a step skipped as current was skipped, and a
+    /// step edited since its run succeeded. The two smaller drawings go by the
+    /// mark, as the full card does.
+    #[test]
+    fn the_smaller_drawings_are_tinted_by_the_mark_not_the_runs_status() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::graph::AssetKind;
+        let step = "load".to_string();
+        let node = AssetNode {
+            id: "orders".to_string(),
+            kind: AssetKind::Table,
+            label: "orders".to_string(),
+            step: Some(step.clone()),
+            family_count: None,
+            issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
+        };
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes: [(node.id.clone(), node)].into(),
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let rect = LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 60.0,
+        };
+        let layout = Layout {
+            width: 200.0,
+            height: 60.0,
+            positions: [("orders".to_string(), rect.clone())].into(),
+            lanes: Vec::new(),
+            flow: brightfield_protocol::layout::Flow::Horizontal,
+            view_chips: BTreeMap::new(),
+            drawer_rects: BTreeMap::new(),
+        };
+        let hull = StageHull {
+            label: "Acquire".to_string(),
+            rect,
+            nodes: vec!["orders".to_string()],
+            steps: vec![step.clone()],
+        };
+        let drawn = |scale: f32, status: SeamStatus, mark: StepMark| {
+            let mut scene = Scene::new();
+            render_asset_graph_at_scale(
+                &mut scene,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &[(step.clone(), status)].into(),
+                    marks: &[(step.clone(), mark)].into(),
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: None,
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                std::slice::from_ref(&hull),
+                scale,
+                false,
+            );
+            scene.encoding().draw_data.clone()
+        };
+        for scale in [0.5, 0.1] {
+            let ran = drawn(scale, SeamStatus::Ok, StepMark::Ok);
+            let unrun = drawn(scale, SeamStatus::NotRun, StepMark::NotRun);
+            assert_ne!(ran, unrun, "at {scale}");
+            let current = drawn(scale, SeamStatus::Skipped, StepMark::Ok);
+            assert_eq!(current, ran, "skipped as current, at {scale}");
+            let edited = drawn(scale, SeamStatus::Ok, StepMark::Stale);
+            assert!(edited != ran && edited != unrun, "edited, at {scale}");
         }
     }
 
@@ -497,7 +599,7 @@ mod tests {
     /// makes does not.
     #[test]
     fn a_stage_reads_as_its_steps_ran_not_as_its_nodes_did() {
-        use SeamStatus::{Failed, Ok};
+        use StepMark::{Failed, Ok};
         let rect = LayoutRect {
             x: 0.0,
             y: 0.0,
@@ -526,7 +628,7 @@ mod tests {
         let hulls = stage_hulls(&layout, &[band], &BTreeMap::new());
         let read = |check| {
             let ran = [("load".to_string(), Ok), ("check_rows".to_string(), check)];
-            hulls[0].status(&ran.into())
+            hulls[0].mark(&ran.into())
         };
         assert_eq!(read(Ok), Ok, "the file no step makes was counted");
         assert_eq!(read(Failed), Failed, "the check with no node was not");

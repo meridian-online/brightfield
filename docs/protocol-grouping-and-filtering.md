@@ -69,13 +69,13 @@ A card shrunk far enough is unreadable, so `GraphDetail::for_scale` in `crates/b
 | Scale | Drawing | What a click does |
 | --- | --- | --- |
 | 0.75 and up | The full cards, smaller, with their view chips and drawer strips | As at full size |
-| 0.15 to 0.75 | Each node as its name, on a plane tinted by how its step ran | Selects or unfolds, as a card does |
+| 0.15 to 0.75 | Each node as its name, on a plane tinted by its step's mark | Selects or unfolds, as a card does |
 | Under 0.15 | One shape per stage band, and a plain shape for a node no stage holds | Returns to full size at that stage's first node |
 
 - **Cards stop at 0.75.** A card's name is then 8.25 points and its pills a little over 7; smaller than that, the name alone reads better.
 - **No type under 8 points in the two smaller drawings.** A name takes as many lines as its box holds, is then cut in the middle, since neighbouring names mostly start alike and differ at the end, and is left off rather than set smaller. Hovering a node or a stage says its whole name.
 - **Overlapping stages stay readable.** A stage's shape is the box round its nodes, so two can overlap: the smaller is drawn on top and takes the click, every name is drawn over every shape and sits at the top of its own box, and the ring goes round the selected node's whole stage.
-- **The tint is the run's state and nothing else.** Stages keep the one neutral ink. A tile takes the worst state folded into it, and a step that has not run is untinted.
+- **The tint is the step's mark and nothing else.** It is the same `StepMark` the full card and the spine draw, so a step skipped because it is current reads as done and one edited since its run reads as stale at every scale. Stages keep the one neutral ink. A tile or a stage takes the worst mark it holds, in the order the spine rolls up a header, and a step that has not run is untinted.
 - **The key is `f` because the chart's zoom has `=`, `-` and `0`.** One gesture was asked for, not a zoom range, and `f` frames a view in several 3D tools.
 - **The window is still sized for the common states and clamped to the display.** Fitting scales what is in the pane; it does not bring a window's edge back on screen.
 
