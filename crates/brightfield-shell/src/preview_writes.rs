@@ -254,9 +254,15 @@ fn names(read: &str, file: &str) -> bool {
             .is_some_and(|glob| !read[..glob].is_empty() && file.starts_with(&read[..glob]))
 }
 
-/// Whether `step` lists a folder of a store that one of `files`, an address a
+/// The schemes of a store that keeps folders, where a listing's `from` names a
+/// folder: arc's own list of them at the revision `Cargo.toml` pins. In a
+/// bucket, `from` is the start of a key.
+const FOLDER_SCHEMES: [&str; 4] = ["ftp", "sftp", "webhdfs", "swebhdfs"];
+
+/// Whether `step` lists a place in a store that one of `files`, an address a
 /// left-out step sends a file to, falls under: an `opendal_list` whose `from`
-/// that address starts with
+/// is the start of that address in a bucket, or a folder above it on a server
+/// that keeps folders
 /// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
 fn lists_above(step: &Value, files: &[String]) -> bool {
     let lists = step
@@ -267,8 +273,19 @@ fn lists_above(step: &Value, files: &[String]) -> bool {
         .get("with")
         .and_then(|with| with.get("from"))
         .and_then(Value::as_str)
-        .filter(|from| lists && from.contains("://"));
-    from.is_some_and(|from| files.iter().any(|to| to.starts_with(from)))
+        .filter(|_| lists);
+    let Some((scheme, _)) = from.and_then(|from| from.split_once("://")) else {
+        return false;
+    };
+    let from = from.unwrap_or_default();
+    if !FOLDER_SCHEMES.contains(&scheme) {
+        return files.iter().any(|to| to.starts_with(from));
+    }
+    let folder = from.trim_end_matches('/');
+    files.iter().any(|to| {
+        to.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Each string in `value`, at any depth.
@@ -1062,7 +1079,13 @@ mod tests {
              op: opendal_list@1\n    with:\n      from: s3://example-bucket/published/\n      \
              to: out/files.parquet\n  - name: other\n    \
              op: opendal_list@1\n    with:\n      from: s3://example-bucket/raw/\n      \
-             to: out/raw.parquet\n",
+             to: out/raw.parquet\n  - name: put\n    \
+             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+             to: ftp://files.example/pub/a.sql\n  - name: folder\n    \
+             op: opendal_list@1\n    with:\n      from: ftp://files.example/pub\n      \
+             to: out/pub.parquet\n  - name: beside\n    \
+             op: opendal_list@1\n    with:\n      from: ftp://files.example/pu\n      \
+             to: out/pu.parquet\n",
             &[
                 ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
                 (
@@ -1078,7 +1101,9 @@ mod tests {
             copy.left_out,
             BTreeSet::from([
                 "back".to_string(),
+                "folder".to_string(),
                 "list".to_string(),
+                "put".to_string(),
                 "send".to_string(),
                 "share".to_string()
             ])
@@ -1088,8 +1113,10 @@ mod tests {
             own.left_out,
             BTreeSet::from([
                 "back".to_string(),
+                "folder".to_string(),
                 "list".to_string(),
                 "pack".to_string(),
+                "put".to_string(),
                 "send".to_string(),
                 "share".to_string()
             ])
