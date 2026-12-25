@@ -37,7 +37,7 @@ enum Edge {
 }
 
 /// `projection`'s globe, or `None` for the two that draw their numbers as they
-/// stand and so have none.
+/// stand.
 fn globe(projection: Projection) -> Option<Globe> {
     use std::f64::consts::TAU;
     use Projection as P;

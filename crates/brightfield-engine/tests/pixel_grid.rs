@@ -66,12 +66,17 @@ fn read(conn: &Connection, sql: &str, group: bool) -> Cells {
     let text = format!(
         "SELECT {group}, __bf_grid_i::BIGINT, __bf_grid_j::BIGINT, __bf_count FROM ({sql})"
     );
-    conn.prepare(&text)
+    let rows: Vec<_> = conn
+        .prepare(&text)
         .unwrap_or_else(|e| panic!("{e}\n{text}"))
         .query_map([], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))
         .expect("the query runs")
         .collect::<Result<_, _>>()
-        .expect("the cells read")
+        .expect("the cells read");
+    let returned = rows.len();
+    let cells: Cells = rows.into_iter().collect();
+    assert_eq!(cells.len(), returned, "each cell comes back once");
+    cells
 }
 
 fn assert_same(case: &str, drawn: &Cells) {
@@ -213,6 +218,60 @@ fn the_ends_keep_the_columns_types_and_follow_the_plots() {
     assert_eq!(types(&spec), ("DATE".to_string(), 40.0));
 }
 
+/// A plot that writes both its axes, and a brush over both, draw each row once.
+#[test]
+fn a_range_on_both_axes_counts_each_row_once() {
+    let range = |column: &str, lo: f64, hi: f64| Predicate::Interval {
+        column: column.to_string(),
+        lo: ScalarValue::Float(lo),
+        hi: ScalarValue::Float(hi),
+        meta: None,
+    };
+    let table = table();
+    let all: f64 = table
+        .query_row("SELECT count(*)::DOUBLE FROM t", [], |r| r.get(0))
+        .expect("the rows count");
+    assert!(all > 1.0, "{all} rows");
+    for mark in ["rasterTile", "denseLine"] {
+        let mut spec = chart(mark, "x: x, y: y, width: 60, height: 40");
+        let read_plan = |spec: &brightfield_spec::ast::Spec, brushed: bool| -> Cells {
+            let plan = plan_for_mark(spec, 0, None, None).expect("the mark lowers");
+            let QueryPlan::PixelGrid { input, mut grid } = plan else {
+                panic!("{mark} is a grid: {plan:?}");
+            };
+            if brushed {
+                grid.narrow(Predicate::And(vec![
+                    range("x", -1e4, 1e4),
+                    range("y", -1e4, 1e4),
+                ]));
+            }
+            let sql = brightfield_sql::render::render_query(
+                &QueryPlan::PixelGrid { input, grid },
+                &mut Vec::new(),
+            );
+            read(&table, &sql, false)
+        };
+        let brushed = read_plan(&spec, true);
+        if let Some(brightfield_spec::ast::Component::Plot(plot)) = &mut spec.root {
+            for key in ["xDomain", "yDomain"] {
+                plot.attributes.insert(
+                    key.to_string(),
+                    brightfield_spec::ast::SpecValue::Array(vec![
+                        brightfield_spec::ast::SpecValue::Integer(-10_000),
+                        brightfield_spec::ast::SpecValue::Integer(10_000),
+                    ]),
+                );
+            }
+        }
+        let written = read_plan(&spec, false);
+        assert!(!written.is_empty(), "{mark} fills a cell");
+        assert_eq!(written, brushed, "{mark}: the same ends, the same cells");
+        if mark == "rasterTile" {
+            assert_eq!(written.values().sum::<f64>(), all);
+        }
+    }
+}
+
 /// The grid is a pixel to a cell unless the file says otherwise, and never so
 /// fine that a mistyped size asks for more than a picture can hold.
 #[test]
@@ -241,4 +300,43 @@ fn the_grid_is_as_fine_as_the_plot_and_no_finer_than_a_picture() {
             ..
         }
     ));
+}
+
+/// A line that runs far past a narrow range costs the grid it is drawn on and
+/// not its own length: these run a billion cells up between one point and the
+/// next.
+#[test]
+fn a_line_far_past_the_brushed_range_costs_no_more_than_the_grid() {
+    let table = Connection::open_in_memory().expect("a database");
+    table
+        .execute_batch(
+            "CREATE TABLE t AS SELECT i AS x, CASE WHEN i % 2 = 0 THEN 0 ELSE 1e8 END AS y, \
+             'a' AS k FROM range(400) AS r(i)",
+        )
+        .expect("a table");
+    let spec = chart("denseLine", "x: x, y: y, width: 400, height: 10, z: k");
+    let plan = plan_for_mark(&spec, 0, None, None).expect("the mark lowers");
+    let QueryPlan::PixelGrid { input, mut grid } = plan else {
+        panic!("a dense line is a grid: {plan:?}");
+    };
+    grid.narrow(Predicate::Interval {
+        column: "y".to_string(),
+        lo: ScalarValue::Float(0.0),
+        hi: ScalarValue::Float(1.0),
+        meta: None,
+    });
+    let sql = brightfield_sql::render::render_query(
+        &QueryPlan::PixelGrid { input, grid },
+        &mut Vec::new(),
+    );
+    let (cells, columns): (i64, i64) = table
+        .query_row(
+            &format!("SELECT count(*), count(DISTINCT __bf_grid_i) FROM ({sql})"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("the query runs");
+    // Each low point's column is crossed from the bottom of the grid to the top.
+    assert!(columns >= 200, "{columns} columns");
+    assert!((2_000..=4_000).contains(&cells), "{cells} cells");
 }

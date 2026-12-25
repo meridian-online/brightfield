@@ -95,7 +95,9 @@ impl PixelGrid {
     ///
     /// A line is cut at the edge of the grid and not at the last of its points
     /// inside, so its rows are not narrowed by them. An axis whose ends the plot
-    /// writes keeps them.
+    /// writes keeps them, and a range on it changes nothing, for either mark: it
+    /// is what Mosaic does, whose `plotExtent` returns a written domain before
+    /// it reads the filter.
     pub fn narrow(&mut self, predicate: Predicate) -> Predicate {
         match predicate {
             Predicate::And(parts) => {
@@ -148,8 +150,11 @@ impl PixelGrid {
         };
         let (x, y, pad) = (&self.x, &self.y, &self.pad);
         let groups = keys("g", self.groups.len());
+        // One row of ends, whether they are the least and greatest values or all
+        // four are written and the query would give them again for each row.
         let head = format!(
-            "WITH e AS (SELECT {} AS x0, {} AS x1, {} AS y0, {} AS y1 FROM ({rows}) AS _e), \
+            "WITH e AS (SELECT {} AS x0, {} AS x1, {} AS y0, {} AS y1 FROM ({rows}) AS _e \
+             LIMIT 1), \
              n AS (SELECT *, {} AS nx, {} AS ny, {} AS xl, {} AS xh, {} AS yl, {} AS yh FROM e), \
              s AS (SELECT *, CASE WHEN xh = xl THEN 0 ELSE (nx - {pad}) / (xh - xl) END AS xs, \
              CASE WHEN yh = yl THEN 0 ELSE (ny - {pad}) / (yh - yl) END AS ys FROM n)",
@@ -176,6 +181,9 @@ impl PixelGrid {
             place(y, &format!("q.{}", y.column)),
         );
         let cells = match &self.cells {
+            // Mosaic makes every step of a line and then drops those outside the
+            // grid. The steps here are the ones inside, so a brush over a small
+            // part of a steep line costs no more than the grid is high.
             GridCells::Lines { series, normalize } => {
                 let all = format!("{groups}{}", keys("z", series.len()));
                 let own = all.trim_end_matches(", ");
@@ -187,26 +195,28 @@ impl PixelGrid {
                 format!(
                     "p AS (SELECT {}{}({px} - s.xl) * s.xs AS xp, ({py} - s.yl) * s.ys AS yp \
                      FROM ({input}) AS q, s), \
-                     b AS (SELECT *, TRY_CAST(floor(xp) AS INTEGER) AS x, \
-                     TRY_CAST(floor(yp) AS INTEGER) AS y FROM p), \
+                     b AS (SELECT *, TRY_CAST(floor(xp) AS BIGINT) AS x, \
+                     TRY_CAST(floor(yp) AS BIGINT) AS y FROM p), \
                      pairs AS (SELECT {all}x AS xa, y AS ya, lead(x) OVER w - x AS dx, \
                      lead(y) OVER w - y AS dy FROM b WINDOW w AS ({split}ORDER BY x, xp, yp)), \
                      kept AS (SELECT pairs.* FROM pairs, s \
                      WHERE (xa < nx OR xa + dx < nx) AND (ya < ny OR ya + dy < ny) \
                      AND (xa > 0 OR xa + dx > 0) AND (ya > 0 OR ya + dy > 0)), \
-                     steps AS (SELECT CAST(unnest(range((SELECT \
-                     greatest(max(abs(dx)), max(abs(dy))) FROM kept))) AS INTEGER) AS i), \
+                     flat AS (SELECT kept.*, unnest(range(greatest(0, -xa), \
+                     least(dx, nx - xa))) AS i FROM kept, s WHERE abs(dy) <= dx), \
+                     steep AS (SELECT kept.*, unnest(CASE WHEN dy > 0 \
+                     THEN range(greatest(0, -ya), least(dy, ny - ya)) \
+                     ELSE range(greatest(0, ya - ny + 1), least(-dy, ya + 1)) END) AS i \
+                     FROM kept, s WHERE abs(dy) > dx), \
                      drawn AS (SELECT {all}xa + i AS x, \
-                     ya + CAST(round(i * dy / dx) AS INTEGER) AS y FROM kept, steps \
-                     WHERE abs(dy) <= abs(dx) AND i < abs(dx) \
+                     ya + CAST(round(i::DOUBLE * dy / dx) AS BIGINT) AS y FROM flat \
                      UNION ALL SELECT {all}\
-                     xa + CAST(round(sign(dy) * i * dx / dy) AS INTEGER) AS x, \
-                     ya + sign(dy) * i AS y FROM kept, steps \
-                     WHERE abs(dy) > abs(dx) AND i < abs(dy) \
+                     xa + CAST(round(sign(dy) * i::DOUBLE * dx / dy) AS BIGINT) AS x, \
+                     ya + sign(dy) * i AS y FROM steep \
                      UNION ALL SELECT {all}xa AS x, ya AS y FROM kept WHERE dx IS NULL), \
                      inside AS (SELECT {all}x, y, 1 / count(*) OVER (PARTITION BY {all}x) AS w \
                      FROM drawn, s WHERE 0 <= x AND x < nx AND 0 <= y AND y < ny), \
-                     c AS (SELECT {groups}x AS i, y AS j, \
+                     c AS (SELECT {groups}x::INTEGER AS i, y::INTEGER AS j, \
                      CASE WHEN {normalize} THEN sum(w) ELSE count(*) END AS density \
                      FROM inside GROUP BY ALL)",
                     named("g", &self.groups),
@@ -355,7 +365,9 @@ impl MarkLower for PixelGridLowerer {
                     Some(ValueOrParamRef::Value(SpecValue::Array(ends))) => {
                         ends.get(at).and_then(literal_sql)
                     }
-                    Some(ValueOrParamRef::Param(p)) => match ctx.params.get(&p.0) {
+                    Some(
+                        ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
+                    ) => match ctx.params.get(&p.0) {
                         Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(ends))) => {
                             ends.get(at).and_then(literal_sql)
                         }
@@ -368,7 +380,9 @@ impl MarkLower for PixelGridLowerer {
             GridCells::Points {
                 weight: option_column(mark, "weight"),
                 linear: match mark.options.get("interpolate") {
-                    Some(ValueOrParamRef::Param(p)) => format!("lower(${}) = 'linear'", p.0),
+                    Some(
+                        ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
+                    ) => format!("lower(${}) = 'linear'", p.0),
                     Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                         s.eq_ignore_ascii_case("linear").to_string()
                     }

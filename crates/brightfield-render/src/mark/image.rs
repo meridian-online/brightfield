@@ -15,6 +15,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::ScaleSet;
 
+use super::dot::fit_to_frame;
 use super::specialist::places;
 use super::{
     apply_highlight, column_as_f64, column_as_string, HighlightState, MarkOpacity, MarkRenderer,
@@ -121,6 +122,11 @@ impl Pictures {
     /// Keep what `src` names, `None` when it could not be read.
     pub fn insert(&mut self, src: impl Into<String>, picture: Option<Picture>) {
         self.held.insert(src.into(), picture.map(Arc::new));
+    }
+
+    /// Forget what `src` names.
+    pub fn remove(&mut self, src: &str) {
+        self.held.remove(src);
     }
 
     /// Whether `src` has been looked for, read or not.
@@ -310,6 +316,21 @@ impl Size {
 pub struct ImageRenderer;
 
 impl MarkRenderer for ImageRenderer {
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        _batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        fit_to_frame(scales, channel_map, x_range, y_range);
+    }
+
+    fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
+        channel_map.projection().is_some()
+    }
+
     fn render(
         &self,
         scene: &mut Scene,

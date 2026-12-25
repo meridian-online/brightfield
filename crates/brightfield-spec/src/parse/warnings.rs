@@ -1140,7 +1140,8 @@ impl fmt::Display for ParseWarning {
             } => write!(
                 f,
                 "{missing} of the chart's {total} pictures could not be drawn. Check that each \
-                 address opens a PNG, JPEG, GIF, WebP or SVG picture under 10 MB."
+                 address opens a PNG, JPEG, GIF, WebP or SVG picture under 10 MB. A \
+                 chart draws up to 2,000 pictures."
             ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,

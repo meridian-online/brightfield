@@ -425,7 +425,7 @@ impl PlotGraticule {
         })
     }
 
-    /// This graticule at one line every 10 degrees: the lines a `graticule` mark
+    /// This graticule with 10 degrees between its lines: the lines a `graticule` mark
     /// draws, so the labels at the plot's edges name them.
     #[must_use]
     pub fn every_ten(self, projection: Projection) -> Self {

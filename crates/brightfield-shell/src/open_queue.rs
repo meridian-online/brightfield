@@ -49,7 +49,7 @@ pub enum Route {
 }
 
 /// The manifest that makes a folder a Protocol.
-const MANIFEST: &str = "arcform.yaml";
+pub(crate) const MANIFEST: &str = "arcform.yaml";
 
 /// Where `path` goes: [`Route::Existing`] with the Protocol directory when `path` or its parent
 /// holds `arcform.yaml`, [`Route::Archive`] for a `.zip` whose single top-level folder holds one,

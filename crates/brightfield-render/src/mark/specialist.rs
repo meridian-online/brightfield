@@ -54,6 +54,7 @@ const OPTIONS: &[&str] = &[
 pub struct SpecialistOptions {
     values: HashMap<&'static str, SpecValue>,
     length_unit: Option<f64>,
+    length_in_pixels: bool,
     plot_has_scheme: bool,
     pictures: Option<Arc<Pictures>>,
 }
@@ -92,12 +93,16 @@ impl SpecialistOptions {
         let values = OPTIONS
             .iter()
             .filter_map(|&key| {
+                // The parser lifts a `$param` to `ValueOrParamRef::Param` for
+                // the keys it lists, and holds it as a value for the others.
                 let value = match mark.options.get(key)? {
+                    ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
+                        match params.get(&p.0)? {
+                            ParamNode::Value(v) => v,
+                            _ => return None,
+                        }
+                    }
                     ValueOrParamRef::Value(v) => v,
-                    ValueOrParamRef::Param(p) => match params.get(&p.0)? {
-                        ParamNode::Value(v) => v,
-                        _ => return None,
-                    },
                 };
                 Some((key, value.clone()))
             })
@@ -105,6 +110,7 @@ impl SpecialistOptions {
         Self {
             values,
             length_unit: None,
+            length_in_pixels: false,
             plot_has_scheme: false,
             pictures: None,
         }
@@ -123,6 +129,17 @@ impl SpecialistOptions {
     /// The pictures an `image` mark draws from.
     pub(super) fn pictures(&self) -> Option<&Pictures> {
         self.pictures.as_deref()
+    }
+
+    /// Say whether the mark's plot writes `lengthScale: identity`, so a `length`
+    /// column holds pixels.
+    pub fn set_length_in_pixels(&mut self, on: bool) {
+        self.length_in_pixels = on;
+    }
+
+    /// Whether a `length` column holds pixels.
+    pub(super) fn length_in_pixels(&self) -> bool {
+        self.length_in_pixels
     }
 
     /// Say whether the mark's plot names a `colorScheme`.
@@ -187,7 +204,7 @@ pub(super) enum Numbers {
 }
 
 impl Numbers {
-    /// The number at `row`; `None` where a column holds none there.
+    /// The number at `row`; `None` where a column is empty there.
     pub(super) fn at(&self, row: usize) -> Option<f64> {
         match self {
             Self::Constant(v) => Some(*v),
@@ -345,8 +362,8 @@ pub(super) fn groups(
 
 /// What a mark is painted in when its file does not say.
 pub(super) struct Defaults {
-    /// Whether it is filled; `None` for a mark that is never filled, whatever
-    /// its file writes.
+    /// Whether it is filled; `None` for a mark that takes no fill, even
+    /// when its file writes one.
     pub fill: Option<bool>,
     /// Whether it is outlined.
     pub stroke: bool,
@@ -374,8 +391,8 @@ enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// The colour written on `channel`, or `None` when none is written or it is
-    /// `none`.
+    /// The colour written on `channel`, or `None` when it is not written or is
+    /// written as `none`.
     fn of(
         channel: Channel,
         batch: &'a RecordBatch,
@@ -581,6 +598,36 @@ impl Colouring {
         DotRenderer::augment_fill_ramp(scheme, colour_scale, &mut own, batch, &as_fill);
         if let Some(scale) = own.get(Channel::Fill) {
             scales.insert(Channel::Stroke, scale.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SpecialistOptions, OPTIONS};
+    use brightfield_spec::ast::{Component, SpecValue};
+    use brightfield_spec::{parse_spec, Format};
+
+    /// A menu or a slider bound to any of the options reaches the mark. The
+    /// parser holds a `$param` in one of two places, by the option's name.
+    #[test]
+    fn a_param_is_read_on_each_option() {
+        for key in OPTIONS {
+            let text = format!(
+                "params: {{ p: 7 }}\nplot:\n  - mark: vector\n    data: {{ from: t }}\n    \
+                 {key}: $p\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml)
+                .expect("the chart parses")
+                .spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let read = SpecialistOptions::of(mark, &spec.params);
+            assert_eq!(read.values.get(key), Some(&SpecValue::Integer(7)), "{key}");
         }
     }
 }

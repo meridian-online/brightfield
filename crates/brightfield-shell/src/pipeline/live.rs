@@ -1080,6 +1080,7 @@ impl LiveDashboard {
         let compose_started = std::time::Instant::now();
         // A picture not read yet is drawn by a later page, once it has landed.
         let wanted = crate::pictures::wanted(&self.spec, &results);
+        self.pictures.let_go_of_others(&wanted);
         self.pictures.request(&wanted);
         let (pictures, revision) = self.pictures.snapshot();
         self.pictures_drawn = (revision, compose_started);

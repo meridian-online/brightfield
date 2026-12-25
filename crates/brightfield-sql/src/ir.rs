@@ -624,7 +624,7 @@ pub enum QueryPlan {
     },
 
     /// The rows of `input` added up over a grid of pixel-sized cells, one row
-    /// for each cell that holds anything ([`crate::pixel_grid`]).
+    /// for each cell that is not empty ([`crate::pixel_grid`]).
     ///
     /// It aggregates, so a selection narrows `input`; a range it sets on the
     /// grid's own columns moves the ends of the grid instead.

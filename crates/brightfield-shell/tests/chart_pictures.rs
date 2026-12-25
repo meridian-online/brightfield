@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brightfield_protocol::layout::Flow;
+use brightfield_render::channel::Channel;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_shell::startup::default_layout;
@@ -200,4 +201,57 @@ fn the_window_draws_a_picture_when_it_lands() {
         2,
         "each is asked for once"
     );
+}
+
+/// A chart with nothing missing opened over one with a picture missing takes
+/// that chart's banner down with it.
+#[test]
+fn the_banner_goes_with_the_chart_it_is_about() {
+    let server = Server::start(true);
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("people.yaml");
+    std::fs::write(&path, server.chart(&["/missing.png"])).expect("written");
+    let boot = Boot::open(path.to_str().expect("utf-8"), Flow::default(), None)
+        .expect("the chart opens live");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !said(&app) {
+        assert!(Instant::now() < deadline, "the picture was never missed");
+        std::thread::sleep(Duration::from_millis(10));
+        frame(&mut app, &ctx);
+    }
+    let whole = compose_spec_str(&server.chart(&["/a.png"]), None).expect("the chart composes");
+    app.open_chart(whole);
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    assert!(!said(&app));
+}
+
+/// A map of pictures alone is laid out as a map of any other mark placed by a
+/// point: a unit as long up as across, and no axes numbered in the projection's
+/// own units.
+#[test]
+fn a_map_of_pictures_is_laid_out_as_any_map() {
+    let chart = |mark: &str| {
+        compose_spec_str(
+            &format!(
+                "data:\n  t:\n    - {{ lon: -20, lat: 0, p: \"./none.png\" }}\n    \
+                 - {{ lon: 100, lat: 20, p: \"./none.png\" }}\nplot:\n  - mark: {mark}\n    \
+                 data: {{ from: t }}\n    x: lon\n    y: lat\nprojectionType: mercator\n\
+                 width: 500\nheight: 300\n"
+            ),
+            None,
+        )
+        .expect("the chart composes")
+    };
+    let (pictures, vectors) = (chart("image\n    src: p"), chart("vector"));
+    for channel in [Channel::X, Channel::Y] {
+        let scale = |c: &Composed| format!("{:?}", c.plots[0].scales.get(channel));
+        assert!(scale(&pictures).contains("Linear"));
+        assert_eq!(scale(&pictures), scale(&vectors));
+    }
+    let words = |c: &Composed| c.scene.encoding().resources.glyph_runs.len();
+    assert_eq!(words(&pictures), words(&vectors));
 }

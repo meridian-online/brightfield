@@ -112,7 +112,7 @@ pub fn density_grids(
 fn smooth(grid: &mut DensityGrid, across: f64, up: f64) {
     let (nx, ny) = (grid.nx, grid.ny);
     let mut line = Vec::new();
-    if let Some(kernel) = kernel(across) {
+    if let Some(kernel) = kernel(across, nx) {
         for row in grid.cells.chunks_mut(nx) {
             line.clear();
             line.extend_from_slice(row);
@@ -121,7 +121,7 @@ fn smooth(grid: &mut DensityGrid, across: f64, up: f64) {
             }
         }
     }
-    if let Some(kernel) = kernel(up) {
+    if let Some(kernel) = kernel(up, ny) {
         for i in 0..nx {
             line.clear();
             line.extend((0..ny).map(|j| grid.cells[j * nx + i]));
@@ -132,23 +132,24 @@ fn smooth(grid: &mut DensityGrid, across: f64, up: f64) {
     }
 }
 
+/// The widest Gaussian worked out, in cells: over the widest grid it is flat to
+/// a thousandth.
+const FLAT: f64 = 100_000.0;
+
 /// One side of a Gaussian of `sigma` cells, its middle first, the whole of it
-/// adding up to 1. `None` for no smoothing.
-fn kernel(sigma: f64) -> Option<Vec<f64>> {
+/// adding up to 1 and as much of it as a line of `cells` reaches. `None` for no
+/// smoothing.
+fn kernel(sigma: f64, cells: usize) -> Option<Vec<f64>> {
     if sigma.is_nan() || sigma <= 0.0 {
         return None;
     }
+    let sigma = sigma.min(FLAT);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let reach = (sigma * 4.0).ceil() as usize;
     #[allow(clippy::cast_precision_loss)]
-    let mut side: Vec<f64> = (0..=reach)
-        .map(|d| (-0.5 * (d as f64 / sigma).powi(2)).exp())
-        .collect();
-    let whole = side[0] + 2.0 * side[1..].iter().sum::<f64>();
-    for weight in &mut side {
-        *weight /= whole;
-    }
-    Some(side)
+    let weight = |d: usize| (-0.5 * (d as f64 / sigma).powi(2)).exp();
+    let whole = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f64>();
+    Some((0..=reach).take(cells).map(|d| weight(d) / whole).collect())
 }
 
 fn weigh(line: &[f64], kernel: &[f64], at: usize) -> f64 {
@@ -405,5 +406,26 @@ impl PixelGridRenderer {
                 CategoryColumn::of(scales.get(Channel::Fill)?, column.as_ref())?.colour(row)
             })
             .unwrap_or(ink.mark_default)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kernel;
+
+    /// A mistyped bandwidth costs no more than a line's own length, and an
+    /// ordinary one is the Gaussian it asks for.
+    #[test]
+    fn a_kernel_is_no_longer_than_the_line_it_smooths() {
+        let huge = kernel(1e9, 200).expect("a kernel");
+        assert_eq!(huge.len(), 200);
+        assert!(huge[0] > 0.0 && huge[199] / huge[0] > 0.999);
+        let plain = kernel(2.0, 200).expect("a kernel");
+        assert_eq!(plain.len(), 9);
+        let whole = plain[0] + 2.0 * plain[1..].iter().sum::<f64>();
+        assert!((whole - 1.0).abs() < 1e-12);
+        let cut = kernel(2.0, 4).expect("a kernel");
+        assert_eq!(cut, plain[..4], "the rest of it is still counted");
+        assert!(kernel(0.0, 200).is_none() && kernel(f64::NAN, 200).is_none());
     }
 }

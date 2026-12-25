@@ -1,10 +1,30 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: denseLine; Mark 1 did not run: emit failed: unsupported mark kind: denseLine'
-  cause: specialist-marks
+  at: plot 1, y scale
+  mosaic: linear 0 to 100
+  brightfield: linear 0 to 300000
+  cause: data-file-options
+- layer: 3
+  at: plot 1, color scale
+  mosaic: pow 0 to 298.083
+  brightfield: linear 0 to 2
+  cause: data-file-options
+- layer: 3
+  at: plot 2, y scale
+  mosaic: linear 0 to 100
+  brightfield: linear 0 to 300000
+  cause: data-file-options
+- layer: 3
+  at: plot 2, color scale
+  mosaic: pow 0 to 307
+  brightfield: linear 0 to 2
+  cause: data-file-options
 - layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
-  cause: specialist-marks
+  at: plot 2, interactor 1, brush, plot 1 mark 1 (denseLine), total
+  mosaic: '194015'
+  brightfield: no count to compare
+  cause: cell-size
+- layer: 4
+  at: input 2 (menu), choose
+  mosaic: $pixelSize is 0.5
+  brightfield: no control drawn
+  cause: inputs

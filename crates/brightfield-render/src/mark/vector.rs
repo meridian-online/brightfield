@@ -57,7 +57,7 @@ impl VectorShape {
 }
 
 /// How many pixels long one unit of a `length` column is: the middle value is
-/// [`LENGTH`] long, and all are shortened together when the greatest would pass
+/// [`LENGTH`] long, and the unit is shortened when the greatest would pass
 /// [`LONGEST`]. This is Observable Plot's default length scale. `None` for a
 /// column with no number in it.
 #[must_use]
@@ -161,7 +161,7 @@ impl MarkRenderer for VectorRenderer {
             .unwrap_or(if self.spike { "start" } else { "middle" });
         let r = channel_map.literal(Channel::R).unwrap_or(RADIUS);
         let length = match options.numbers("length", batch) {
-            Some(Numbers::Column(values)) => {
+            Some(Numbers::Column(values)) if !options.length_in_pixels() => {
                 let unit = options.held_length_unit().or_else(|| length_unit(&values));
                 Numbers::Column(values.into_iter().map(|v| Some(v? * unit?)).collect())
             }
@@ -261,7 +261,10 @@ impl MarkRenderer for HexagonRenderer {
             ),
             _ => Numbers::Constant(channel_map.literal(Channel::R).unwrap_or(HEXAGON_RADIUS)),
         };
-        let turn = channel_map.specialist().number("rotate").unwrap_or(0.0);
+        let turn = channel_map
+            .specialist()
+            .numbers("rotate", batch)
+            .unwrap_or(Numbers::Constant(0.0));
         let mut drawn: Vec<(usize, (f64, f64), f64)> = places(batch, channel_map, scales)
             .into_iter()
             .enumerate()
@@ -272,7 +275,10 @@ impl MarkRenderer for HexagonRenderer {
             drawn.sort_by(|a, b| b.2.total_cmp(&a.2));
         }
         for (row, place, r) in drawn {
-            let at = Affine::translate(place) * Affine::rotate(turn.to_radians());
+            let Some(degrees) = turn.at(row) else {
+                continue;
+            };
+            let at = Affine::translate(place) * Affine::rotate(degrees.to_radians());
             ink.paint(scene, &hexagon(r), at, row);
         }
     }

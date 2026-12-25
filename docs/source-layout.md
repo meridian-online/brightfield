@@ -144,9 +144,9 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
 | `regression.rs` | `RegressionRenderer` (`regressionY` and `regressionX`) and confidence-band drawing. |
 | `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
-| `specialist.rs` | `SpecialistOptions`, where a row is placed (`places`) and its ink, shared by the marks above and below, and `HexagonRenderer`. |
+| `specialist.rs` | `SpecialistOptions`, where a row is placed (`places`) and its ink, shared by the marks above and below. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
-| `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`) and the default length scale. |
+| `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |
 | `waffle.rs` | `WaffleRenderer` (`waffleX` and `waffleY`). |
 
 `crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its four child modules under `crates/brightfield-render/src/scale/` hold:

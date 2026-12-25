@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -77,6 +78,10 @@ struct State {
     readers: usize,
     bytes: u64,
     pixels: u64,
+    /// What each picture took of those two.
+    took: HashMap<String, (u64, u64)>,
+    /// The pictures left out because the others had filled the chart's limits.
+    no_room: HashSet<String>,
     /// Raised by each picture that lands, read or not.
     revision: u64,
     wake: Option<Wake>,
@@ -87,6 +92,14 @@ impl PictureStore {
     /// it carries alone, which asks nothing of the web.
     #[must_use]
     pub fn new(folder: Option<&Path>, confined: bool) -> Self {
+        // The folder of a chart named without one, which the system reads as `.`.
+        let folder = folder.map(|f| {
+            if f.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                f
+            }
+        });
         Self(Arc::new(Shared {
             from: Reach {
                 folder: folder.map(Path::to_path_buf),
@@ -113,6 +126,38 @@ impl PictureStore {
     #[must_use]
     pub fn has_wake(&self) -> bool {
         self.0.state().wake.is_some()
+    }
+
+    /// Let go of the pictures a chart that now draws `wanted` no longer shows,
+    /// when what it has read is near a limit, so the limits hold what is drawn
+    /// and not everything ever drawn. A picture left out for want of room is
+    /// asked for again once this has made some.
+    pub(crate) fn let_go_of_others(&self, wanted: &[String]) {
+        let mut state = self.0.state();
+        let more = wanted.iter().filter(|s| !state.asked.contains(*s)).count();
+        let near = state.asked.len() + more > MOST_PICTURES
+            || state.bytes > CHART_BYTES / 2
+            || state.pixels > CHART_PIXELS / 2;
+        let short = wanted.iter().any(|s| state.no_room.contains(s));
+        if !(short || (near && more > 0)) {
+            return;
+        }
+        let keep: HashSet<&String> = wanted.iter().collect();
+        let others: Vec<String> = state
+            .asked
+            .iter()
+            .filter(|s| !keep.contains(s) && !state.pending.contains_key(*s))
+            .cloned()
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        for src in others {
+            state.forget(&src);
+        }
+        for src in std::mem::take(&mut state.no_room) {
+            state.forget(&src);
+        }
     }
 
     /// Start reading each of `sources` not asked for before.
@@ -169,7 +214,7 @@ impl PictureStore {
     }
 
     /// How long until a picture still being read is given up on, or `None` when
-    /// none is.
+    /// nothing is being read.
     #[must_use]
     pub fn pending_for(&self) -> Option<Duration> {
         let state = self.0.state();
@@ -225,6 +270,17 @@ impl Shared {
 }
 
 impl State {
+    /// Drop `src` as though it had not been asked for.
+    fn forget(&mut self, src: &str) {
+        self.asked.remove(src);
+        self.no_room.remove(src);
+        Arc::make_mut(&mut self.read).remove(src);
+        if let Some((bytes, pixels)) = self.took.remove(src) {
+            self.bytes -= bytes;
+            self.pixels -= pixels;
+        }
+    }
+
     /// Record what reading `src` came to, unless it was given up on.
     fn land(&mut self, src: &str, picture: Option<Picture>) {
         if self.pending.remove(src).is_some() {
@@ -233,7 +289,8 @@ impl State {
         }
     }
 
-    /// Give up on each picture due by `now`, or on every one with `None`.
+    /// Give up on each picture due by `now`, or with `None` on
+    /// those still being read.
     fn give_up(&mut self, now: Option<Instant>) {
         let late: Vec<String> = self
             .pending
@@ -278,7 +335,7 @@ fn read_waiting(store: &Weak<Shared>) {
         // A decoder that panics on a damaged file loses that picture alone.
         let picture = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let bytes = read(&src, &from, &agent, store)?;
-            decode(&bytes, |pixels| spend_pixels(store, pixels))
+            decode(&bytes, |pixels| spend_pixels(store, &src, pixels))
         }))
         .ok()
         .flatten();
@@ -299,22 +356,33 @@ fn read_waiting(store: &Weak<Shared>) {
 
 /// Take `more` from the bytes a chart's pictures may hold together. False when
 /// there is no room, or no chart left to read for.
-fn spend_bytes(store: &Weak<Shared>, more: u64) -> bool {
+fn spend_bytes(store: &Weak<Shared>, src: &str, more: u64) -> bool {
     store.upgrade().is_some_and(|shared| {
         let mut state = shared.state();
         state.bytes += more;
-        state.bytes <= CHART_BYTES
+        state.took.entry(src.to_string()).or_default().0 += more;
+        let room = state.bytes <= CHART_BYTES;
+        if !room {
+            state.no_room.insert(src.to_string());
+        }
+        room
     })
 }
 
 /// Take `more` from the pixels a chart's pictures may hold together, when there
 /// is room for them.
-fn spend_pixels(store: &Weak<Shared>, more: u64) -> bool {
+fn spend_pixels(store: &Weak<Shared>, src: &str, more: u64) -> bool {
     store.upgrade().is_some_and(|shared| {
         let mut state = shared.state();
-        let room = more <= PICTURE_PIXELS && state.pixels + more <= CHART_PIXELS;
+        if more > PICTURE_PIXELS {
+            return false;
+        }
+        let room = state.pixels + more <= CHART_PIXELS;
         if room {
             state.pixels += more;
+            state.took.entry(src.to_string()).or_default().1 += more;
+        } else {
+            state.no_room.insert(src.to_string());
         }
         room
     })
@@ -331,11 +399,11 @@ fn read(src: &str, from: &Reach, agent: &ureq::Agent, store: &Weak<Shared>) -> O
             }
             let (bytes, _) = data_url::DataUrl::process(src).ok()?.decode_to_vec().ok()?;
             let size = bytes.len() as u64;
-            (size <= PICTURE_BYTES && spend_bytes(store, size)).then_some(bytes)
+            (size <= PICTURE_BYTES && spend_bytes(store, src, size)).then_some(bytes)
         }
         Some("http" | "https") if from.web => {
             let response = agent.get(src).call().ok()?;
-            read_bounded(response.into_reader(), store)
+            read_bounded(response.into_reader(), store, src)
         }
         Some("http" | "https" | "blob" | "file") => None,
         _ => {
@@ -347,14 +415,14 @@ fn read(src: &str, from: &Reach, agent: &ureq::Agent, store: &Weak<Shared>) -> O
             if !file.starts_with(&folder) || !file.is_file() {
                 return None;
             }
-            read_bounded(std::fs::File::open(file).ok()?, store)
+            read_bounded(std::fs::File::open(file).ok()?, store, src)
         }
     }
 }
 
-/// All of `reader`, or `None` when it is longer than a picture may be, takes
+/// The bytes of `reader`, or `None` when it is longer than a picture may be, takes
 /// too long, or fills what the chart may hold.
-fn read_bounded(mut reader: impl Read, store: &Weak<Shared>) -> Option<Vec<u8>> {
+fn read_bounded(mut reader: impl Read, store: &Weak<Shared>, src: &str) -> Option<Vec<u8>> {
     let started = Instant::now();
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
@@ -368,7 +436,7 @@ fn read_bounded(mut reader: impl Read, store: &Weak<Shared>) -> Option<Vec<u8>> 
         bytes.extend_from_slice(&chunk[..n]);
         if bytes.len() as u64 > PICTURE_BYTES
             || started.elapsed() > PICTURE_TIME
-            || !spend_bytes(store, n as u64)
+            || !spend_bytes(store, src, n as u64)
         {
             return None;
         }
@@ -409,15 +477,38 @@ fn decode(bytes: &[u8], room: impl Fn(u64) -> bool) -> Option<Picture> {
 }
 
 /// The SVG in `bytes`, drawn once at a size a mark is likely to need. A picture
-/// it links to is left out, whether a file or an address.
+/// it links to is left out, whether a file or an address. One it holds is drawn
+/// when its header says there is room for it.
 fn decode_svg(bytes: &[u8], room: impl Fn(u64) -> bool) -> Option<Picture> {
     use resvg::{tiny_skia, usvg};
     let text = std::str::from_utf8(bytes).ok()?;
     if !text.contains("<svg") {
         return None;
     }
+    // The renderer decodes a picture held inside whole, whatever size it is
+    // drawn at.
+    let held = AtomicU64::new(0);
+    let read_held = usvg::ImageHrefResolver::default_data_resolver();
     let mut options = usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options.image_href_resolver.resolve_data = Box::new(|mime, data, options: &usvg::Options| {
+        let kind = read_held(mime, data, options)?;
+        let (bytes, format) = match &kind {
+            usvg::ImageKind::PNG(b) => (b, image::ImageFormat::Png),
+            usvg::ImageKind::JPEG(b) => (b, image::ImageFormat::Jpeg),
+            usvg::ImageKind::GIF(b) => (b, image::ImageFormat::Gif),
+            usvg::ImageKind::WEBP(b) => (b, image::ImageFormat::WebP),
+            // Its own pictures came through here as it was read.
+            usvg::ImageKind::SVG(_) => return Some(kind),
+        };
+        let (width, height) =
+            image::ImageReader::with_format(Cursor::new(bytes.as_slice()), format)
+                .into_dimensions()
+                .ok()?;
+        let pixels = u64::from(width) * u64::from(height);
+        let before = held.fetch_add(pixels, Ordering::Relaxed);
+        (before.saturating_add(pixels) <= PICTURE_PIXELS).then_some(kind)
+    });
     if text.contains("<text") {
         static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
         options.fontdb = Arc::clone(FONTS.get_or_init(|| {
@@ -432,7 +523,8 @@ fn decode_svg(bytes: &[u8], room: impl Fn(u64) -> bool) -> Option<Picture> {
     let scale = longest.clamp(SVG_LEAST, SVG_MOST) / longest;
     let side = |v: f32| (v * scale).round().max(1.0) as u32;
     let (width, height) = (side(size.width()), side(size.height()));
-    if !room(u64::from(width) * u64::from(height)) {
+    let held = held.load(Ordering::Relaxed).min(PICTURE_PIXELS);
+    if !room(u64::from(width) * u64::from(height) + held) {
         return None;
     }
     let mut drawn = tiny_skia::Pixmap::new(width, height)?;
@@ -452,12 +544,16 @@ fn decode_svg(bytes: &[u8], room: impl Fn(u64) -> bool) -> Option<Picture> {
     Picture::new(width, height, rgba)
 }
 
-/// Whether `folder` is a Protocol's, or sits in one, that nobody has trusted.
+/// Whether `folder` is a Protocol's, or sits at any depth in one, that nobody
+/// has trusted. A folder the system cannot place is held to be.
 fn in_an_untrusted_protocol(folder: &Path) -> bool {
-    match crate::open_queue::route(folder) {
-        crate::open_queue::Route::Existing(dir) => !crate::trust::Store::current().is_trusted(&dir),
-        _ => false,
-    }
+    let Ok(folder) = folder.canonicalize() else {
+        return true;
+    };
+    folder
+        .ancestors()
+        .find(|dir| dir.join(crate::open_queue::MANIFEST).is_file())
+        .is_some_and(|dir| !crate::trust::Store::current().is_trusted(dir))
 }
 
 /// Whether an `image` mark over `batch` names a picture `read` does not hold.
@@ -498,7 +594,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
@@ -593,13 +689,81 @@ mod tests {
         std::fs::write(folder.path().join("arcform.yaml"), "name: x\n").expect("written");
         std::fs::write(folder.path().join("a.png"), png(2, 2)).expect("written");
         let charts = folder.path().join("charts");
-        std::fs::create_dir(&charts).expect("made");
+        let regional = charts.join("regional");
+        std::fs::create_dir_all(&regional).expect("made");
         let (web, count) = serve(png(3, 3));
         let store = PictureStore::new(Some(folder.path()), false);
         assert_eq!(read_all(&store, &[&web, "a.png"]), [false, true]);
         let store = PictureStore::new(Some(&charts), false);
         assert_eq!(read_all(&store, &[&web]), [false]);
+        let store = PictureStore::new(Some(&regional), false);
+        assert_eq!(read_all(&store, &[&web]), [false]);
         assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    /// A chart opened as `chart.yaml` names no folder, which is the one it is
+    /// opened from.
+    #[test]
+    fn an_empty_folder_is_the_one_the_app_was_started_in() {
+        let store = PictureStore::new(Some(Path::new("")), false);
+        assert_eq!(
+            read_all(&store, &["tests/snapshots/specialist_marks_light.png"]),
+            [true]
+        );
+    }
+
+    /// A chart stepped through more pictures than it may hold at once draws each
+    /// step's, and one step that asks for too many is still cut off.
+    #[test]
+    fn the_limits_hold_what_is_drawn_and_not_everything_ever_drawn() {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("a.png"), png(2, 2)).expect("written");
+        let step = |from: usize, n: usize| -> Vec<String> {
+            (from..from + n)
+                .map(|i| format!("{}a.png", "./".repeat(i)))
+                .collect()
+        };
+        let store = PictureStore::new(Some(folder.path()), false);
+        store.request(
+            &(0..MOST_PICTURES)
+                .map(|i| format!("{i}.png"))
+                .collect::<Vec<_>>(),
+        );
+        store.wait();
+        let next = step(1, 3);
+        store.request(&next);
+        store.wait();
+        assert!(!store.snapshot().0.has(&next[0]), "the limit is reached");
+        store.let_go_of_others(&next);
+        store.request(&next);
+        store.wait();
+        let read = store.snapshot().0;
+        assert!(next.iter().all(|src| read.get(src).is_some()));
+        assert!(!read.has("0.png"), "the first step's are let go");
+        {
+            let state = store.0.state();
+            assert_eq!(state.asked.len(), 3);
+            assert_eq!(state.pixels, 12);
+        }
+
+        // One left out for want of room is read once there is some.
+        store.0.state().pixels = CHART_PIXELS;
+        let late = step(9, 1);
+        store.request(&late);
+        store.wait();
+        assert!(store.snapshot().0.get(&late[0]).is_none());
+        store.0.state().pixels = 12;
+        store.let_go_of_others(&late);
+        store.request(&late);
+        store.wait();
+        assert!(store.snapshot().0.get(&late[0]).is_some());
+        // With nothing else to let go of, it is not asked for over and over.
+        let revision = store.snapshot().1;
+        store.0.state().no_room.insert(late[0].clone());
+        store.let_go_of_others(&late);
+        store.request(&late);
+        store.wait();
+        assert_eq!(store.snapshot().1, revision);
     }
 
     #[test]
@@ -650,5 +814,14 @@ mod tests {
         assert!(!solid(svg(&linked.display().to_string())));
         let held: String = png(10, 10).iter().map(|b| format!("%{b:02X}")).collect();
         assert!(solid(svg(&format!("data:image/png,{held}"))));
+        // One of 41 million pixels is not decoded, straight or nested.
+        let wide: String = png(8_200, 5_000)
+            .iter()
+            .map(|b| format!("%{b:02X}"))
+            .collect();
+        let wide = svg(&format!("data:image/png,{wide}"));
+        let nested: String = wide.bytes().map(|b| format!("%{b:02X}")).collect();
+        assert!(!solid(wide));
+        assert!(!solid(svg(&format!("data:image/svg+xml,{nested}"))));
     }
 }

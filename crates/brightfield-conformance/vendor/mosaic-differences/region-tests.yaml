@@ -34,11 +34,6 @@
   brightfield: not read
   cause: mark-options
 - layer: 3
-  at: plot 2, mark 2 (sphere)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: sphere'
-  cause: specialist-marks
-- layer: 3
   at: plot 2, mark 3 (geo), fillOpacity
   mosaic: '0.2'
   brightfield: not read

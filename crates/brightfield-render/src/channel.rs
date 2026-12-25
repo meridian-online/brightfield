@@ -1283,6 +1283,21 @@ impl ChannelMap {
             cm.specialist.set_plot_has_scheme(
                 plot.is_some_and(|plot| plot.attributes.contains_key("colorScheme")),
             );
+            let length_scale = plot
+                .and_then(|plot| plot.attributes.get("lengthScale"))
+                .and_then(|written| match written {
+                    SpecValue::Param(p) => match params.get(&p.0)? {
+                        ParamNode::Value(v) => Some(v),
+                        _ => None,
+                    },
+                    v => Some(v),
+                });
+            cm.specialist.set_length_in_pixels(match length_scale {
+                // Plot turns the scale off for `null`, which reads the same.
+                Some(SpecValue::Null) => true,
+                Some(SpecValue::String(kind)) => kind == "identity",
+                _ => false,
+            });
         }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot

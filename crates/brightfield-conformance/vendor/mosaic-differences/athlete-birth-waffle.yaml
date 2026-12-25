@@ -1,10 +1,35 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: waffleY'
-  cause: specialist-marks
+  at: plot 1, mark 1 (waffleY), x
+  mosaic: 11 values, 1950 to 2000, sum 21725 (#16bc2690)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 1 (waffleY), y
+  mosaic: 11 values, 2 to 4512, sum 11538 (#5603513b)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, x scale
+  mosaic: band, 1950 first, 2000 last, 11 values, 1950 to 2000, sum 21725 (#16bc2690)
+  brightfield: none
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 4512
+  brightfield: none
+  cause: channel-expressions
 - layer: 4
-  at: example
-  mosaic: 4 actions
-  brightfield: not drawn
-  cause: specialist-marks
+  at: input 1 (menu), choose
+  mosaic: $unit is 1
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 2 (menu), choose
+  mosaic: $round is true
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 3 (menu), choose
+  mosaic: $gap is 0
+  brightfield: no control drawn
+  cause: inputs

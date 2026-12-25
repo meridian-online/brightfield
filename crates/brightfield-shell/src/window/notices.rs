@@ -18,7 +18,10 @@ const READING_REFUSED_REMEDY: &str = "Fix arcform.yaml, then open the Protocol a
 /// (raised as the window opens a Protocol, and after its runs).
 pub const REFUSED_BANNER: &str = "refused-access";
 
-/// That banner's title.
+/// The banner over a chart some of whose pictures were not drawn.
+const PICTURES_BANNER: &str = "chart-pictures";
+
+/// The title of [`REFUSED_BANNER`].
 pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
 
 impl MeridianApp {
@@ -55,6 +58,8 @@ impl MeridianApp {
         // beside the banners it travels with.
         self.last_chart_fault = None;
         self.last_pictures_note = None;
+        self.notifications
+            .dismiss(NotificationId::new(PICTURES_BANNER));
         let diagnostics = self.charts.doc.composed.diagnostics.clone();
         let document = diagnostics
             .source
@@ -172,7 +177,7 @@ impl MeridianApp {
     /// this is read each frame and not at the load. A note already said and
     /// dismissed is not said again until it says something else.
     pub(super) fn say_pictures_left_out(&mut self) {
-        let id = NotificationId::new("chart-pictures");
+        let id = NotificationId::new(PICTURES_BANNER);
         let note = self
             .charts
             .doc

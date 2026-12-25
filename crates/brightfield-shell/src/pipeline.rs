@@ -720,7 +720,7 @@ pub fn compose_spec_str_confined(
 
 /// [`compose_spec_str_confined`] with `allowed`, or [`compose_spec_str_in`]
 /// without, drawing from `pictures`: what a chart composed again at another size
-/// is drawn through, so none of its pictures is read twice.
+/// is drawn through, so its pictures are not read again.
 pub(crate) fn compose_panel(
     source: &str,
     base_dir: Option<&Path>,

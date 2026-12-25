@@ -14,6 +14,7 @@ use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::Spec;
+use brightfield_sql::pixel_grid::{GRID_CELL, GRID_SIZE, GRID_X_ENDS, GRID_Y_ENDS};
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use serde_json::{json, Value};
 
@@ -148,6 +149,15 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     if kind.wire_name().starts_with("regression") {
         names.extend(FIT.map(|(theirs, ours)| (theirs.to_string(), ours.to_string())));
     }
+    // A specialist mark names some of its columns in options of its own.
+    names.extend(
+        map.specialist()
+            .written()
+            .filter_map(|(key, value)| match value {
+                SpecValue::String(column) => Some((key.to_string(), column.clone())),
+                _ => None,
+            }),
+    );
     let held = |column: &str| -> Vec<Value> {
         batches
             .iter()
@@ -157,13 +167,44 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     };
     for (channel, column) in names {
         if out.returned.contains(&column) {
+            out.constants.remove(&channel);
             out.columns.insert(channel, held(&column));
+        }
+    }
+    // A pixel grid's query numbers its cells, and the capture places them.
+    for (at, (axis, ends)) in [("x", GRID_X_ENDS), ("y", GRID_Y_ENDS)]
+        .into_iter()
+        .enumerate()
+    {
+        if out.returned.iter().any(|c| c == GRID_CELL[at]) {
+            let centres = cell_centres(
+                &held(GRID_CELL[at]),
+                &held(GRID_SIZE[at]),
+                [&held(ends[0]), &held(ends[1])],
+            );
+            out.columns.insert(axis.to_string(), centres);
         }
     }
     if out.returned.iter().any(|c| c == COUNT) {
         out.counts = Some(held(COUNT));
     }
     out
+}
+
+/// Where the middle of each cell is, from which cell it is, how many there are
+/// and the two ends of the axis.
+fn cell_centres(cells: &[Value], sizes: &[Value], ends: [&[Value]; 2]) -> Vec<Value> {
+    let number = |held: &[Value], row: usize| held.get(row).and_then(Value::as_f64);
+    (0..cells.len())
+        .map(|row| {
+            let middle = || {
+                let (lo, hi) = (number(ends[0], row)?, number(ends[1], row)?);
+                let of = number(sizes, row).filter(|n| *n > 0.0)?;
+                Some(lo + (number(cells, row)? + 0.5) * (hi - lo) / of)
+            };
+            json!(middle())
+        })
+        .collect()
 }
 
 pub(crate) fn first_line(said: &str) -> String {
@@ -182,6 +223,16 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
                 Value::String(hex(c.components)),
             );
         }
+    }
+    for (key, value) in map.specialist().written() {
+        let held = match value {
+            SpecValue::Integer(i) => json!(i),
+            SpecValue::Float(f) => json!(f),
+            SpecValue::Bool(b) => json!(b),
+            SpecValue::String(s) => json!(s),
+            _ => continue,
+        };
+        out.constants.insert(key.to_string(), held);
     }
     let options = [
         ("strokeWidth", map.stroke_width()),
@@ -460,5 +511,24 @@ fn scale(s: &Drawn) -> Scale {
     Scale {
         kind: kind.to_string(),
         domain,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_cell_is_placed_at_its_middle() {
+        let row = |v: f64| vec![json!(v), json!(v)];
+        let cells = [json!(0), json!(3)];
+        assert_eq!(
+            cell_centres(&cells, &row(4.0), [&row(10.0), &row(18.0)]),
+            [json!(11.0), json!(17.0)]
+        );
+        assert_eq!(
+            cell_centres(&cells, &row(0.0), [&row(10.0), &row(18.0)]),
+            [Value::Null, Value::Null]
+        );
     }
 }

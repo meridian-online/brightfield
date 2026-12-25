@@ -870,7 +870,8 @@ pub fn colour_override_applies(marks: &[MarkKind]) -> bool {
 }
 
 /// Whether a plot's `colorDomain` and `colorRange` set its **categorical** colour
-/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell or text.
+/// scale: when the plot drew a line, an area, a bar, a rectangle, a cell, text, a
+/// `denseLine` or a `rasterTile`.
 ///
 /// These marks take their categories from a `stroke` or `fill` column, and an
 /// author who writes the colours (one for the series that matters, grey for the
@@ -895,12 +896,15 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::RectX
                 | MarkKind::RectY
                 | MarkKind::Text
+                | MarkKind::DenseLine
+                | MarkKind::RasterTile
         )
     })
 }
 
 /// Whether a plot's `colorReverse` runs its colour the other way: when a dot is
-/// among the marks the plot drew.
+/// among the marks the plot drew, or a specialist mark that builds its colours
+/// by a dot's rule.
 ///
 /// A dot builds its fill ramp and its categories from the scheme the plot names,
 /// and the key reverses what it built. A raster, a heatmap, a cell and a hexbin
@@ -916,7 +920,22 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
     marks.iter().any(|kind| {
         matches!(
             kind,
-            MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
+            MarkKind::Dot
+                | MarkKind::DotX
+                | MarkKind::DotY
+                | MarkKind::Circle
+                | MarkKind::Hexagon
+                | MarkKind::WaffleX
+                | MarkKind::WaffleY
+                | MarkKind::Vector
+                | MarkKind::VectorX
+                | MarkKind::VectorY
+                | MarkKind::Spike
+                | MarkKind::Voronoi
+                | MarkKind::VoronoiMesh
+                | MarkKind::DelaunayMesh
+                | MarkKind::DelaunayLink
+                | MarkKind::Hull
         )
     })
 }
