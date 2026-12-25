@@ -79,8 +79,16 @@ pub fn was_not_previewed(log: &str) -> bool {
 /// or holds corrupt, by arc's own preflight. A run is never given leave to download, and arc
 /// refuses the whole of one that would need to, so a preview leaves these steps to Run, where
 /// the window asks first (`docs/downloaded-assets.md`). Empty when no step names an operator,
-/// and when the preflight cannot be read: arc then says what is wrong when the preview runs.
-fn steps_without_their_pack(dir: &Path, runner: &Runner) -> BTreeSet<String> {
+/// and for a manifest arc cannot load, whose reason arc gives when the preview runs.
+///
+/// The caller holds the folder's run lock: the preflight reads arc's record of what has run
+/// from the Protocol's database, which it cannot open while another process runs the Protocol.
+///
+/// # Errors
+///
+/// What the preflight said, when it could not be read. The preview is then held, since a
+/// run with a pack missing would be refused whole.
+fn steps_without_their_pack(dir: &Path, runner: &Runner) -> Result<BTreeSet<String>, String> {
     let names_an_operator = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
         .ok()
         .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
@@ -93,21 +101,21 @@ fn steps_without_their_pack(dir: &Path, runner: &Runner) -> BTreeSet<String> {
                 .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
                 .any(|step| step.get("op").is_some())
         });
-    if !names_an_operator {
-        return BTreeSet::new();
+    if !names_an_operator || arc::spec::Manifest::load(dir).is_err() {
+        return Ok(BTreeSet::new());
     }
-    let Ok(report) = crate::assets::PreflightJob::begin(runner, dir, || {}).wait() else {
-        return BTreeSet::new();
-    };
+    let report = crate::assets::PreflightJob::begin(runner, dir, || {})
+        .wait()
+        .map_err(|why| format!("arc could not say which packs its steps lack: {why}"))?;
     let lacking = report
         .auto_download
         .iter()
         .chain(&report.confirm_required)
         .chain(&report.corrupt)
         .flat_map(|pack| pack.steps.iter().cloned());
-    lacking
+    Ok(lacking
         .chain(report.unknown_pins.iter().flat_map(|pin| pin.steps.clone()))
-        .collect()
+        .collect())
 }
 
 /// How many Protocols deep a nested one is looked into for a step that sends rows; past it
@@ -194,8 +202,11 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // put right below, so a run in another Brightfield process neither meets
     // that write nor reads the record before it
     // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
-    let packless = steps_without_their_pack(dir, runner);
     let lock = crate::run_lock::wait(dir);
+    let packless = match steps_without_their_pack(dir, runner) {
+        Ok(packless) => packless,
+        Err(why) => return held(dir, &why, false),
+    };
     // Whether a step writes a file, for what a held preview says.
     let mut writes = false;
     let without = match Without::reading(dir, a_copy, &packless, &mut writes) {
@@ -454,7 +465,11 @@ impl Without {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
                 Err(_) if !may_write(&sql) => return Ok(true),
-                Err(why) => return Err(why),
+                Err(why) => {
+                    // It may write a file, which is why the preview is held.
+                    *writes = true;
+                    return Err(why);
+                }
             };
             let all = found.writes.len();
             found.writes.retain(|w| !w.to.as_deref().is_some_and(stays));
@@ -1412,6 +1427,18 @@ mod tests {
             BTreeSet::from(["addressed", "after"].map(String::from))
         );
         assert!(!writes, "no step writes a file");
+    }
+
+    #[test]
+    fn sql_that_may_write_and_cannot_be_read_holds_the_preview_as_writing() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n",
+            &[("a.sql", "COPY (SELECT 'unterminated) TO 'a.csv';")],
+        );
+        let mut writes = false;
+        let held = Without::reading(dir.path(), false, &BTreeSet::new(), &mut writes);
+        assert!(held.is_err(), "the preview is held");
+        assert!(writes, "since the step may write a file");
     }
 
     #[test]
