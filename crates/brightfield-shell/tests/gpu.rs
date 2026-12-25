@@ -43,6 +43,7 @@ mod exit_after_first_frame;
 mod front_door;
 mod gallery_gate;
 mod ghosted_histogram;
+mod graph_fit_baseline;
 mod grouped_histogram;
 mod grouped_histogram_shares;
 mod keyed_canvas;

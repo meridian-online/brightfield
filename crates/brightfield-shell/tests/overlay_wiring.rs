@@ -1355,6 +1355,10 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "untrust-protocol" => untrust_reopens_restricted,
         "quit" => quit_closes,
         "show-stored-values" => stored_values_show,
+        "copy-cell" | "copy-row" | "copy-column" | "copy-rows" => copy_reaches_the_clipboard,
+        "mark-row-selected" | "mark-row-flagged" | "mark-row-starred" => mark_goes_on_the_row,
+        "mark-rows-shown" | "show-marked-rows" => marks_list_opens,
+        "paste-table" => paste_asks_for_the_clipboard,
         "add-check" => add_check_opens_the_form,
         "derive-by-example" => derive_by_example_opens_the_form,
         _ => return None,
@@ -1377,12 +1381,64 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        27,
+        37,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
         window_verb_proof(verb).expect("filtered above")(verb);
     }
+}
+
+/// The rows on the canvas with the grid's cursor on a cell.
+fn on_a_grid_cell() -> scenes::Window {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert!(scenes::click_a_grid_cell(&mut win), "no cell took a click");
+    win
+}
+
+fn copy_reaches_the_clipboard(verb: &str) {
+    let mut win = on_a_grid_cell();
+    win.commands.clear();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(text) if !text.is_empty())),
+        "{verb} put nothing on the clipboard"
+    );
+}
+
+fn mark_goes_on_the_row(verb: &str) {
+    let mut win = on_a_grid_cell();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.chart_doc().row_marks().here().len(),
+        1,
+        "{verb} marked no row: {}",
+        win.said()
+    );
+}
+
+fn marks_list_opens(verb: &str) {
+    let mut win = on_a_grid_cell();
+    assert_eq!(choose_on_chart_palette(&mut win, "mark-row-flagged"), None);
+    assert_eq!(
+        choose_on_chart_palette(&mut win, verb),
+        Some("marks"),
+        "{verb} opened no list"
+    );
+}
+
+fn paste_asks_for_the_clipboard(verb: &str) {
+    let mut win = scenes::data_file();
+    win.viewport_commands.clear();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.viewport_commands
+            .contains(&egui::ViewportCommand::RequestPaste),
+        "{verb} did not ask for the clipboard"
+    );
 }
 
 fn stored_values_show(verb: &str) {

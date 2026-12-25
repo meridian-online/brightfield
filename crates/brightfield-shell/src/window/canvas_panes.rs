@@ -1538,6 +1538,12 @@ impl MeridianApp {
         self.protocol.doc.viewport
     }
 
+    /// How large the canvas draws the Protocol's graph, `1.0` being full size.
+    #[must_use]
+    pub fn graph_scale(&self) -> f32 {
+        self.protocol.doc.graph_scale()
+    }
+
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room between them — [`EVEN_CANVAS_SPLIT`] on a
     /// fresh open.

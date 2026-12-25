@@ -229,6 +229,19 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 .retain(|e| !(held && matches!(e, egui::Event::Copy)));
             i.events.len() != before || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C)
         }),
+        // The grid's copy, which arrives as the chart's does, with neither
+        // Shift nor ⌥ held.
+        "cmd-c" => ctx.input_mut(|i| {
+            if i.modifiers.shift || i.modifiers.alt {
+                return false;
+            }
+            let before = i.events.len();
+            i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            i.events.len() != before || i.consume_key(Modifiers::COMMAND, Key::C)
+        }),
+        // The clipboard's own text takes this key's place wherever
+        // egui turns ⌘V into a paste on (`MeridianApp::paste_table_key`).
+        "cmd-v" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V)),
         "cmd-shift-e" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E))
         }
@@ -267,11 +280,12 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "x" => ctx.input_mut(|i| consume_unshifted(i, Key::X)),
         "u" => ctx.input_mut(|i| consume_unshifted(i, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
-        // The model pane's view keys.
+        // The model pane's view keys. A digit is read from the text it types, since a layout may
+        // put another symbol on its key and the digit on that key with Shift.
         "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
-        "1" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num1)),
-        "2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num2)),
-        "3" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num3)),
+        "1" => consume_digit(ctx, "1", Key::Num1),
+        "2" => consume_digit(ctx, "2", Key::Num2),
+        "3" => consume_digit(ctx, "3", Key::Num3),
         // The model pane's reshape keys. Their bare letters refuse a held Shift
         // (`shift_z_unfolds_rather_than_folds` in `tests/model_reshape.rs`): egui's `consume_key`
         // lets a Shift the pattern does not name through, so a bare `z` would take the `shift-z`
@@ -320,16 +334,40 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
         "shift-v" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::V)),
         "shift-y" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Y)),
-        // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
-        // whichever key a layout puts it on.
-        "&" => ctx.input_mut(|i| {
-            let before = i.events.len();
-            i.events
-                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "&"));
-            i.events.len() != before
-        }),
+        // egui 0.35 has no key for `&` or `*`, so a symbol is read from the text the keystroke
+        // makes, whichever key a layout puts it on.
+        "&" => consume_typed(ctx, "&"),
+        "|" => consume_typed(ctx, "|"),
+        "*" => consume_typed(ctx, "*"),
+        "4" => consume_digit(ctx, "4", Key::Num4),
+        "5" => consume_digit(ctx, "5", Key::Num5),
+        // Unshifted. ⌘, is Preferences.
+        "," => ctx.input_mut(|i| consume_unshifted(i, Key::Comma)),
         _ => false,
     }
+}
+
+/// Consume `symbol` typed, and answer whether it was.
+fn consume_typed(ctx: &egui::Context, symbol: &str) -> bool {
+    ctx.input_mut(|i| {
+        let before = i.events.len();
+        i.events
+            .retain(|e| !matches!(e, egui::Event::Text(t) if t == symbol));
+        i.events.len() != before
+    })
+}
+
+/// Consume `digit` typed, with the press of `key` that typed it, and answer whether it was.
+fn consume_digit(ctx: &egui::Context, digit: &str, key: egui::Key) -> bool {
+    let typed = consume_typed(ctx, digit);
+    if typed {
+        ctx.input_mut(|i| {
+            i.events.retain(
+                |e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key),
+            );
+        });
+    }
+    typed
 }
 
 /// Consume a press of `key` with no modifier held, Shift included, and answer whether there was
@@ -958,11 +996,47 @@ impl MeridianApp {
         {
             return;
         }
+        // A click on a label highlights none of it, but egui keeps a caret
+        // there and would copy the whole label. A double click's word is
+        // highlighted later in this frame.
+        if ctx.input(|i| i.pointer.primary_clicked() && !i.modifiers.shift) {
+            ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                labels.clear_selection();
+            });
+        }
         // A shifted key before its bare letter: egui lets a held Shift the pattern does not name
         // through, so a bare `l` taken first would take the `shift-l` that limits rows.
         let mut bindings = self.grid_bindings.clone();
-        bindings.sort_by_key(|(token, _)| !token.starts_with("shift-"));
+        bindings
+            .sort_by_key(|(token, _)| (!token.starts_with("cmd-"), !token.starts_with("shift-")));
         for (token, longname) in bindings {
+            // The keys that copy, or say what they need.
+            if crate::grid_copy::COPY_VERBS.contains(&longname) {
+                // Text highlighted in a label, such as why a preview was
+                // refused, is what ⌘C copies while it is highlighted.
+                if token == "cmd-c"
+                    && ctx
+                        .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+                            labels.has_selection()
+                        })
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                if consume_token(ctx, token) && !self.refuse_key(ctx, longname) {
+                    self.answered(longname);
+                    self.copy_from_grid(ctx, longname);
+                }
+                continue;
+            }
+            // The keys that mark rows, on the same terms.
+            if crate::row_marks::MARK_VERBS.contains(&longname) {
+                if consume_token(ctx, token) && !self.refuse_key(ctx, longname) {
+                    self.answered(longname);
+                    self.mark_verb(ctx, longname);
+                }
+                continue;
+            }
             // The check form's key opens the check form in the inspector.
             if longname == crate::check_form::ADD_CHECK_VERB {
                 if self.took(ctx, token, longname) {

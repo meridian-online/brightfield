@@ -321,7 +321,7 @@ const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
     "Stored values needs a table's rows. Open a table in the grid first.",
 )];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
-const NEEDS_GRAPH_FILTER: &[Requirement] = &[
+const NEEDS_GRAPH_DRAWN: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::Graph)),
     Requirement::of(Need::Condition(Condition::GraphFilterDrawn)),
 ];
@@ -367,6 +367,29 @@ const NEEDS_GRID_FILTER: &[Requirement] = &[
 const NEEDS_GRID_SORT: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::GridRows)),
     Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+// The cell under the cursor, and the rows the grid shows, of a table or of a
+// step's preview.
+const NEEDS_GRID_CELL: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Selected(Selected::GridCell)),
+];
+const NEEDS_GRID_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::GridRows))];
+// A mark is kept against a saved table's row, in the Protocol's folder.
+const NEEDS_MARK_ROW: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Selected(Selected::GridCell)),
+    Requirement::of(Need::Condition(Condition::ProtocolFolder)),
+    Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+const NEEDS_MARK_ROWS: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Condition(Condition::ProtocolFolder)),
+    Requirement::of(Need::Condition(Condition::LoadedTable)),
+];
+const NEEDS_MARKED: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Condition(Condition::RowsMarked)),
 ];
 // Recording a check step needs a Protocol of the analyst's own and a table's
 // rows in the grid with no unrecorded view over them.
@@ -600,7 +623,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "focus-jump",
             label: "Find step or table",
-            needs: NEEDS_GRAPH_FILTER,
+            needs: NEEDS_GRAPH_DRAWN,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
@@ -1375,6 +1398,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "S = steps sheet (VisiData sheet family); answers 'where is my step list'" }),
         },
         VerbEntry {
+            longname: "fit-graph",
+            label: "Fit graph",
+            needs: NEEDS_GRAPH_DRAWN,
+            tier: CommandTier::View,
+            binding_specs: vec![proto("f")],
+            scope_applicability: vec![Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show the whole graph in the canvas, or go back to full size",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "f = fit, and frame in 3D and node editors; left-hand home row, and the chart keeps = - 0 for its own zoom" }),
+        },
+        VerbEntry {
             longname: "yank-address",
             label: "Copy address",
             needs: NEEDS_ASSET,
@@ -1432,6 +1468,23 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Open the sources browser to add files, folders and databases to the Protocol",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "A = add sources (vim A appends); the browser's bare a adds what is highlighted, so the shift opens the sheet the a works in" }),
+        },
+        // Read a table from the clipboard and show it before it is added. The
+        // sheet's Add writes the file and the source, as the sources browser's
+        // does; opening it writes nothing, so View. Global: a paste is asked
+        // for wherever the explorer comes back from the copy.
+        VerbEntry {
+            longname: "paste-table",
+            label: "Paste a table",
+            needs: NEEDS_TAKES_SOURCES,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-v")],
+            scope_applicability: vec![Protocol, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Read a table from the clipboard, check it, and add it to the Protocol as a file of its own",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "cmd-v = paste (universal); a text field with the keyboard keeps it" }),
         },
         // Organise the Protocol's joins: a sheet over the model's joins, where the analyst
         // ticks the ones to keep and unticks the ones to drop. Opening it writes nothing,
@@ -1794,6 +1847,127 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Sort the grid's rows: the order by field opens with the cursor's column",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "o = order by, the clause the field writes; w beside it for where" }),
+        },
+        // ---- the grid's cells on the clipboard. View-tier: a copy writes
+        //      nothing. ----
+        VerbEntry {
+            longname: "copy-cell",
+            label: "Copy cell",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("cmd-c")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the stored value of the cell under the cursor",
+            scores: Some(Scores { frequency: 5, mnemonic: 5, convention: 5, motor_note: "cmd-c = copy (universal); a text field with the keyboard keeps it, and shift and alt make it the chart's" }),
+        },
+        VerbEntry {
+            longname: "copy-row",
+            label: "Copy row",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid(",")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the row under the cursor as tab-separated text",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: ", = values side by side with commas between, which is a row; every bare and shifted letter on the grid is an operation's" }),
+        },
+        VerbEntry {
+            longname: "copy-column",
+            label: "Copy column",
+            needs: NEEDS_GRID_CELL,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("|")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy the column under the cursor, its name first, for every row the grid shows",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "| = the upright line a column is; read from the text typed, whichever key a layout puts it on" }),
+        },
+        VerbEntry {
+            longname: "copy-rows",
+            label: "Copy rows shown",
+            needs: NEEDS_GRID_ROWS,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("*")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Copy every row the grid shows as tab-separated text, the column names first",
+            scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 4, motor_note: "* = every row, as in SQL's select; read from the text typed, whichever key a layout puts it on" }),
+        },
+        // ---- marks on the grid's rows. View-tier: a mark is a note in a file
+        //      of its own, and no step is recorded. ----
+        VerbEntry {
+            longname: "mark-row-selected",
+            label: "Mark row selected",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("1")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as selected, or take that mark off",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: "1 = the first of the three marks, in the order the row draws them; digits mark in photo libraries" }),
+        },
+        VerbEntry {
+            longname: "mark-row-flagged",
+            label: "Mark row flagged",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("2")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as flagged, or take that mark off",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: "2 = the second of the three marks, beside 1 and 3" }),
+        },
+        VerbEntry {
+            longname: "mark-row-starred",
+            label: "Mark row starred",
+            needs: NEEDS_MARK_ROW,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("3")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Mark the row under the cursor as starred, or take that mark off",
+            scores: Some(Scores { frequency: 3, mnemonic: 3, convention: 4, motor_note: "3 = the third of the three marks, beside 1 and 2" }),
+        },
+        VerbEntry {
+            longname: "mark-rows-shown",
+            label: "Mark the rows shown",
+            needs: NEEDS_MARK_ROWS,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("4")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Choose a mark for every row the grid shows, on screen or not",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 2, motor_note: "4 = beside the three marks; it asks which of them every row shown takes" }),
+        },
+        VerbEntry {
+            longname: "show-marked-rows",
+            label: "Show marked rows",
+            needs: NEEDS_MARKED,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("5")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show only the rows that carry a mark, or every row again",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 2, motor_note: "5 = beside 4, which marks the rows this shows" }),
         },
         VerbEntry {
             longname: "add-check",
@@ -3169,10 +3343,12 @@ mod tests {
             "protocol-drill-in",
             "protocol-drill-out",
             "open-steps-sheet",
+            "fit-graph",
             "yank-address",
             "remove-step",
             "pick-step",
             "open-sources-browser",
+            "paste-table",
             "organise-joins",
             "put-column-on-x",
             "put-column-on-y",
@@ -3199,6 +3375,15 @@ mod tests {
             "move-cursor-right",
             "filter-rows-at-cursor",
             "sort-rows-at-cursor",
+            "copy-cell",
+            "copy-row",
+            "copy-column",
+            "copy-rows",
+            "mark-row-selected",
+            "mark-row-flagged",
+            "mark-row-starred",
+            "mark-rows-shown",
+            "show-marked-rows",
             "add-check",
             "derive-by-example",
             "move-version-cursor-down",
@@ -3336,6 +3521,7 @@ mod tests {
             "protocol-drill-out",
             "open-steps-sheet",
             "pick-step",
+            "fit-graph",
         ] {
             let v = reg.iter().find(|v| v.longname == name).unwrap();
             assert_eq!(
@@ -3394,6 +3580,7 @@ mod tests {
                 || v.longname == "toggle-fold"
                 || v.longname == "open-steps-sheet"
                 || v.longname == "pick-step"
+                || v.longname == "fit-graph"
                 || v.longname == "yank-address"
                 || v.longname == "organise-joins"
         }) {
@@ -3531,6 +3718,15 @@ mod tests {
             ("w", "filter-rows-at-cursor"),
             ("shift-w", "keep-selection-as-filter"),
             ("o", "sort-rows-at-cursor"),
+            ("cmd-c", "copy-cell"),
+            (",", "copy-row"),
+            ("|", "copy-column"),
+            ("*", "copy-rows"),
+            ("1", "mark-row-selected"),
+            ("2", "mark-row-flagged"),
+            ("3", "mark-row-starred"),
+            ("4", "mark-rows-shown"),
+            ("5", "show-marked-rows"),
             ("shift-c", "add-check"),
             ("shift-b", "derive-by-example"),
         ];
