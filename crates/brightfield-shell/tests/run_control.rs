@@ -29,13 +29,16 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::support::harness::runner;
+use crate::support::harness::{runner, ConsoleTab};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp, NOT_RUN_YET, RUN_LABEL, RUN_PROTOCOL};
+use brightfield_shell::window::{
+    Boot, Filled, MeridianApp, ACTIVITY_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL, RUN_PROTOCOL,
+    RUN_STATUS_ID, RUN_STATUS_RUNNING,
+};
 use brightfield_workbench::arrangement::{LEDGER_RAIL, TITLE_BAND};
 
 /// How long a run may take before the test calls it hung. A run here is a
@@ -212,8 +215,40 @@ impl Window {
             .collect()
     }
 
-    /// What the ledger strip's summary reads on the next frame.
+    /// What the status band's run status reads on the next frame.
+    fn run_status(&mut self) -> Vec<String> {
+        self.frame(Vec::new());
+        let at = self.run_status_rect();
+        self.text_in(at)
+    }
+
+    /// Where the last frame drew the status band's run status.
+    fn run_status_rect(&self) -> egui::Rect {
+        self.app
+            .rail()
+            .rects
+            .iter()
+            .find(|(id, _)| *id == RUN_STATUS_ID)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the status band drew no run status: {:?}",
+                    self.app.rail().drawn
+                )
+            })
+    }
+
+    /// What the console's strip reads at its trailing end on the next frame,
+    /// with the console opened first where it is put away: the strip is drawn
+    /// only while the console is open.
     fn strip_summary(&mut self) -> Vec<String> {
+        crate::support::harness::open_console(
+            self,
+            |w| &w.app,
+            |w, e| {
+                w.frame(e);
+            },
+        );
         self.frame(Vec::new());
         let summary = self
             .app
@@ -237,15 +272,16 @@ impl Window {
             .unwrap_or_else(|| panic!("the spine drew no step row for {STEP}"))
     }
 
-    /// Open the ledger rail on its `index`-th pane, and hand back what the rail
-    /// drew.
-    fn open_ledger_pane(&mut self, index: usize) -> Vec<String> {
-        let at = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, index)
-            .expect("the ledger strip drew that name")
-            .center();
-        self.click(at);
+    /// Open the console on `tab`, and hand back what the rail drew.
+    fn open_ledger_pane(&mut self, tab: ConsoleTab) -> Vec<String> {
+        crate::support::harness::open_console_tab(
+            self,
+            tab,
+            |w| &w.app,
+            |w, e| {
+                w.frame(e);
+            },
+        );
         self.settle();
         let rail = self
             .app
@@ -424,6 +460,11 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
     let mut win = Window::over_file(&path, Some(runner()));
 
     assert!(records(dir.path()).is_empty(), "a record before any run");
+    assert_eq!(
+        win.run_status(),
+        [NOT_RUN_YET],
+        "the status band's run status before any run"
+    );
     let before = win.strip_summary();
     assert!(
         before.iter().any(|t| t.contains("not run")),
@@ -456,6 +497,19 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
         .expect("a run id")
         .to_string();
 
+    // The status band says the run ran, inside its first minute, and how long
+    // it took: the sum of its steps' recorded times.
+    let foot = win.run_status();
+    let took = win
+        .app
+        .last_run()
+        .and_then(|last| last.duration_ms)
+        .expect("the run's record holds its steps' times");
+    assert_eq!(
+        foot,
+        [format!("Ran just now, {}", run::run_duration_words(took))],
+        "the status band's run status after the run"
+    );
     let after = win.strip_summary();
     assert!(
         after
@@ -474,8 +528,11 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
         "after the run the step row is marked {mark:?}"
     );
 
-    for (index, pane) in [(0, "Run log"), (1, "Problems")] {
-        let drawn = win.open_ledger_pane(index);
+    for (tab, pane) in [
+        (ConsoleTab::RunLog, "Run log"),
+        (ConsoleTab::Problems, "Problems"),
+    ] {
+        let drawn = win.open_ledger_pane(tab);
         assert!(
             drawn
                 .iter()
@@ -589,7 +646,7 @@ fn a_step_whose_sql_fails_reads_failed_and_the_log_says_why() {
         !after.iter().any(|t| t.contains("success")),
         "a failed run reads success: {after:?}"
     );
-    let log = win.open_ledger_pane(0).join("\n");
+    let log = win.open_ledger_pane(ConsoleTab::RunLog).join("\n");
     assert!(
         log.contains("step 'load' failed"),
         "the Log pane drew no error text for the failed step:\n{log}"
@@ -823,7 +880,7 @@ fn a_run_that_lands_after_another_file_opened_lands_on_nothing() {
         summary.iter().any(|t| t.contains("not run")),
         "the CSV's strip reads {summary:?} after another file's run landed"
     );
-    let log = win.open_ledger_pane(0);
+    let log = win.open_ledger_pane(ConsoleTab::RunLog);
     assert!(
         log.iter().any(|t| t == "Not run"),
         "the CSV's Log pane drew {log:?}, not its not-run empty state"
@@ -902,6 +959,10 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
 
     let mut win = Window::over_file(&path, Some(Runner::at(&script)));
     assert_eq!(win.app.run_progress(), None, "no run, so no progress");
+    let run_at_rest = win
+        .app
+        .run_control_rect()
+        .expect("the title band drew Run at rest");
     win.take_run_control();
     for _ in 0..5 {
         win.frame(Vec::new());
@@ -921,18 +982,85 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         app.run_progress().is_some_and(|p| p.done == 1)
     });
     assert_eq!(win.app.run_progress().map(|p| p.total), Some(1));
-    // The activity area counts it, and Run, pointed at, says why it cannot be taken again.
+    // The readout counts it, and stands where Run stood: Run is not drawn during the run.
     assert!(
         win.activity_words().iter().any(|w| w == "1 of 1"),
-        "the activity area does not count the step done"
+        "the readout does not count the step done"
     );
-    let run_at = win.app.run_control_rect().expect("Run").center();
-    win.frame(vec![egui::Event::PointerMoved(run_at)]);
-    let said = win.frame(vec![egui::Event::PointerMoved(run_at)]);
+    let area = win
+        .app
+        .activity_area_rect()
+        .expect("the band draws the readout during a run");
+    assert_eq!(
+        win.app.run_control_rect(),
+        None,
+        "Run is drawn beside the readout that stands in its place"
+    );
+    assert!(
+        (area.right() - run_at_rest.right()).abs() < 0.5
+            && (area.center().y - run_at_rest.center().y).abs() < 0.5,
+        "the readout at {area:?} does not end where Run stood, at {run_at_rest:?}"
+    );
+    assert_eq!(
+        win.run_status(),
+        [RUN_STATUS_RUNNING],
+        "the status band does not say the run is under way"
+    );
+    // A click on the readout opens the ledger on its Log, where the run is written out.
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == ACTIVITY_CONTROL_NAME && c.rect == area),
+        "the readout is not among the band's named controls"
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the ledger is open already, so the click below would show nothing"
+    );
+    win.click(area.center());
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the readout left the ledger closed"
+    );
+    let title = win.app.rail_pane_title(LEDGER_RAIL);
+    assert!(
+        title
+            .as_deref()
+            .is_some_and(|t| t.to_lowercase().contains("log")),
+        "the ledger opened on {title:?}"
+    );
+    // Run's key, pressed during the run, is refused, and the sentence that says why is drawn
+    // under the readout, where Run stands at rest.
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            command: true,
+            ..Default::default()
+        },
+    }]);
+    let said = win.frame(Vec::new());
     assert!(
         said.iter()
             .any(|(_, t)| t.contains("The Protocol is running. Wait for the run to finish.")),
-        "pointing at Run during the run did not say why it is greyed"
+        "Run's key during the run did not say why it is refused"
+    );
+    let area = win
+        .app
+        .activity_area_rect()
+        .expect("the band draws the readout during a run");
+    let reason = win
+        .app
+        .ribbon_reason_rect()
+        .expect("the refused key's sentence was drawn");
+    assert!(
+        reason.top() >= area.bottom() - 0.5
+            && reason.left() < area.right()
+            && area.left() < reason.right(),
+        "the sentence at {reason:?} is not under the readout at {area:?}"
     );
 
     std::fs::write(&second, b"").expect("the second mark");
@@ -941,6 +1069,59 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         win.app.run_progress(),
         None,
         "a landed run leaves no progress"
+    );
+    // Run returns where it stood, and the readout is gone.
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the readout after the run ended"
+    );
+    assert_eq!(
+        win.app.run_control_rect().map(|r| r.right()),
+        Some(run_at_rest.right()),
+        "Run did not return to the band's right end after the run"
+    );
+}
+
+/// **A click on the status band's run status opens the console on the run log.**
+///
+/// The housing file opens with its console put away, which draws nothing, so the run status is
+/// the pointer's way to it. The click is aimed at the rect the band recorded for it.
+#[test]
+fn a_click_on_the_run_status_opens_the_console_on_the_run_log() {
+    let dir = TempDir::new("foot-opens-log");
+    let path = dir.housing();
+    let mut win = Window::over_file(&path, None);
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the console is open already, so the click below would show nothing"
+    );
+    assert_eq!(win.app.region_rect(LEDGER_RAIL), None);
+    assert_eq!(win.run_status(), [NOT_RUN_YET]);
+    let at = win.run_status_rect();
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == ACTIVITY_CONTROL_NAME && c.rect == at),
+        "the run status is not among the window's named controls"
+    );
+    win.frame(vec![egui::Event::PointerMoved(at.center())]);
+    win.click(at.center());
+    win.settle();
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a click on the run status left the console put away"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Run log"),
+        "the run status did not open the console on the run log"
+    );
+    assert!(
+        win.app.region_rect(LEDGER_RAIL).is_some(),
+        "the console is open and drew no rect"
     );
 }
 
@@ -960,7 +1141,11 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
     let path = dir.housing();
     let mut win = Window::over_file(&path, Some(Runner::at(dir.path().join("no-runner-here"))));
     assert_eq!(win.app.last_run(), None, "a file never run has no last run");
-    assert_eq!(win.activity_words(), vec![NOT_RUN_YET.to_string()]);
+    assert_eq!(
+        win.app.activity_area_rect(),
+        None,
+        "at rest the band tells of no run"
+    );
     win.take_run_control();
     win.drive_until_landed();
 
@@ -968,10 +1153,11 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
     let last = win.app.last_run().expect("the refused run is the last run");
     assert_eq!(last.state, brightfield_workbench::RunState::Failed);
     assert_eq!(last.age, "just now");
-    // The activity area tells of the failed run, not of a run still going.
+    // The band stops telling of the run once it has ended.
     assert_eq!(
-        win.activity_words(),
-        vec![last.when.clone(), last.age.clone()]
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the activity area after the run ended"
     );
     assert!(
         records(dir.path()).is_empty(),
@@ -1024,9 +1210,9 @@ fn after_a_run_the_last_run_says_when_and_how_long_ago() {
         chrono::Local::now().format("ran %-d %b").to_string()
     );
     assert_eq!(
-        win.activity_words(),
-        vec![last.when.clone(), last.age.clone()],
-        "the activity area does not say when the Protocol ran"
+        win.app.activity_area_rect(),
+        None,
+        "the band still draws the activity area after the run landed"
     );
 }
 
@@ -1160,5 +1346,98 @@ fn the_last_run_follows_the_folders_runs_whichever_document_is_open() {
         state(&win),
         Some(RunState::Failed),
         "the CSV's refused run, landed while the housing file was open, took its failure"
+    );
+}
+
+/// **One button is filled, and Run is it only when a saved step is owed a run.**
+///
+/// The housing file just opened has a step no run has made, and no manifest on disk: the step
+/// opening a file makes does not count, so nothing is filled and Run draws no key. Saved, the
+/// Protocol holds a saved step that has not run: Run is filled and draws its key. A change not
+/// yet saved comes before a run, so Run is quiet again while one stands. And once the run lands
+/// nothing is owed, so nothing is filled.
+#[test]
+fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
+    let dir = TempDir::new("filled");
+    let path = dir.housing();
+    let mut win = Window::over_file(&path, Some(runner()));
+    let key = brightfield_keys::keys_label("cmd-enter", brightfield_keys::KeyPlatform::host());
+    let run_words = |win: &mut Window| {
+        let run = win.app.run_control_rect().expect("the band drew Run");
+        win.text_in(run)
+    };
+
+    assert_eq!(win.app.last_run(), None, "the file has not run");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a file just opened fills a button"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run at rest reads {words:?}"
+    );
+
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "the Save failed: {saved:?}");
+    win.settle();
+    assert!(!win.app.has_unsaved_work(), "the Save left work unsaved");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Run,
+        "a saved Protocol not yet run does not fill Run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && words.contains(&key),
+        "the filled Run shows no {key}: {words:?}"
+    );
+
+    // A view of the rows not yet saved is a step the person made.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("1 = 1".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.has_unsaved_work(), "the view is not unsaved work");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::Save,
+        "an unsaved step does not come before the run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run is filled over an unsaved step: {words:?}"
+    );
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    assert_eq!(win.app.filled_button(), Filled::Run);
+
+    win.take_run_control();
+    assert!(win.app.run_in_progress(), "the filled Run started no run");
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "Run is filled while it cannot be taken"
+    );
+    win.drive_until_landed();
+    let last = win.app.last_run().expect("the run landed a record");
+    assert_eq!(last.state, brightfield_workbench::RunState::Fresh);
+    assert_eq!(
+        win.app.filled_button(),
+        Filled::None,
+        "a button is filled after the run"
+    );
+    let words = run_words(&mut win);
+    assert!(
+        words.iter().any(|w| w == RUN_LABEL) && !words.contains(&key),
+        "Run after a run reads {words:?}"
     );
 }

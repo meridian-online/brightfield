@@ -42,6 +42,9 @@ use crate::protocol::human_bytes;
 /// The modal title for the Downloaded assets sheet.
 pub const TITLE: &str = "Downloaded assets";
 
+/// What the sheet says beside its loading cue while it reads what is on disk.
+const READING_ASSETS: &str = "Reading downloaded assets\u{2026}";
+
 /// The link label used on the missing-pack canvas banner and Download confirmation sheet.
 pub const MANAGE_LABEL: &str = "Manage downloaded assets";
 
@@ -270,10 +273,11 @@ pub fn body(
 
     let Some(summary) = sheet.summary.clone() else {
         if sheet.loading {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
-                ui.label(egui::RichText::new("Reading downloaded assets\u{2026}").color(secondary));
-            });
+            let _ = meridian_egui::loading(
+                ui,
+                meridian_egui::Loading::new(READING_ASSETS)
+                    .still(crate::appearance::reduce_motion()),
+            );
         }
         return out;
     };
@@ -297,8 +301,19 @@ pub fn body(
             if button(ui, refresh).clicked {
                 out.action = Some(DownloadedAssetsAction::Refresh);
             }
-            if sheet.loading || sheet.busy_action.is_some() {
-                ui.add(egui::Spinner::new().size(12.0));
+            // What a busy action waits for is written under this strip, so the cue stands
+            // alone beside Refresh; a refresh has no words there, so the cue carries its own.
+            let still = crate::appearance::reduce_motion();
+            if let Some(busy) = &sheet.busy_action {
+                let _ = meridian_egui::loading(
+                    ui,
+                    meridian_egui::Loading::new(busy).mark_only().still(still),
+                );
+            } else if sheet.loading {
+                let _ = meridian_egui::loading(
+                    ui,
+                    meridian_egui::Loading::new(READING_ASSETS).still(still),
+                );
             }
         });
     });

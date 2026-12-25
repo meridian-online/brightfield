@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use brightfield_render::vello_renderer::{device_limits, VelloRenderer};
-use meridian_design::chrome::{INK_DARK, INK_LIGHT};
 use vello::wgpu;
 
 use crate::canvas::SharedEguiRenderer;
@@ -601,14 +600,12 @@ pub(crate) fn render_shapes(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let page = match mode {
-        Mode::Light => INK_LIGHT.page,
-        Mode::Dark => INK_DARK.page,
-    };
+    // The window's own clear colour: the frame tone.
+    let ground = meridian_design::semantic(mode.is_dark()).surfaces.frame;
     let clear = wgpu::Color {
-        r: f64::from(page.r),
-        g: f64::from(page.g),
-        b: f64::from(page.b),
+        r: f64::from(ground.r),
+        g: f64::from(ground.g),
+        b: f64::from(ground.b),
         a: 1.0,
     };
 
@@ -720,18 +717,16 @@ impl BenchFrameHost {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let page = match mode {
-            Mode::Light => INK_LIGHT.page,
-            Mode::Dark => INK_DARK.page,
-        };
+        // The window's own clear colour: the frame tone.
+        let ground = meridian_design::semantic(mode.is_dark()).surfaces.frame;
         let clear = wgpu::Color {
-            r: f64::from(page.r),
-            g: f64::from(page.g),
-            b: f64::from(page.b),
+            r: f64::from(ground.r),
+            g: f64::from(ground.g),
+            b: f64::from(ground.b),
             a: 1.0,
         };
         let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let clear_rgba = [to_u8(page.r), to_u8(page.g), to_u8(page.b), 255];
+        let clear_rgba = [to_u8(ground.r), to_u8(ground.g), to_u8(ground.b), 255];
         Ok(Self {
             device,
             queue,

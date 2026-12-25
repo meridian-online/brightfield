@@ -788,6 +788,9 @@ pub struct ReportCanvasContext<'a> {
     pub can_run: bool,
     /// Reason *Run Protocol* cannot currently run, when unavailable.
     pub run_unavailable_reason: Option<String>,
+    /// Whether the title band's Run is the window's filled button on this frame. The panel's
+    /// *Run Protocol* is then drawn at the default weight, so the screen shows one filled button.
+    pub run_filled_in_band: bool,
     /// Whether this Protocol also carries panel tiles to return to.
     pub has_panels: bool,
     /// Window light/dark appearance mode.
@@ -804,6 +807,7 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
         export_unavailable_reason,
         can_run,
         run_unavailable_reason,
+        run_filled_in_band,
         has_panels,
         mode,
     } = cx;
@@ -834,8 +838,11 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
                 ui,
                 heading,
                 detail,
-                can_run,
-                run_unavailable_reason.as_deref(),
+                RunOffer {
+                    can_run,
+                    unavailable_reason: run_unavailable_reason.as_deref(),
+                    filled_in_band: run_filled_in_band,
+                },
                 &mut state.controls,
                 mode,
             ) == Some(true)
@@ -912,8 +919,13 @@ fn draw_report_header(
     };
     let (bar_rect, _) =
         ui.allocate_exact_size(egui::vec2(total_width, bar_h), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(bar_rect, radius::NONE, chrome::colour(sem.surfaces.header));
+    // The bar is the head of the sheet the report stands on: the sheet's tone, rounded where
+    // the sheet is, with the rule at its foot to set it off from the pages.
+    ui.painter().rect_filled(
+        bar_rect,
+        chrome::sheet_head_corners(),
+        chrome::colour(sem.surfaces.raised),
+    );
     ui.painter().line_segment(
         [bar_rect.left_bottom(), bar_rect.right_bottom()],
         egui::Stroke::new(control::HAIRLINE, chrome::colour(sem.borders.subtle)),
@@ -1123,12 +1135,21 @@ fn draw_failed_guards_banner(ui: &mut egui::Ui, guards: &[GuardNotice], mode: Mo
     });
 }
 
+/// How the needs-run panel offers *Run Protocol*.
+struct RunOffer<'a> {
+    /// Whether the Protocol may run now.
+    can_run: bool,
+    /// Why it cannot, when it cannot.
+    unavailable_reason: Option<&'a str>,
+    /// Whether the title band's Run is filled, which leaves this one at the default weight.
+    filled_in_band: bool,
+}
+
 fn draw_needs_run_panel(
     ui: &mut egui::Ui,
     heading: &str,
     detail: &str,
-    can_run: bool,
-    run_unavailable_reason: Option<&str>,
+    offer: RunOffer<'_>,
     controls: &mut Vec<chrome::NamedControl>,
     mode: Mode,
 ) -> Option<bool> {
@@ -1164,13 +1185,20 @@ fn draw_needs_run_panel(
                         .color(chrome::colour(sem.text.secondary)),
                 );
                 ui.add_space(t.control_gap);
-                let unavailable_reason = (!can_run).then(|| {
-                    run_unavailable_reason.unwrap_or("This Protocol cannot currently run.")
+                let unavailable_reason = (!offer.can_run).then(|| {
+                    offer
+                        .unavailable_reason
+                        .unwrap_or("This Protocol cannot currently run.")
                 });
+                let weight = if offer.filled_in_band {
+                    Weight::Default
+                } else {
+                    Weight::Primary
+                };
                 let run_btn_spec = match unavailable_reason {
-                    None => Button::new("Run Protocol").weight(Weight::Primary),
+                    None => Button::new("Run Protocol").weight(weight),
                     Some(reason) => Button::new("Run Protocol")
-                        .weight(Weight::Primary)
+                        .weight(weight)
                         .unavailable(reason),
                 };
                 let key = run_key_label();
@@ -1368,6 +1396,7 @@ mod tests {
                             export_unavailable_reason: None,
                             can_run: true,
                             run_unavailable_reason: None,
+                            run_filled_in_band: false,
                             has_panels: true,
                             mode: Mode::Light,
                         },
@@ -1414,6 +1443,7 @@ mod tests {
                         export_unavailable_reason: None,
                         can_run: true,
                         run_unavailable_reason: None,
+                        run_filled_in_band: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1429,6 +1459,78 @@ mod tests {
         assert!(
             texts.iter().any(|t| t == "250%"),
             "zoom label should match clamped MAX_ZOOM (250%): {texts:?}"
+        );
+    }
+
+    /// The needs-run panel's *Run Protocol* is the solid button only while the title band's
+    /// Run is not, so the window never shows two.
+    #[test]
+    fn the_needs_run_panels_run_steps_down_while_the_bands_run_is_filled() {
+        let solid_behind_run = |filled_in_band: bool| {
+            let ctx = egui::Context::default();
+            let mut state = ReportViewState {
+                landed: Some(LandedReportState::NeedsRun {
+                    heading: "Protocol has not run yet".to_string(),
+                    detail: "Run the Protocol to preview its report.".to_string(),
+                    report_file: None,
+                }),
+                ..Default::default()
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        state.begin_frame();
+                        let _ = draw_report_canvas(
+                            ui,
+                            ReportCanvasContext {
+                                state: &mut state,
+                                fallback_title: "Test Report",
+                                export_unavailable_reason: None,
+                                can_run: true,
+                                run_unavailable_reason: None,
+                                run_filled_in_band: filled_in_band,
+                                has_panels: false,
+                                mode: Mode::Light,
+                            },
+                        );
+                    },
+                );
+                shapes = out.shapes;
+            }
+            let run = state
+                .controls()
+                .iter()
+                .find(|c| c.name == "Run Protocol")
+                .expect("Run Protocol control")
+                .rect;
+            // The button takes its tones from the context's own theme, which this bare
+            // context leaves unset, so the accent's solid is looked for in either mode.
+            let solid = [false, true].map(|dark| {
+                chrome::colour(
+                    semantic(dark)
+                        .role(meridian_design::Role::Accent)
+                        .background
+                        .base,
+                )
+            });
+            shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(rect)
+                    if solid.contains(&rect.fill) && rect.rect.contains(run.center()))
+            })
+        };
+        assert!(
+            solid_behind_run(false),
+            "with the band's Run quiet, the panel's Run Protocol is not the solid button"
+        );
+        assert!(
+            !solid_behind_run(true),
+            "the panel's Run Protocol is solid while the band's Run is filled too"
         );
     }
 
@@ -1462,6 +1564,7 @@ mod tests {
                         export_unavailable_reason: Some("Run first.".to_string()),
                         can_run: false,
                         run_unavailable_reason: Some(run_reason.to_string()),
+                        run_filled_in_band: false,
                         has_panels: false,
                         mode: Mode::Light,
                     },
@@ -1504,6 +1607,7 @@ mod tests {
                             export_unavailable_reason: Some("Run first.".to_string()),
                             can_run: false,
                             run_unavailable_reason: Some(run_reason.to_string()),
+                            run_filled_in_band: false,
                             has_panels: false,
                             mode: Mode::Light,
                         },

@@ -20,7 +20,7 @@ use brightfield_shell::run::Runner;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::typed_sql::TypedStep;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_workbench::arrangement::{LEDGER_RAIL, NAVIGATOR_RAIL};
+use brightfield_workbench::arrangement::NAVIGATOR_RAIL;
 use tempfile::TempDir;
 
 /// The suite's runner: the binary cargo built for it, which becomes arc.
@@ -720,15 +720,15 @@ impl OpWindow {
         self.letter(egui::Key::D, "d");
     }
 
-    /// Bring the Editor tab to the front of the ledger rail, and answer what
-    /// it drew.
+    /// Bring the Editor tab to the front of the console, opened first where
+    /// it is put away, and answer what it drew.
     pub fn editor(&mut self) -> EditorDrawn {
-        let tab = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, 3)
-            .expect("the ledger rail drew its editor tab")
-            .center();
-        self.click(tab);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Editor,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.app
             .chart_doc()

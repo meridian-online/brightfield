@@ -534,13 +534,8 @@ impl Palette {
         let dark = mode.is_dark();
         let sem = semantic(dark);
         let shade = sem.column_shading;
-        let ink = if dark {
-            meridian_design::chrome::INK_DARK
-        } else {
-            meridian_design::chrome::INK_LIGHT
-        };
         Self {
-            ground: ink.page,
+            ground: sem.surfaces.raised,
             primary: sem.text.primary,
             secondary: sem.text.secondary,
             hairline: sem.rows.row_border,
@@ -638,10 +633,11 @@ pub fn draw_column_explorer(
         return drawn;
     }
     // The rail's own ground, painted here so every text the explorer sets
-    // sits on a ground the contrast test measures.
+    // sits on a ground the contrast test measures: the foot of the rail's
+    // sheet, in the sheet's tone, which is what `palette.ground` holds.
     ui.painter()
         .with_clip_rect(area.intersect(ui.clip_rect()))
-        .rect_filled(area, 0.0, paint(palette.ground));
+        .rect_filled(area, chrome::sheet_foot_corners(), paint(palette.ground));
     let bar_h = if input.filter.active() {
         FILTER_BAR_HEIGHT
     } else {

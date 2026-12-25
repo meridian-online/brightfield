@@ -1028,7 +1028,8 @@ fn spine_head_row(
 }
 
 /// The `Compact` and `Expand all` fold controls row directly under the spine
-/// head row, sized to fit cleanly down to `NAVIGATOR_RAIL_MIN_WIDTH` (160 pt)
+/// head row, sized to fit cleanly down to the sheet's width at the rail's floor
+/// (160 pt, which is `NAVIGATOR_RAIL_MIN_WIDTH` less the gaps round the sheet)
 /// without clipping or registering off-screen hit rects.
 fn fold_controls_row(
     ui: &mut egui::Ui,
@@ -2345,6 +2346,12 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
 /// Draw the thin column of step marks (`meridian_egui::step_mark`) for the
 /// step rows in `spine` (`thin_shows_one_mark_per_step_with_the_focused_one_marked`),
 /// inside a vertical scroll area so tall Protocols scroll within the rail.
+///
+/// The column stands on the window's frame. The marks this file paints itself,
+/// a quarantine diamond and a pending cell, take the frame's hover fill. An
+/// ordinary mark is `step_mark`'s to paint, with the hover fill under it,
+/// and that fill is the one chosen for a row on a sheet: it is opaque, so a
+/// fill laid under it here would not show.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
@@ -2602,7 +2609,9 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
             painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
             painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
         } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            // The thin column stands on the window's frame, where a row's
+            // hover fill all but vanishes.
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
         }
         let warn_ink = chrome::colour(sem.marks.stale);
         let d = t.step_mark_diamond_reach;
@@ -2648,7 +2657,8 @@ fn draw_thin_pending_cell(
                 painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
                 painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
             } else if response.hovered() {
-                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+                // On the window's frame, as the mark beside it is.
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.surfaces.frame_hover));
             }
             let accent = chrome::colour(sem.borders.focus);
             let r = t.step_mark / 2.0;
@@ -2742,10 +2752,12 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
             egui::Stroke::new(1.25, accent),
         );
     }
+    // At rest the disc takes the tone of the sheet the row stands on, so it hides the lane
+    // line behind it and the dashed ring reads as hollow.
     let circle_fill = if response.hovered() {
         sem.rows.hover_background
     } else {
-        sem.surfaces.sidebar
+        sem.surfaces.raised
     };
     painter.circle_filled(egui::pos2(mark_x, mark_y), r, chrome::colour(circle_fill));
     paint_dashed_circle(

@@ -482,6 +482,9 @@ impl RegionEntry {
         let collapse = match self.region.collapse {
             Collapse::To(size) => format!(", collapses to {size}pt"),
             Collapse::Away => ", can be put away".to_owned(),
+            Collapse::AwayReopenedBy(control) => {
+                format!(", can be put away and is brought back by `{control}`")
+            }
             Collapse::Fixed => String::new(),
         };
         format!(
@@ -799,7 +802,7 @@ impl Component for StatusRailDemo {
                 hide: HideAffordance::WithRail,
             },
         ];
-        chrome::band_frame(ui).show(ui, |ui| {
+        chrome::band_frame(mode).show(ui, |ui| {
             let height = chrome::status_rail_height() - 2.0 * meridian_design::spacing::SPACE_1;
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), height),
@@ -1612,7 +1615,7 @@ const RAN_WHEN: &str = "Today 09:14";
 const RAN_AGE: &str = "2 hours ago";
 const RAN_PROBE: &str = "Today 09:14, 2 hours ago, ok";
 
-/// `run_status`: the title band's activity area, in its three cases.
+/// `run_status`: how a run stands, in its three cases.
 #[derive(Default)]
 struct RunStatusDemo {
     opened: bool,

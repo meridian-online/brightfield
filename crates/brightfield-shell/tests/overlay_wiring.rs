@@ -181,6 +181,37 @@ fn question_mark_opens_the_help_sheet_on_both_views() {
     assert_eq!(win.app.open_overlay(), None);
 }
 
+/// The sheet `?` opens is titled "Keys", and names each command it lists by the command's label,
+/// as a menu does, and none by its long name.
+#[test]
+fn the_keys_sheet_is_titled_keys_and_names_commands_by_their_labels() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::Questionmark);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("help"));
+    let texts: Vec<&str> = win.drawn.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        texts.contains(&brightfield_shell::window::KEYS_SHEET_TITLE),
+        "the sheet is not titled {:?}: {texts:?}",
+        brightfield_shell::window::KEYS_SHEET_TITLE
+    );
+    let registry = brightfield_keys::registry();
+    let by_label = registry
+        .iter()
+        .filter(|verb| texts.contains(&verb.label))
+        .count();
+    assert!(by_label >= 3, "the sheet drew {by_label} commands' labels");
+    let by_longname: Vec<&str> = registry
+        .iter()
+        .filter(|verb| verb.label != verb.longname && texts.contains(&verb.longname))
+        .map(|verb| verb.longname)
+        .collect();
+    assert!(
+        by_longname.is_empty(),
+        "the sheet names commands by their long names: {by_longname:?}"
+    );
+}
+
 /// `space` opens the palette over a chart too — the gate that
 /// used to fire only where the graph held the canvas now fires either way —
 /// and escape closes it exactly as it does over the graph. The candidate list

@@ -36,7 +36,6 @@ use brightfield_shell::text_ink;
 use brightfield_shell::versions::{Clock, Listing, CLOSED_UNSAVED};
 use brightfield_shell::window::{Boot, Leaving, MeridianApp, UNSAVED_MARK};
 use brightfield_spec::layout::ScaleType;
-use brightfield_workbench::arrangement::LEDGER_RAIL;
 use brightfield_workbench::channel::ShelfChannel;
 
 const HOUSING_FILE: &str = "california_housing_sample.csv";
@@ -52,9 +51,6 @@ const QUESTION: &str = "close-question";
 
 /// The egui area the question's card is drawn in.
 const QUESTION_AREA: &str = "bf-overlay-close-question";
-
-/// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version reads under the pinned clock, 14:02:50.
 const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
@@ -489,12 +485,12 @@ impl Session {
     /// Open the ledger on Versions by its strip name, then give the panel the
     /// keys with a press on its first row.
     fn hold_versions(&mut self) {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         let row = *self
             .app

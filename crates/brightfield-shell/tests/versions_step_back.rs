@@ -36,9 +36,6 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the third.
-const VERSIONS_AT: usize = 2;
-
 /// The local time the newest version is pinned to read, 14:02:50 on
 /// 2026-10-05: late in its minute, so a version a few seconds older reads 14:02
 /// too.
@@ -47,9 +44,10 @@ const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
 /// The local time the clock is pinned to read: three minutes on, the same day.
 const NOW_READS: i64 = NEWEST_READS + 3 * 60;
 
-/// The ledger rail's height in these windows: the design frame's. At the
-/// rail's default 180 the second row sits under the status band.
-const RAIL_HEIGHT: f32 = 236.0;
+/// The ledger rail's height in these windows: the design frame's 236 for its
+/// sheet, and the gap above and below it. At the rail's default the second
+/// row sits under the status band.
+const RAIL_HEIGHT: f32 = 236.0 + brightfield_workbench::chrome::bottom_rail_gaps();
 
 /// The words the status band says while the version saved at 14:02 is drawn.
 const SHOWING: &str = "showing the version saved at 14:02 \u{b7} Enter steps back to it as an \
@@ -297,12 +295,12 @@ impl Session {
     /// Open the ledger on Versions by its strip name, then give the panel the
     /// keys with a press in it, below its rows.
     fn hold_versions(&mut self) {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.drag_ledger_to(RAIL_HEIGHT);
         self.focus_versions();

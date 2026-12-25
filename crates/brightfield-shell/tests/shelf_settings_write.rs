@@ -856,9 +856,17 @@ fn u_steps_back_over_a_scale_a_grid_and_a_reverse_each_redrawn() {
         .iter()
         .position(|(_, t)| t.contains(" rows"))
         .unwrap_or_else(|| panic!("the band drew no row count in {drawn:?}"));
+    assert_eq!(
+        counted, 0,
+        "the band does not lead with the row count: {drawn:?}"
+    );
+    let run = drawn
+        .iter()
+        .position(|(_, t)| *t == brightfield_shell::window::NOT_RUN_YET)
+        .unwrap_or_else(|| panic!("the band drew no run status in {drawn:?}"));
     assert!(
-        at < counted,
-        "the edit is not at the leading end: {drawn:?}"
+        counted < at && at < run,
+        "the edit is not at the leading end, between the count and the run status: {drawn:?}"
     );
     assert!(win.app.rail().drawn.contains(&SHELF_EDIT_STATUS_ID));
     win.cursor_to_row("grid");

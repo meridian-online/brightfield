@@ -29,11 +29,12 @@
 //! - **No headings.** All chrome text is the 12px UI size. The two top bars
 //!   this crate replaces differed by four pixels because one used a heading
 //!   and the other did not, and nobody had decided that.
-//! - **A docked pane is square, not panelled.** `PANE_RADIUS`, the rung a
-//!   pane fixed edge to edge in the arrangement draws at, is
-//!   [`radius::NONE`] rather than [`radius::PANEL`] — its own doc comment,
-//!   just above [`pane_frame`], says why — and the rail's selector strip
-//!   above it already draws to the same rung.
+//! - **Two tones, and no line between regions.** The bands and the ground
+//!   between regions are `surfaces.frame`; content stands on that ground as
+//!   sheets of `surfaces.raised` with [`radius::PANEL`] corners, a
+//!   [`region_gap`] apart. The step in tone is what separates two regions, so
+//!   a sheet has no outline. Rules stay inside a sheet: the divider under a
+//!   header band or a strip, and a row's hairline.
 //!
 //! # Not here yet
 //!
@@ -50,9 +51,7 @@
 //! carries. Its rule for this file is that Brightfield draws no stand-in for a
 //! component the design system does not have yet.
 
-use meridian_design::{
-    control, focus, radius, semantic, spacing, typography, viz, Elevation, Rgba,
-};
+use meridian_design::{control, focus, radius, semantic, spacing, typography, viz, Rgba};
 
 use crate::arrangement::RegionFrame;
 use crate::item::PaneKey;
@@ -203,20 +202,143 @@ pub const fn view_padding() -> f32 {
     spacing::SPACE_4
 }
 
-/// The frame a band draws in: the panel fill, inset by [`band_margin`].
-pub fn band_frame(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::new()
-        .inner_margin(band_margin())
-        .fill(ui.visuals().panel_fill)
+/// The gap between two neighbouring sheets, in logical points.
+///
+/// The one number the window's gaps are derived from. A region that holds a
+/// sheet insets it by [`sheet_inset`], half of this, inside its own
+/// rectangle, so two neighbours stand this far apart and the declared regions
+/// still tile the window. The canvas's split stands its two sheets the whole
+/// of it apart, and a sheet on the window's own left or right edge stands the
+/// whole of it in ([`sheet_margin`]).
+#[must_use]
+pub const fn region_gap() -> f32 {
+    spacing::SPACE_3
 }
 
-/// The frame a rail draws in: the panel fill, and no margin of its own.
+/// What a region leaves between its own rectangle and the sheet it holds, on
+/// a side it shares with a neighbour: half of [`region_gap`].
+#[must_use]
+pub const fn sheet_inset() -> f32 {
+    region_gap() / 2.0
+}
+
+/// What a side rail's margin takes out of its width: the whole gap at the
+/// window's edge and half of it towards the canvas ([`sheet_margin`]).
 ///
-/// No margin because a rail's own content brings its insets — the selector
-/// strip is measured from the rail's rect, and the pane below it is framed by
-/// [`pane_frame`]. A margin here would inset both a second time.
-pub fn rail_frame(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::new().fill(ui.visuals().panel_fill)
+/// A side rail declares its extents with this added, so the sheet it stands
+/// on the frame keeps the width the rail's rows were laid out for.
+#[must_use]
+pub const fn side_rail_gaps() -> f32 {
+    region_gap() + sheet_inset()
+}
+
+/// What the bottom rail's margin takes out of its height: half the gap above
+/// its sheet and half below.
+#[must_use]
+pub const fn bottom_rail_gaps() -> f32 {
+    2.0 * sheet_inset()
+}
+
+/// Which of a region's sides lie on the window's own edge.
+///
+/// The title band runs the window's width above every rail and the canvas, so
+/// no sheet meets the window's top. The status band runs below them wherever
+/// it is drawn; the front door draws none, and its sheets meet the window's
+/// foot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowSides {
+    /// The region's left side is the window's left edge.
+    pub left: bool,
+    /// The region's right side is the window's right edge.
+    pub right: bool,
+    /// The region's foot is the window's bottom edge: no band is drawn below
+    /// it.
+    pub bottom: bool,
+}
+
+impl WindowSides {
+    /// A region with a neighbour on both sides.
+    pub const NONE: Self = Self {
+        left: false,
+        right: false,
+        bottom: false,
+    };
+    /// A region whose left side is the window's.
+    pub const LEFT: Self = Self {
+        left: true,
+        right: false,
+        bottom: false,
+    };
+    /// A region whose right side is the window's.
+    pub const RIGHT: Self = Self {
+        left: false,
+        right: true,
+        bottom: false,
+    };
+    /// A region that runs the window's width.
+    pub const BOTH: Self = Self {
+        left: true,
+        right: true,
+        bottom: false,
+    };
+
+    /// These sides, for a region with no band below it: its foot is the
+    /// window's bottom edge too.
+    #[must_use]
+    pub const fn at_the_foot(self) -> Self {
+        Self {
+            bottom: true,
+            ..self
+        }
+    }
+}
+
+/// The margin a region leaves round its sheet: [`sheet_inset`] on a side it
+/// shares with a neighbour, and the whole [`region_gap`] on a side that is the
+/// window's own edge, where no neighbour brings the other half.
+#[must_use]
+pub fn sheet_margin(at: WindowSides) -> egui::Margin {
+    let side = |window: bool| {
+        if window {
+            region_gap() as i8
+        } else {
+            sheet_inset() as i8
+        }
+    };
+    egui::Margin {
+        left: side(at.left),
+        right: side(at.right),
+        top: sheet_inset() as i8,
+        bottom: side(at.bottom),
+    }
+}
+
+/// The frame tone, as a frame with no inset: what a region draws in when its
+/// content stands straight on the window's frame.
+///
+/// A band is this with [`band_margin`]. A side rail collapsed to its stub, or
+/// to the thin column of step marks, is this alone: it holds no sheet, so it
+/// leaves no gap round one.
+pub fn ground_frame(mode: Mode) -> egui::Frame {
+    egui::Frame::new().fill(colour(semantic(mode.is_dark()).surfaces.frame))
+}
+
+/// The frame a band draws in: the frame tone, inset by [`band_margin`].
+pub fn band_frame(mode: Mode) -> egui::Frame {
+    ground_frame(mode).inner_margin(band_margin())
+}
+
+/// The frame a rail draws in: the frame tone, with [`sheet_margin`] left
+/// round the sheet the rail stands on it.
+///
+/// The margin is inside the rail's own rectangle, so the rectangle a rail
+/// declares and the one it is drawn in stay the same and the gap between two
+/// regions belongs half to each. The rail's sheet is painted by [`sheet`]
+/// over what the margin leaves; its strip and its pane are measured from
+/// that. A rail on the window's own edge passes its side to [`sheet_margin`]
+/// and sets the result on this frame.
+pub fn rail_frame(mode: Mode) -> egui::Frame {
+    ground_frame(mode).inner_margin(sheet_margin(WindowSides::NONE))
 }
 
 /// The frame the canvas draws in.
@@ -225,8 +347,8 @@ pub fn rail_frame(ui: &egui::Ui) -> egui::Frame {
 /// a call to it: the canvas is the one region whose extent is subtraction,
 /// and a change to how a rail is boxed should have to be made deliberately
 /// here rather than arriving as a side effect.
-pub fn canvas_frame(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::new().fill(ui.visuals().panel_fill)
+pub fn canvas_frame(mode: Mode) -> egui::Frame {
+    ground_frame(mode).inner_margin(sheet_margin(WindowSides::NONE))
 }
 
 /// The frame a floating region draws in: the status bar's own fill.
@@ -260,11 +382,11 @@ pub const fn unstyled_frame() -> egui::Frame {
 /// The one place a [`RegionFrame`] becomes an `egui::Frame`, and the reason
 /// the enum is safe to grow: this match is exhaustive, so a variant added
 /// without a function beside it does not compile.
-pub fn region_frame(frame: RegionFrame, ui: &egui::Ui, mode: Mode) -> egui::Frame {
+pub fn region_frame(frame: RegionFrame, mode: Mode) -> egui::Frame {
     match frame {
-        RegionFrame::Band => band_frame(ui),
-        RegionFrame::Rail => rail_frame(ui),
-        RegionFrame::Canvas => canvas_frame(ui),
+        RegionFrame::Band => band_frame(mode),
+        RegionFrame::Rail => rail_frame(mode),
+        RegionFrame::Canvas => canvas_frame(mode),
         RegionFrame::Overlay => overlay_frame(mode),
         RegionFrame::Unstyled => unstyled_frame(),
     }
@@ -274,36 +396,98 @@ pub fn region_frame(frame: RegionFrame, ui: &egui::Ui, mode: Mode) -> egui::Fram
 // The pane frame
 // ---------------------------------------------------------------------------
 
-/// The rung a pane fixed edge to edge in the arrangement draws at, at each
-/// rect that stands in for its outer shape: [`pane_frame`]'s own outer fill
-/// and hairline, [`header_band`]'s fill, and [`orphan_pane`]'s fill for a
-/// tile whose item is missing.
+/// The rung a sheet's corners draw at: [`pane_frame`]'s fill, a rail's
+/// [`sheet`], and [`orphan_pane`]'s fill for a tile whose item is missing.
 ///
-/// [`radius::NONE`], not [`radius::PANEL`]. `meridian_design::radius`'s own
-/// doc comment already settles this for a rect that tiles: rounding a
-/// tiled edge shows the surface through the corner and reads as a mistake,
-/// and a docked pane tiles against a rail or a canvas on each edge it has —
-/// there is no side of it that is not flush against a sibling. [`strip`], the
-/// selector band a rail draws above its pane, was already square before this
-/// constant existed; the pane just had not been brought to the same rung, so
-/// the strip's square underline sat directly over the pane's rounded corner
-/// and read as a notch cut into the seam. Squaring the pane is the cheaper of
-/// the two fixes that keep the strip and the pane reading as one shape — the
-/// alternative moves the strip inside the pane's own rounded outline instead
-/// — and it is also the one the ladder's doc comment already prescribes.
+/// [`radius::PANEL`]. A sheet stands on the frame tone with a [`region_gap`]
+/// between it and the next, so a rounded corner shows the frame through it
+/// and not another pane. Floating
+/// chrome (the command palette, the help sheet, popovers) takes the same rung
+/// through `meridian_egui`'s own modal frame.
+const SHEET_RADIUS: f32 = radius::PANEL;
+
+/// A sheet's corners where only its head is rounded: a strip or a header
+/// band, whose foot runs on into the body under it.
 ///
-/// Floating chrome is exempt and unaffected: the command palette, the help
-/// sheet and popovers do not tile against a sibling region, so they keep
-/// `radius::PANEL` through `meridian_egui`'s own modal frame, a different
-/// crate this constant does not reach.
+/// Public for a band the shell draws as the head of a sheet, which a fill
+/// with four square corners would square off.
+#[must_use]
+pub fn sheet_head_corners() -> egui::CornerRadius {
+    let r = SHEET_RADIUS as u8;
+    egui::CornerRadius {
+        nw: r,
+        ne: r,
+        sw: 0,
+        se: 0,
+    }
+}
+
+/// A sheet's corners where only its foot is rounded: a pane drawn under a
+/// strip, whose head carries on from the strip above it.
 ///
-/// `meridian_design::radius::PANEL`'s own doc comment still lists "docked
-/// containers" among its examples, which this constant now contradicts for
-/// the one docked container the workbench has; fixing that word belongs to
-/// the design crate, not here.
-const PANE_RADIUS: f32 = radius::NONE;
+/// Public for an occupant that paints the foot of its rail's sheet in a
+/// colour of its own palette, where [`sheet_foot`] paints the sheet's.
+#[must_use]
+pub fn sheet_foot_corners() -> egui::CornerRadius {
+    let r = SHEET_RADIUS as u8;
+    egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: r,
+        se: r,
+    }
+}
+
+/// Paint `band` as the head of a sheet whose body is the pane drawn directly
+/// under it: the raised tone, rounded at the band's head, and carried a
+/// corner's depth down at either end of its foot.
+///
+/// The pane under the band paints a sheet of its own with four rounded
+/// corners. Where the band's foot meets it, the pane's two outer corners would
+/// each leave a notch of the frame's tone, so those two are filled here. A
+/// pane group's inner corners, on its own gap, stay round.
+pub fn sheet_head(painter: &egui::Painter, band: egui::Rect, mode: Mode) {
+    let raised = colour(semantic(mode.is_dark()).surfaces.raised);
+    painter.rect_filled(band, sheet_head_corners(), raised);
+    let corner = egui::Vec2::splat(SHEET_RADIUS);
+    for left in [band.left(), band.right() - SHEET_RADIUS] {
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(left, band.bottom()), corner),
+            radius::NONE,
+            raised,
+        );
+    }
+}
+
+/// Paint a sheet over `rect`: the raised tone at the sheet's corner, and no
+/// outline.
+///
+/// What content stands on. A rail paints one over the whole of what its
+/// frame's margin leaves and draws its strip and its pane on it; the canvas
+/// does the same under an occupant that is not a pane. A pane drawn through
+/// [`pane_frame`] paints its own.
+pub fn sheet(painter: &egui::Painter, rect: egui::Rect, mode: Mode) {
+    let sem = semantic(mode.is_dark());
+    painter.rect_filled(rect, SHEET_RADIUS, colour(sem.surfaces.raised));
+}
+
+/// Paint the part of a sheet that stands under its strip over `rect`: the
+/// raised tone, square at its head where it carries on from the strip and
+/// rounded at its foot as the sheet is.
+///
+/// For a rail's occupant that paints its own ground and is no pane. A fill
+/// with four square corners there would cover the sheet's rounded foot.
+pub fn sheet_foot(painter: &egui::Painter, rect: egui::Rect, mode: Mode) {
+    let sem = semantic(mode.is_dark());
+    painter.rect_filled(rect, sheet_foot_corners(), colour(sem.surfaces.raised));
+}
 
 /// Draw a pane's frame and return the `Ui` its item may draw into.
+///
+/// The frame is a sheet: the raised tone with the sheet's corners and no
+/// outline. A pane with a header is a whole sheet, rounded at each corner. A
+/// pane without one stands under the strip that names it, so its head is
+/// square and carries on from the strip, and only its foot is rounded.
 ///
 /// `header` is the de-duplication rule already decided by the caller: `false`
 /// when the pane's parent is a tab container, because the strip above it is
@@ -348,8 +532,13 @@ pub fn pane_frame_drawn(
     let sem = semantic(mode.is_dark());
     let outer = ui.max_rect();
 
+    let corners = if header {
+        egui::CornerRadius::same(SHEET_RADIUS as u8)
+    } else {
+        sheet_foot_corners()
+    };
     ui.painter()
-        .rect_filled(outer, PANE_RADIUS, colour(sem.surfaces.raised));
+        .rect_filled(outer, corners, colour(sem.surfaces.raised));
 
     let mut content = outer;
     let mut drawn = HeaderDrawn::default();
@@ -358,15 +547,6 @@ pub fn pane_frame_drawn(
             egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), header_band_height()));
         drawn = header_band(ui, band, subject, mode);
         content.min.y += band.height();
-    }
-
-    if Elevation::Raised.hairline() {
-        ui.painter().rect_stroke(
-            outer,
-            PANE_RADIUS,
-            egui::Stroke::new(1.0, colour(sem.borders.subtle)),
-            egui::StrokeKind::Inside,
-        );
     }
 
     let content = content.shrink(pane_content_inset());
@@ -391,15 +571,10 @@ pub fn pane_frame_drawn(
 /// The height of a rail's selector strip, in logical points.
 ///
 /// The grid rung, because the names in it are pointer targets. It is a split
-/// of the rail's rect rather than something painted inside the rail's body,
-/// and that split is what lets a collapsed rail keep its strip: a decoration
-/// painted inside the body would have gone down with the body, while a
-/// collapsed bottom rail is split the same way it is when open and draws this
-/// much of itself as the strip, names and all. Its collapsed rect can be
-/// taller than this — the ledger's is, so its strip clears the band the status
-/// rail floats in — and the strip itself is this. A side rail collapsed to
-/// this many points of *width* keeps the measure and loses the names, which is
-/// what [`rail_stub`] draws.
+/// of the rail's rect rather than something painted inside the rail's body.
+/// A side rail collapsed to this many points of *width* keeps the measure and
+/// loses the names, which is what [`rail_stub`] draws. The bottom rail keeps
+/// nothing when it is collapsed.
 ///
 /// Which regions collapse, and to what, is declared in
 /// [`crate::arrangement`], not decided here — see [`Collapse`] there.
@@ -485,6 +660,27 @@ pub struct Collapse<'a> {
     /// What hovering the control says. A caret draws no words, so this is
     /// the whole of the control's name.
     pub hint: &'a str,
+    /// The word a strip draws the control as, in place of the caret: a quiet
+    /// button at the strip's trailing end, named by this word, with
+    /// [`Self::hint`] and [`Self::key`] offered on hover. A stub and a thin
+    /// head draw the caret whatever this says.
+    pub word: Option<&'a str>,
+    /// The key that does what the control does, named on hover beside
+    /// [`Self::hint`] where the control is drawn as a word.
+    pub key: Option<&'a str>,
+}
+
+impl<'a> Collapse<'a> {
+    /// The control as a caret, named by `hint` on hover.
+    #[must_use]
+    pub const fn caret(caret: Caret, hint: &'a str) -> Self {
+        Self {
+            caret,
+            hint,
+            word: None,
+            key: None,
+        }
+    }
 }
 
 /// What one frame of a rail's strip drew, and what the pointer did to it.
@@ -609,13 +805,9 @@ pub fn rail_split(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
 /// and taking its room out of the same end, so the dropping rule above covers
 /// both without a second rule. See [`Trailing`].
 ///
-/// The same strip is drawn whether the rail is open or collapsed: a bottom
-/// rail collapsed to this height is exactly this strip, so its names stay
-/// drawn and stay clickable, and
-/// `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` aims a
-/// click at one of them. A rail whose collapsed rect is *taller* than the
-/// strip goes through [`collapsed_rail`] instead, which is this drawing with
-/// the rest of that rect painted the same colour.
+/// A collapse control that carries a word ([`Collapse::word`]) is drawn as a
+/// quiet button of that word at the same trailing end, as wide as the word
+/// needs.
 pub fn rail_selector(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -626,38 +818,6 @@ pub fn rail_selector(
     mode: Mode,
 ) -> StripDrawn {
     strip(ui, rect, names, active, collapse, trailing, mode)
-}
-
-/// What a bottom rail collapsed to a rect taller than its own strip draws:
-/// the strip at the head of that rect, and the rest of the rect in the
-/// strip's own fill.
-///
-/// The same shape [`rail_stub`] already has on the other axis: a collapsed
-/// side rail's stub covers the whole of the rect it was given. When the
-/// collapsed rect equals [`rail_selector_height`], this paints the strip alone;
-/// when a taller rect is handed in, the space below the strip takes the strip's
-/// own `tabs.bar_background` rather than showing the region's panel fill under
-/// it.
-///
-/// **The strip keeps its rule here, as it does open.** The rule is the line-tab
-/// strip's own — the words stand on it and the open name's bar sits over it —
-/// and not a division between the strip and a pane, so a collapsed strip that
-/// dropped it would stop reading as tabs. The space below is in the strip's
-/// own fill, so the rule is the one line on that fill.
-pub fn collapsed_rail(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    names: &[&str],
-    active: usize,
-    collapse: Collapse<'_>,
-    trailing: Trailing<'_>,
-    mode: Mode,
-) -> StripDrawn {
-    let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(rect, radius::NONE, colour(sem.tabs.bar_background));
-    let (head, _) = rail_split(rect);
-    strip(ui, head, names, active, Some(collapse), trailing, mode)
 }
 
 /// The rule under a line-tab strip, in logical points: the thickness of the
@@ -677,7 +837,10 @@ pub(crate) fn line_tab_width(word: &egui::Galley) -> f32 {
     word.size().x + 2.0 * meridian_egui::TOKENS.space[4]
 }
 
-/// The selector strip itself, shared by the open and collapsed drawings.
+/// The selector strip itself.
+///
+/// The head of a sheet: the sheet's own tone, rounded where the sheet is, with
+/// the strip's rule kept at its foot.
 fn strip(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -689,18 +852,26 @@ fn strip(
 ) -> StripDrawn {
     let sem = semantic(mode.is_dark());
     ui.painter()
-        .rect_filled(rect, radius::NONE, colour(sem.tabs.bar_background));
+        .rect_filled(rect, sheet_head_corners(), colour(sem.surfaces.raised));
 
     let mut control = None;
     let mut toggled = false;
     let mut controls = Vec::with_capacity(names.len() + 2);
     let mut room = rect;
     if let Some(collapse) = collapse {
-        let square = control_square(rect);
-        toggled = collapse_control(ui, square, collapse, mode);
-        control = Some(square);
-        controls.push(NamedControl::hovered(square, collapse.hint));
-        room.max.x = square.left();
+        if let Some(word) = collapse.word {
+            let (drawn, clicked) = collapse_word(ui, rect, word, collapse);
+            toggled = clicked;
+            control = Some(drawn);
+            controls.push(NamedControl::labelled(drawn, word));
+            room.max.x = drawn.left() - spacing::SPACE_4;
+        } else {
+            let square = control_square(rect);
+            toggled = collapse_control(ui, square, collapse, Ground::Sheet, mode);
+            control = Some(square);
+            controls.push(NamedControl::hovered(square, collapse.hint));
+            room.max.x = square.left();
+        }
     }
 
     // The keycap, against the control it opens and closes, so the key reads as
@@ -802,9 +973,9 @@ fn strip(
         drawn.push(hit);
     }
     // `line_tabs` reports a click on a closed name and does not report one on
-    // the open name, because the open one is where its caller already is. A rail's caller is
-    // not: a name picked in a collapsed rail reopens it, and the open name is
-    // the one on show there, so a click on it is a pick too.
+    // the open name, because the open one is where its caller already is. A
+    // rail reports a click on its open name as a pick too, and leaves what a
+    // pick of the pane on show does to its caller.
     let picked = tabs.clicked.or_else(|| {
         let hit = *drawn.get(active)?;
         let open = ui.interact(
@@ -830,6 +1001,32 @@ fn strip(
         stub_dot: None,
         controls,
     }
+}
+
+/// A collapse control drawn as its word: a quiet button against the trailing
+/// end of `strip`, with the control's hint and its key on hover. Answers where
+/// it drew and whether it was clicked.
+fn collapse_word(
+    ui: &mut egui::Ui,
+    strip: egui::Rect,
+    word: &str,
+    collapse: Collapse<'_>,
+) -> (egui::Rect, bool) {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("rail-collapse-word", strip.min.x as i32, strip.min.y as i32))
+            .max_rect(strip.shrink2(egui::vec2(spacing::SPACE_4, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let drawn = meridian_egui::button(
+        &mut child,
+        meridian_egui::Button::new(word)
+            .weight(meridian_egui::Weight::Quiet)
+            .dense(),
+    );
+    let rect = drawn.response.rect;
+    let _ = meridian_egui::tooltip_for_action(drawn.response, collapse.hint, collapse.key);
+    (rect, drawn.clicked)
 }
 
 /// A [`StripAction`], drawn against the trailing end of `room` and centred on
@@ -919,6 +1116,10 @@ const STUB_DOT_RADIUS: f32 = 2.5;
 /// [`rail_selector`], and it is why the arrangement declares what a region
 /// collapses to per region rather than once: the same measure reads as a
 /// whole strip on one axis and as a stub on the other.
+///
+/// The stub stands straight on the window's frame, as the thin column of step
+/// marks does: it holds no content, so it is no sheet, and its control takes
+/// the frame's own hover fill.
 pub fn rail_stub(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -928,10 +1129,10 @@ pub fn rail_stub(
 ) -> StripDrawn {
     let sem = semantic(mode.is_dark());
     ui.painter()
-        .rect_filled(rect, radius::NONE, colour(sem.tabs.bar_background));
+        .rect_filled(rect, radius::NONE, colour(sem.surfaces.frame));
 
     let square = control_square(rect);
-    let toggled = collapse_control(ui, square, collapse, mode);
+    let toggled = collapse_control(ui, square, collapse, Ground::Frame, mode);
     let (stub_label, stub_dot) = match label {
         Some(label) => stub_label_ui(ui, rect, square, &label, mode),
         None => (None, None),
@@ -957,7 +1158,8 @@ pub fn rail_stub(
 ///
 /// Replaces [`rail_stub`] in the navigator when the Protocol has steps to show:
 /// the reopen caret stays at the top in the same place, and the rail below it
-/// belongs to the step marks rather than a rotated stub label.
+/// belongs to the step marks rather than a rotated stub label. Head and body
+/// both stand on the window's frame.
 pub fn rail_thin_head(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -967,13 +1169,13 @@ pub fn rail_thin_head(
     let sem = semantic(mode.is_dark());
     let (head, body) = rail_split(rect);
     ui.painter()
-        .rect_filled(head, radius::NONE, colour(sem.tabs.bar_background));
+        .rect_filled(head, radius::NONE, colour(sem.surfaces.frame));
     let side = rail_selector_height().min(head.width()).min(head.height());
     let square = egui::Rect::from_min_size(
         egui::pos2(head.center().x - side / 2.0, head.top()),
         egui::vec2(side, side),
     );
-    let toggled = collapse_control(ui, square, collapse, mode);
+    let toggled = collapse_control(ui, square, collapse, Ground::Frame, mode);
     let strip = StripDrawn {
         rect: head,
         names: Vec::new(),
@@ -1058,6 +1260,17 @@ fn control_square(rect: egui::Rect) -> egui::Rect {
     )
 }
 
+/// What a control stands on, which decides the fill it takes under the
+/// pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ground {
+    /// A sheet: the caret's ink alone answers the pointer.
+    Sheet,
+    /// The window's frame: the control takes `surfaces.frame_hover`, since an
+    /// ink change alone is faint on the darker tone.
+    Frame,
+}
+
 /// The caret that collapses a rail and reopens it, and whether it was clicked.
 ///
 /// The caret draws no words, so [`Collapse::hint`] is offered on hover and is
@@ -1070,6 +1283,7 @@ fn collapse_control(
     ui: &mut egui::Ui,
     square: egui::Rect,
     collapse: Collapse<'_>,
+    ground: Ground,
     mode: Mode,
 ) -> bool {
     let sem = semantic(mode.is_dark());
@@ -1088,6 +1302,13 @@ fn collapse_control(
     } else {
         sem.tabs.foreground
     };
+    if ground == Ground::Frame && response.hovered() {
+        ui.painter().rect_filled(
+            square.shrink(spacing::SPACE_1),
+            radius::CONTROL,
+            colour(sem.surfaces.frame_hover),
+        );
+    }
     let response = response.on_hover_text(collapse.hint);
 
     let centre = square.center();
@@ -1193,6 +1414,9 @@ pub struct HeaderDrawn {
     /// Each of the switcher's options, by its label and where a pointer takes
     /// it, left to right.
     pub options: Vec<(String, egui::Rect)>,
+    /// The labels of the options whose hover names a key: each one that can be chosen and
+    /// whose activity is bound. No option draws its key at rest.
+    pub option_tips: Vec<String>,
     /// The verb of the activity clicked this frame.
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
@@ -1235,11 +1459,10 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     let b = control::binding(HEADER_ROW);
     let mut drawn = HeaderDrawn::default();
 
-    ui.painter().rect_filled(
-        rect,
-        radius::outer(PANE_RADIUS, 0.0),
-        colour(sem.surfaces.header),
-    );
+    // The head of the pane's sheet, in the sheet's own tone: the divider at
+    // its foot is what sets it off from the body.
+    ui.painter()
+        .rect_filled(rect, sheet_head_corners(), colour(sem.surfaces.raised));
 
     let mut x = rect.left() + b.pad_x;
     x += icon_slot(ui, rect, x, subject.icon, b.icon, mode);
@@ -1258,10 +1481,8 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .iter()
         .flat_map(|(choices, _)| choices)
         .map(|choice| {
+            // No key is drawn on an option at rest: its hover names it, below.
             let mut option = meridian_egui::segmented::SegmentedOption::new(choice.label);
-            if let Some(key) = &choice.keystroke {
-                option = option.keystroke(key);
-            }
             if let Some(reason) = &choice.unavailable {
                 option = option.unavailable(reason);
             }
@@ -1367,9 +1588,21 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
             .enumerate()
             .filter_map(|(i, choice)| {
                 let id = response.response.id.with(("segmented", i));
-                ui.ctx()
-                    .read_response(id)
-                    .map(|option| (choice.label.to_string(), option.rect))
+                let option = ui.ctx().read_response(id)?;
+                let rect = option.rect;
+                // An option that can be chosen names itself and its key under the pointer.
+                // A greyed one says why in the popover below, which names the key too.
+                if choice.unavailable.is_none() {
+                    let _ = meridian_egui::tooltip_for_action(
+                        option,
+                        choice.label,
+                        choice.keystroke.as_deref(),
+                    );
+                    if choice.keystroke.is_some() {
+                        drawn.option_tips.push(choice.label.to_string());
+                    }
+                }
+                Some((choice.label.to_string(), rect))
             })
             .collect();
         drawn.activity = response
@@ -1561,7 +1794,7 @@ pub fn orphan_pane(ui: &mut egui::Ui, key: PaneKey, mode: Mode) {
     let sem = semantic(mode.is_dark());
     let rect = ui.max_rect();
     ui.painter()
-        .rect_filled(rect, PANE_RADIUS, colour(sem.surfaces.sunken));
+        .rect_filled(rect, SHEET_RADIUS, colour(sem.surfaces.sunken));
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1936,17 +2169,19 @@ fn toolbar_button_at(
 pub struct StatusDrawn {
     /// The ids drawn, in draw order.
     pub drawn: Vec<&'static str>,
-    /// The verbs the user activated by dismissing an entry.
+    /// The verbs the user activated by a click on an entry: one that
+    /// dismisses it, or the command of an entry that is a control.
     pub dismissed: Vec<Verb>,
     /// The band's rect in window space.
     pub rect: Option<egui::Rect>,
-    /// Each entry a click dismisses, by the hover text that says so and the
-    /// rect its line landed in. An entry with no dismissal is a readout and is
-    /// not here.
+    /// Each entry a click acts on, by the hover text that says what the click
+    /// does and the rect its line landed in: one a click dismisses, and one
+    /// that is a control. Any other entry is a readout and is not here.
     pub controls: Vec<NamedControl>,
-    /// Each entry drawn, by id, with the rect its text took, in draw order: a
-    /// leading entry cut short to leave room for the trailing ones ends where
-    /// its ellipsis does.
+    /// Each entry drawn, by id, with the rect its text took, in the order
+    /// they read: a leading entry cut short to leave room for the trailing
+    /// ones ends where its ellipsis does, and an entry that is a control has
+    /// the rect its click is taken in.
     pub rects: Vec<(&'static str, egui::Rect)>,
 }
 
@@ -2032,7 +2267,9 @@ fn live_status_entries<'a>(
                         false
                     }
                 }
-                HideAffordance::Verb(_) | HideAffordance::WithRail => true,
+                HideAffordance::Verb(_) | HideAffordance::WithRail | HideAffordance::Control(_) => {
+                    true
+                }
             };
             flags.push(keep);
         }
@@ -2071,9 +2308,9 @@ pub fn status_band(
     let mut left_end = rect.left();
     let mut right_start = rect.right();
 
-    // Draw trailing entries first so the right-end count and engine state keep
-    // their space even in a narrow window; append their drawn records after
-    // leading entries so `StatusDrawn::drawn` keeps leading-then-trailing order.
+    // Draw trailing entries first so the right end keeps its space even in a
+    // narrow window; append their drawn records after leading entries so
+    // `StatusDrawn::drawn` keeps leading-then-trailing order.
     let trailing: Vec<&StatusEntry> = live
         .iter()
         .copied()
@@ -2123,10 +2360,12 @@ pub fn status_band(
         }
     }
 
-    out.drawn.extend(trailing_out.drawn);
+    // The trailing entries were drawn from the right edge inward, and are
+    // recorded in the order they read, left to right.
+    out.drawn.extend(trailing_out.drawn.into_iter().rev());
     out.dismissed.extend(trailing_out.dismissed);
-    out.controls.extend(trailing_out.controls);
-    out.rects.extend(trailing_out.rects);
+    out.controls.extend(trailing_out.controls.into_iter().rev());
+    out.rects.extend(trailing_out.rects.into_iter().rev());
 
     let avail_left = if left_end > rect.left() {
         left_end + spacing::SPACE_3
@@ -2318,6 +2557,86 @@ const UNDO_VERB: &str = "undo";
 /// into the grid's `where` filter.
 const KEEP_SELECTION_AS_FILTER_VERB: &str = "keep-selection-as-filter";
 
+/// A status entry that is a control: its mark, when it has one, then its words,
+/// on the frame's hover fill under the pointer. A click runs its command, which
+/// the caller reads from [`StatusDrawn::dismissed`] beside the dismissals.
+fn draw_status_control(
+    ui: &mut egui::Ui,
+    entry: &StatusEntry,
+    control: crate::subject::StatusControl,
+    mode: Mode,
+    out: &mut StatusDrawn,
+) -> egui::Rect {
+    let sem = semantic(mode.is_dark());
+    // Reserved before the words are drawn, so the hover fill lies under them.
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let trailing = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    // The control's own padding is laid out either side of its words, so the
+    // room its hover fill takes is room no neighbour is drawn in.
+    ui.add_space(spacing::SPACE_2);
+    let drawn = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::ICON_LABEL_GAP;
+            let words = |ui: &mut egui::Ui| {
+                let text = egui::RichText::new(&entry.text)
+                    .font(ui_font())
+                    .color(tone_colour(entry.tone, mode));
+                ui.add(egui::Label::new(text).extend().selectable(false))
+                    .rect
+            };
+            let mark = |ui: &mut egui::Ui| {
+                control
+                    .mark
+                    .map(|mark| meridian_egui::step_mark(ui, mark, false).rect)
+            };
+            // The mark stands before the words at either end of the band.
+            let (mark, words) = if trailing {
+                let words = words(ui);
+                (mark(ui), words)
+            } else {
+                let mark = mark(ui);
+                (mark, words(ui))
+            };
+            mark.map_or(words, |mark| mark.union(words))
+        })
+        .inner;
+    ui.add_space(spacing::SPACE_2);
+    // Sensed over the mark and the words together, after both are drawn, so
+    // the one control answers the pointer wherever on it the pointer is.
+    let hit = egui::Rect::from_center_size(
+        drawn.center(),
+        egui::vec2(
+            drawn.width() + 2.0 * spacing::SPACE_2,
+            spacing::ROW_GRID.min(ui.max_rect().height()),
+        ),
+    );
+    out.rects.push((entry.id, hit));
+    out.controls.push(NamedControl::hovered(hit, control.hover));
+    let response = ui.interact(
+        hit,
+        ui.id().with(("status-control", entry.id)),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().set(
+            ground,
+            egui::Shape::rect_filled(hit, radius::CONTROL, colour(sem.surfaces.frame_hover)),
+        );
+    }
+    let hint = control.verb.keys().map_or_else(
+        || control.hover.to_string(),
+        |k| format!("{}  ({k})", control.hover),
+    );
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+    {
+        out.dismissed.push(control.verb);
+    }
+    hit
+}
+
 fn draw_status_entry(
     ui: &mut egui::Ui,
     entry: &StatusEntry,
@@ -2326,6 +2645,9 @@ fn draw_status_entry(
     out: &mut StatusDrawn,
 ) -> egui::Rect {
     out.drawn.push(entry.id);
+    if let HideAffordance::Control(control) = entry.hide {
+        return draw_status_control(ui, entry, control, mode, out);
+    }
     let text = egui::RichText::new(&entry.text)
         .font(ui_font())
         .color(tone_colour(entry.tone, mode));
@@ -2785,32 +3107,24 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // PANE_RADIUS at the sites no shipped baseline reaches
+    // The sheet's corner at a site no shipped baseline reaches
     // -----------------------------------------------------------------------
-    //
-    // Two of the four `PANE_RADIUS` sites are drawn by no committed layout,
-    // so no pixel baseline pins them: `orphan_pane`, pinned below at the
-    // tessellation level, and `header_band`'s fill, which is NOT pinned
-    // here. A shipped layout puts each pane under a tab strip, so a header
-    // band is not drawn in a snapshot yet; the first shipped surface with an
-    // untabbed pane pins that site with its own baseline, and until then a
-    // change to that rect's radius is not caught in this crate.
 
-    /// [`orphan_pane`] is a `PANE_RADIUS` site with no pixel baseline behind
-    /// it: a shipped layout resolves each pane it names, so no snapshot
-    /// test renders a missing one. This pins it a level down from pixels
-    /// instead of skipping it.
+    /// [`orphan_pane`] draws at the sheet's corner and has no pixel baseline
+    /// behind it: a shipped layout resolves each pane it names, so no
+    /// snapshot test renders a missing one. This pins it a level down from
+    /// pixels instead of skipping it.
     ///
-    /// A rounded rect's tessellation does not place a vertex at the rect's
-    /// exact geometric corner — the curve starts short of it, the radius in
-    /// along each edge — so a fill-coloured vertex within a couple of pixels
-    /// of `outer`'s corner is reachable when the fill drew square and not
-    /// when it drew at a rung of the ladder above [`radius::NONE`]. The read
-    /// is within 1 px, which a square corner's feather diagonal (about
-    /// 0.7 px) meets and the ladder's next rung, [`radius::CHIP`] at 2, does
-    /// not: its nearest fill vertex sits about 1.3 px from the corner.
+    /// A rounded rect's tessellation places no vertex at the rect's exact
+    /// geometric corner: the curve starts short of it, the radius in along
+    /// each edge. A square fill's nearest vertex to the corner is its feather
+    /// diagonal away, about 0.7 px. At [`radius::PANEL`] the arc's nearest
+    /// vertex is `r(sqrt 2 - 1)`, about 1.2 px, further in again by the
+    /// feather. So a fill vertex within 1 px of a corner says the fill drew
+    /// square, and one within the radius and its feather says the fill
+    /// reached the corner at all.
     #[test]
-    fn an_orphan_panes_fill_has_a_vertex_at_each_exact_square_corner() {
+    fn an_orphan_panes_fill_is_rounded_at_each_corner_as_a_sheet_is() {
         let key = PaneKey::new(crate::item::ItemId::new("test-orphan-pane"));
         let (_, primitives) = frame_pixels(|ui| orphan_pane(ui, key, Mode::Light));
 
@@ -2824,29 +3138,29 @@ mod tests {
             outer.right_bottom(),
         ];
 
-        // Feathering insets the opaque fill by half a pixel off the true
-        // geometric edge for anti-aliasing (measured: a vertex at (0.5, 0.5)
-        // carries the fill colour exactly; the true corner (0, 0) carries a
-        // zero-alpha feather vertex instead) — true at any radius, so the
-        // corner itself is not the point to check. What radius decides is
-        // how much closer than that a fill vertex gets: a square corner's
-        // nearest fill vertex is that ~0.7px feather diagonal; at
-        // `radius::CHIP` (2), the rung after `radius::NONE`, the arc's
-        // nearest fill vertex sits ~1.3px from the corner once the feather
-        // insets it. 1px lies between the two.
-        const NEAR: f32 = 1.0;
+        const SQUARE: f32 = 1.0;
+        let reach = SHEET_RADIUS + 1.0;
 
         for corner in corners {
-            let has_corner_vertex = primitives.iter().any(|p| match &p.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.iter().any(|v| {
-                    v.color == fill && (v.pos.to_vec2() - corner.to_vec2()).length() < NEAR
-                }),
-                egui::epaint::Primitive::Callback(_) => false,
-            });
+            let nearest = primitives
+                .iter()
+                .filter_map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+                    egui::epaint::Primitive::Callback(_) => None,
+                })
+                .flat_map(|mesh| mesh.vertices.iter())
+                .filter(|v| v.color == fill)
+                .map(|v| (v.pos.to_vec2() - corner.to_vec2()).length())
+                .fold(f32::INFINITY, f32::min);
             assert!(
-                has_corner_vertex,
-                "no fill vertex within {NEAR}px of {corner:?} — orphan_pane's \
-                 fill is rounded, not square"
+                nearest < reach,
+                "no fill vertex within {reach}px of {corner:?}: the fill never \
+                 reached this corner, so its shape proves nothing"
+            );
+            assert!(
+                nearest > SQUARE,
+                "a fill vertex {nearest}px from {corner:?}: orphan_pane's fill \
+                 is square, where a sheet is rounded"
             );
         }
     }

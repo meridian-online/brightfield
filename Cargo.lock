@@ -5876,16 +5876,17 @@ dependencies = [
 [[package]]
 name = "meridian-design"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=d2f2f67624c50bdad05a292570eeaa157a65676d#d2f2f67624c50bdad05a292570eeaa157a65676d"
+source = "git+https://github.com/meridian-online/design?rev=6e4261e238fe3e6a0125779351f7d0c67c5dc3c0#6e4261e238fe3e6a0125779351f7d0c67c5dc3c0"
 
 [[package]]
 name = "meridian-egui"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=d2f2f67624c50bdad05a292570eeaa157a65676d#d2f2f67624c50bdad05a292570eeaa157a65676d"
+source = "git+https://github.com/meridian-online/design?rev=6e4261e238fe3e6a0125779351f7d0c67c5dc3c0#6e4261e238fe3e6a0125779351f7d0c67c5dc3c0"
 dependencies = [
  "egui",
  "kurbo",
  "meridian-design",
+ "serde_json",
 ]
 
 [[package]]

@@ -66,6 +66,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
+| `filled.rs` | Which button the window fills: the rule's four lines as a pure function (`filled` over `Screen`), and the window's reading of itself for it. |
 | `filter_condition.rs` | A saved filter's condition as the Step section's field edits it: read out of the step's SQL buffer, put back into it, and handed to the grid's preview. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
@@ -99,10 +100,10 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `situation.rs` | What the window tells the command registry, and the commands the inspector's Column section lists for a selected column, retyping it and choosing its format among them. |
 | `sources.rs` | The open Protocol's sources: the sources browser, New Protocol, adding files and folders as sources, and selecting a source on the spine. |
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
-| `status.rs` | The status band: its leading line, its entries, the command it teaches after a pointer use, and its trailing count. |
+| `status.rs` | The status band: the count it leads with, its leading line, its entries, the command it teaches after a pointer use, and at its right end the run status that opens the console and the line saying where the keys are listed. |
 | `step_pane.rs` | `StepPane` (`CanvasHolds::Step`): vertical split SQL editor and live DuckDB preview worker coordinated via `ProtocolDbGate`, CTE cursor/chip switching, multi-output tabs, `op:` values view, `check:`/`measure:` views, two-writer `⌘S` rewrite/record, disk reload, and dirty-buffer retention across in-place reloads. |
 | `step_settings_host.rs` | What the inspector reads from the manifest beside the steps' work: a saved step's settings form, its opening, save and drop, and the parameters a run is given. |
-| `title_band.rs` | The title band: the mark that goes home and opens the menus, the ribbon's tabs, the activity area, Run and Share. |
+| `title_band.rs` | The title band: the mark that goes home and opens the menus, the document's name that opens the Name and Location fields, the ribbon's tabs, Share and Run, and the progress readout that stands in Run's place. |
 | `trust.rs` | Restricted and untrusted Protocols: opening one restricted, the band over its canvas, trusting it or a folder above it, and taking trust away. |
 | `typed.rs` | Statements typed on the chart palette's statement form: what a statement is read against, its rows in the grid, and keeping it as a step. |
 

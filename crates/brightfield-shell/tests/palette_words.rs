@@ -338,6 +338,22 @@ fn the_verbs_matcher_agrees_with_arcs_on_tiers() {
     }
 }
 
+/// The Keys sheet is found by the word an analyst would type for it, though the command's name
+/// and the sheet's title say Keys.
+#[test]
+fn the_word_keyboard_finds_the_command_that_opens_the_keys_sheet() {
+    let reg = registry();
+    let found: Vec<&str> = reg
+        .iter()
+        .filter(|verb| rank_verb("keyboard", verb.longname, verb.help).is_some())
+        .map(|verb| verb.longname)
+        .collect();
+    assert!(
+        found.contains(&"open-help"),
+        "the palette's matcher finds {found:?} for `keyboard`, not the command that opens the Keys sheet"
+    );
+}
+
 /// Scratch directory removed on drop, for the headless window test below.
 struct TempDir(PathBuf);
 

@@ -198,25 +198,6 @@ impl Session {
         self.run(Vec::new());
     }
 
-    /// Press and release the primary button over `pos`, as five frames.
-    fn click(&mut self, pos: egui::Pos2) {
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(pos)],
-            vec![egui::Event::PointerMoved(pos), button(true)],
-            vec![egui::Event::PointerMoved(pos), button(false)],
-            Vec::new(),
-            Vec::new(),
-        ] {
-            self.run(events);
-        }
-    }
-
     /// The scale `column`'s tile is on, read off the spec the page was loaded from.
     fn active(&self, column: &str) -> ScaleType {
         crate::support::harness::tile_x_scale(self.app.chart_doc(), column)
@@ -447,13 +428,13 @@ fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
         named.display()
     );
 
-    // Reach the editor the way a person does: its tab on the ledger rail.
-    let tab = reopened
-        .app
-        .rail_name_rect(LEDGER_RAIL, 3)
-        .expect("the ledger rail drew its editor tab")
-        .center();
-    reopened.click(tab);
+    // Reach the editor the way a person does: the console opened, then its tab.
+    crate::support::harness::open_console_tab(
+        &mut reopened,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(e),
+    );
     assert!(reopened.app.focus_pane(PaneKey::new(EDITOR)));
     reopened.settle();
     let rail = reopened

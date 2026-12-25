@@ -144,6 +144,16 @@ impl Live {
         }
     }
 
+    /// One frame with `events`.
+    fn events(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
     fn click(&mut self, at: egui::Pos2) {
         for events in [
             vec![egui::Event::PointerMoved(at)],
@@ -291,12 +301,12 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
         .expect("version records");
     versioned.app.chart_doc_mut().versions_mut().invalidate();
 
-    let versions_tab = versioned
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("Versions tab rect")
-        .center();
-    versioned.click(versions_tab);
+    crate::support::harness::open_console_tab(
+        &mut versioned,
+        crate::support::harness::ConsoleTab::Versions,
+        |w| &w.app,
+        |w, e| w.events(e),
+    );
     let versions_panel = versioned
         .app
         .region_rect(LEDGER_RAIL)
@@ -327,16 +337,20 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
 }
 
 /// **A generated dashboard opens at the window its hero and the grid pane
-/// beside it need**, 1662 by 916 for the housing sample, and **the window does
+/// beside it need**, 1691 by 928 for the housing sample, and **the window does
 /// not grow with the tile count**: two tables whose tile counts differ open at
 /// one size, since no tile is drawn.
+///
+/// The size counts the frame's gaps with the panes: the gap the canvas and
+/// each rail leave round their sheets, across and down, and the gap between
+/// the canvas's two panes.
 #[test]
 fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
     hermetic_home();
     let housing_boot = Boot::data_file(&housing().to_string_lossy()).expect("housing opens");
     assert_eq!(
         housing_boot.window_size(),
-        (1662.0, 916.0),
+        (1691.0, 928.0),
         "the housing sample opens at the window its hero and grid pane need"
     );
 
@@ -407,12 +421,12 @@ fn a_shown_version_with_a_plot_the_table_lacks_composes_its_hero_alone() {
         .expect("version records");
     versioned.app.chart_doc_mut().versions_mut().invalidate();
 
-    let versions_tab = versioned
-        .app
-        .rail_name_rect(LEDGER_RAIL, 2)
-        .expect("Versions tab rect")
-        .center();
-    versioned.click(versions_tab);
+    crate::support::harness::open_console_tab(
+        &mut versioned,
+        crate::support::harness::ConsoleTab::Versions,
+        |w| &w.app,
+        |w, e| w.events(e),
+    );
     let versions_panel = versioned
         .app
         .region_rect(LEDGER_RAIL)

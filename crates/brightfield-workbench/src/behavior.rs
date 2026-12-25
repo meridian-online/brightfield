@@ -63,9 +63,10 @@ use crate::Mode;
 
 /// The gap `egui_tiles` leaves between two sibling tiles, in logical points.
 ///
-/// A hairline — the same 1px rule [`Elevation::hairline`](meridian_design::Elevation::hairline)
-/// draws pane borders with — and the value `egui_tiles`' own `Behavior` default
-/// already returns, so declaring it moves no pixels. It is declared because it
+/// One point, the value `egui_tiles`' own `Behavior` default already returns,
+/// so declaring it moves no pixels. It is the gap inside a tile tree alone:
+/// two regions of the window, and the two sheets of the canvas's split, stand
+/// [`chrome::region_gap`] apart. It is declared because it
 /// is a term in the window arithmetic on the other side of the crate boundary:
 /// a shell sizing a window so that a fixed-size raster fits its centre tile has
 /// to subtract the gaps first, and it cannot subtract a number nobody named.

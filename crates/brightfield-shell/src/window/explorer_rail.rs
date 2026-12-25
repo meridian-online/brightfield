@@ -898,11 +898,6 @@ pub(super) fn draw_columns_tab(
         takes_keys,
     } = inputs;
     let sem = semantic(mode.is_dark());
-    let ground = if mode.is_dark() {
-        meridian_design::chrome::INK_DARK.page
-    } else {
-        meridian_design::chrome::INK_LIGHT.page
-    };
     match feed {
         ExplorerFeed::Columns {
             profiles,
@@ -1038,9 +1033,7 @@ pub(super) fn draw_columns_tab(
             said: None,
         },
         ExplorerFeed::Reading(line) => {
-            ui.painter()
-                .with_clip_rect(body)
-                .rect_filled(body, 0.0, chrome::colour(ground));
+            chrome::sheet_foot(&ui.painter().with_clip_rect(body), body, mode);
             let inner = body.shrink(spacing::SPACE_4);
             if inner.is_positive() {
                 let painter = ui.painter().with_clip_rect(inner);
@@ -1065,9 +1058,7 @@ pub(super) fn draw_columns_tab(
             headline,
             body: why,
         } => {
-            ui.painter()
-                .with_clip_rect(body)
-                .rect_filled(body, 0.0, chrome::colour(ground));
+            chrome::sheet_foot(&ui.painter().with_clip_rect(body), body, mode);
             let mut inside = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(body.shrink(spacing::SPACE_4))

@@ -22,10 +22,6 @@ use brightfield_shell::protocol::{SpineRole, SpineRowDrawn};
 use brightfield_shell::run::Runner;
 use brightfield_shell::versions::{Listing, CLOSED_UNSAVED};
 use brightfield_shell::window::{Boot, MeridianApp, RUN_PROTOCOL, UNSAVED_MARK};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
-
-/// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 2;
 
 /// The close question's overlay name.
 const QUESTION: &str = "close-question";
@@ -412,12 +408,12 @@ impl Window {
     }
 
     fn versions_listed(&mut self) -> Listing {
-        let name = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(name);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         self.app.chart_doc().versions().listing().clone()
     }

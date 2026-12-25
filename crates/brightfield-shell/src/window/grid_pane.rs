@@ -286,7 +286,8 @@ pub const NEW_CHART_LABEL: &str = "New chart";
 /// uncommitted exploratory move sits on the stack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StepBackHeaderControl {
-    /// Platform-formatted keycap from the key registry (for example `⌥⌘Z`).
+    /// The key from the key registry as the platform writes it (for example `⌥⌘Z`), which the
+    /// button's hover names.
     pub(super) key_label: Option<String>,
     /// Short summary of the top exploratory move that `Step back` will peel off.
     pub(super) top_summary: String,
@@ -300,13 +301,12 @@ impl StepBackHeaderControl {
         }
     }
 
-    fn pill(&self) -> HeaderPill<'_> {
+    fn pill(&self) -> HeaderPill {
         HeaderPill {
             id: "pane-header-step-back",
             verb: brightfield_keys::activity::STEP_BACK,
             label: STEP_BACK_LABEL,
             text: format!("\u{21a9} {STEP_BACK_LABEL}"),
-            key_label: self.key_label.as_deref(),
             tooltip: self.tooltip(),
         }
     }
@@ -318,7 +318,8 @@ impl StepBackHeaderControl {
 /// four-square the key does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NewChartHeaderControl {
-    /// Platform-formatted keycap from the key registry (for example `⌥⌘N`).
+    /// The key from the key registry as the platform writes it (for example `⌥⌘N`), which the
+    /// button's hover names.
     pub(super) key_label: Option<String>,
     /// The table or view the new chart would read.
     pub(super) table: String,
@@ -333,13 +334,12 @@ impl NewChartHeaderControl {
         }
     }
 
-    fn pill(&self) -> HeaderPill<'_> {
+    fn pill(&self) -> HeaderPill {
         HeaderPill {
             id: "pane-header-new-chart",
             verb: brightfield_keys::activity::NEW_CHART,
             label: NEW_CHART_LABEL,
             text: format!("+ {NEW_CHART_LABEL}"),
-            key_label: self.key_label.as_deref(),
             tooltip: self.tooltip(),
         }
     }
@@ -362,7 +362,7 @@ impl HeaderButtons {
         self.new_chart.is_none() && self.step_back.is_none()
     }
 
-    fn pills(&self) -> impl Iterator<Item = HeaderPill<'_>> {
+    fn pills(&self) -> impl Iterator<Item = HeaderPill> + '_ {
         self.new_chart
             .iter()
             .map(NewChartHeaderControl::pill)
@@ -371,13 +371,13 @@ impl HeaderButtons {
 }
 
 /// One header button as it is drawn: its widget id, the verb a click takes,
-/// its name, the text on it, its keycap and what hovering it says.
-struct HeaderPill<'a> {
+/// its name, the text on it and what hovering it says. No key is drawn on it:
+/// its hover names the key.
+struct HeaderPill {
     id: &'static str,
     verb: &'static str,
     label: &'static str,
     text: String,
-    key_label: Option<&'a str>,
     tooltip: String,
 }
 
@@ -417,35 +417,27 @@ impl HeaderButtonsDrawn {
     }
 }
 
-/// The sizes of a pill's text and keycap.
-fn pill_sizes(ui: &egui::Ui, pill: &HeaderPill<'_>) -> (egui::Vec2, Option<egui::Vec2>) {
-    let label_size = ui
-        .painter()
+/// The size of a pill's text.
+fn pill_text_size(ui: &egui::Ui, pill: &HeaderPill) -> egui::Vec2 {
+    ui.painter()
         .layout_no_wrap(pill.text.clone(), ui_font(), egui::Color32::PLACEHOLDER)
-        .size();
-    let mono = egui::TextStyle::Monospace.resolve(ui.style());
-    let key_size = pill.key_label.map(|key| {
-        ui.painter()
-            .layout_no_wrap(key.to_owned(), mono, egui::Color32::PLACEHOLDER)
-            .size()
-    });
-    (label_size, key_size)
+        .size()
+}
+
+/// The width a pill is drawn at: its text and its padding either side.
+fn pill_width(ui: &egui::Ui, pill: &HeaderPill) -> f32 {
+    (spacing::SPACE_2 * 2.0 + pill_text_size(ui, pill).x).ceil()
 }
 
 /// Width the pane header holds back from its title for its buttons (each
 /// with its trailing gap), or `0.0` when it holds none. Only Step back is
 /// counted: New chart is always one key away, so the title keeps its room and
-/// New chart takes what is left, dropping its keycap and then itself.
+/// New chart takes what is left, or is not drawn.
 pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
     buttons
         .step_back
         .iter()
-        .map(|control| {
-            let pill = control.pill();
-            let (label, key) = pill_sizes(ui, &pill);
-            let key_w = key.map_or(0.0, |k| spacing::SPACE_2 + k.x);
-            (spacing::SPACE_2 * 2.0 + label.x + key_w + spacing::SPACE_3).ceil()
-        })
+        .map(|control| pill_width(ui, &control.pill()) + spacing::SPACE_3)
         .sum()
 }
 
@@ -473,10 +465,10 @@ pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
 /// what was drawn.
 ///
 /// New chart is always one key away, so it gives way to the rest of the
-/// header: it leaves Step back the room for its compact pill, and it leaves
+/// header: it leaves Step back the room for its pill, and it leaves
 /// `keep` at the trailing end, the grid's `N of M columns` note, which says
 /// the grid is not showing every column. The note's room is kept only where
-/// the note fits at all. New chart drops its keycap first, then itself.
+/// the note fits at all. Where New chart has no room it is not drawn.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,
@@ -487,8 +479,7 @@ pub(super) fn draw_header_buttons(
     let mut drawn = HeaderButtonsDrawn::default();
     let note = if keep > room.width() { 0.0 } else { keep };
     let step_back = buttons.step_back.as_ref().map_or(0.0, |control| {
-        let (label, _) = pill_sizes(ui, &control.pill());
-        (spacing::SPACE_2 * 2.0 + label.x + spacing::SPACE_3).ceil()
+        pill_width(ui, &control.pill()) + spacing::SPACE_3
     });
     let keep = note + step_back;
     for pill in buttons.pills() {
@@ -535,27 +526,20 @@ pub(super) fn draw_header_buttons(
 }
 
 /// Draw one clickable pane-header button at the leading end of `room`: its
-/// keycap is dropped before the button itself, and a button with no room is
+/// words alone, with its key named by its hover. A button with no room is
 /// not drawn and registers nothing. Returns the remaining room, the drawn
 /// record, and whether the button was clicked this frame.
 fn draw_header_pill(
     ui: &mut egui::Ui,
     room: egui::Rect,
-    pill: &HeaderPill<'_>,
+    pill: &HeaderPill,
     mode: Mode,
 ) -> (egui::Rect, Option<HeaderButtonDrawn>, bool) {
     let font = ui_font();
-    let (label_size, key_size) = pill_sizes(ui, pill);
-    let mono = egui::TextStyle::Monospace.resolve(ui.style());
-    let compact_w = (spacing::SPACE_2 * 2.0 + label_size.x).ceil();
-    let full_w = key_size.map_or(compact_w, |s| (compact_w + spacing::SPACE_2 + s.x).ceil());
-    let (pill_w, show_key) = if full_w <= room.width() {
-        (full_w, key_size.is_some())
-    } else if compact_w <= room.width() {
-        (compact_w, false)
-    } else {
+    let pill_w = pill_width(ui, pill);
+    if pill_w > room.width() {
         return (room, None, false);
-    };
+    }
     let pill_h = control::HEIGHT_XS.min(room.height());
     if pill_h <= 0.0 {
         return (room, None, false);
@@ -579,7 +563,6 @@ fn draw_header_pill(
         neutral.background.base
     };
     let fg_colour = chrome::colour(neutral.foreground.base);
-    let key_colour = chrome::colour(sem.text.muted);
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -595,19 +578,6 @@ fn draw_header_pill(
         label_galley,
         fg_colour,
     );
-    if show_key {
-        if let (Some(key), Some(ks)) = (pill.key_label, key_size) {
-            let key_galley = painter.layout_no_wrap(key.to_owned(), mono, key_colour);
-            painter.galley(
-                egui::pos2(
-                    x + label_size.x + spacing::SPACE_2,
-                    rect.center().y - ks.y / 2.0,
-                ),
-                key_galley,
-                key_colour,
-            );
-        }
-    }
     let rest = egui::Rect::from_min_max(
         egui::pos2(
             (rect.right() + spacing::SPACE_3).min(room.max.x),
@@ -1045,8 +1015,8 @@ pub(super) fn draw_sample_band(
     mode: Mode,
 ) -> bool {
     let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    // The head of the sheet the rows under it stand on, in the sheet's tone.
+    chrome::sheet_head(ui.painter(), band, mode);
     ui.painter().line_segment(
         [band.left_bottom(), band.right_bottom()],
         egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),

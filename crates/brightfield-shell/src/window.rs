@@ -1023,19 +1023,16 @@ pub struct MeridianApp {
     choose_rect: Option<egui::Rect>,
     /// Where the title band drew Run on the last frame.
     run_rect: Option<egui::Rect>,
+    /// Where the title band drew the document's name on the last frame.
+    name_rect: Option<egui::Rect>,
     /// Where the title band drew the Share button on the last frame.
     share_rect: Option<egui::Rect>,
     /// The Share menu's rows as it drew them on the last frame it was open,
     /// each verb with its rect: a test hook, cleared when the menu closes.
     share_menu_drawn: Vec<(&'static str, egui::Rect)>,
-    /// Where the title band drew the activity area on the last frame.
+    /// Where the title band drew the progress readout on the last frame, in Run's place or
+    /// left of Run.
     activity_rect: Option<egui::Rect>,
-    /// What the activity area said the last time it was drawn, and how wide that drew. The band
-    /// leaves that width for it while it says the same thing: the area lays its words out as it
-    /// draws, so its width is known only after. Anything else it has to say is first drawn unseen
-    /// to be measured, so an area hidden for words too wide comes back when shorter ones fit, and
-    /// words too wide are never painted over the band's other controls.
-    activity_measured: Option<(TitleActivity, f32)>,
     /// Choose… was clicked: the folder picker is raised after the frame, outside every borrow,
     /// as the open picker is, and only where dialogs are allowed.
     location_pick_requested: bool,
@@ -1176,6 +1173,8 @@ pub struct MeridianApp {
     clock: Option<std::time::Instant>,
     /// Where the last frame drew each ribbon tab, in the title band.
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
+    /// Whether the last frame's title band had less room than its tabs take.
+    ribbon_tabs_cut: bool,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
     /// Where the last frame drew a row dropped from a collapsed ribbon, over
@@ -1894,10 +1893,10 @@ impl MeridianApp {
             refusal_asked: Vec::new(),
             choose_rect: None,
             run_rect: None,
+            name_rect: None,
             share_rect: None,
             share_menu_drawn: Vec::new(),
             activity_rect: None,
-            activity_measured: None,
             location_pick_requested: false,
             dialogs_allowed: false,
             overlay: None,
@@ -2021,6 +2020,7 @@ impl MeridianApp {
             teaching: None,
             clock: None,
             ribbon_tab_rects: Vec::new(),
+            ribbon_tabs_cut: false,
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
             ribbon_overflow_tab: None,
@@ -2399,6 +2399,12 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
+        // The title band's Name and Location fields are open over the document that was here:
+        // what is typed in one names that Protocol, so another document arriving closes them. A
+        // reload of the same document, or a move within it, leaves them as they are.
+        if matches!(rails, RailUpdate::Defaults) {
+            self.place_edit = None;
+        }
         self.ribbon_overflow_tab = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -2912,15 +2918,13 @@ impl MeridianApp {
     }
 
     /// **The console's latest entry**: the one line its strip carries at its
-    /// trailing end, open or collapsed, read through
+    /// trailing end while it is open, read through
     /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
     /// While a run is streaming step completions, this is the newest finished
     /// step's line. Once the run lands, it returns to the run's state (or, for
-    /// a run that wrote no record, the log's last line). It is drawn in both
-    /// the collapsed and the open console: the entry is as true with the
-    /// console open as with it shut, and a line that came and went with the
-    /// caret would read as a property of the caret.
+    /// a run that wrote no record, the log's last line). Put away, the console
+    /// draws nothing, and the status band's run status says how the run went.
     #[must_use]
     pub fn latest_log_entry(&self) -> Option<String> {
         self.protocol.doc.model.latest_log_entry()
@@ -3684,7 +3688,7 @@ pub const CYCLE_SPINE_WIDTH: &str = "cycle-spine-width";
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
-/// The console's verb: open it, or put it away to its one line.
+/// The console's verb: open it, or put it away.
 pub const TOGGLE_CONSOLE: &str = "toggle-console";
 
 /// The verb that shows the grid's stored values in place of its formatted
@@ -3770,6 +3774,8 @@ pub use explorer_rail::{
     NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
 };
 mod export;
+mod filled;
+pub use filled::{filled, Filled, Screen};
 mod filter_condition;
 mod frame;
 mod front_door;
@@ -3840,10 +3846,10 @@ use export::{
 };
 use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
 pub use front_door::{
-    DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, NAVIGATOR_DOOR_BODY,
-    NAVIGATOR_DOOR_NAME, NAVIGATOR_DOOR_TITLE, OPEN_FILE_PROMISE, PROTOCOLS_EMPTY_BODY,
-    PROTOCOLS_EMPTY_TITLE, PROTOCOLS_NOTE, PROTOCOLS_NOTE_EMPTY, PROTOCOLS_SECTION,
-    RECENTS_HEADING, TAGLINE, TREE_HEADING,
+    DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, DOOR_NAVIGATOR_WIDTH,
+    NAVIGATOR_DOOR_BODY, NAVIGATOR_DOOR_NAME, NAVIGATOR_DOOR_TITLE, OPEN_FILE_PROMISE,
+    PROTOCOLS_EMPTY_BODY, PROTOCOLS_EMPTY_TITLE, PROTOCOLS_NOTE, PROTOCOLS_NOTE_EMPTY,
+    PROTOCOLS_SECTION, RECENTS_HEADING, TAGLINE, TREE_HEADING,
 };
 use grants::{GrantAsk, GrantThen, ProtocolsFolderThen, ProtocolsPanel};
 pub use grants::{
@@ -3874,7 +3880,7 @@ use overlay::{
     BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
 };
-pub use overlay::{DEFAULT_APP_NOT_NOW, WHICH_PROTOCOL_NEW};
+pub use overlay::{DEFAULT_APP_NOT_NOW, KEYS_SHEET_TITLE, WHICH_PROTOCOL_NEW};
 use panel_tiles::{agent_protocol_inputs, panel_tiles_of};
 use places::{place_move_verb, PlaceEdit};
 pub use places::{PlaceField, TitlePlaceRects};
@@ -3886,8 +3892,8 @@ pub use protocol_folder::{
 };
 use rails::{
     console_tab_of, draw_inspector_sections, navigator_panel, pane_labels, rail_collapse,
-    rail_collapsed, rail_default, rail_min, region_panes, InspectorDocs, ManifestMark,
-    RailBeforeAsk,
+    rail_collapsed, rail_default, rail_frame_at, rail_min, region_panes, InspectorDocs,
+    ManifestMark, RailBeforeAsk,
 };
 use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_overflow_menu_ui, ribbon_row_ui, RibbonRowDrawn};
@@ -3907,15 +3913,17 @@ use start::{ArchiveJob, PendingLanding, REST_NOT_OPENED_BANNER};
 pub use start::{PendingStart, ARCHIVE_NOTICE_TITLE, LINK_NOTICE_TITLE};
 use status::TeachingShown;
 pub use status::{
-    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, SELECTED_ROWS_STATUS_ID,
-    SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID, STATUS_LEAD_ID, TEACH_FOR,
-    VERSION_SHOWN_STATUS_ID,
+    run_status_words, CLOSE_CONSOLE_CONTROL_NAME, CLOSE_CONSOLE_LABEL, COUNT_STATUS_ID,
+    GRID_CURSOR_STATUS_ID, GRID_FOOT_STATUS_ID, KEEP_BRUSH_STATUS_ID, KEYS_HINT,
+    KEYS_HINT_STATUS_ID, OPEN_CONSOLE_CONTROL_NAME, RUN_STATUS_CONSOLE, RUN_STATUS_ID,
+    RUN_STATUS_RUNNING, SELECTED_ROWS_STATUS_ID, SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID,
+    STATUS_LEAD_ID, TEACH_FOR, VERSION_SHOWN_STATUS_ID,
 };
 pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,
-    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
+    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NAME_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
 };
 use trust::{draw_inline_restricted_banner, InlineRestrictedResult, RESTRICTED_BANNER};
 pub use trust::{Restricted, TrustScope, RESTRICTED_TITLE};

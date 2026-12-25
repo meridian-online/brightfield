@@ -11,7 +11,7 @@ use brightfield_workbench::{
     chrome, ItemId, PaneChrome, PaneKey, Request, Subject, Tone, Verb, Workspace,
 };
 use egui_tiles::Behavior;
-use meridian_design::{radius, semantic, spacing};
+use meridian_design::{semantic, spacing};
 
 use crate::app::{ChartDoc, CHART};
 use crate::data_grid::DATA;
@@ -221,11 +221,10 @@ pub(super) fn draw_canvas_chart_pane(
 
 /// The gap between two panes of the canvas's pane group, in logical points.
 ///
-/// [`brightfield_workbench::behavior::TILE_GAP`] — the hairline `egui_tiles`
-/// leaves between two sibling tiles — because these two panes are siblings in
-/// the same sense, and a group drawn by the shell that seamed differently from
-/// one drawn by the dock would read as two different kinds of pane.
-pub const CANVAS_PANE_GAP: f32 = brightfield_workbench::behavior::TILE_GAP;
+/// [`chrome::region_gap`], whole: each pane is a sheet of its own, and two
+/// sheets stand the same gap apart whether a region's edge or the canvas's
+/// split lies between them. The frame tone shows through it.
+pub const CANVAS_PANE_GAP: f32 = chrome::region_gap();
 
 /// The header the canvas's node pane draws, and what it did once drawn: the
 /// node's crumbs, activities and size going in, the header's clicks and rects
@@ -382,7 +381,7 @@ fn canvas_split_at(body: egui::Rect, edge_x: f32) -> f32 {
 ///
 /// egui resolves overlapping interactions in favour of the widget registered
 /// later, and the grab zone is [`egui::style::Interaction::resize_grab_radius_side`]
-/// wide on each side of a one-point gap — wider than the gap, so it laps over
+/// wide on each side of the gap's centre: wider than the gap, so it laps over
 /// each pane's frame. Registered before the panes it would be the pane
 /// contents that lapped over it. It does not reach either pane's *content*:
 /// the frame takes [`chrome::pane_content_inset`] off each side, which is
@@ -438,10 +437,11 @@ pub struct CanvasPaneRects {
 /// within a gap of each other.
 ///
 /// **Rounded to a whole logical point**, because this edge is a pane's own
-/// side frame: a hairline stroked at a fractional x is antialiased across two
-/// device columns at neither's full strength, and the pane beside it starts
-/// half a pixel into the gap. `the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in`
-/// reads that frame back off a capture and counts the columns it runs across.
+/// side: a sheet's edge at a fractional x is antialiased across two device
+/// columns at neither's full strength, and the pane beside it starts half a
+/// pixel into the gap. `the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in`
+/// reads the gap back off a capture and holds every device pixel of it, a
+/// pixel in from each sheet, to the frame's tone.
 ///
 /// `split` is clamped so that each pane keeps at least a point of width: the
 /// drag that writes it has its own floor, and this one is the arithmetic's,
@@ -1102,10 +1102,11 @@ pub(super) fn draw_chart_body(
     }
 }
 
-/// The key an activity's switcher option draws, rendered for this platform:
-/// the verb's first binding, when that binding acts wherever the window's
-/// focus is. Every activity key is global, so a binding that is not would be
-/// a key the header could show while it does not act, and none is drawn.
+/// The key an activity's switcher option names on hover, rendered for this
+/// platform: the verb's first binding, when that binding acts wherever the
+/// window's focus is. Every activity key is global, so a binding that is not
+/// would be a key the header could name while it does not act, and none is
+/// named.
 fn activity_keycap(verb: &'static str) -> Option<String> {
     let registry = brightfield_keys::registry();
     let entry = registry.iter().find(|entry| entry.longname == verb)?;
@@ -1137,9 +1138,9 @@ pub(super) fn canvas_head(
     counts: Option<&str>,
     mode: Mode,
 ) {
+    // The band is the head of the canvas's sheet, which the caller has
+    // painted, so it takes no fill of its own.
     let sem = semantic(mode.is_dark());
-    ui.painter()
-        .rect_filled(head, radius::NONE, chrome::colour(sem.surfaces.header));
     let galley =
         ui.painter()
             .layout_no_wrap(name.to_owned(), ui_font(), chrome::colour(sem.text.primary));

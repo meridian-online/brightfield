@@ -792,6 +792,20 @@ fn the_location_field_moves_it() {
     let to = scratch().join("elsewhere").join("by_location");
     std::fs::create_dir_all(&to).expect("the new parent");
 
+    // The band's name opens the two fields, the name's first; the Location's link beside it
+    // opens that one in its place.
+    assert_eq!(
+        win.app.title_place_rects(),
+        None,
+        "the fields are drawn at rest"
+    );
+    let name = win
+        .app
+        .title_name_rect()
+        .expect("the title band drew the Protocol's name");
+    win.click(name.center());
+    win.settle();
+    assert_eq!(win.app.place_field(), Some(PlaceField::Name));
     let field = win
         .app
         .title_place_rects()
@@ -799,6 +813,7 @@ fn the_location_field_moves_it() {
         .location
         .expect("the Location field fits a wide window");
     win.click(field.center());
+    win.settle();
     assert_eq!(win.app.place_field(), Some(PlaceField::Location));
     win.type_over(&to.to_string_lossy());
 
@@ -1389,13 +1404,16 @@ fn a_door_rename_field_does_not_outlive_the_door() {
 fn the_location_field_reads_a_relative_path_from_where_the_protocol_is_and_offers_choose() {
     let mut win = Window::opened("relative_location");
     let old = win.dir().expect("a Protocol");
+    win.run(vec![press(egui::Key::F2, egui::Modifiers::NONE)]);
+    win.settle();
     let field = win
         .app
         .title_place_rects()
-        .expect("the Location field")
+        .expect("F2 opened the fields")
         .location
         .expect("the Location field fits a wide window");
     win.click(field.center());
+    win.settle();
     assert_eq!(win.app.place_field(), Some(PlaceField::Location));
     assert!(
         win.app.title_place_rects().and_then(|p| p.choose).is_some(),

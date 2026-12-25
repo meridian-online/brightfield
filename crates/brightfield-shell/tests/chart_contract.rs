@@ -496,9 +496,14 @@ fn the_window_is_sized_from_the_inspector_rails_declared_width() {
     // again on both sides. The content box holds the raster, and the legend
     // with it: dashboard.yaml's scatter maps fill, and the scatter gives the
     // band its legend stands in up out of its own box, so the band is inside
-    // the raster and no term of its own here.
-    let content_w =
-        w - arrangement::NAVIGATOR_RAIL_WIDTH - arrangement::INSPECTOR_RAIL_WIDTH - 2.0 * inset;
+    // the raster and no term of its own here. The canvas leaves half the gap
+    // between two regions on each side of the sheet its pane is, which is one
+    // whole gap off the width.
+    let content_w = w
+        - arrangement::NAVIGATOR_RAIL_WIDTH
+        - arrangement::INSPECTOR_RAIL_WIDTH
+        - chrome::region_gap()
+        - 2.0 * inset;
     let need_w = composed.width as f32;
     assert!(
         !brightfield_shell::legend::right_blocks(&composed).is_empty(),
@@ -517,11 +522,14 @@ fn the_window_is_sized_from_the_inspector_rails_declared_width() {
     // head band is NOT a term here because only the graph canvas draws one —
     // the chart canvas's panes carry their own headers. The toolbar band is a
     // term too, and for this gesture-less dashboard it must be exactly zero —
-    // quiet means no row, and no row means no budget.
+    // quiet means no row, and no row means no budget. The canvas's gap comes
+    // off the height as it does off the width: half above its sheet and half
+    // below.
     let content_h = h
         - arrangement::TITLE_BAND_HEIGHT
         - chrome::status_rail_height()
         - arrangement::LEDGER_RAIL_HEIGHT
+        - chrome::region_gap()
         - 2.0 * inset;
     assert_eq!(
         chart_toolbar_band(&composed),

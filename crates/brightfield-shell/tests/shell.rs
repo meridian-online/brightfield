@@ -155,6 +155,7 @@ mod load_diagnostics;
 mod mark_menu;
 mod mark_options;
 mod menu_commands;
+mod minimum_size;
 mod model_file_edit;
 mod model_inspector;
 mod model_pane;

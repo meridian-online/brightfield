@@ -29,7 +29,8 @@
 //! [`ask_default_app`] asks the workspace to make the app the default for a content type, which
 //! macOS confirms with the analyst itself ([`crate::default_app`] says when it is asked).
 //! [`proc_translated`] also lives here so macOS's `sysctl.proc_translated` check stays inside
-//! the crate's existing macOS platform FFI boundary.
+//! the crate's existing macOS platform FFI boundary, and so does [`reduce_motion_setting`], the
+//! workspace's answer to whether System Settings asks for less motion.
 //!
 //! The Apple Event methods that take a four-character code are sent by selector rather than
 //! through the `objc2-foundation` methods that declare them, which need a feature whose crate the
@@ -997,6 +998,25 @@ pub fn proc_translated() -> bool {
         )
     };
     rc == 0 && size == std::mem::size_of::<c_int>() && translated == 1
+}
+
+/// System Settings' Reduce motion, as the shared workspace reports it, or `None` in a process
+/// that has no workspace to ask, such as one that has not loaded AppKit.
+///
+/// It lives here so the message stays inside the crate's macOS platform FFI boundary;
+/// [`crate::appearance::reduce_motion`] is what the window asks, and it keeps the answer for a
+/// second.
+#[must_use]
+pub fn reduce_motion_setting() -> Option<bool> {
+    let class = AnyClass::get(c"NSWorkspace")?;
+    // SAFETY: `sharedWorkspace` is NSWorkspace's class method, returning the shared workspace
+    // or nil, and `accessibilityDisplayShouldReduceMotion` is its property, returning a BOOL.
+    unsafe {
+        let workspace: Option<Retained<AnyObject>> = msg_send![class, sharedWorkspace];
+        let workspace = workspace?;
+        let reduce: bool = msg_send![&*workspace, accessibilityDisplayShouldReduceMotion];
+        Some(reduce)
+    }
 }
 
 /// Set `key_name` to `true` in `NSUserDefaults`'s volatile `NSArgumentDomain`

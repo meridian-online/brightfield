@@ -395,6 +395,21 @@ fn the_header_offers_grid_and_chart_with_their_keys() {
         ]
     );
     assert_eq!(choices[selected].label, "Grid", "a data file opens on Grid");
+    // The keys are offered on each option's hover, and none is drawn on the switcher.
+    let header = win.app.pane_header().expect("the grid drew a pane header");
+    assert_eq!(header.option_tips, ["Grid", "Chart"]);
+    let switcher = header.switcher.expect("the header drew the switcher");
+    let keys: Vec<String> = choices.iter().filter_map(|c| c.keystroke.clone()).collect();
+    let on_switcher: Vec<&String> = win
+        .drawn
+        .iter()
+        .filter(|(rect, text)| switcher.expand(1.0).contains_rect(*rect) && keys.contains(text))
+        .map(|(_, text)| text)
+        .collect();
+    assert!(
+        on_switcher.is_empty(),
+        "the switcher draws keys at rest: {on_switcher:?}"
+    );
 
     // A click on Chart, the switcher's second option, performs Chart's command.
     let switcher = win

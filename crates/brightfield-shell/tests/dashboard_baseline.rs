@@ -649,7 +649,7 @@ const SHORT_WINDOW: (f32, f32) = (1440.0, 900.0);
 /// the device path in the raster alone — the canvas pane reserves the same box
 /// and paints nothing into it — which is the property `tests/canvas_pane_group.rs`
 /// is built on.
-fn pane_rects(size: (f32, f32)) -> (Vec<brightfield_shell::window::CanvasPane>, egui::Pos2) {
+fn pane_rects(size: (f32, f32)) -> Vec<brightfield_shell::window::CanvasPane> {
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
@@ -670,35 +670,30 @@ fn pane_rects(size: (f32, f32)) -> (Vec<brightfield_shell::window::CanvasPane>, 
         input.events = events;
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     }
-    // The control that reopens the ledger rail, read before it is clicked and
-    // returned for the capture to aim at. A data file opens as a one-step
-    // Protocol, so the rail opens closed to its strip; reopening it puts the
-    // window in the state a reader who opened the ledger would see.
-    let control = app
-        .rail_collapse_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
-        .expect("the collapsed ledger drew the control that reopens it")
-        .center();
-    for events in reopen_the_ledger(control) {
+    // A data file opens as a one-step Protocol, so the console opens put
+    // away; opening it puts the window in the state a reader who opened the
+    // console would see. The frames are the ones the capture runs.
+    for events in open_the_console() {
         let mut input = raw.clone();
         input.events = events;
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     }
-    (app.canvas_panes().panes.clone(), control)
+    assert!(
+        !app.rail_is_collapsed(brightfield_workbench::arrangement::LEDGER_RAIL),
+        "the console's key did not open it, so the panes below are not the ones the capture \
+         draws"
+    );
+    app.canvas_panes().panes.clone()
 }
 
-/// The frames that reopen a collapsed ledger rail by clicking `control` — one
-/// to put the pointer there, one carrying the press and release, and three to
-/// settle the panel egui reads back on the frame after.
-fn reopen_the_ledger(control: egui::Pos2) -> Vec<Vec<egui::Event>> {
-    let button = |pressed| egui::Event::PointerButton {
-        pos: control,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
+/// The frames that open a console put away, by its key: one carrying the
+/// press, and three to settle the panel egui reads back on the frame after.
+fn open_the_console() -> Vec<Vec<egui::Event>> {
     vec![
-        vec![egui::Event::PointerMoved(control)],
-        vec![button(true), button(false)],
+        vec![crate::support::harness::press(
+            egui::Key::J,
+            crate::support::harness::command(),
+        )],
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -709,11 +704,12 @@ fn reopen_the_ledger(control: egui::Pos2) -> Vec<Vec<egui::Event>> {
 /// at 1440 by 900 of the split dashboard: the hero, and the grid beside it at
 /// the canvas's full height.
 ///
-/// Two claims: each pane's own bottom frame survives the page laid out over
-/// it, and no pixel of the marks' own ink lands outside a pane's content rect.
+/// Two claims: the frame's tone still shows round each pane's sheet, in the
+/// gap between the two and under each one's rounded foot, and no pixel of the
+/// marks' own ink lands outside a pane's content rect.
 #[test]
 fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
-    let (panes, ledger_control) = pane_rects(SHORT_WINDOW);
+    let panes = pane_rects(SHORT_WINDOW);
     assert_eq!(
         panes.len(),
         2,
@@ -726,52 +722,114 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
     // Two empty frames close the script: a resizable panel's reported size is
     // read back on the frame after.
     let mut script = show_chart_script();
-    script.extend(reopen_the_ledger(ledger_control));
+    script.extend(open_the_console());
     script.extend([Vec::new(), Vec::new()]);
     let still = capture_short(script, "dashboard_pane_group_still");
 
-    // …and each pane's own bottom frame survives the page laid out over it.
-    // This is the one the mark ink cannot see: what the page paints into a
-    // pane's inset is its BACKGROUND, and the chart surface and a pane's fill
-    // are the same token, so the visible loss is the hairline the page covers.
+    // The ground round each sheet survives the page laid out in it. This is
+    // the one the mark ink cannot see: what the page paints past a pane's
+    // content rect is its BACKGROUND, and the chart surface and a sheet are
+    // the same token, so inside the sheet the loss shows nowhere. It shows
+    // where the sheet ends and the frame's tone begins.
     //
-    // With the clip in place, each pane's strip carries the border colour
-    // across its width on at least one device row below its content rect —
-    // its own stroke. Without the clip the page is laid out across the union
-    // of the two panes' content rects and painted from the hero pane's origin,
-    // so it reaches over the hero pane's bottom frame and the row below the
-    // hero's content rect stops being the stroke. The `rows >= 1` below is
-    // that as an assertion, and the hero pane is the one it bites on.
-    let border = meridian_design::semantic(false).borders.subtle;
+    // With the clip in place the two sheets stand a gap apart with the
+    // frame's tone between them, and each keeps its rounded foot over the
+    // frame's tone below. Without the clip the page is laid out across the
+    // union of the two panes' content rects and painted from the hero pane's
+    // origin, so it reaches out of the hero's sheet and paints the gap, or
+    // the ground under the hero's foot, in the sheet's tone.
+    let sem = meridian_design::semantic(false);
+    let (frame, raised) = (sem.surfaces.frame, sem.surfaces.raised);
+    assert_ne!(
+        frame, raised,
+        "the two tones are one, so this reads nothing"
+    );
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |points: f32| (points * SCALE).round() as u32;
+    let tone_in = |x: std::ops::Range<u32>, y: std::ops::Range<u32>, token| {
+        let mut all = 0usize;
+        let mut hit = 0usize;
+        for py in y {
+            for px in x.clone() {
+                if px < still.width() && py < still.height() {
+                    all += 1;
+                    hit += usize::from(is_token(still.get_pixel(px, py), token));
+                }
+            }
+        }
+        (hit, all)
+    };
+    let (first, second) = (&panes[0], &panes[1]);
+    let (left, right) = if first.rect.left() <= second.rect.left() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let (top, bottom) = if first.rect.top() <= second.rect.top() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // The gap between the two sheets, a device pixel in from each, over the
+    // extent the two share.
+    let (gap_x, gap_y) = if right.rect.left() - left.rect.right() >= 1.0 {
+        (
+            px(left.rect.right()) + 1..px(right.rect.left()) - 1,
+            px(left.rect.top().max(right.rect.top()))
+                ..px(left.rect.bottom().min(right.rect.bottom())),
+        )
+    } else {
+        (
+            px(top.rect.left().max(bottom.rect.left()))
+                ..px(top.rect.right().min(bottom.rect.right())),
+            px(top.rect.bottom()) + 1..px(bottom.rect.top()) - 1,
+        )
+    };
+    let (hit, all) = tone_in(gap_x.clone(), gap_y.clone(), frame);
+    assert!(
+        all > 0,
+        "the two panes {:?} and {:?} stand no gap apart, so there is no ground \
+         between them to paint over and this claim is empty",
+        first.rect,
+        second.rect
+    );
+    assert_eq!(
+        hit,
+        all,
+        "{} of the {all} device pixels in the gap between the two sheets \
+         (x {gap_x:?}, y {gap_y:?}) are not the frame's tone: the page is \
+         painting past the pane it is drawn in",
+        all - hit
+    );
     for pane in &panes {
-        let strip = pane.rect.bottom() - pane.body.bottom();
+        // The row a device pixel under the sheet's foot, between its corners.
+        let under = px(pane.rect.bottom()) + 1;
+        let corner = px(meridian_design::radius::PANEL);
+        let across = px(pane.rect.left()) + corner..px(pane.rect.right()) - corner;
+        let (hit, all) = tone_in(across, under..under + 1, frame);
         assert!(
-            strip > 1.0,
-            "the {} pane's content rect ends at its own bottom edge, so there \
-             is no frame below it to paint over and this claim is empty",
+            all > 0 && hit == all,
+            "{} of the {all} device pixels under the {} pane's foot are not \
+             the frame's tone: the page is painting past the pane's sheet",
+            all - hit,
             pane.name
         );
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let rows = (0..(strip * SCALE).ceil() as u32 + 1)
-            .filter(|dy| {
-                let y = (pane.body.bottom() * SCALE) as u32 + dy;
-                let run = ((pane.body.left() * SCALE) as u32..(pane.body.right() * SCALE) as u32)
-                    .filter(|x| {
-                        y < still.height()
-                            && *x < still.width()
-                            && is_token(still.get_pixel(*x, y), border)
-                    })
-                    .count();
-                #[allow(clippy::cast_precision_loss)]
-                let across = run as f32 >= 0.9 * pane.body.width() * SCALE;
-                across
-            })
-            .count();
-        assert!(
-            rows >= 1,
-            "the {} pane's bottom frame runs the pane's full width on {rows} \
-             device rows below its content rect — the page is painting over \
-             the frame of the pane it is drawn in",
+        // The foot's two corners are rounded: the device pixel at each is not
+        // the sheet's tone, which stands between them a little way up.
+        for x in [px(pane.rect.left()), px(pane.rect.right()) - 1] {
+            let (hit, _) = tone_in(x..x + 1, under - 2..under - 1, raised);
+            assert_eq!(
+                hit, 0,
+                "the {} pane's foot is square at device x {x}: a fill has \
+                 covered the sheet's rounded corner",
+                pane.name
+            );
+        }
+        let mid = px(pane.rect.center().x);
+        let (hit, _) = tone_in(mid..mid + 1, under - 4..under - 3, raised);
+        assert_eq!(
+            hit, 1,
+            "the {} pane's sheet does not reach its own foot",
             pane.name
         );
     }
@@ -976,10 +1034,9 @@ fn the_time_axis_does_not_collide_at_240_or_720_points() {
 /// Where the navigator rail drew its `grid` row at [`SHORT_WINDOW`] — the
 /// point the captures below click.
 ///
-/// Read off a settled headless window rather than typed, for the reason
-/// [`pane_rects`] reads the ledger control off one: a click at a coordinate
-/// that missed would photograph the dashboard again and the pair below would
-/// pin the wrong picture. Read in light mode and used for both captures,
+/// Read off a settled headless window rather than typed: a click at a
+/// coordinate that missed would photograph the dashboard again and the pair
+/// below would pin the wrong picture. Read in light mode and used for both captures,
 /// because the rail's layout does not depend on the mode — the assertion in
 /// each test that the grid took the canvas is what says the click landed.
 fn grid_row_centre() -> egui::Pos2 {
