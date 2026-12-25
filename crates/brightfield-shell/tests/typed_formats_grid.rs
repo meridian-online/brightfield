@@ -622,3 +622,48 @@ fn a_draft_operation_formats_a_column_by_its_source() {
         summed.rows[0][0]
     );
 }
+
+/// A cleaned join's preview reads tables its prelude makes, and a column of one keeps the
+/// format of the table it was cleaned from.
+#[test]
+fn a_draft_over_a_preludes_table_formats_a_column_by_its_source() {
+    use brightfield_shell::operation::StepRequest;
+    use brightfield_shell::operation_ui::reads::DraftReads;
+    use std::time::{Duration, Instant};
+
+    let (opened, source) = typed_source("draft_prelude.csv");
+    let root = opened.protocol.name.clone();
+    let prelude = format!(
+        "-- cleaned\nCREATE OR REPLACE TABLE \"left_clean\" AS\nSELECT * FROM \"{root}\";\n\
+         CREATE OR REPLACE TABLE \"right_clean\" AS\nSELECT * FROM \"{root}\";\n"
+    );
+    let mut reads = DraftReads::start(source, vec![root], || {});
+    reads.edit_with_prelude(
+        "renamed",
+        StepRequest {
+            long_name: "rename-column".to_string(),
+            on: Some("left_clean".to_string()),
+            reads: Vec::new(),
+            args: vec![
+                ("column".to_string(), "share".to_string()),
+                ("to".to_string(), "part".to_string()),
+            ],
+        },
+        Some(prelude),
+    );
+    let until = Instant::now() + Duration::from_secs(120);
+    while !reads.settled() {
+        reads.poll();
+        assert!(Instant::now() < until, "the draft was never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let page = &reads
+        .current()
+        .unwrap_or_else(|| panic!("refused: {:?}", reads.refusal()))
+        .page;
+    assert!(
+        page.columns.iter().any(|c| c.header_text() == "part · %"),
+        "{:?}",
+        headers(page)
+    );
+}
