@@ -518,10 +518,10 @@ impl RampExtent {
     /// one of type `kind`.
     ///
     /// Scale inference reads no `FLOAT`, `TINYINT` or unsigned column, though a
-    /// mark still draws a ramp from one, and a raster listed first keeps its
-    /// counts in that ramp only where inference left the channel empty. So
-    /// those columns' ends stay in a type inference does not read either. Each
-    /// conversion is exact, since the ends are values of the column.
+    /// mark still draws a ramp from one. A raster listed before that mark finds
+    /// the channel empty and puts its counts in the ramp. So those columns' ends
+    /// stay in a type inference does not read either. Each conversion is exact,
+    /// since the ends are values of the column.
     fn as_rows(self, column: &str, kind: &DataType) -> Option<RecordBatch> {
         use arrow::array::{ArrayRef, Float32Array, Float64Array, Int8Array, UInt64Array};
         use std::sync::Arc;
