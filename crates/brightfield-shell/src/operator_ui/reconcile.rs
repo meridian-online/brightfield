@@ -49,13 +49,20 @@ fn step_name(draft: &OperatorDraft) -> String {
 
 /// The host a service address names (`wikidata-reconciliation.wmcloud.org` for
 /// `https://wikidata-reconciliation.wmcloud.org/en/api`), with its port when it gives one.
-/// `None` until the address has a scheme and a host.
-fn host(service: &str) -> Option<&str> {
-    let (_, rest) = service.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    // Whatever stands before an `@` is a user's name, not the host.
-    let host = authority.rsplit('@').next()?;
-    (!host.is_empty()).then_some(host)
+/// `None` until the address parses as an http or https address with a host. It is read with
+/// the parser arc checks the address with, so the note names the host the step sends to
+/// where an address is written to look like another's
+/// (`the_host_is_the_one_the_address_parses_to`).
+fn host(service: &str) -> Option<String> {
+    let url = url::Url::parse(service.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 fn notes(draft: &OperatorDraft) -> Vec<String> {
@@ -63,10 +70,9 @@ fn notes(draft: &OperatorDraft) -> Vec<String> {
         Some(column) => format!("the values of {column}"),
         None => "the column's values".to_string(),
     };
-    let to = match text(draft, "service").and_then(host) {
-        Some(host) => host.to_string(),
-        None => "the service named below".to_string(),
-    };
+    let to = text(draft, "service")
+        .and_then(host)
+        .unwrap_or_else(|| "the service named below".to_string());
     vec![format!("Sends {whose} to {to}.")]
 }
 
@@ -196,7 +202,7 @@ mod tests {
             "https",
             "https://",
             "wikidata",
-            "https:///en/api",
+            "ftp://files.example/api",
         ] {
             let said = notes(&draft_with(&[
                 ("column", serde_json::json!("bank_name")),
@@ -213,14 +219,26 @@ mod tests {
     #[test]
     fn the_host_keeps_its_port_and_drops_a_users_name() {
         assert_eq!(
-            host("http://127.0.0.1:8123/reconcile"),
+            host("http://127.0.0.1:8123/reconcile").as_deref(),
             Some("127.0.0.1:8123")
         );
         assert_eq!(
-            host("https://user:pw@example.org/api?x=1"),
+            host("https://user:pw@example.org/api?x=1").as_deref(),
             Some("example.org")
         );
-        assert_eq!(host("https://example.org"), Some("example.org"));
+        assert_eq!(host("https://example.org").as_deref(), Some("example.org"));
+    }
+
+    #[test]
+    fn the_host_is_the_one_the_address_parses_to() {
+        // A backslash ends the host in an http address, so what follows the `@` is a path.
+        assert_eq!(
+            host("https://collector.example\\@wikidata-reconciliation.wmcloud.org/en/api")
+                .as_deref(),
+            Some("collector.example")
+        );
+        // Slashes after the scheme are skipped, as arc's parser skips them.
+        assert_eq!(host("https:///en/api").as_deref(), Some("en"));
     }
 
     #[test]

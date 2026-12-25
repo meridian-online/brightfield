@@ -483,6 +483,25 @@ fn a_column_is_matched_to_a_reference_service_found_kept_saved_and_run() {
         "keeping and saving ask the service nothing"
     );
 
+    // A preview run, as the window makes for a table no run has reached, leaves the step
+    // to Run: it sends nothing and makes no table of matches.
+    brightfield_shell::own_files::run_preview(&folder, &runner()).expect("the preview runs");
+    assert!(
+        service
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "a preview run asks the service nothing"
+    );
+    assert_eq!(
+        rows(
+            &folder,
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'banks_matched'"
+        ),
+        ["0"]
+    );
+
     win.run_protocol();
     assert_eq!(
         rows(

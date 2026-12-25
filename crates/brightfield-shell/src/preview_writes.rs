@@ -194,6 +194,12 @@ const PUBLISHERS: [(&str, &[&str]); 5] = [
     ("lake_descriptor", &["out", "all"]),
 ];
 
+/// The operators that send the analyst's rows to a host of someone else's: `reconcile` posts
+/// each value of a column to a reference service. Only the analyst's Run sends them, so a
+/// preview leaves such a step out wherever it would run, a copy included, with the steps that
+/// read its table (`a_step_that_sends_rows_to_a_service_is_left_to_run_with_what_reads_it`).
+pub(crate) const SENDS_ROWS: [&str; 1] = ["reconcile"];
+
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
 const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
@@ -270,12 +276,21 @@ impl Without {
         // Where the statements left out write, when that is known.
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
+        // The steps that send rows to a service.
+        let mut sends = BTreeSet::new();
 
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
         // The step `step` without its writing; whether any of it is left.
         let mut strip = |step: &mut Value| -> Result<bool, String> {
             let op = step.get("op").and_then(Value::as_str);
+            if op.is_some_and(|op| SENDS_ROWS.contains(&op_name(op))) {
+                // Left out like a step that writes, so the stand-in is run in place of
+                // the Protocol's own manifest.
+                writes_a_file = true;
+                sends.insert(name_of(step).to_string());
+                return Ok(false);
+            }
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
                 let to: Vec<&str> = keys
@@ -394,7 +409,9 @@ impl Without {
                     .map(|step| name_of(step).to_string())
                     .collect()
             };
-            let (missing, there) = (reading(&unwritten), reading(&written));
+            let (mut missing, there) = (reading(&unwritten), reading(&written));
+            // What reads the table of a step that sends rows waits for Run with it.
+            missing.extend(sends.iter().cloned());
             // The steps a repeat may harm. A copy has a database of its own, where
             // each step runs this once.
             let once: BTreeSet<String> = steps
@@ -1122,6 +1139,42 @@ mod tests {
             left_out(),
             BTreeSet::from(["export", "publish"].map(String::from))
         );
+    }
+
+    #[test]
+    fn a_step_that_sends_rows_to_a_service_is_left_to_run_with_what_reads_it() {
+        let steps = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                     - name: match\n    op: reconcile@1\n    with:\n      input: a\n      \
+                     column: n\n      output: a_matched\n      \
+                     service: https://service.example/api\n      threshold: 90\n  \
+                     - name: after\n    sql: models/after.sql\n  \
+                     - name: more\n    sql: models/more.sql\n";
+        let dir = protocol(
+            steps,
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 'x' AS n;"),
+                (
+                    "after.sql",
+                    "CREATE OR REPLACE TABLE after AS FROM a_matched;",
+                ),
+                ("more.sql", "CREATE OR REPLACE TABLE more AS FROM a;"),
+            ],
+        );
+        for a_copy in [false, true] {
+            let without = Without::of(dir.path(), a_copy)
+                .unwrap()
+                .expect("it sends rows out");
+            assert_eq!(
+                without.left_out,
+                BTreeSet::from(["match", "after"].map(String::from)),
+                "a copy: {a_copy}"
+            );
+            assert!(
+                !without.manifest.contains("reconcile"),
+                "{}",
+                without.manifest
+            );
+        }
     }
 
     #[test]

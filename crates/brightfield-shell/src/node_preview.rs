@@ -32,8 +32,17 @@ pub const NOT_SAMPLEABLE: &str =
 /// The arc operators that read over the network: those arc's operator
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
-/// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
+/// names are kept here, and a bump of arc that adds one adds it here. `reconcile` is one that
+/// sends as well as reads: it posts a column's values to its service, so a node that stands
+/// on it waits for a full run, and a preview run leaves it out besides
+/// ([`crate::preview_writes::SENDS_ROWS`]).
+pub const NETWORK_OPS: &[&str] = &[
+    "http_fetch",
+    "opendal_fetch",
+    "html_link_discover",
+    "dlt",
+    "reconcile",
+];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -621,6 +630,7 @@ mod tests {
             }
         );
         assert!(is_network_op("dlt@1"));
+        assert!(is_network_op("reconcile@1"));
         assert!(!is_network_op("parquet_export"));
     }
 
