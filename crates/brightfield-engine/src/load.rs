@@ -9,6 +9,7 @@ use brightfield_spec::ast::{Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
 use brightfield_sql::binding::ParamValues;
 use brightfield_sql::emit::{emit_sources, SourceKindTag};
+use brightfield_sql::lower::SourceFacts;
 
 use crate::error::EngineError;
 use crate::extensions::{self, Extensions};
@@ -662,7 +663,13 @@ impl Engine {
                 std::borrow::Cow::Borrowed(ddl.sql.as_str())
             };
             if let Err(e) = conn.execute_batch(&sql_to_run) {
-                return Err(match &ddl.remote_location {
+                // A misspelt column in `select:` or `where:` is the file's to
+                // fix, however far away the data is, so it keeps DuckDB's words.
+                let reached = ddl
+                    .remote_location
+                    .as_ref()
+                    .filter(|_| !error_is_query_shaped(&e));
+                return Err(match reached {
                     // The DDL that failed reaches over the network: say so,
                     // by name, rather than leaving a bare SQL error that
                     // reads like a local-data problem.
@@ -723,7 +730,7 @@ impl Engine {
             })
             .collect();
 
-        let session = Session {
+        let mut session = Session {
             conn,
             spec,
             analysis,
@@ -748,9 +755,10 @@ impl Engine {
             hidden_columns: BTreeSet::new(),
             stored_row_order: false,
             materialised_plain: BTreeSet::new(),
-            geometry_keys: indexmap::IndexMap::new(),
+            source_facts: SourceFacts::default(),
             last_mark_query_ms: Vec::new(),
         };
+        session.read_source_facts();
 
         Ok(LoadResult {
             session,
@@ -774,6 +782,9 @@ impl Default for Engine {
 /// remote location, and only in the fail-safe direction: a miss falls back
 /// to the generic error with the cause intact, never the other way round.
 pub(super) fn error_is_network_shaped(cause: &duckdb::Error) -> bool {
+    if error_is_query_shaped(cause) {
+        return false;
+    }
     let msg = cause.to_string();
     [
         "HTTP",
@@ -789,6 +800,16 @@ pub(super) fn error_is_network_shaped(cause: &duckdb::Error) -> bool {
     ]
     .iter()
     .any(|needle| msg.contains(needle))
+}
+
+/// Did DuckDB refuse the SQL itself, because it does not parse or names a
+/// column that is not there? Read from the start of the message, since the
+/// rest quotes the SQL, which can hold a URL.
+fn error_is_query_shaped(cause: &duckdb::Error) -> bool {
+    let msg = cause.to_string();
+    ["Binder Error", "Parser Error"]
+        .iter()
+        .any(|kind| msg.starts_with(kind))
 }
 
 /// The first `http://` / `https://` URL embedded in a SQL string, if any.
@@ -1256,6 +1277,22 @@ plot:
             msg.contains("http://127.0.0.1:1/never.csv"),
             "names the location: {msg}"
         );
+    }
+
+    /// DuckDB quotes the failing line, URL and all, so a misspelt column over a
+    /// web address must not read as a network failure.
+    #[test]
+    fn a_misspelt_column_beside_a_url_is_not_a_network_failure() {
+        let conn = duckdb::Connection::open_in_memory().expect("opens");
+        for sql in [
+            "SELECT nope, 'https://example.com/d.csv' AS u FROM (SELECT 1 AS a)",
+            "SELECT 'https://example.com/d.csv' AS u FROM (SELECT 1 AS a) WHERE (a = )",
+        ] {
+            let cause = conn.execute_batch(sql).expect_err("refused");
+            assert!(cause.to_string().contains("https://"), "{cause}");
+            assert!(error_is_query_shaped(&cause), "{cause}");
+            assert!(!error_is_network_shaped(&cause), "{cause}");
+        }
     }
 
     /// A remote source that cannot be REACHED (extension present or not)

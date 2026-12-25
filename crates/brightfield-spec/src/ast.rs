@@ -343,6 +343,9 @@ pub enum MarkData {
     /// References a named `data:` entry by name.
     From {
         /// The data source name.
+        ///
+        /// `from: $param` is held as written, with its `$`: [`table_named`]
+        /// says which table that is.
         source: String,
         /// `filterBy:` reference, lifted from `$param` at parse time.
         filter_by: Option<ParamRef>,
@@ -351,6 +354,34 @@ pub enum MarkData {
     },
     /// Inline array of row objects / arrays / values.
     Inline(Vec<SpecValue>),
+}
+
+/// The parameter a mark's `from: $param` takes its table from, or `None` when
+/// `from` is the table's own name.
+#[must_use]
+pub fn table_param(from: &str) -> Option<&str> {
+    crate::parse::dollar_ident(from)
+}
+
+/// The table a mark's `from` reads: the one its parameter names, or `from`
+/// itself. `value` gives a parameter's value. A parameter that has none, or
+/// whose value is not text, leaves `from` as written, so the query that fails
+/// says which name was not found.
+#[must_use]
+pub fn table_named<'a>(from: &'a str, value: impl Fn(&str) -> Option<&'a SpecValue>) -> &'a str {
+    match table_param(from).and_then(value) {
+        Some(SpecValue::String(table)) => table,
+        _ => from,
+    }
+}
+
+/// [`table_named`], by the values the file gives its parameters.
+#[must_use]
+pub fn declared_table<'a>(from: &'a str, params: &'a IndexMap<String, ParamNode>) -> &'a str {
+    table_named(from, |name| match params.get(name)? {
+        ParamNode::Value(value) => Some(value),
+        ParamNode::Selection(_) => None,
+    })
 }
 
 /// A tokenised SQL expression: interleaved literal spans and param refs.
