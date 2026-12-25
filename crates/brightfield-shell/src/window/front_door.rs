@@ -103,7 +103,7 @@ pub(super) const DOOR_SIDE_PADDING: f32 = spacing::SPACE_2;
 /// whichever is less.
 ///
 /// The door's row of cards is sized to stand on one row of the default window
-/// ([`DOOR_COLUMN_WIDTH`]), and the rail beside it holds two lines of words, so
+/// (`DOOR_COLUMN_WIDTH`), and the rail beside it holds two lines of words, so
 /// the rail is what gives way. [`spacing::SPACE_1`] is kept spare, so the row's
 /// last card is not laid out against the exact edge.
 /// `the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen` holds it.
