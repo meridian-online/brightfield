@@ -348,9 +348,9 @@ fn sink_post_run_summary_handles_directory_file_count_and_remote_copy_uri() {
         )
         .expect("write export_partitions.sql");
     });
-    // Isolate the trust store so this test never touches the host config dir.
-    let trust_cfg = tempfile::tempdir().expect("temp config dir");
-    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, trust_cfg.path());
+    // Trust the temp Protocol folder without mutating process-wide env vars;
+    // `trust::Store::current()` uses an in-memory store when
+    // `BRIGHTFIELD_CONFIG_DIR` is unset.
     brightfield_shell::trust::Store::current()
         .trust(dir_win.dir())
         .expect("trust manifest dir");
@@ -401,7 +401,11 @@ fn sink_post_run_summary_handles_directory_file_count_and_remote_copy_uri() {
         } => {
             assert_eq!(destination, "exports/by_region");
             assert_eq!(full_path, &out_dir);
-            assert_eq!(*file_count, 2, "two regions -> two Parquet partition files");
+            assert_eq!(
+                *file_count,
+                Some(2),
+                "two regions -> two Parquet partition files"
+            );
             assert!(bytes.is_some_and(|b| b > 0));
         }
         other => panic!("expected Directory summary, got {other:?}"),
@@ -429,6 +433,24 @@ fn sink_post_run_summary_handles_directory_file_count_and_remote_copy_uri() {
     dir_win.click_text(REVEAL_IN_FINDER);
     dir_win.settle();
     assert_eq!(dir_win.app.last_revealed_path(), Some(out_dir.as_path()));
+
+    // Fail-closed check: removing the written directory reports `file_count: None`
+    // rather than falsely claiming `Some(0)` ("0 files").
+    std::fs::remove_dir_all(&out_dir).expect("remove output directory");
+    let missing_summary = dir_win
+        .app
+        .protocol_model()
+        .sink_output_summary("export_partitions", Some(dir_win.dir()), None)
+        .expect("directory summary still resolves from contract");
+    match &missing_summary.target {
+        SinkOutputTarget::Directory { file_count, .. } => {
+            assert_eq!(
+                *file_count, None,
+                "missing directory must fail closed rather than claiming 0 files"
+            );
+        }
+        other => panic!("expected Directory summary, got {other:?}"),
+    }
 
     // Part 2: remote URL sink output offers Copy URI instead of Reveal in Finder.
     let remote_uri = "s3://my-bucket/exports/orders.parquet";

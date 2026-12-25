@@ -49,8 +49,9 @@ pub enum SinkOutputTarget {
         destination: String,
         /// Resolved directory path on disk used by **Reveal in Finder**.
         full_path: PathBuf,
-        /// Number of regular files written inside the directory tree.
-        file_count: usize,
+        /// Number of regular files written inside the directory tree, or `None`
+        /// if the directory (or a subdirectory) could not be read on disk.
+        file_count: Option<usize>,
         /// Total bytes across the directory tree, when measured.
         bytes: Option<u64>,
     },
@@ -72,20 +73,19 @@ pub struct SinkOutputSummary {
 }
 
 /// Count regular files inside `dir` recursively without following symlinks,
-/// also summing their byte lengths. Returns `(0, None)` if `dir` cannot be read.
-pub(crate) fn measure_directory_tree(dir: &Path) -> (usize, Option<u64>) {
+/// also summing their byte lengths. Returns `None` if `dir` or any traversed
+/// subdirectory cannot be read on disk so missing or unreadable folders fail
+/// closed instead of reporting zero files.
+pub(crate) fn measure_directory_tree(dir: &Path) -> Option<(usize, Option<u64>)> {
     let mut stack = vec![dir.to_path_buf()];
     let mut files = 0usize;
     let mut bytes = 0u64;
     let mut saw_any = false;
     while let Some(current) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
+        let entries = std::fs::read_dir(&current).ok()?;
+        for entry in entries {
+            let entry = entry.ok()?;
+            let ft = entry.file_type().ok()?;
             if ft.is_dir() {
                 stack.push(entry.path());
             } else if ft.is_file() {
@@ -97,7 +97,7 @@ pub(crate) fn measure_directory_tree(dir: &Path) -> (usize, Option<u64>) {
             }
         }
     }
-    (files, saw_any.then_some(bytes))
+    Some((files, saw_any.then_some(bytes)))
 }
 
 /// The inspector rail: the selected asset's detail, each field with a
@@ -467,18 +467,6 @@ fn condition_ui(
 /// Muted line drawn in the Step section while `arc step describe` is in flight.
 pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 
-/// Render the selected asset's fields with explainers.
-///
-/// The asset's label used to be a `heading()` here — a second type size inside
-/// a pane whose header band is already its name. It is the pane's content now,
-/// at the one UI size, in primary ink.
-///
-/// `key_grammar_fed` is whether this window feeds the Protocol key grammar
-/// this frame — see [`InspectorPane::ui`]. The Address field's explainer
-/// names `y` when it is fed, and drops the clause when it is not: this pane
-/// draws on a data-file window too, where no keystroke reaches the model,
-/// and a hint for a key that does nothing is worse than no hint.
-///
 /// Action requested by clicking the post-Run button in [`sink_output_ui`].
 enum SinkOutputAction {
     Reveal(PathBuf),
@@ -537,13 +525,11 @@ fn sink_output_ui(
                     .font(mono_font())
                     .color(chrome::colour(sem.text.primary)),
             );
-            let detail = match bytes {
-                Some(b) => format!(
-                    "{} \u{b7} {}",
-                    counted(*file_count, "file"),
-                    human_bytes(*b)
-                ),
-                None => counted(*file_count, "file"),
+            let detail = match (*file_count, *bytes) {
+                (Some(n), Some(b)) => format!("{} \u{b7} {}", counted(n, "file"), human_bytes(b)),
+                (Some(n), None) => counted(n, "file"),
+                (None, Some(b)) => format!("{} \u{b7} folder unavailable on disk", human_bytes(b)),
+                (None, None) => "Folder unavailable on disk.".to_string(),
             };
             ui.label(
                 egui::RichText::new(detail)
@@ -573,6 +559,18 @@ fn sink_output_ui(
     }
 }
 
+/// Render the selected asset's fields with explainers.
+///
+/// The asset's label used to be a `heading()` here — a second type size inside
+/// a pane whose header band is already its name. It is the pane's content now,
+/// at the one UI size, in primary ink.
+///
+/// `key_grammar_fed` is whether this window feeds the Protocol key grammar
+/// this frame — see [`InspectorPane::ui`]. The Address field's explainer
+/// names `y` when it is fed, and drops the clause when it is not: this pane
+/// draws on a data-file window too, where no keystroke reaches the model,
+/// and a hint for a key that does nothing is worse than no hint.
+///
 /// `stale_state` is the stale run-state verdict from
 /// [`super::ProtocolModel::node_stale_state`] when an edit since the run has
 /// made the producing step stale, which overrides the Status field's claim

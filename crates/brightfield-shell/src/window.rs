@@ -2412,12 +2412,12 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
-        // The title band's Name and Location fields are open over the document that was here:
-        // what is typed in one names that Protocol, so another document arriving closes them. A
-        // reload of the same document, or a move within it, leaves them as they are.
         self.sink_output_dir_cache = None;
         self.last_revealed_path = None;
         self.last_copied_uri = None;
+        // The title band's Name and Location fields are open over the document that was here:
+        // what is typed in one names that Protocol, so another document arriving closes them. A
+        // reload of the same document, or a move within it, leaves them as they are.
         if matches!(rails, RailUpdate::Defaults) {
             self.place_edit = None;
         }
@@ -2543,9 +2543,6 @@ impl MeridianApp {
         // gallery starts, authored dashboards, and saved charts start full-width
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
-        self.sink_output_dir_cache = None;
-        self.last_revealed_path = None;
-        self.last_copied_uri = None;
         if matches!(rails, RailUpdate::Defaults) {
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;

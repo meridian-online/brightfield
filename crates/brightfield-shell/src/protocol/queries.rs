@@ -599,8 +599,8 @@ impl ProtocolModel {
     }
 
     /// The effective [`RunState`] for `step`, combining the adopted run
-    /// contract's recorded outcome with [`EditOverlay`] staleness. Unsaved
-    /// typed steps report [`RunState::NeverRun`].
+    /// contract's recorded outcome with [`super::EditOverlay`] staleness.
+    /// Unsaved typed steps report [`RunState::NeverRun`].
     #[must_use]
     pub fn step_run_state(&self, step: &str) -> RunState {
         if self.typed.contains_key(step) {
@@ -1910,24 +1910,28 @@ fn resolve_local_output_path(
 pub struct SinkDirCache {
     full_path: std::path::PathBuf,
     run_id: Option<String>,
-    file_count: usize,
+    file_count: Option<usize>,
     bytes: Option<u64>,
 }
 
 /// Measure a written directory tree at most once per `(full_path, run_id)`
-/// when a window cache is provided.
+/// when a window cache is provided. Returns `(None, None)` when the directory
+/// or any subdirectory cannot be read on disk (failing closed).
 fn cached_directory_measure(
     full_path: &std::path::Path,
     run_id: Option<String>,
     cache: Option<&mut Option<SinkDirCache>>,
-) -> (usize, Option<u64>) {
+) -> (Option<usize>, Option<u64>) {
     if let Some(slot) = cache {
         if let Some(cached) = slot.as_ref() {
             if cached.full_path == full_path && cached.run_id == run_id {
                 return (cached.file_count, cached.bytes);
             }
         }
-        let (file_count, bytes) = super::inspector_pane::measure_directory_tree(full_path);
+        let (file_count, bytes) = match super::inspector_pane::measure_directory_tree(full_path) {
+            Some((count, walked_bytes)) => (Some(count), walked_bytes),
+            None => (None, None),
+        };
         *slot = Some(SinkDirCache {
             full_path: full_path.to_path_buf(),
             run_id,
@@ -1936,7 +1940,10 @@ fn cached_directory_measure(
         });
         (file_count, bytes)
     } else {
-        super::inspector_pane::measure_directory_tree(full_path)
+        match super::inspector_pane::measure_directory_tree(full_path) {
+            Some((count, walked_bytes)) => (Some(count), walked_bytes),
+            None => (None, None),
+        }
     }
 }
 
