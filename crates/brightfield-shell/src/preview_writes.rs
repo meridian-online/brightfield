@@ -186,13 +186,22 @@ struct Without {
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 5] = [
+const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
+    ("archive_create", &["dest"]),
+    ("stata_write", &["dest"]),
+    ("opendal_put", &[]),
+    ("google_sheets_write", &["spreadsheet"]),
 ];
+
+/// The publishers that send what they write off this machine, so a preview
+/// leaves them out even of a copy of the Protocol: a file sent to a store and a
+/// sheet replaced in a spreadsheet cannot be taken back.
+const SENDS_AWAY: [&str; 2] = ["opendal_put", "google_sheets_write"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
@@ -284,7 +293,8 @@ impl Without {
                     .collect();
                 // A lake may be on a server, whatever its catalogue is named.
                 let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
-                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                let away = op.is_some_and(|op| SENDS_AWAY.contains(&op_name(op)));
+                if a_copy && !lake && !away && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -1073,6 +1083,27 @@ mod tests {
         assert_eq!(
             without.left_out,
             BTreeSet::from(["away", "publish"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_copy_leaves_out_an_operator_that_sends_what_it_writes_away() {
+        let dir = protocol(
+            "steps:\n  - name: pack\n    op: archive_create@1\n    with:\n      \
+             files:\n        - out/a.csv\n      dest: out/a.zip\n  - name: send\n    \
+             op: opendal_put@1\n    with:\n      from: out/a.zip\n      \
+             to: s3://example-bucket/a.zip\n  - name: sheet\n    \
+             op: google_sheets_write@1\n    with:\n      input: a\n      \
+             spreadsheet: 1AbCdEfGhIjKlMnOpQrStUvWxYz\n      sheet: Totals\n      \
+             credentials_env: GOOGLE_SHEETS_KEY\n",
+            &[],
+        );
+        let without = Without::of(dir.path(), true)
+            .unwrap()
+            .expect("two steps send away");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["send", "sheet"].map(String::from))
         );
     }
 

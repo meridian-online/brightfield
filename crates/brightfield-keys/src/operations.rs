@@ -1089,11 +1089,26 @@ const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
+const OP_STATSFORECAST_BUILT: bool = true;
+const OP_SURPRISE_BUILT: bool = true;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = false;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+const OP_ARCHIVE_CREATE_BUILT: bool = false;
+const OP_BUN_BUILT: bool = false;
+const OP_EVTX_READ_BUILT: bool = false;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = false;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
+const OP_PDF_READ_BUILT: bool = false;
+const OP_RECONCILE_BUILT: bool = false;
+const OP_STANDARDISE_CONTACT_BUILT: bool = false;
+const OP_STATA_WRITE_BUILT: bool = false;
+const OP_STATISTICS_READ_BUILT: bool = false;
+const OP_UVR_BUILT: bool = false;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1113,8 +1128,8 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             Stage::Connect,
             protocol_operator(
                 "op-opendal-fetch",
-                "Fetch from cloud storage",
-                "Copy an object from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the protocol directory",
+                "Fetch from a store or file server",
+                "Copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP, HDFS or HTTPS into the protocol directory",
             ),
         ),
         (
@@ -1131,8 +1146,8 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             Stage::Connect,
             protocol_operator(
                 "op-archive-extract",
-                "Unpack a zip archive",
-                "Extract selected or matching files from a zip archive into a directory",
+                "Unpack an archive",
+                "Extract selected or matching files from a zip, tar or gzip archive into a directory",
             ),
         ),
         (
@@ -1208,6 +1223,24 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
+            OP_STATSFORECAST_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-statsforecast",
+                "Forecast a time series with statsforecast",
+                "Forecast the next periods of each time series in a Parquet file with ARIMA, ETS, Theta or a baseline, with prediction intervals",
+            ),
+        ),
+        (
+            OP_SURPRISE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-surprise",
+                "Recommend items to users with Surprise",
+                "Recommend the top items for each user from a Parquet file of their ratings, and write predicted ratings when asked",
+            ),
+        ),
+        (
             OP_UMAP_PROJECT_BUILT,
             Stage::Model,
             protocol_operator(
@@ -1250,6 +1283,123 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-datapackage-describe",
                 "Describe a Data Package",
                 "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+        (
+            OP_ARCHIVE_CREATE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-archive-create",
+                "Pack files into an archive",
+                "Pack named or matched files into a zip, tar or gzipped tar archive",
+            ),
+        ),
+        (
+            OP_BUN_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-bun",
+                "Run a JavaScript or TypeScript script",
+                "Execute a digest-pinned JavaScript or TypeScript file with Bun, its npm packages pinned and its assets declared",
+            ),
+        ),
+        (
+            OP_EVTX_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-evtx-read",
+                "Read a Windows event log",
+                "Load a Windows event log into a table with a row for each event",
+            ),
+        ),
+        (
+            OP_GOOGLE_SHEETS_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-google-sheets-write",
+                "Write to Google Sheets",
+                "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
+            ),
+        ),
+        (
+            OP_OPENDAL_LIST_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-opendal-list",
+                "List stored files",
+                "List the files in a bucket, on a file server or in HDFS, one row each with its size, date and address",
+            ),
+        ),
+        (
+            OP_OPENDAL_PUT_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-opendal-put",
+                "Send a file to a store",
+                "Copy a file as it is to S3, Cloudflare R2, Google Cloud Storage, Azure Blob, FTP, SFTP or HDFS",
+            ),
+        ),
+        (
+            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-parse-international-address",
+                "Split international addresses",
+                "Split addresses from any country into house number, road, city, postcode and other parts, one column each",
+            ),
+        ),
+        (
+            OP_PDF_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-pdf-read",
+                "Read the text of a PDF",
+                "Load the text and metadata of a PDF into a table with a row for each page",
+            ),
+        ),
+        (
+            OP_RECONCILE_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-reconcile",
+                "Match names to a reference service",
+                "Look up each value of a column in a reference service and keep the best match, its score and whether it needs review",
+            ),
+        ),
+        (
+            OP_STANDARDISE_CONTACT_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-standardise-contact",
+                "Standardise names and phone numbers",
+                "Split people's names into given name, family name and other parts, and write phone numbers in one form with a valid flag",
+            ),
+        ),
+        (
+            OP_STATA_WRITE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-stata-write",
+                "Write a Stata file",
+                "Write a table to a Stata data file",
+            ),
+        ),
+        (
+            OP_STATISTICS_READ_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-statistics-read",
+                "Read a SAS, SPSS or Stata file",
+                "Load a statistics package's data file into a table, with its variable and value labels",
+            ),
+        ),
+        (
+            OP_UVR_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-uvr",
+                "Run an R script",
+                "Execute a digest-pinned R script with uvr, its R version and CRAN packages pinned and its assets declared",
             ),
         ),
     ]

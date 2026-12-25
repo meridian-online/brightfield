@@ -939,13 +939,21 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots (convert_charset, encrypt_column) are present;
+    // Built production slots are present;
     // unbuilt slots (parquet_export, http_fetch) stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
         .collect();
-    assert_eq!(baseline, vec!["convert_charset", "encrypt_column"]);
+    assert_eq!(
+        baseline,
+        vec![
+            "convert_charset",
+            "encrypt_column",
+            "statsforecast",
+            "surprise"
+        ]
+    );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
     assert!(operator_ui::by_op_name("http_fetch").is_none());
 
@@ -971,6 +979,23 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         prod.candidate(0).map(|c| c.longname),
         Some("op-encrypt-column")
     );
+    // The forecast and recommend operators sit under Model, and each is the first row for a
+    // word of arc's that no other command holds.
+    prod.update_query("");
+    let model_rows = rows_under_heading(&prod, "Model");
+    for verb in ["op-statsforecast", "op-surprise"] {
+        assert!(
+            model_rows.contains(&verb),
+            "{verb} should sit under Model: {model_rows:?}"
+        );
+    }
+    for (words, verb) in [
+        ("ARIMA", "op-statsforecast"),
+        ("Collaborative filtering", "op-surprise"),
+    ] {
+        prod.update_query(words);
+        assert_eq!(prod.candidate(0).map(|c| c.longname), Some(verb), "{words}");
+    }
 
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {

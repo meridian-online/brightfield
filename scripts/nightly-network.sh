@@ -23,6 +23,13 @@
 #       - the shipped crosswalk start composes over the network with both
 #         marks accounting for the same number of rows.
 #
+#   crates/brightfield-shell/tests/operator_forecast_recommend_forms.rs
+#     the_saved_forecast_and_recommend_steps_run_through_uv
+#       - the forecast and recommend forms' steps, saved from the window and
+#         run for real: arc starts each through `uv`, which resolves
+#         statsforecast and Surprise from the network. It fails, naming `uv`,
+#         when `uv` is not installed.
+#
 #   crates/brightfield-engine/src/lib.rs  (unit tests)
 #     remote_https_parquet_executes_via_httpfs
 #     ducklake_catalog_attaches_read_only_over_https
@@ -140,6 +147,7 @@ case "$mode" in
   alarm)
     targets=(
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
+      "forecast_recommend_run|-p brightfield-shell --test shell|operator_forecast_recommend_forms::the_saved_forecast_and_recommend_steps_run_through_uv|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
       "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
     )
