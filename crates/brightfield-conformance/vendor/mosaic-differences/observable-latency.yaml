@@ -39,10 +39,20 @@
   brightfield: 'ordinal, /@{login}/{slug}.js first, /{redacted} last, 15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#ec0d97de)'
   cause: category-order
 - layer: 4
-  at: plot 1, interactor 1, brush
-  mosaic: $filter is [[1706378158080, 1706680074240], [6.06498, 857.718]]
-  brightfield: the gesture has no column to filter by
-  cause: gesture-columns
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), x
+  mosaic: 58 values, 1 to 30325, sum 74135
+  brightfield: 15 values, 510 to 30325, sum 71814 (#4a9f45a7)
+  cause: rows-past-a-limit
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), y
+  mosaic: '58 values, 58 different: /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, /@{login}/{slug}@{version}.tgz x1'
+  brightfield: '15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#f4f6b25c)'
+  cause: rows-past-a-limit
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (barX), fill
+  mosaic: '58 values, 58 different: /@{login}/{slug}.js x1, /@{login}/{slug}@latest.js x1, /@{login}/{slug}@{version}.tgz x1'
+  brightfield: '15 values, 15 different: /@{login}/{slug}.js x1, /avatar/{hash} x1, /billing/{id}/trial x1 (#f4f6b25c)'
+  cause: rows-past-a-limit
 - layer: 4
   at: plot 2, interactor 2, click
   mosaic: $highlight is [[/]]

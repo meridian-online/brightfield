@@ -19,7 +19,7 @@ Mosaic publishes 57 example specs. The check runs each one in Brightfield and co
 | The data they read | `crates/brightfield-conformance/vendor/mosaic-data/` |
 | What Mosaic made of them | `crates/brightfield-conformance/vendor/mosaic-output/<name>.json` |
 | The recorded differences | `crates/brightfield-conformance/vendor/mosaic-differences/<name>.yaml` |
-| What Brightfield does not do yet | `gaps.yaml` in the same folder |
+| What Brightfield does not do yet, or the check cannot compare yet | `gaps.yaml` in the same folder |
 | The comparison | `crates/brightfield-side-by-side/` |
 
 The comparison is a crate of its own because it runs `brightfield-shell`, which depends on `brightfield-conformance`, and because the pull request gate leaves the shell's own test targets to the nightly.
@@ -38,7 +38,7 @@ The comparison is a crate of its own because it runs `brightfield-shell`, which 
 
 **Marks that depend on pixels.** Rasters, heatmaps, contours, density grids and dense lines divide the plot's inner area into cells, so the two sides agree only when that area is the same size. When the cells are the same size they are compared. When they are not, the size is a difference of its own, and the total is still compared where the cells hold counts. The capture says whether they do. A dense line's cells are shares of a line and a mark can keep the largest value in each cell, so neither has a total that means anything at another size. Mosaic thins a long line to the rows that change a pixel. The capture asks it for every row, except where the example sets thinning itself.
 
-**Interactions.** For each interactor, legend and input the capture takes one action: a brush over the middle half of an axis, a click on a value, a slider or menu moved to a fixed value. It records the values in data units, and Brightfield is given the same values, since its frames are not the same size in pixels. The rows the selection keeps are compared, and so is each mark: one Mosaic changed must hold the same new rows, and one it left alone must be as it opened. A raster, heatmap, contour or density mark is held to its cells when they are the same size and to its total when they are not. One that holds no count to total is a difference, "no count to compare". A pan or zoom keeps every row, so the axes in view are compared instead. An example with no interaction is reported as having none, not as a pass.
+**Interactions.** For each interactor, legend and input the capture takes one action: a brush over the middle half of an axis, a click on a value, a slider or menu moved to a fixed value. It records the values in data units, and Brightfield is given the same values, since its frames are not the same size in pixels. The rows the selection keeps are compared, and so is each mark: one Mosaic changed must hold the same new rows, and one it left alone must be as it opened. A raster, heatmap, contour or density mark is held to its cells when they are the same size and to its total when they are not. One that holds no count to total is a difference, "no count to compare". A pan or zoom keeps every row, so the axes in view are compared instead. The capture holds a changed mark as a summary of every row Mosaic returned, so a chart sorted to its top few cannot be cut to the bars drawn, and is recorded under the cause `rows-past-a-limit`. An example with no interaction is reported as having none, not as a pass.
 
 **Plots.** A mark written outside a plot is a plot of its own, as in Mosaic. A plot split by `fx` or `fy` is compared by the values its panels stand for.
 
@@ -53,7 +53,7 @@ Each line holds the layer (3 for what is drawn, 4 for what an interaction select
 A cause is one of two things:
 
 - **A deviation**, by its id in `deviations.yaml`: Brightfield differs on purpose, and the record says why.
-- **A gap**, by its id in `gaps.yaml`: work still to do. A gap is not an exception anyone has confirmed, which is why it is kept apart from the deviations.
+- **A gap**, by its id in `gaps.yaml`: work still to do, in Brightfield or in the check itself. A gap is not an exception anyone has confirmed, which is why it is kept apart from the deviations.
 
 These files alone settle layers 3 and 4. A deviation's `conformance_layers_suppressed` does not suppress a whole example there, since that would hide a difference nobody recorded in any example a deviation names.
 

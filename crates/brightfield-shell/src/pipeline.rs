@@ -99,10 +99,11 @@ pub struct GestureBinding {
     pub contributor: ComponentPath,
     /// Which gesture the interactor declared (interval axes / point toggle).
     pub kind: BrushKind,
-    /// The x channel's field — a column, or a binned expression — when the
-    /// first mark names one.
+    /// The x channel's field — a column, or a binned expression — from the
+    /// plot's first mark that names one on x, `geo` marks aside.
     pub x_field: Option<ChannelField>,
-    /// The y channel's field, when the first mark names one.
+    /// The y channel's field, from the plot's first mark that names one on y,
+    /// `geo` marks aside.
     pub y_field: Option<ChannelField>,
 }
 
