@@ -112,8 +112,8 @@ pub fn columns_by_source<T: Clone + PartialEq>(
 
 /// What arc's model for `step` makes: a `CREATE OR REPLACE TABLE "<step>" AS`
 /// over one query, then any `ALTER TABLE .. RENAME COLUMN` of that table, as
-/// arc's rename and derive steps are written. A model with any other statement
-/// after the `CREATE`, or with none, is not read.
+/// arc's rename and derive steps are written. A model that holds another kind
+/// of statement after the `CREATE`, or lacks the `CREATE`, is not read.
 fn model<T: Clone + PartialEq>(
     text: &str,
     step: &str,
