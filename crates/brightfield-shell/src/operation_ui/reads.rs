@@ -38,8 +38,8 @@ use std::sync::Arc;
 
 use brightfield_engine::{
     preview_ddl_stoppable, preview_local_model_stoppable, preview_standalone_model_stoppable,
-    split_statements, DdlPreview, PreviewBounds, PreviewExtensionRequest, PreviewOp,
-    PreviewRefusal, PreviewStop, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    DdlPreview, PreviewBounds, PreviewExtensionRequest, PreviewOp, PreviewRefusal, PreviewStop,
+    WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use super::draft::{draft_model, DraftModel};
@@ -647,16 +647,6 @@ fn open_warm_with_ensure(
     })
 }
 
-/// Each table a draft's `prelude` creates, with the statement that creates it.
-fn prelude_tables(prelude: &str) -> impl Iterator<Item = (String, PreviewOp)> + '_ {
-    split_statements(prelude).into_iter().filter_map(|range| {
-        let statement = &prelude[range];
-        let rest = statement.strip_prefix("CREATE OR REPLACE TABLE \"")?;
-        let (table, _) = rest.split_once("\" AS")?;
-        Some((table.to_string(), PreviewOp::Model(statement.to_string())))
-    })
-}
-
 /// Read `ask`: arc's model for it, then that model run on `warm` (reopening
 /// `warm` automatically when `model.extensions` adds an extension not yet
 /// loaded on the warm connection). `None` when the read was stopped.
@@ -725,11 +715,13 @@ fn read(
             .filter(|(column, _)| !hidden.contains(column))
             .collect();
         let mut chain = source.chain_reading(upstream_of);
-        // A cleaned join reads tables its prelude makes, one statement each.
-        chain.extend(prelude_tables(ask.prelude.as_deref().unwrap_or_default()));
-        let op = model
-            .sink_op()
-            .unwrap_or_else(|| PreviewOp::Model(model.model.clone()));
+        // A cleaned join reads tables its prelude makes, ahead of the model.
+        let op = model.sink_op().unwrap_or_else(|| {
+            PreviewOp::Model(match &ask.prelude {
+                Some(prelude) => format!("{prelude}\n{}", model.model),
+                None => model.model.clone(),
+            })
+        });
         chain.push((ask.name.clone(), op));
         let shown = source.shown_over(&chain, &page.batches);
         answer(

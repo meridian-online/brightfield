@@ -2502,11 +2502,11 @@ pub enum PreviewStatistics {
 }
 
 impl PreviewStatistics {
-    /// The band of the statement rows `profile` describes. A column with the
-    /// name and storage type of one of the `loaded` table's keeps that
-    /// column's type, label and way of being shown, as the preview's cells do,
-    /// and takes its counts, range and shape from `profile`; any other column
-    /// is named by its storage type.
+    /// The band of the statement rows `profile` describes. A column taken from
+    /// one of the `loaded` table's, with its storage type, keeps that column's
+    /// type, label and way of being shown, as the preview's cells do, and takes
+    /// its counts, range and shape from `profile`; any other column is named by
+    /// its storage type.
     #[must_use]
     pub fn of(profile: &crate::typed_sql::TypedProfile, loaded: &ColumnBandFacts) -> Self {
         use crate::typed_sql::TypedProfile;
@@ -2515,32 +2515,38 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns, _) => {
+            TypedProfile::Read(columns, _, taken) => {
                 let columns: Vec<_> = columns
                     .iter()
-                    .map(|preview| match loaded.get(&preview.column) {
-                        Some(known) if known.storage == preview.storage => {
-                            // The loaded column's invalid count is of its own
-                            // rows: the statement's rows carry it at the same rate.
-                            crate::one_step::ColumnFacts {
-                                rows: preview.rows,
-                                nulls: preview.nulls,
-                                invalid: crate::column_header::invalid_share_of(
-                                    known.invalid,
-                                    known.rows.saturating_sub(known.nulls),
-                                    preview.rows.saturating_sub(preview.nulls),
-                                ),
-                                min: preview.min.clone(),
-                                max: preview.max.clone(),
-                                moments: preview.moments.clone(),
-                                distinct: preview.distinct,
-                                distinct_approximate: preview.distinct_approximate,
-                                top_values: preview.top_values.clone(),
-                                temporal: preview.temporal.clone(),
-                                ..known.clone()
+                    .map(|preview| {
+                        match taken
+                            .get(&preview.column.to_lowercase())
+                            .and_then(|source| loaded.get(source))
+                        {
+                            Some(known) if known.storage == preview.storage => {
+                                // The loaded column's invalid count is of its own
+                                // rows: the statement's rows carry it at the same rate.
+                                crate::one_step::ColumnFacts {
+                                    column: preview.column.clone(),
+                                    rows: preview.rows,
+                                    nulls: preview.nulls,
+                                    invalid: crate::column_header::invalid_share_of(
+                                        known.invalid,
+                                        known.rows.saturating_sub(known.nulls),
+                                        preview.rows.saturating_sub(preview.nulls),
+                                    ),
+                                    min: preview.min.clone(),
+                                    max: preview.max.clone(),
+                                    moments: preview.moments.clone(),
+                                    distinct: preview.distinct,
+                                    distinct_approximate: preview.distinct_approximate,
+                                    top_values: preview.top_values.clone(),
+                                    temporal: preview.temporal.clone(),
+                                    ..known.clone()
+                                }
                             }
+                            _ => preview.clone(),
                         }
-                        _ => preview.clone(),
                     })
                     .collect();
                 Self::Read(std::rc::Rc::new(ColumnBandFacts::new(&columns)))
@@ -5605,6 +5611,11 @@ mod tests {
             ]
             .into(),
             Vec::new().into(),
+            std::sync::Arc::new(
+                [("age", "age"), ("price", "price")]
+                    .map(|(column, source)| (column.to_string(), source.to_string()))
+                    .into(),
+            ),
         );
         let statistics = PreviewStatistics::of(&profile, &loaded);
         let facts = statistics.facts().expect("read");

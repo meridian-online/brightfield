@@ -714,8 +714,14 @@ pub enum TypedProfile {
     /// The rows are being profiled.
     Reading,
     /// Each column of the statement's rows, in the statement's order: what
-    /// the grid's band reads of it, and the profile that was read from.
-    Read(Arc<[ColumnFacts]>, Arc<[brightfield_engine::ColumnProfile]>),
+    /// the grid's band reads of it, and the profile that was read from. Then,
+    /// for each column taken from one of the loaded table's, under its own
+    /// lowercase name, the name of that one.
+    Read(
+        Arc<[ColumnFacts]>,
+        Arc<[brightfield_engine::ColumnProfile]>,
+        Arc<std::collections::BTreeMap<String, String>>,
+    ),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
     /// The profile was stopped by an edit before it landed: nothing failed,
@@ -731,7 +737,7 @@ impl TypedProfile {
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Read(a, _), Self::Read(b, _)) => Arc::ptr_eq(a, b),
+            (Self::Read(a, ..), Self::Read(b, ..)) => Arc::ptr_eq(a, b),
             (Self::Reading, Self::Reading) | (Self::Stopped, Self::Stopped) => true,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
@@ -1600,9 +1606,22 @@ fn profile_rows(
                 .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
                 .collect();
+            let made = usize::from(!source.casts.is_empty());
+            let loaded = source
+                .shown
+                .keys()
+                .map(|name| (name.clone(), name.clone()))
+                .collect();
+            let taken = brightfield_engine::columns_by_source(
+                &source.root_table,
+                &loaded,
+                &source.root_table,
+                &of.chain[made..],
+            );
             Some(TypedProfile::Read(
                 shown.iter().map(crate::one_step::facts_of_column).collect(),
                 shown,
+                Arc::new(taken),
             ))
         }
         Err(PreviewRefusal::Superseded) => None,

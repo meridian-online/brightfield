@@ -541,7 +541,7 @@ impl MeridianApp {
                 _ => ExplorerTable::Typed(0),
             };
             let feed = match &self.typed_profile_in_grid {
-                Some(profile @ TypedProfile::Read(facts, profiles)) => {
+                Some(profile @ TypedProfile::Read(facts, profiles, _)) => {
                     let serial = match &self.explorer.typed_answer {
                         Some((held, serial)) if Arc::ptr_eq(held, facts) => *serial,
                         held => {

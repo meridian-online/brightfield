@@ -667,3 +667,26 @@ fn a_draft_over_a_preludes_table_formats_a_column_by_its_source() {
         headers(page)
     );
 }
+
+/// The header band reads each column's type and unit from the column it is taken from, so the
+/// profile of the statement's rows says which that is.
+#[test]
+fn a_typed_statements_profile_says_which_column_each_is_taken_from() {
+    use brightfield_shell::typed_sql::TypedProfile;
+    use std::time::{Duration, Instant};
+
+    let (_opened, mut reads, _) = typed_reads("profile_source.csv", |table| {
+        format!("SELECT share * 100 AS share, share AS part FROM {table}")
+    });
+    let until = Instant::now() + Duration::from_secs(120);
+    let taken = loop {
+        reads.poll();
+        if let Some(TypedProfile::Read(.., taken)) = reads.current().map(|a| &a.profile) {
+            break taken.clone();
+        }
+        assert!(Instant::now() < until, "the rows were never profiled");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(taken.get("part").map(String::as_str), Some("share"));
+    assert_eq!(taken.get("share"), None);
+}
