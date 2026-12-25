@@ -468,7 +468,7 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
 }
 
 /// Height in logical points of the shelf's layer strip drawn above the
-/// four-cell channel band when a chart has multiple layers or can add one.
+/// channel band when a chart has multiple layers or can add one.
 pub const LAYER_STRIP_HEIGHT: f32 = 26.0;
 
 /// What the shelf's layer strip drew in one frame.

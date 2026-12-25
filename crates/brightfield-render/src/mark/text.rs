@@ -153,11 +153,13 @@ impl MarkRenderer for TextRenderer {
 }
 
 /// What a text mark prints for each row of `batch` from its label's column: a
-/// summary rounded by [`summary_label`], or the column as [`column_as_labels`]
-/// writes it.
+/// summary's figure rounded by [`summary_label`], or the column as
+/// [`column_as_labels`] writes it. A summary that is a date or a word, the
+/// largest or smallest of its column, is written as the column's own are.
 fn printed(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
-    if column != AGGREGATE_LABEL_COL {
-        return column_as_labels(batch, column);
+    let written = column_as_labels(batch, column)?;
+    if column != AGGREGATE_LABEL_COL || column_as_string(batch, column).is_some() {
+        return Some(written);
     }
     let figures = column_as_f64(batch, column)?;
     Some(
@@ -293,11 +295,11 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use vello::Scene;
 
-    use crate::channel::{Channel, ChannelMap};
+    use crate::channel::{Channel, ChannelMap, AGGREGATE_LABEL_COL};
     use crate::scale::infer_scales;
 
     use super::super::count_scene_glyphs;
-    use super::{column_as_labels, summary_label, MarkRenderer, TextRenderer};
+    use super::{column_as_labels, printed, summary_label, MarkRenderer, TextRenderer};
 
     // --- mark breadth: text labels ---
 
@@ -349,6 +351,34 @@ mod tests {
         }
         assert_eq!(summary_label(f64::NAN), None);
         assert_eq!(summary_label(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_summary_that_is_a_date_or_a_word_is_printed_as_it_is() {
+        use arrow::array::{Date32Array, Decimal128Array};
+        let label_of = |values: Arc<dyn arrow::array::Array>| {
+            let field = Field::new(AGGREGATE_LABEL_COL, values.data_type().clone(), false);
+            let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![values]);
+            printed(&batch.unwrap(), AGGREGATE_LABEL_COL).map(|mut all| all.remove(0))
+        };
+        let said = |s: &str| Some(Some(s.to_string()));
+        assert_eq!(
+            label_of(Arc::new(Date32Array::from(vec![19_723]))),
+            said("2024-01-01")
+        );
+        assert_eq!(
+            label_of(Arc::new(StringArray::from(vec!["Oslo"]))),
+            said("Oslo")
+        );
+        assert_eq!(
+            label_of(Arc::new(Float64Array::from(vec![3.669_266]))),
+            said("3.67")
+        );
+        let price = Decimal128Array::from(vec![1_210]).with_precision_and_scale(10, 2);
+        assert_eq!(label_of(Arc::new(price.unwrap())), said("12.1"));
+        // A timestamp is not a number to a reader, summarised or not.
+        let at = TimestampMicrosecondArray::from(vec![1_000_000]);
+        assert_eq!(label_of(Arc::new(at)), None);
     }
 
     #[test]

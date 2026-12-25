@@ -14,6 +14,7 @@ use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::capture::render_composed;
+use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::shelf_edit::{
     put_column_layer, put_label_layer, put_mark, put_mark_layer, put_size_layer, put_summary,
     RuleWritten, ShelfRefusal,
@@ -441,6 +442,46 @@ fn a_count_of_rows_gives_way_to_a_column_that_can_be_printed() {
         put_summary(&mut spec, &root(), 0, PlotAxis::X, None, &old, &table()).expect("no summary");
     let now = written(&text, &edits, &spec);
     assert!(now.contains("text: wind"), "{now}");
+}
+
+/// A file's own label may be the largest or smallest of a column of dates or
+/// words, which has no figure to work out.
+#[test]
+fn a_files_own_label_is_a_groups_latest_date_or_first_word() {
+    for (label, rain, sun) in [
+        ("{ max: day }", "2024-02-01", "2024-03-01"),
+        ("{ min: city }", "Bergen", "Cairo"),
+        ("{ max: wind }", "5.0", "2.0"),
+    ] {
+        let text = format!(
+            r#"
+data:
+  t:
+    query: "SELECT * FROM (VALUES ('rain', DATE '2024-01-01', 'Oslo', 3.0::DOUBLE), ('rain', DATE '2024-02-01', 'Bergen', 5.0::DOUBLE), ('sun', DATE '2024-03-01', 'Cairo', 2.0::DOUBLE)) v(weather, day, city, wind)"
+plot:
+  - mark: text
+    data: {{ from: t }}
+    x: weather
+    y: {{ avg: wind }}
+    text: {label}
+"#
+        );
+        let mut live = LiveDashboard::load_str(&text, None).expect("loads live");
+        let mut said = BTreeMap::new();
+        for batch in live.coordinator().chart_rows(0).expect("the query runs") {
+            let words = |name: &str| {
+                let at = batch.schema().index_of(name).expect("the column");
+                let read = cast(batch.column(at), &DataType::Utf8).expect("words");
+                let read = read.as_any().downcast_ref::<StringArray>().unwrap();
+                let all: Vec<String> = read.iter().flatten().map(str::to_string).collect();
+                all
+            };
+            said.extend(words("weather").into_iter().zip(words("__bf_label")));
+        }
+        let expected = [("rain", rain), ("sun", sun)];
+        let expected = expected.map(|(group, word)| (group.to_string(), word.to_string()));
+        assert_eq!(said, BTreeMap::from(expected), "{label}");
+    }
 }
 
 #[test]
