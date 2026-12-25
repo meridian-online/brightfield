@@ -96,6 +96,19 @@ jobs:
           path: ${{ runner.temp }}/finetype-bundle
           key: finetype-bundle-aarch64-apple-darwin-${{ hashFiles('packaging/finetype-pin.env') }}
 
+      # One alarm test runs a Protocol's forecast and recommend steps for real.
+      # arc starts them through `uv`, and runs the Protocol's SQL step through
+      # the DuckDB CLI named in ARC_DUCKDB_BIN, the pinned one test.yml installs
+      # the same way. This runner carries neither.
+      - name: install uv and the pinned DuckDB CLI the run test hands to arc
+        run: |
+          brew install uv
+          uv --version
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          engine=$(scripts/fetch-duckdb-cli.sh "$host" "${RUNNER_TEMP}/duckdb-cli")
+          "$engine" --version
+          echo "ARC_DUCKDB_BIN=${engine}" >> "$GITHUB_ENV"
+
       - name: network-gated tests and the bundle-present band tests
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle

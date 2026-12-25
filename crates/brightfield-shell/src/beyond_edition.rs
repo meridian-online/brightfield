@@ -176,6 +176,8 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("ducklake_write", None),
     ("convert_charset", None),
     ("encrypt_column", None),
+    ("statsforecast", Some("uv")),
+    ("surprise", Some("uv")),
 ];
 
 /// The schemes of an address DuckDB reaches through its `azure` extension, which the app does not

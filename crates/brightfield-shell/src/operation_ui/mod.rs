@@ -581,7 +581,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 62] = [
+pub const OPERATIONS: [(&str, Slot); 75] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -644,6 +644,19 @@ pub const OPERATIONS: [(&str, Slot); 62] = [
     ("write-delimited", unbuilt),
     ("write-json", unbuilt),
     ("write-columnar", unbuilt),
+    ("parse-address", unbuilt),
+    ("read-elements", unbuilt),
+    ("read-google-sheet", unbuilt),
+    ("read-html-table", unbuilt),
+    ("read-log", unbuilt),
+    ("read-ods", unbuilt),
+    ("read-xml", unbuilt),
+    ("read-yaml", unbuilt),
+    ("write-feed", unbuilt),
+    ("write-html-table", unbuilt),
+    ("write-map", unbuilt),
+    ("write-xlsx", unbuilt),
+    ("write-xml", unbuilt),
 ];
 
 /// The slot of an operation arc holds and the window has no form for yet: no

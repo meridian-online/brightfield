@@ -10,6 +10,8 @@
 
 pub mod convert_charset;
 pub mod encrypt_column;
+pub mod statsforecast;
+pub mod surprise;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -195,6 +197,8 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 pub const OPERATORS: &[(&str, Slot)] = &[
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
+    ("statsforecast", statsforecast::slot),
+    ("surprise", surprise::slot),
 ];
 
 thread_local! {
@@ -407,7 +411,20 @@ mod tests {
     #[test]
     fn default_production_built_slots_match_registered_operators() {
         let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
-        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            names,
+            vec![
+                "convert_charset",
+                "encrypt_column",
+                "statsforecast",
+                "surprise"
+            ]
+        );
+        assert_eq!(
+            by_verb("op-statsforecast").map(|u| u.op_name),
+            Some("statsforecast")
+        );
+        assert_eq!(by_verb("op-surprise").map(|u| u.op_name), Some("surprise"));
         assert_eq!(
             by_verb("op-convert-charset").map(|u| u.op_name),
             Some("convert_charset")

@@ -2071,13 +2071,86 @@ fn draw_string_array_widget(
     if mutated {
         rcx.changed = true;
         if items.is_empty() && !keep_empty {
+            rcx.parse_errors.remove(&format!("with.{}", meta.path));
             *value = None;
         } else {
-            *value = Some(serde_json::Value::Array(
-                items.into_iter().map(serde_json::Value::String).collect(),
-            ));
+            let item_type = meta
+                .schema
+                .pointer("/items/type")
+                .and_then(serde_json::Value::as_str);
+            let (rows, fault) = list_rows_value(items, item_type);
+            let with_path = format!("with.{}", meta.path);
+            match fault {
+                Some(why) => {
+                    rcx.parse_errors.insert(with_path, why.to_string());
+                }
+                None => {
+                    rcx.parse_errors.remove(&with_path);
+                }
+            }
+            *value = Some(rows);
         }
     }
+}
+
+/// A list row that is not a whole number, under a list of integers.
+const ROW_NOT_WHOLE: &str = "Expected a whole number in each row.";
+/// A list row that is not a number, under a list of numbers.
+const ROW_NOT_NUMBER: &str = "Expected a number in each row.";
+/// A list row that reads as a number but is not written the way it would be saved.
+const ROW_NOT_SHORTEST: &str = "Write each number in its shortest form, such as 1.5.";
+
+/// The value a list's rows are written as, in the type the schema's `items` declares, and the
+/// fault to draw under the field when a row does not read as that type.
+///
+/// A list of integers or numbers is written as JSON numbers, since arc's check refuses `"90"`
+/// where it expects `90`. A row that does not read as a number stays in the list as the text
+/// typed, so it is still on screen at the next draw, and the fault says what is expected. Any
+/// other list is written as strings.
+fn list_rows_value(
+    items: Vec<String>,
+    item_type: Option<&str>,
+) -> (serde_json::Value, Option<&'static str>) {
+    let integer = match item_type {
+        Some("integer") => true,
+        Some("number") => false,
+        _ => {
+            let rows = items.into_iter().map(serde_json::Value::String).collect();
+            return (serde_json::Value::Array(rows), None);
+        }
+    };
+    let mut fault = None;
+    let rows = items
+        .into_iter()
+        .map(|item| {
+            let trimmed = item.trim();
+            if let Ok(n) = trimmed.parse::<i64>() {
+                return serde_json::json!(n);
+            }
+            if integer {
+                fault.get_or_insert(ROW_NOT_WHOLE);
+                return serde_json::Value::String(item);
+            }
+            // A row is redrawn from the number it was saved as, so one written another way
+            // ("0.", "1.50") would change under the cursor: it stays text until it is not.
+            match trimmed
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+            {
+                Some(n) if n.to_string() == trimmed => serde_json::Value::Number(n),
+                Some(_) => {
+                    fault.get_or_insert(ROW_NOT_SHORTEST);
+                    serde_json::Value::String(item)
+                }
+                None => {
+                    fault.get_or_insert(ROW_NOT_NUMBER);
+                    serde_json::Value::String(item)
+                }
+            }
+        })
+        .collect();
+    (serde_json::Value::Array(rows), fault)
 }
 
 fn draw_string_map_widget(
@@ -3095,5 +3168,51 @@ mod tests {
             },
         );
         assert_eq!(making.draft.step_name, "export_orders");
+    }
+
+    #[test]
+    fn a_list_of_numbers_is_written_as_numbers_and_a_list_of_strings_as_strings() {
+        let rows = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        // arc's check refuses `"90"` where the schema's items are integers.
+        assert_eq!(
+            list_rows_value(rows(&["90", " 95 "]), Some("integer")),
+            (serde_json::json!([90, 95]), None)
+        );
+        // A row that is not a whole number stays as typed and is a fault; so is a blank one.
+        assert_eq!(
+            list_rows_value(rows(&["90", "abc"]), Some("integer")),
+            (serde_json::json!([90, "abc"]), Some(ROW_NOT_WHOLE))
+        );
+        assert_eq!(
+            list_rows_value(rows(&["1.5"]), Some("integer")),
+            (serde_json::json!(["1.5"]), Some(ROW_NOT_WHOLE))
+        );
+        assert_eq!(
+            list_rows_value(rows(&[""]), Some("integer")),
+            (serde_json::json!([""]), Some(ROW_NOT_WHOLE))
+        );
+
+        assert_eq!(
+            list_rows_value(rows(&["0.5", "2"]), Some("number")),
+            (serde_json::json!([0.5, 2]), None)
+        );
+        // "0." is on the way to "0.5": written as 0.0 it would change under the cursor.
+        assert_eq!(
+            list_rows_value(rows(&["0."]), Some("number")),
+            (serde_json::json!(["0."]), Some(ROW_NOT_SHORTEST))
+        );
+        assert_eq!(
+            list_rows_value(rows(&["x"]), Some("number")),
+            (serde_json::json!(["x"]), Some(ROW_NOT_NUMBER))
+        );
+
+        // A list of strings, and one whose items name no type, keep every row as text.
+        for item_type in [Some("string"), None] {
+            assert_eq!(
+                list_rows_value(rows(&["90", "id"]), item_type),
+                (serde_json::json!(["90", "id"]), None)
+            );
+        }
     }
 }
