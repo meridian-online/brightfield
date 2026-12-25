@@ -205,7 +205,7 @@ const SENDS_AWAY: [&str; 2] = ["opendal_put", "google_sheets_write"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+const REFUSES_LINKS: [&str; 4] = ["run_protocol", "ydf", "statsforecast", "surprise"];
 
 /// The operator `op` names, with or without a version.
 fn op_name(op: &str) -> &str {
@@ -1065,6 +1065,30 @@ mod tests {
         arc::spec::Manifest::load(dir.path()).expect("arc loads it");
         let held = Without::of(dir.path(), false).err();
         assert_eq!(held.as_deref(), Some("child does not run over links"));
+
+        // Each reads a file that is there, so only the links hold the preview.
+        let forecast = "input: data/in.parquet\n      series: shop\n      time: month\n      \
+                        value: sales\n      horizon: 3\n      out: build/out.parquet\n";
+        let recommend = "ratings: data/in.parquet\n      user: viewer\n      item: film\n      \
+                         rating: stars\n      out: build/out.parquet\n";
+        for (op, with) in [("statsforecast@1", forecast), ("surprise@1", recommend)] {
+            let dir = protocol(
+                &format!(
+                    "steps:\n  - name: b\n    sql: models/b.sql\n  - name: model\n    \
+                     op: {op}\n    with:\n      {with}"
+                ),
+                &[("b.sql", "COPY (SELECT 1) TO 'b.csv';")],
+            );
+            std::fs::create_dir_all(dir.path().join("data")).unwrap();
+            std::fs::write(dir.path().join("data/in.parquet"), b"rows").unwrap();
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), false).err();
+            assert_eq!(
+                held.as_deref(),
+                Some("model does not run over links"),
+                "{op}"
+            );
+        }
     }
 
     #[test]

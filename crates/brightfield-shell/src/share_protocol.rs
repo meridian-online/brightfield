@@ -1854,10 +1854,21 @@ fn plan_manifest_operator_edit(
             }
         }
 
+        // `surprise` reads its ratings, and the pairs to predict, from Parquet files.
+        if op_base == "surprise" {
+            for key in ["ratings", "pairs"] {
+                if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
+                    if rewrite_str(val) {
+                        changed += 1;
+                    }
+                }
+            }
+        }
+
         if op_base != "parquet_export" {
             if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
                 let should_check = val.as_str().is_some_and(|input| {
-                    matches!(op_base, "text_embed" | "umap_project")
+                    matches!(op_base, "text_embed" | "umap_project" | "statsforecast")
                         || looks_like_operator_file(canonical_dir, input)
                 });
                 if should_check && rewrite_str(val) {
@@ -2142,9 +2153,22 @@ fn collect_operator_step(
 
     // `input:` names a Parquet file for operators such as `text_embed` and `umap_project`, while
     // `parquet_export` takes a SQL table or view name (including schema-qualified `silver.orders`).
+    // `surprise` reads its ratings, and the pairs to predict, from Parquet files, and writes
+    // the predictions to one.
+    if op_base == "surprise" {
+        for key in ["ratings", "pairs"] {
+            if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
+                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            }
+        }
+        if let Some(target) = with.get("predictions").and_then(serde_yaml::Value::as_str) {
+            record_produced_target(canonical_dir, target, false, produced);
+        }
+    }
+
     if op_base != "parquet_export" {
         if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-            if matches!(op_base, "text_embed" | "umap_project")
+            if matches!(op_base, "text_embed" | "umap_project" | "statsforecast")
                 || looks_like_operator_file(canonical_dir, input)
             {
                 classify_source(canonical_dir, Path::new(""), input, produced, builder);
@@ -5100,6 +5124,35 @@ mod tests {
         let split_plan = plan(&split_dir).expect("plan succeeds");
         assert_eq!(split_plan.blocker(), None);
         assert!(split_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn a_recommend_steps_ratings_and_pairs_travel_and_its_predictions_do_not() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("recommend_proto");
+        write_file(&dir.join("data/ratings.parquet"), b"ratings");
+        write_file(&dir.join("data/pairs.parquet"), b"pairs");
+        write_file(&dir.join("build/predictions.parquet"), b"made by the step");
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: recommend_proto\nengine: duckdb\nsteps:\n  - name: recommend_items\n    op: surprise@1\n    with:\n      ratings: data/ratings.parquet\n      user: viewer\n      item: film\n      rating: stars\n      out: build/recommendations.parquet\n      pairs: data/pairs.parquet\n      predictions: build/predictions.parquet\n  - name: read_back\n    sql: models/read_back.sql\n",
+        );
+        write_file(
+            &dir.join("models/read_back.sql"),
+            b"CREATE OR REPLACE TABLE predicted AS FROM read_parquet('build/predictions.parquet');",
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        let mut travelling: Vec<&str> = result
+            .sources
+            .iter()
+            .filter(|entry| entry.fate == Fate::Travels)
+            .map(|entry| entry.label.as_str())
+            .collect();
+        travelling.sort_unstable();
+        assert_eq!(travelling, ["data/pairs.parquet", "data/ratings.parquet"]);
+        assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
     }
 
     #[test]
