@@ -66,6 +66,10 @@
 //! - [`panel_tiles`] — those panels in the window, as tiles laid out across
 //!   the canvas: each tile its chart or its problems, and a Protocol that has
 //!   not run saying so with a Run.
+//! - [`destination_picker`]: where a step writes, on this computer or in an
+//!   object store, as a modal and as a form's field.
+//! - [`storage_browser`]: listing a folder of an object store on a worker that
+//!   can be stopped, through `arc storage ls`.
 //! - [`assets`] — the `BRIGHTFIELD_RUN_AS_ARC` bridge for local downloaded
 //!   asset packs (`arc run --preflight-assets`, `arc assets` list/pull/update/
 //!   remove/inspect/clear) and the managed edition's sandbox asset directory.
@@ -151,6 +155,7 @@ pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
 pub mod default_app;
+pub mod destination_picker;
 pub mod devtools;
 pub mod discovery;
 pub mod door_tree;
@@ -170,6 +175,7 @@ pub mod four_square;
 pub mod gallery;
 pub mod generated;
 pub mod grants;
+pub mod grid_copy;
 pub mod grid_foot;
 pub mod grid_scale;
 pub mod grid_shading;
@@ -220,6 +226,8 @@ pub mod overlays;
 pub mod own_files;
 pub mod palette_history;
 pub mod panel_tiles;
+pub mod paste_table;
+pub mod pick;
 pub mod pipeline;
 pub mod preferences;
 pub mod preview_writes;
@@ -239,6 +247,7 @@ pub mod representation;
 pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
+pub mod row_marks;
 pub mod run;
 pub mod run_lock;
 pub mod run_params;
@@ -253,6 +262,7 @@ pub mod share_menu;
 pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;
+pub mod sink_secret;
 pub mod sources_browser;
 pub mod sources_browser_view;
 pub mod spine;
@@ -264,6 +274,7 @@ pub mod startup_trace;
 pub mod step_editor;
 pub mod step_settings;
 pub mod step_values;
+pub mod storage_browser;
 pub mod table_session;
 pub mod telemetry;
 pub mod text_ink;

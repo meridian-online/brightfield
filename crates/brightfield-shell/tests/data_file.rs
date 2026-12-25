@@ -520,8 +520,8 @@ fn a_file_with_no_column_to_chart_opens_on_its_rows() {
 /// into one `Severity::Warning` headed as notes or as settings that were not used, and the user has
 /// no spec of their own to go and correct — the spec was synthesised by the
 /// chart kind. The one-category table is the case that reached this: its block
-/// binds `$sel` from a `toggleY` and a `highlight`, and a block that binds a
-/// selection it does not declare earns exactly that advisory.
+/// binds `$sel` from a `toggleY` and a `highlight`, and once earned an advisory
+/// for leaving it undeclared. A selection its own highlight reads no longer does.
 #[test]
 fn a_one_category_table_opens_without_a_banner_over_its_picture() {
     let dir = TempDir::new("one-category-banner");
@@ -916,7 +916,8 @@ fn a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads() {
     win.show_chart();
     assert_eq!(win.app.chart_doc().composed.plots.len(), 3);
 
-    win.click(0, 0.5);
+    // The middle of one of the 90 bars, and not the gap beside it.
+    win.click(0, 45.5 / 90.0);
 
     let held = win
         .app
@@ -969,7 +970,8 @@ east,4
     win.app.open_data_file(&ctx, &plain.to_string_lossy());
     win.settle();
     win.show_chart();
-    win.click(0, 0.5);
+    // Inside even the shortest of the bars, which lie across.
+    win.click(0, 0.2);
     let held = win
         .app
         .chart_doc()

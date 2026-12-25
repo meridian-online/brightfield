@@ -412,6 +412,10 @@ pub trait RowSource {
     fn selected_row(&self) -> Option<u64> {
         None
     }
+    /// The marks the row carries, for a source that knows them.
+    fn marks(&self, _row: u64) -> crate::row_marks::Marks {
+        crate::row_marks::Marks::default()
+    }
     /// The rows this source can answer [`RowSource::cell_text`] for without
     /// going back to its store — the window [`ColumnWidths::Natural`] measures
     /// a column's values over.
@@ -567,6 +571,8 @@ pub struct TableDrawn {
     /// painted, so it is what the frame drew rather than what a caller asked
     /// for.
     pub row_grounds: std::collections::BTreeMap<u64, RowGround>,
+    /// The marks drawn at each marked row's leading edge, by the row's index.
+    pub row_marks: std::collections::BTreeMap<u64, crate::row_marks::Marks>,
     /// The cell cursor's marks as this frame drew them, or `None` for a table
     /// drawn with no cursor — see [`CursorDrawn`].
     pub cursor: Option<CursorDrawn>,
@@ -1012,6 +1018,7 @@ fn show_table_inner(
             band: Vec::new(),
             row_cells: Vec::new(),
             row_grounds: std::collections::BTreeMap::new(),
+            row_marks: std::collections::BTreeMap::new(),
             cursor: at.map(|at| CursorDrawn {
                 at,
                 column: None,
@@ -1224,6 +1231,62 @@ fn natural_widths(
     widths
 }
 
+/// A row's marks, one under another in the leading padding of its first cell:
+/// a square for selected, a flag for flagged and a star for starred, each in its
+/// own place so one is told from another by where it is as well as its shape.
+/// In the text's ink, since a colour in the grid means a column's kind.
+fn paint_row_marks(
+    painter: &egui::Painter,
+    row: egui::Rect,
+    pad: f32,
+    marks: crate::row_marks::Marks,
+    mode: Mode,
+) {
+    use crate::row_marks::Mark;
+    let ink = chrome::colour(semantic(mode.is_dark()).text.primary);
+    let step = row.height() / 3.0;
+    let r = (step.min(pad) / 2.0 - 0.5).max(1.5);
+    for (at, mark) in Mark::ALL.into_iter().enumerate() {
+        if !marks.has(mark) {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let centre = egui::pos2(row.left() + pad / 2.0, row.top() + step * (at as f32 + 0.5));
+        match mark {
+            Mark::Selected => {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(centre, egui::Vec2::splat(r * 1.7)),
+                    0.0,
+                    ink,
+                );
+            }
+            Mark::Flagged => {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        centre + egui::vec2(-r, -r),
+                        centre + egui::vec2(r, 0.0),
+                        centre + egui::vec2(-r, r),
+                    ],
+                    ink,
+                    egui::Stroke::NONE,
+                ));
+            }
+            Mark::Starred => {
+                // Four thin rays: a five-pointed star is a blot at this size.
+                let stroke = egui::Stroke::new(1.0, ink);
+                for ray in [
+                    egui::vec2(r, 0.0),
+                    egui::vec2(0.0, r),
+                    egui::vec2(r, r) * 0.7,
+                    egui::vec2(r, -r) * 0.7,
+                ] {
+                    painter.line_segment([centre - ray, centre + ray], stroke);
+                }
+            }
+        }
+    }
+}
+
 /// The delegate `egui_table` calls back into: window prefetch, the dense row
 /// rung, and the cell chrome.
 struct MeridianTableDelegate<'a> {
@@ -1347,6 +1410,11 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
         {
             self.ground_shown.insert(row_nr, shown);
             self.drawn.row_grounds.insert(row_nr, ground);
+        }
+        let marks = self.source.marks(row_nr);
+        if !marks.is_empty() {
+            paint_row_marks(ui.painter(), rect, self.binding.pad_x, marks, self.mode);
+            self.drawn.row_marks.insert(row_nr, marks);
         }
     }
 
@@ -2070,6 +2138,10 @@ pub struct GridCache {
     /// the window holds, so rows read through another view must never be
     /// served under this one.
     view: RowsView,
+    /// Whether the held rows were read in the order they are stored in
+    /// ([`Session::stored_row_order`]), a key because it changes which rows a
+    /// window holds.
+    stored_row_order: bool,
     /// `count(*)` over the step's rows SQL at that generation.
     total: u64,
     /// The step's columns.
@@ -2093,6 +2165,13 @@ pub struct GridCache {
     /// How many times a frame waited on a read because the rows it showed
     /// were not held: a jump, or a scroll that outran the read ahead.
     waits: u64,
+    /// The marks of the table the grid is on. While it is empty the pages carry
+    /// no row keys (`crate::row_marks`).
+    marks: std::sync::Arc<crate::row_marks::TableMarks>,
+    /// What reads a row's key, while the table has a mark.
+    row_key: Option<std::sync::Arc<str>>,
+    /// Each held row's key, while the table has marks.
+    keys: Vec<u64>,
 }
 
 /// Dropping the cache interrupts any active read-ahead query and waits, with a
@@ -2110,7 +2189,7 @@ struct ReadAhead {
     /// The rows it reads.
     window: Range<u64>,
     /// Where the worker sends the page, or why it could not read it.
-    landed: std::sync::mpsc::Receiver<Result<GridPage, String>>,
+    landed: std::sync::mpsc::Receiver<Result<KeyedPage, String>>,
     /// Stops the worker's query when the read is no longer wanted.
     interrupt: std::sync::Arc<duckdb::InterruptHandle>,
 }
@@ -2121,6 +2200,79 @@ impl Drop for ReadAhead {
         // reaches no query; one still running is no longer wanted.
         self.interrupt.interrupt();
     }
+}
+
+/// A page, and each of its rows' keys where they were asked for.
+type KeyedPage = (GridPage, Vec<u64>);
+
+/// `sql`'s rows with each one's key, read by `row_key`, beside it.
+fn keyed_sql(sql: &str, row_key: &str) -> String {
+    format!(
+        "SELECT *, {row_key} AS {} FROM ({sql})",
+        crate::row_marks::KEY_COLUMN
+    )
+}
+
+/// The page [`keyed_sql`]'s `batches` hold from row `start`, the keys apart
+/// from the table's own columns.
+fn keyed_page(
+    batches: &[RecordBatch],
+    start: u64,
+    hidden: &std::collections::BTreeSet<String>,
+    shown: &Shown,
+) -> KeyedPage {
+    let mut hidden = hidden.clone();
+    hidden.insert(crate::row_marks::KEY_COLUMN.to_owned());
+    let (columns, rows) = tabulate(batches, &hidden, shown);
+    let page = GridPage {
+        window: start..start + rows.len() as u64,
+        columns,
+        rows,
+    };
+    (page, crate::row_marks::page_keys(batches))
+}
+
+/// [`fetch_page_shown`], with the rows' keys where `row_key` reads them.
+fn fetch_page_keyed(
+    session: &Session,
+    mark_index: usize,
+    window: Range<u64>,
+    view: &RowsView,
+    shown: &Shown,
+    row_key: Option<&str>,
+) -> Result<KeyedPage, String> {
+    let Some(row_key) = row_key else {
+        return fetch_page_shown(
+            session,
+            mark_index,
+            window,
+            RowsAudience::Reader,
+            view,
+            shown,
+        )
+        .map(|page| (page, Vec::new()))
+        .map_err(|e| e.to_string());
+    };
+    let sql = session
+        .step_rows_window_view_sql(
+            mark_index,
+            window.start,
+            window.end.saturating_sub(window.start),
+            RowsAudience::Reader,
+            view,
+        )
+        .map_err(|e| e.to_string())?;
+    let batches = session
+        .region_reader()
+        .map_err(|e| e.to_string())?
+        .query(&keyed_sql(&sql, row_key))
+        .map_err(|e| e.to_string())?;
+    Ok(keyed_page(
+        &batches,
+        window.start,
+        session.hidden_columns(),
+        shown,
+    ))
 }
 
 /// How close the screen may come to an edge of the held window, in rows,
@@ -2143,6 +2295,17 @@ impl GridCache {
     #[must_use]
     pub const fn waits(&self) -> u64 {
         self.waits
+    }
+
+    /// Hold the table's `marks`. The first mark on a table reads its rows again
+    /// with their keys, and a later one only draws differently.
+    pub(crate) fn hold_marks(&mut self, marks: &crate::row_marks::RowMarks) {
+        let row_key = marks.row_key().filter(|_| !marks.here().is_empty());
+        if self.row_key.as_ref() != row_key {
+            self.instance = None;
+            self.row_key = row_key.cloned();
+        }
+        self.marks = std::sync::Arc::clone(marks.here());
     }
 }
 
@@ -2187,6 +2350,7 @@ impl<'a> EngineRows<'a> {
             || cache.generation != Some(generation)
             || cache.mark != Some(mark_index)
             || cache.view != *view
+            || cache.stored_row_order != session.stored_row_order()
             || cache.shown != *shown
         {
             match session.step_rows_count_view(mark_index, RowsAudience::Reader, view) {
@@ -2202,12 +2366,14 @@ impl<'a> EngineRows<'a> {
             cache.columns.clear();
             cache.window = 0..0;
             cache.rows.clear();
+            cache.keys.clear();
             cache.ahead = None;
             cache.ahead_failed = false;
             cache.instance = Some(instance);
             cache.generation = Some(generation);
             cache.mark = Some(mark_index);
             cache.view = view.clone();
+            cache.stored_row_order = session.stored_row_order();
             cache.shown.clone_from(shown);
         }
         // The schema has to exist before the table can lay out at all — the
@@ -2216,21 +2382,22 @@ impl<'a> EngineRows<'a> {
         // window [`RowSource::prepare`] asks for replaces this immediately
         // when the scroll position is elsewhere.
         if cache.error.is_none() && cache.columns.is_empty() && cache.total > 0 {
-            match fetch_page_shown(
+            match fetch_page_keyed(
                 session,
                 mark_index,
                 0..cache.total.min(PAGE_PAD),
-                RowsAudience::Reader,
                 view,
                 shown,
+                cache.row_key.as_deref(),
             ) {
-                Ok(page) => {
+                Ok((page, keys)) => {
                     cache.window = page.window;
                     cache.columns = page.columns;
                     cache.rows = page.rows;
+                    cache.keys = keys;
                 }
                 Err(e) => {
-                    cache.error = Some(e.to_string());
+                    cache.error = Some(e);
                 }
             }
         }
@@ -2278,10 +2445,11 @@ impl<'a> EngineRows<'a> {
         };
         self.cache.ahead = None;
         match landed.and_then(|page| page) {
-            Ok(page) if !page.columns.is_empty() || self.cache.columns.is_empty() => {
+            Ok((page, keys)) if !page.columns.is_empty() || self.cache.columns.is_empty() => {
                 self.cache.window = page.window;
                 self.cache.columns = page.columns;
                 self.cache.rows = page.rows;
+                self.cache.keys = keys;
                 self.cache.error = None;
                 true
             }
@@ -2322,6 +2490,10 @@ impl<'a> EngineRows<'a> {
         };
         let hidden = self.session.hidden_columns().clone();
         let shown = self.shown.clone();
+        let sql = match &self.cache.row_key {
+            Some(row_key) => keyed_sql(&sql, row_key),
+            None => sql,
+        };
         let interrupt = reader.interrupt_handle();
         let (send, landed) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -2330,14 +2502,7 @@ impl<'a> EngineRows<'a> {
                 let page = reader
                     .query(&sql)
                     .map_err(|e| e.to_string())
-                    .map(|batches| {
-                        let (columns, rows) = tabulate(&batches, &hidden, &shown);
-                        GridPage {
-                            window: start..start + rows.len() as u64,
-                            columns,
-                            rows,
-                        }
-                    });
+                    .map(|batches| keyed_page(&batches, start, &hidden, &shown));
                 // The grid may have moved on and dropped the receiver.
                 let _ = send.send(page);
             });
@@ -2395,22 +2560,23 @@ impl RowSource for EngineRows<'_> {
             return;
         }
         self.cache.ahead = None;
-        match fetch_page_shown(
+        match fetch_page_keyed(
             self.session,
             self.mark_index,
             start..end,
-            RowsAudience::Reader,
             self.view,
             self.shown,
+            self.cache.row_key.as_deref(),
         ) {
-            Ok(page) => {
+            Ok((page, keys)) => {
                 self.cache.window = page.window;
                 self.cache.columns = page.columns;
                 self.cache.rows = page.rows;
+                self.cache.keys = keys;
                 self.cache.error = None;
             }
             Err(e) => {
-                self.cache.error = Some(e.to_string());
+                self.cache.error = Some(e);
             }
         }
     }
@@ -2431,6 +2597,14 @@ impl RowSource for EngineRows<'_> {
 
     fn held_rows(&self) -> Range<u64> {
         self.cache.window.clone()
+    }
+
+    fn marks(&self, row: u64) -> crate::row_marks::Marks {
+        row.checked_sub(self.cache.window.start)
+            .and_then(|at| self.cache.keys.get(usize::try_from(at).ok()?))
+            .and_then(|key| self.cache.marks.get(key))
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -2690,8 +2864,9 @@ struct PreviewKey {
     /// The modified time and length (or directory digest) of each file, folder,
     /// or glob a [`brightfield_engine::PreviewOp::ReadFile`],
     /// [`brightfield_engine::PreviewOp::ReadDelimited`],
-    /// [`brightfield_engine::PreviewOp::ListFiles`], or
-    /// [`brightfield_engine::PreviewOp::ReadColumnar`] step of the chain reads,
+    /// [`brightfield_engine::PreviewOp::ListFiles`],
+    /// [`brightfield_engine::PreviewOp::ReadColumnar`], or
+    /// [`brightfield_engine::PreviewOp::ReadLocal`] step of the chain reads,
     /// in the chain's order; `None` for one that is not there.
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,
@@ -4955,28 +5130,13 @@ impl Item<ChartDoc> for DataGridItem {
             reveal: std::mem::take(&mut doc.grid_cursor_reveal),
         };
         // The view the rows are read through: the one applied, or while a
-        // field is edited, the last text of it that parsed, combined with any
-        // ephemeral diagnostic join slice kept outside `grid_view` and
-        // `grid_foot`.
-        let mut view = doc.grid_read_view().clone();
-        if let Some(ephemeral) = doc
-            .ephemeral_grid_condition
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            view.condition = Some(
-                match view
-                    .condition
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(existing) => format!("({existing}) AND ({ephemeral})"),
-                    None => ephemeral.to_string(),
-                },
-            );
-        }
+        // field is edited, the last text of it that parsed, with what narrows
+        // it outside the band.
+        let view = doc.grid_shown_view();
+        // The columns a filter names are washed; the marks' own condition names
+        // none of the reader's.
+        let filtered_by = doc.grid_unmarked_view().condition;
+        self.cache.hold_marks(doc.row_marks());
         // **The row at the foot**, carved off the bottom of the pane as the
         // shelf band is carved off the head of the hero's: the table is drawn
         // in what is left.
@@ -5037,7 +5197,7 @@ impl Item<ChartDoc> for DataGridItem {
             let mut source = PreviewRows::whole(&typed.page);
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             let column_roles =
-                derive_column_roles(&names, view.condition.as_deref(), doc.making(), None);
+                derive_column_roles(&names, filtered_by.as_deref(), doc.making(), None);
             let mut table = draw(ui, &mut source, &column_roles);
             // The table scrolls through the page it holds; the rows recorded
             // as drawn are the condition's, which the bands say.
@@ -5090,7 +5250,7 @@ impl Item<ChartDoc> for DataGridItem {
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
                 let mut column_roles = derive_column_roles(
                     &names,
-                    view.condition.as_deref(),
+                    filtered_by.as_deref(),
                     making_snapshot.as_ref(),
                     None,
                 );
@@ -5140,6 +5300,20 @@ impl Item<ChartDoc> for DataGridItem {
             doc.controls.push(chrome::NamedControl::labelled(
                 clear,
                 crate::grid_foot::CLEAR_SELECTION_WORDS,
+            ));
+        }
+        if let Some(marks) = doc
+            .grid_foot
+            .drawn
+            .as_ref()
+            .filter(|d| d.marks_rect.is_positive())
+        {
+            let named = chrome::NamedControl::labelled(marks.marks_rect, marks.marks_text.clone());
+            doc.controls.push(named);
+        }
+        if outcome.marks {
+            cx.request_by_pointer(brightfield_workbench::subject::Verb::new(
+                crate::row_marks::SHOW_MARKED,
             ));
         }
         if outcome.clear_selection {

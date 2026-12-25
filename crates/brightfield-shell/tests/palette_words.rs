@@ -914,6 +914,7 @@ static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_op_defaults,
         field_widget: None,
         name_rule: op_step_name,
+        follow: None,
     };
 
 static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
@@ -928,6 +929,7 @@ static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
         defaults: empty_op_defaults,
         field_widget: None,
         name_rule: op_step_name,
+        follow: None,
     };
 
 #[test]
@@ -939,13 +941,23 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots (convert_charset, encrypt_column) are present;
-    // unbuilt slots (parquet_export, http_fetch) stay off until registered.
+    // Built production slots are present; unbuilt slots (parquet_export,
+    // http_fetch) stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
         .collect();
-    assert_eq!(baseline, vec!["convert_charset", "encrypt_column"]);
+    assert_eq!(
+        baseline,
+        vec![
+            "archive_extract",
+            "convert_charset",
+            "encrypt_column",
+            "statistics_read",
+            "pdf_read",
+            "evtx_read",
+        ]
+    );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
     assert!(operator_ui::by_op_name("http_fetch").is_none());
 
@@ -971,6 +983,28 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         prod.candidate(0).map(|c| c.longname),
         Some("op-encrypt-column")
     );
+
+    // The file readers and the archive step sit under Connect, and each is
+    // found by its long name.
+    prod.update_query("");
+    let connect_rows = rows_under_heading(&prod, "Connect");
+    for (long_name, verb) in [
+        ("archive_extract", "op-archive-extract"),
+        ("statistics_read", "op-statistics-read"),
+        ("pdf_read", "op-pdf-read"),
+        ("evtx_read", "op-evtx-read"),
+    ] {
+        assert!(
+            connect_rows.contains(&verb),
+            "{long_name} should sit under Connect: {connect_rows:?}"
+        );
+        prod.update_query(long_name);
+        assert_eq!(
+            prod.candidate(0).map(|c| c.longname),
+            Some(verb),
+            "{long_name}"
+        );
+    }
 
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {

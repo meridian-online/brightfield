@@ -1,0 +1,304 @@
+{
+  "example": "athletes",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"weight","expression":"\"weight\""},
+            "y": {"column":"height","expression":"\"height\""},
+            "fill": {"column":"sex","expression":"\"sex\""},
+            "r": {"value":2},
+            "opacity": {"value":0.1}
+          },
+          "data": {
+            "rows": 11538,
+            "summary": {
+              "height": {"type":"value","nulls":330,"min":1.21,"max":2.21,"sum":19796.49},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":6333,"female":5205}},
+              "weight": {"type":"value","nulls":659,"min":31,"max":170,"sum":784030}
+            }
+          }
+        },
+        {
+          "type": "line",
+          "class": "RegressionMark",
+          "channels": {
+            "x": {"column":"weight","expression":"\"weight\""},
+            "y": {"column":"height","expression":"\"height\""},
+            "stroke": {"column":"sex","expression":"\"sex\""},
+            "intercept": {"column":"intercept"},
+            "slope": {"column":"slope"},
+            "n": {"column":"n"},
+            "xm": {"column":"xm"},
+            "ssx": {"column":"ssx"},
+            "ssy": {"column":"ssy"},
+            "x0": {"column":"x0"},
+            "x1": {"column":"x1"}
+          },
+          "data": {
+            "rows": 2,
+            "columns": {
+              "intercept": {"type":"value","values":[1.381575506,1.474111753]},
+              "n": {"type":"value","values":[4996,5862]},
+              "sex": {"type":"value","values":["female","male"]},
+              "slope": {"type":"value","values":[0.005086799744,0.004365443866]},
+              "ssx": {"type":"value","values":[624513.0144,1386429.363]},
+              "ssy": {"type":"value","values":[38.82268439,58.80240607]},
+              "x0": {"type":"value","values":[31,39]},
+              "x1": {"type":"value","values":[150,170]},
+              "xm": {"type":"value","values":[62.62810248,80.11873081]}
+            }
+          }
+        },
+        {
+          "type": "dot",
+          "class": "Mark",
+          "channels": {
+            "x": {"column":"weight","expression":"\"weight\""},
+            "y": {"column":"height","expression":"\"height\""},
+            "fill": {"column":"sex","expression":"\"sex\""},
+            "stroke": {"value":"currentColor"},
+            "strokeWidth": {"value":1},
+            "r": {"value":3}
+          },
+          "data": {"rows":0,"columns":{}}
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[31,170]},
+        "y": {"type":"linear","time":false,"domain":[1.21,2.227522714]},
+        "color": {"type":"ordinal","time":false,"domain":["female","male"]}
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "kind": "menu",
+      "as": "category",
+      "options": ["","aquatics","archery","athletics","badminton","basketball","boxing","canoe","cycling","equestrian","fencing","football","golf","gymnastics","handball","hockey","judo","modern pentathlon","rowing","rugby sevens","sailing","shooting","table tennis","taekwondo","tennis","triathlon","volleyball","weightlifting","wrestling"]
+    },
+    {"kind":"menu","as":"category","options":["","female","male"]},
+    {"kind":"search","as":"query"},
+    {
+      "kind": "table",
+      "as": "hover",
+      "data": {
+        "rows": 100,
+        "columns": {
+          "height": {
+            "type": "value",
+            "values": [1.6,1.6,1.61,1.61,1.62,1.65,1.65,1.65,1.65,1.66,1.68,1.68,1.68,1.69,1.7,1.7,1.7,1.7,1.71,1.72,1.72,1.72,1.72,1.73,1.74,1.74,1.75,1.75,1.75,1.75,1.75,1.75,1.75,1.75,1.75,1.76,1.76,1.76,1.76,1.77,1.77,1.77,1.78,1.78,1.78,1.78,1.78,1.8,1.8,1.8,1.8,1.81,1.81,1.81,1.81,1.82,1.82,1.82,1.82,1.83,1.83,1.83,1.83,1.83,1.85,1.85,1.85,1.85,1.85,1.86,1.86,1.86,1.87,1.88,1.88,1.89,1.9,1.9,1.9,1.9,1.93,1.93,1.93,1.93,1.94,1.94,1.95,1.98,2.03,2.05,2.07,2.1,null,null,null,null,null,null,null,null]
+          },
+          "name": {
+            "type": "value",
+            "values": ["Abdi Waiss Mouhyadin","Achraf Kharroubi","Abbey D'Agostino","Abbos Rakhmonov","Abraham Niyonkuru","Ababel Yeshaneh","Abdi Nageeye","Adam Batirov","Adama Diatta","Abigail Johnston","A Lam Shin","Abderrahmane Meziane","Abrar Osman","Adam Dixon","Abadi Hadis","Abdelmajid El Hissouf","Abdelraouf Benguit","Abdullahi Shehu","Adela Bruns","A Jesus Garcia","Abderrahmane Mansouri","Abdullah Abkar Mohammed","Adam Yates","Abdalaati Iguider","Abdelkebir Ouaddar","Adam Lundqvist","Abbas Abubakar Abbas","Abbubaker Mobara","Abby Erceg","Abdelaziz Merzougui","Abdi Hakin Ulad","Abdul Wahab Zahiri","Abhinav Bindra","Ablaikhan Zhussupov","Adam Pattantyus","Abbie Brown","Abdel Aziz Mehelba","Abdellatif Mohamed Ahmed Mohamed","Abraham Naibei Cheroben","Abdalla Targan","Abdelmalik Lahoulou","Abdulrashid Sadulaev","Abbey Weitzeil","Abdelkader Chadi","Adam Gemili","Adam Kszczot","Adam Vella","Aaron Royle","Aauri Lorena Bokesa","Abdoulkarim Fawziya","Abubaker Haydar Abdalla","Aaron Gate","Abdelaziz Mohamed Ahmed","Abdul Khalili","Adam Marosi","Adam Froese","Adam Imer","Adam van Koeverden","Adel Mechaal","Aaron Cook","Abderrahmane Benamadi","Abdullah Alrashidi","Abigel Joo","Abraham Kipchirchir Rotich","Abdalelah Haroun","Abdelghani Demmou","Abdelkadir Salhi","Abdelrahman Salah Orabi Abdelgawwad","Adel Mojallalimoghadam","Abdelhafid Benchabla","Abdelhakim Amokrane","Abdulrazzaq Murad","Adam Cwalina","Abdulkadir Abdullayev","Adam Viktora","Adam Okruashvili","Abdelati El Guesse","Abdoul Khadre Mbaye Niane","Abdullo Tangriev","Adam Sebastian Helcelet","Aaron Younger","Abdelkhalek Elbanna","Adam Peaty","Adam Wisniewski","Adam Telegdy","Adas Juskevicius","Adel Gholami","Aaron Brown","Adam Decker","Aaron Russell","Abdoulrazak Issoufou Alfaga","Abd Elhalim Mohamed Abou","Abbas Qali","Abdoullah Bamoussa","Abdul Omar","Abdulaziz Alshatti","Abdullah Hel Baki","Abdulrahman Al Faihan","Abeku Gyekye Jackson","Adama Jammeh"]
+          },
+          "nationality": {
+            "type": "value",
+            "values": ["DJI","MAR","USA","UZB","BDI","ETH","NED","BRN","SEN","USA","KOR","ALG","ERI","GBR","ETH","MAR","ALG","NGR","CZE","ESP","ALG","KSA","GBR","MAR","MAR","SWE","BRN","RSA","NZL","ESP","DEN","AFG","IND","KAZ","HUN","GBR","EGY","EGY","BRN","SUD","ALG","RUS","USA","ALG","GBR","POL","AUS","AUS","ESP","CMR","QAT","NZL","SUD","SWE","HUN","CAN","BRA","CAN","ESP","MDA","ALG","IOA","HUN","BRN","QAT","ALG","ALG","EGY","IRI","ALG","ALG","QAT","POL","AZE","SEY","GEO","MAR","SEN","UZB","CZE","AUS","EGY","GBR","POL","HUN","LTU","IRI","CAN","HUN","USA","NIG","EGY","IOA","ITA","GHA","IOA","BAN","IOA","GHA","GAM"]
+          },
+          "sex": {
+            "type": "value",
+            "values": ["male","male","female","male","male","female","male","male","male","female","female","male","male","male","male","male","male","male","female","male","male","male","male","male","male","male","male","male","female","male","male","male","male","male","male","female","male","male","male","male","male","male","female","male","male","male","male","male","female","female","male","male","male","male","male","male","male","male","male","male","male","male","female","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male","male"]
+          },
+          "sport": {
+            "type": "value",
+            "values": ["athletics","boxing","athletics","wrestling","athletics","athletics","athletics","wrestling","wrestling","aquatics","fencing","football","athletics","hockey","athletics","athletics","football","football","shooting","athletics","cycling","athletics","cycling","athletics","equestrian","football","athletics","football","football","athletics","athletics","athletics","shooting","boxing","table tennis","rugby sevens","shooting","wrestling","athletics","athletics","athletics","wrestling","aquatics","boxing","athletics","athletics","shooting","triathlon","athletics","volleyball","athletics","cycling","aquatics","football","modern pentathlon","hockey","hockey","canoe","athletics","taekwondo","judo","shooting","judo","athletics","athletics","football","football","boxing","canoe","boxing","football","handball","badminton","boxing","aquatics","judo","athletics","aquatics","judo","athletics","aquatics","rowing","aquatics","handball","aquatics","basketball","volleyball","athletics","aquatics","volleyball","taekwondo","volleyball","aquatics","athletics","boxing","fencing","shooting","shooting","aquatics","athletics"]
+          },
+          "weight": {
+            "type": "value",
+            "values": [60,null,49,57,52,54,54,71,57,61,56,62,58,70,63,56,65,null,60,64,66,73,58,57,67,70,66,64,68,67,57,68,70,null,71,71,80,120,60,65,72,86,68,null,75,68,92,67,62,67,60,71,72,71,75,81,88,85,71,80,90,84,76,65,80,75,79,null,82,null,70,77,81,null,94,130,72,90,132,92,100,95,88,93,77,90,88,79,115,98,98,88,null,null,null,null,null,null,null,null]
+          }
+        }
+      }
+    }
+  ],
+  "actions": [
+    {
+      "plot": 0,
+      "interactor": 0,
+      "action": "brush",
+      "selections": [
+        {
+          "name": "query",
+          "value": [[65.61985019,135.1198502],[1.464380678,1.973142035]],
+          "predicate": "((\"weight\" BETWEEN 65.61985018726591 AND 135.1198501872659) AND (\"height\" BETWEEN 1.464380678395404 AND 1.9731420351862121))",
+          "rows": 6161
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 6161,
+            "summary": {
+              "height": {"type":"value","nulls":0,"min":1.5,"max":1.97,"sum":11173.12},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":4510,"female":1651}},
+              "weight": {"type":"value","nulls":0,"min":66,"max":135,"sum":491726}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.567650472,"max":1.626426162,"sum":3.194076634},
+              "n": {"type":"value","nulls":0,"min":1651,"max":4510,"sum":6161},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.001929366188,"max":0.003200599406,"sum":0.005129965594},
+              "ssx": {"type":"value","nulls":0,"min":145497.9624,"max":608257.7747,"sum":753755.7371},
+              "ssy": {"type":"value","nulls":0,"min":9.370067959,"max":25.07570723,"sum":34.44577519},
+              "x0": {"type":"value","nulls":0,"min":66,"max":66,"sum":132},
+              "x1": {"type":"value","nulls":0,"min":132,"max":135,"sum":267},
+              "xm": {"type":"value","nulls":0,"min":74.34282253,"max":81.81507761,"sum":156.1579001}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 0,
+      "action": "choose",
+      "selections": [{"name":"category","value":"aquatics","predicate":"(\"sport\" IN ('aquatics'))","rows":1445}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 1445,
+            "summary": {
+              "height": {"type":"value","nulls":49,"min":1.43,"max":2.21,"sum":2496.52},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":729,"female":716}},
+              "weight": {"type":"value","nulls":46,"min":39,"max":130,"sum":101150}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.357978881,"max":1.37138662,"sum":2.729365501},
+              "n": {"type":"value","nulls":0,"min":695,"max":701,"sum":1396},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.00574575761,"max":0.005947768082,"sum":0.01169352569},
+              "ssx": {"type":"value","nulls":0,"min":53417.86187,"max":94339.59201,"sum":147757.4539},
+              "ssy": {"type":"value","nulls":0,"min":3.918822446,"max":5.743317832,"sum":9.662140278},
+              "x0": {"type":"value","nulls":0,"min":39,"max":50,"sum":89},
+              "x1": {"type":"value","nulls":0,"min":125,"max":130,"sum":255},
+              "xm": {"type":"value","nulls":0,"min":62.26043165,"max":82.20827389,"sum":144.4687055}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 1,
+      "action": "choose",
+      "selections": [{"name":"category","value":"female","predicate":"(\"sex\" IN ('female'))","rows":5205}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 5205,
+            "summary": {
+              "height": {"type":"value","nulls":139,"min":1.21,"max":2.03,"sum":8612.12},
+              "sex": {"type":"value","nulls":0,"distinct":1,"common":{"female":5205}},
+              "weight": {"type":"value","nulls":199,"min":31,"max":150,"sum":313598}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 1,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.381575506,"max":1.381575506,"sum":1.381575506},
+              "n": {"type":"value","nulls":0,"min":4996,"max":4996,"sum":4996},
+              "sex": {"type":"value","nulls":0,"distinct":1,"common":{"female":1}},
+              "slope": {"type":"value","nulls":0,"min":0.005086799744,"max":0.005086799744,"sum":0.005086799744},
+              "ssx": {"type":"value","nulls":0,"min":624513.0144,"max":624513.0144,"sum":624513.0144},
+              "ssy": {"type":"value","nulls":0,"min":38.82268439,"max":38.82268439,"sum":38.82268439},
+              "x0": {"type":"value","nulls":0,"min":31,"max":31,"sum":31},
+              "x1": {"type":"value","nulls":0,"min":150,"max":150,"sum":150},
+              "xm": {"type":"value","nulls":0,"min":62.62810248,"max":62.62810248,"sum":62.62810248}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 2,
+      "action": "type",
+      "selections": [{"name":"query","value":"a","predicate":"contains(lower(\"name\"), lower('a'))","rows":10136}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "data": {
+            "rows": 10136,
+            "summary": {
+              "height": {"type":"value","nulls":285,"min":1.21,"max":2.18,"sum":17377.13},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"male":5452,"female":4684}},
+              "weight": {"type":"value","nulls":581,"min":31,"max":170,"sum":686036}
+            }
+          }
+        },
+        {
+          "plot": 0,
+          "mark": 1,
+          "data": {
+            "rows": 2,
+            "summary": {
+              "intercept": {"type":"value","nulls":0,"min":1.378828221,"max":1.477648544,"sum":2.856476765},
+              "n": {"type":"value","nulls":0,"min":4495,"max":5043,"sum":9538},
+              "sex": {"type":"value","nulls":0,"distinct":2,"common":{"female":1,"male":1}},
+              "slope": {"type":"value","nulls":0,"min":0.004306029008,"max":0.005133665224,"sum":0.009439694232},
+              "ssx": {"type":"value","nulls":0,"min":548256.7306,"max":1216115.077,"sum":1764371.808},
+              "ssy": {"type":"value","nulls":0,"min":34.68814674,"max":50.60633742,"sum":85.29448416},
+              "x0": {"type":"value","nulls":0,"min":31,"max":39,"sum":70},
+              "x1": {"type":"value","nulls":0,"min":143,"max":170,"sum":313},
+              "xm": {"type":"value","nulls":0,"min":62.52591769,"max":80.06742019,"sum":142.5933379}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "input": 3,
+      "action": "point at",
+      "selections": [
+        {
+          "name": "hover",
+          "value": [["A Jesus Garcia","ESP","male",1.72,64,"athletics"]],
+          "predicate": "((\"name\", \"nationality\", \"sex\", \"height\", \"weight\", \"sport\") IN (('A Jesus Garcia', 'ESP', 'male', 1.72, 64, 'athletics')))",
+          "rows": 1
+        }
+      ],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 2,
+          "data": {
+            "rows": 1,
+            "summary": {
+              "height": {"type":"value","nulls":0,"min":1.72,"max":1.72,"sum":1.72},
+              "sex": {"type":"value","nulls":0,"distinct":1,"common":{"male":1}},
+              "weight": {"type":"value","nulls":0,"min":64,"max":64,"sum":64}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

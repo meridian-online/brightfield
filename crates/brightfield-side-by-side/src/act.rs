@@ -1,0 +1,571 @@
+//! Do in Brightfield what the capture did in Mosaic, with the same values, and
+//! compare the rows each selection keeps and the marks it changes.
+
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::{AxisExtent, NavigationExtent, SqlPredicate};
+use brightfield_render::channel::Channel;
+use brightfield_render::scale::Scale;
+use brightfield_shell::pick::{as_value, Pick};
+use brightfield_shell::pipeline::{Composed, GestureBinding, LiveDashboard, PlotHandle};
+use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
+use brightfield_spec::ast::{declared_table, MarkData, SpecValue};
+use brightfield_sql::collect_marks;
+use brightfield_sql::ir::ScalarValue;
+use serde_json::Value;
+
+use crate::compare::{cells, columns, pairs, Difference};
+use crate::encode::{self, Encoded};
+use crate::output::{same_value, text, Action, Mark, Output};
+
+/// What Brightfield does for one action.
+enum Doing {
+    /// The interactions, and the predicate whose rows are counted.
+    Apply(Vec<Interaction>, Option<SqlPredicate>),
+    /// Nothing, and why.
+    Unable(String),
+}
+
+/// Take each action in turn, putting the example back between them.
+///
+/// # Errors
+///
+/// When the example does not compose again once an action is undone.
+pub fn interactions(
+    dash: &mut LiveDashboard,
+    composed: &Composed,
+    mosaic: &Output,
+) -> Result<Vec<Difference>, String> {
+    let mut out = Vec::new();
+    let plots = encode::marks_by_plot(dash.spec());
+    let opened = all_marks(dash, composed);
+    for action in mosaic.actions.iter().filter(|a| a.left_out.is_none()) {
+        let at = place(action, mosaic);
+        let doing = match (action.plot, action.interactor, action.legend, action.input) {
+            (Some(p), Some(_), _, _) => gesture(
+                action,
+                composed
+                    .plots
+                    .iter()
+                    .find(|h| Some(&h.path) == plots.get(p).map(|x| &x.0)),
+            ),
+            (Some(p), _, Some(_), _) => legend(action, dash, plots.get(p).map(|x| x.0.as_str())),
+            (_, _, _, Some(_)) => input(action, composed),
+            _ => Doing::Unable("no such place".to_string()),
+        };
+        let (doing, counted) = match doing {
+            Doing::Apply(doing, counted) => (doing, counted),
+            Doing::Unable(why) => {
+                out.push(Difference::new(4, at, took_place(action), why));
+                continue;
+            }
+        };
+        if let (Some(predicate), Some(rows)) =
+            (&counted, action.selections.first().and_then(|s| s.rows))
+        {
+            let source = action
+                .plot
+                .and_then(|p| plots.get(p))
+                .and_then(|(_, marks)| table(dash, marks, action.interactor.is_some()));
+            match source
+                .ok_or_else(|| "no table to count".to_string())
+                .and_then(|t| count(dash, &t, predicate))
+            {
+                Ok(ours) if ours == rows => {}
+                Ok(ours) => out.push(Difference::new(
+                    4,
+                    format!("{at}, rows selected"),
+                    rows.to_string(),
+                    ours.to_string(),
+                )),
+                Err(e) => out.push(Difference::new(
+                    4,
+                    format!("{at}, rows selected"),
+                    rows.to_string(),
+                    encode::first_line(&e),
+                )),
+            }
+        }
+        let undo: Vec<Interaction> = doing.iter().filter_map(|d| undone(dash, d)).collect();
+        let mut after = None;
+        for step in doing {
+            match dash.apply(step) {
+                Ok(c) => after = Some(c),
+                Err(e) => {
+                    after = None;
+                    out.push(Difference::new(
+                        4,
+                        &at,
+                        took_place(action),
+                        format!("refused: {e}"),
+                    ));
+                    break;
+                }
+            }
+        }
+        if matches!(action.action.as_str(), "pan" | "zoom") {
+            if let Some(after) = after {
+                let path = action.plot.and_then(|p| plots.get(p)).map(|p| &p.0);
+                let plot = after.plots.iter().find(|h| Some(&h.path) == path);
+                moved(&at, action, plot, &mut out);
+            }
+        } else if let Some(after) = after {
+            let now = all_marks(dash, &after);
+            changes(&at, action, mosaic, &plots, &opened, &now, &mut out);
+        }
+        for step in undo {
+            dash.apply(step)?;
+        }
+    }
+    Ok(out)
+}
+
+fn all_marks(dash: &mut LiveDashboard, composed: &Composed) -> Vec<Encoded> {
+    let n = collect_marks(dash.spec()).len();
+    (0..n).map(|i| encode::mark(dash, composed, i)).collect()
+}
+
+/// A pan or a zoom changes no row in Mosaic, which draws them all and clips.
+/// Brightfield reads the rows in view, so the axes are what is compared.
+fn moved(at: &str, action: &Action, plot: Option<&PlotHandle>, out: &mut Vec<Difference>) {
+    let ours = plot.map(encode::scales).unwrap_or_default();
+    let ends = action.selections.iter().filter_map(|s| numbers(&s.value));
+    for (axis, ends) in ["x", "y"].into_iter().zip(ends) {
+        let mine = ours.get(axis).map(|s| s.domain.clone()).unwrap_or_default();
+        // A selection's value does not say whether it is an instant; the axis does.
+        let time = mine.iter().any(Value::is_i64);
+        let ends = ends.map(|v| {
+            if time {
+                Value::from(v.round() as i64)
+            } else {
+                Value::from(v)
+            }
+        });
+        let same = mine.len() == 2 && mine.iter().zip(&ends).all(|(a, b)| same_value(a, b));
+        if !same {
+            out.push(Difference::new(
+                4,
+                format!("{at}, {axis} in view"),
+                ends.iter().map(text).collect::<Vec<_>>().join(" to "),
+                mine.iter().map(text).collect::<Vec<_>>().join(" to "),
+            ));
+        }
+    }
+}
+
+/// Each mark Mosaic changed must hold the same new rows, and each it left alone
+/// must be as it opened.
+fn changes(
+    at: &str,
+    action: &Action,
+    mosaic: &Output,
+    plots: &[(String, Vec<usize>)],
+    opened: &[Encoded],
+    now: &[Encoded],
+    out: &mut Vec<Difference>,
+) {
+    for (p, (theirs, (_, marks))) in mosaic.plots.iter().zip(plots).enumerate() {
+        for (m, (opening, index)) in theirs.marks.iter().zip(marks).enumerate() {
+            let (was, is) = (&opened[*index], &now[*index]);
+            // A mark that never drew is already a difference in the encoding.
+            if was.not_drawn.is_some() {
+                continue;
+            }
+            let at = format!("{at}, plot {} mark {} ({})", p + 1, m + 1, was.kind);
+            let changed = action.changed.iter().find(|c| c.plot == p && c.mark == m);
+            let moved = was.columns != is.columns
+                || was.constants != is.constants
+                || was.counts != is.counts
+                || is.not_drawn.is_some();
+            match changed {
+                None if moved => out.push(Difference::new(4, at, "as it opened", summed(is))),
+                None => {}
+                Some(_) if !moved => out.push(Difference::new(4, at, "changed", "as it opened")),
+                Some(c) => {
+                    let now = Mark {
+                        channels: opening.channels.clone(),
+                        ..opening.clone()
+                    };
+                    let mut found = Vec::new();
+                    match (&c.grid, &c.data) {
+                        (Some(grid), Some(d)) => cells(4, &at, &now, grid, d, is, &mut found),
+                        (None, Some(d)) => {
+                            found = columns(4, &at, &now, d, is);
+                            if found.is_empty() {
+                                pairs(4, &at, &now, d, is, &mut found);
+                            }
+                        }
+                        (_, None) => {}
+                    }
+                    for (name, value) in &c.channels {
+                        let mine = is.constants.get(name);
+                        if value.column.is_none()
+                            && !mine.is_some_and(|v| same_value(v, &value.value))
+                        {
+                            let mine = mine.map_or_else(|| "not read".to_string(), text);
+                            found.push(Difference::new(
+                                4,
+                                format!("{at}, {name}"),
+                                text(&value.value),
+                                mine,
+                            ));
+                        }
+                    }
+                    out.extend(found);
+                }
+            }
+        }
+    }
+}
+
+fn summed(e: &Encoded) -> String {
+    e.not_drawn
+        .clone()
+        .unwrap_or_else(|| format!("changed, {} rows", e.rows))
+}
+
+/// Where an action happens, in words.
+fn place(action: &Action, mosaic: &Output) -> String {
+    let n = |i: Option<usize>| i.map_or(0, |i| i + 1);
+    if let Some(i) = action.input {
+        let kind = mosaic.inputs.get(i).map_or("", |w| w.kind.as_str());
+        return format!("input {} ({kind}), {}", i + 1, action.action);
+    }
+    let part = if action.legend.is_some() {
+        "legend"
+    } else {
+        "interactor"
+    };
+    format!(
+        "plot {}, {part} {}, {}",
+        n(action.plot),
+        n(action.legend.or(action.interactor)),
+        action.action
+    )
+}
+
+/// What the action did in Mosaic.
+fn took_place(action: &Action) -> String {
+    let set: Vec<String> = action
+        .selections
+        .iter()
+        .map(|s| {
+            format!(
+                "${} is {}",
+                s.name.as_deref().unwrap_or("selection"),
+                text(&s.value)
+            )
+        })
+        .collect();
+    if set.is_empty() {
+        action.action.clone()
+    } else {
+        set.join(", ")
+    }
+}
+
+fn numbers(v: &Value) -> Option<[f64; 2]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])
+}
+
+/// A bound in the units an axis's column holds.
+fn bound(scale: Option<&Scale>, v: f64) -> ScalarValue {
+    match scale {
+        Some(Scale::Time { .. }) => ScalarValue::TimestampMicros((v * 1000.0).round() as i64),
+        _ => ScalarValue::Float(v),
+    }
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn interval(
+    plot: &PlotHandle,
+    field: Option<&ChannelField>,
+    axis: Channel,
+    ends: [f64; 2],
+) -> Option<SqlPredicate> {
+    let scale = plot.scales.get(axis);
+    Some(SqlPredicate::Interval {
+        column: field?.clause(quote),
+        lo: bound(scale, ends[0].min(ends[1])),
+        hi: bound(scale, ends[0].max(ends[1])),
+        meta: None,
+    })
+}
+
+/// A brush, click, hover, region or pan on a plot, through the binding the
+/// window acts on.
+fn gesture(action: &Action, plot: Option<&PlotHandle>) -> Doing {
+    let Some(plot) = plot else {
+        return Doing::Unable("its plot is not drawn".to_string());
+    };
+    if matches!(action.action.as_str(), "pan" | "zoom") {
+        return navigate(action, plot);
+    }
+    let answers = |binding: &&GestureBinding| match action.action.as_str() {
+        "click" => matches!(
+            binding.kind,
+            BrushKind::Point | BrushKind::PointX | BrushKind::PointY | BrushKind::Shape
+        ),
+        "point at" => matches!(binding.kind, BrushKind::Nearest(_)),
+        "sweep over" => binding.kind == BrushKind::Region,
+        _ => matches!(
+            binding.kind,
+            BrushKind::IntervalX | BrushKind::IntervalY | BrushKind::IntervalXY
+        ),
+    };
+    let mut answering = plot.gestures.iter().filter(answers).peekable();
+    let Some(first) = answering.peek().copied() else {
+        return Doing::Unable("no gesture on the plot".to_string());
+    };
+    let Some(selection) = action.selections.first() else {
+        return Doing::Unable("nothing selected".to_string());
+    };
+    let Some(binding) = answering.find(|b| selection.name.as_deref() == Some(b.selection.as_str()))
+    else {
+        return Doing::Unable(format!("the plot's gesture writes ${}", first.selection));
+    };
+    if let Some(pick) = &binding.pick {
+        return picked(binding, pick, &selection.value);
+    }
+    let (needs_x, needs_y) = match binding.kind {
+        BrushKind::IntervalX => (true, false),
+        BrushKind::IntervalY => (false, true),
+        BrushKind::IntervalXY => (true, true),
+        _ => (false, false),
+    };
+    if (needs_x && binding.x_field.is_none()) || (needs_y && binding.y_field.is_none()) {
+        return Doing::Unable("the gesture has no column to filter by".to_string());
+    }
+    match predicate(binding, plot, &selection.value) {
+        Some(p) => select(&binding.selection, &binding.contributor, p),
+        None => Doing::Unable(format!("a {:?} gesture takes no such value", binding.kind)),
+    }
+}
+
+/// A click, a hover or a region that picks the element Mosaic picked: the row
+/// its mark drew that holds the same values.
+fn picked(binding: &GestureBinding, pick: &Pick, value: &Value) -> Doing {
+    // A selection holds a list of rows, and the capture picked one. A plain
+    // value is held bare.
+    let row = value.get(0).unwrap_or(value);
+    let wanted: Vec<&Value> = match row.as_array() {
+        Some(values) => values.iter().collect(),
+        None => vec![row],
+    };
+    // Read from the mark's own columns, which hold a date as the capture does,
+    // where the picked value is the text DuckDB compares with one.
+    let columns: Option<Vec<Vec<Value>>> = pick.mark.as_ref().and_then(|mark| {
+        let column = |name: &str| mark.rows.column_by_name(name).map(encode::values);
+        let fields = pick.source.fields.iter();
+        fields.map(|field| column(&field.column)).collect()
+    });
+    let Some(columns) = columns.filter(|c| c.len() == wanted.len()) else {
+        return Doing::Unable("its mark drew no such column".to_string());
+    };
+    let rows = columns.first().map_or(0, Vec::len);
+    let same = |row: &usize| {
+        let ours = columns.iter().map(|column| &column[*row]);
+        ours.zip(&wanted).all(|(a, b)| same_value(a, b))
+    };
+    let Some(tuple) = (0..rows).find(same).and_then(|row| pick.row(row)) else {
+        return Doing::Unable("no row its mark drew holds the value".to_string());
+    };
+    if pick.source.to_value {
+        let set = Interaction::SetParam {
+            name: binding.selection.clone(),
+            value: as_value(&tuple),
+        };
+        return Doing::Apply(vec![set], None);
+    }
+    select(
+        &binding.selection,
+        &binding.contributor,
+        pick.clause(vec![tuple]),
+    )
+}
+
+fn select(name: &str, contributor: &ComponentPath, predicate: SqlPredicate) -> Doing {
+    let step = Interaction::Select {
+        name: name.to_string(),
+        contributor: contributor.clone(),
+        predicate: predicate.clone(),
+    };
+    Doing::Apply(vec![step], Some(predicate))
+}
+
+fn predicate(binding: &GestureBinding, plot: &PlotHandle, value: &Value) -> Option<SqlPredicate> {
+    match binding.kind {
+        BrushKind::IntervalX => {
+            interval(plot, binding.x_field.as_ref(), Channel::X, numbers(value)?)
+        }
+        BrushKind::IntervalY => {
+            interval(plot, binding.y_field.as_ref(), Channel::Y, numbers(value)?)
+        }
+        BrushKind::IntervalXY => Some(SqlPredicate::And(vec![
+            interval(
+                plot,
+                binding.x_field.as_ref(),
+                Channel::X,
+                numbers(value.get(0)?)?,
+            )?,
+            interval(
+                plot,
+                binding.y_field.as_ref(),
+                Channel::Y,
+                numbers(value.get(1)?)?,
+            )?,
+        ])),
+        _ => None,
+    }
+}
+
+/// A legend's one value, which the capture holds inside its row.
+fn point(field: Option<&ChannelField>, value: &Value) -> Option<SqlPredicate> {
+    let mut v = value;
+    while let Some(inner) = v.get(0) {
+        v = inner;
+    }
+    let value = v
+        .as_f64()
+        .map_or_else(|| ScalarValue::Text(text(v)), ScalarValue::Float);
+    Some(SqlPredicate::Point {
+        column: field?.clause(quote),
+        values: vec![value],
+        meta: None,
+    })
+}
+
+/// A pan or a zoom, as the frame it leaves in view.
+fn navigate(action: &Action, plot: &PlotHandle) -> Doing {
+    let mut ends = action.selections.iter().filter_map(|s| numbers(&s.value));
+    let axis = |column: Option<&String>, ends: Option<[f64; 2]>| {
+        let ([a, b], column) = (ends?, column?);
+        Some(AxisExtent::new(column, a.min(b), a.max(b)))
+    };
+    let x = axis(plot.x_column.as_ref(), ends.next());
+    let y = axis(plot.y_column.as_ref(), ends.next());
+    if x.is_none() && y.is_none() {
+        return Doing::Unable("the plot does not pan or zoom".to_string());
+    }
+    let extent = NavigationExtent { x, y };
+    Doing::Apply(
+        vec![Interaction::Navigate {
+            plot: ComponentPath(plot.path.clone()),
+            extent,
+        }],
+        None,
+    )
+}
+
+/// A click on a legend's swatch.
+fn legend(action: &Action, dash: &LiveDashboard, plot: Option<&str>) -> Doing {
+    let bindings = build_legend_bindings(dash.spec(), &mut Vec::new());
+    let Some(binding) = bindings
+        .iter()
+        .find(|b| Some(b.plot_path.0.as_str()) == plot)
+    else {
+        return Doing::Unable("the legend selects nothing".to_string());
+    };
+    if action.action != "click" {
+        return Doing::Unable(format!("a legend takes no {}", action.action));
+    }
+    let field = ChannelField::Column(binding.colour_column.clone());
+    match action
+        .selections
+        .first()
+        .and_then(|s| point(Some(&field), &s.value))
+    {
+        Some(p) => select(&binding.selection, &binding.plot_path, p),
+        None => Doing::Unable("nothing selected".to_string()),
+    }
+}
+
+/// A widget, when the window draws a control for what it writes.
+fn input(action: &Action, composed: &Composed) -> Doing {
+    let Some(selection) = action.selections.first() else {
+        return Doing::Unable("nothing selected".to_string());
+    };
+    let name = selection.name.clone().unwrap_or_default();
+    if composed.params.iter().any(|c| c.name == name) {
+        let Some(v) = selection.value.as_f64() else {
+            return Doing::Unable("the slider takes a number".to_string());
+        };
+        let set = Interaction::SetParam {
+            name,
+            value: SpecValue::Float(v),
+        };
+        return Doing::Apply(vec![set], None);
+    }
+    if let Some(control) = composed.intervals.iter().find(|c| c.selection == name) {
+        let value = numbers(&selection.value)
+            .map(|[_, hi]| hi)
+            .or_else(|| selection.value.as_f64());
+        if let Some(v) = value {
+            return Doing::Apply(vec![control.interaction(v)], None);
+        }
+    }
+    Doing::Unable("no control drawn".to_string())
+}
+
+/// What puts an interaction back.
+fn undone(dash: &LiveDashboard, step: &Interaction) -> Option<Interaction> {
+    Some(match step {
+        Interaction::Select {
+            name, contributor, ..
+        } => Interaction::ClearSelect {
+            name: name.clone(),
+            contributor: contributor.clone(),
+        },
+        Interaction::SetParam { name, .. } => match dash.spec().params.get(name)? {
+            brightfield_spec::ast::ParamNode::Value(value) => Interaction::SetParam {
+                name: name.clone(),
+                value: value.clone(),
+            },
+            brightfield_spec::ast::ParamNode::Selection(_) => return None,
+        },
+        Interaction::Navigate { plot, .. } => Interaction::Navigate {
+            plot: plot.clone(),
+            extent: NavigationExtent::default(),
+        },
+        Interaction::ClearSelect { .. } => return None,
+    })
+}
+
+/// The table one of these marks draws from: the last that reads one for an
+/// interactor, which acts on the mark written before it, and else the first. A
+/// map's earthquakes are drawn over its land, and a region picks earthquakes.
+fn table(dash: &LiveDashboard, marks: &[usize], by_interactor: bool) -> Option<String> {
+    let all = collect_marks(dash.spec());
+    let mut tables = marks.iter().filter_map(|i| match &all[*i].data {
+        Some(MarkData::From { source, .. }) => {
+            Some(declared_table(source, &dash.spec().params).to_string())
+        }
+        _ => None,
+    });
+    if by_interactor {
+        tables.next_back()
+    } else {
+        tables.next()
+    }
+}
+
+fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<u64, String> {
+    let sql = format!(
+        "SELECT count(*) AS n FROM {} WHERE {predicate}",
+        quote(table)
+    );
+    let batches = dash
+        .region_reader()?
+        .query(&sql)
+        .map_err(|e| e.to_string())?;
+    let n = batches
+        .first()
+        .and_then(|b| b.columns().first())
+        .map(encode::values);
+    n.and_then(|v| v.first().and_then(Value::as_f64))
+        .map(|n| n as u64)
+        .ok_or_else(|| "no count".to_string())
+}

@@ -1,0 +1,60 @@
+{
+  "example": "aeromagnetic-survey",
+  "mosaic": "0.36.0",
+  "plots": [
+    {
+      "marks": [
+        {
+          "type": "image",
+          "class": "RasterMark",
+          "channels": {
+            "x": {"column":"LONGITUDE","expression":"\"LONGITUDE\""},
+            "y": {"column":"LATITUDE","expression":"\"LATITUDE\""},
+            "fill": {"column":"fill","expression":"max(\"MAG_IGRF90\")"}
+          },
+          "grid": {"counts":false,"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
+          "data": {
+            "rows": 202300,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":579,"sum":58532433},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":349,"sum":35320034},
+              "value": {"type":"value","nulls":0,"min":-161,"max":414,"sum":2702914}
+            }
+          }
+        }
+      ],
+      "scales": {
+        "x": {"type":"linear","time":false,"domain":[-2.4393,-0.47497]},
+        "y": {"type":"linear","time":false,"domain":[51.68949,52.60503]},
+        "color": {"type":"diverging","time":false,"domain":[-414,414]}
+      }
+    }
+  ],
+  "inputs": [
+    {"kind":"menu","as":"interp","options":["none","nearest","barycentric","random-walk"]},
+    {"kind":"slider","as":"blur","min":0,"max":100}
+  ],
+  "actions": [
+    {
+      "input": 0,
+      "action": "choose",
+      "selections": [{"name":"interp","value":"none"}],
+      "changed": [
+        {
+          "plot": 0,
+          "mark": 0,
+          "grid": {"counts":false,"bins":[580,350],"x":[-2.4393,-0.47497],"y":[51.68949,52.60503]},
+          "data": {
+            "rows": 4001,
+            "summary": {
+              "cell_x": {"type":"value","nulls":0,"min":0,"max":579,"sum":1175355},
+              "cell_y": {"type":"value","nulls":0,"min":0,"max":349,"sum":715325},
+              "value": {"type":"value","nulls":0,"min":-161,"max":414,"sum":53841}
+            }
+          }
+        }
+      ]
+    },
+    {"input":1,"action":"move to","selections":[{"name":"blur","value":50}],"changed":[]}
+  ]
+}

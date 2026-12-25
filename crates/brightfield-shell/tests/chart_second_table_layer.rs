@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use brightfield_protocol::Flow;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::OUTLINE;
 use brightfield_shell::shelf::Binding;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -185,7 +186,7 @@ impl Window {
 }
 
 #[test]
-fn single_table_protocol_draws_no_layer_strip() {
+fn a_one_table_protocol_offers_its_own_table_for_a_layer() {
     let dir = std::env::temp_dir().join(format!("bf-single-layer-strip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
@@ -196,9 +197,17 @@ fn single_table_protocol_draws_no_layer_strip() {
     win.app.open_queue().ask_verb("show-chart");
     win.settle();
     assert!(win.app.shelf_drawn().is_some(), "shelf band draws");
+    let add = win
+        .app
+        .shelf_layer_strip_drawn()
+        .and_then(|strip| strip.add_layer)
+        .expect("+ Add layer is drawn over the Protocol's one table");
+    win.click(add.center());
+    let choices = win.app.add_layer_choices().expect("the sheet opened");
+    assert_eq!(choices.len(), 1, "{choices:?}");
     assert!(
-        win.app.shelf_layer_strip_drawn().is_none(),
-        "single-table Protocol must not draw a layer strip"
+        choices[0].starts_with("solo \u{b7} on this chart"),
+        "{choices:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -227,31 +236,28 @@ fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
     );
     win.settle();
 
-    // The layer strip is visible because the Protocol has two tables.
     let strip = win
         .app
         .shelf_layer_strip_drawn()
-        .expect("layer strip drawn on multi-table Protocol")
+        .expect("layer strip drawn")
         .clone();
     let add_rect = strip.add_layer.expect("+ Add layer button drawn");
     assert_eq!(win.app.shelf_layers().len(), 1);
 
-    // Click `+ Add layer`: opens the Add layer modal listing only tables not
-    // yet on the chart (`benchmarks`, omitting `stores`).
+    // Click `+ Add layer`: opens the Add layer modal listing the chart's own
+    // table first and the other after it.
     win.click(add_rect.center());
     assert_eq!(win.app.open_overlay(), Some("add-layer"));
     let choices = win.app.add_layer_choices().expect("add-layer choices");
-    assert_eq!(
-        choices.len(),
-        1,
-        "only unlayered tables offered: {choices:?}"
-    );
+    assert_eq!(choices.len(), 2, "every table is offered: {choices:?}");
     assert!(
-        choices[0].starts_with("benchmarks"),
-        "second table should be offered: {choices:?}"
+        choices[0].starts_with("stores \u{b7} on this chart")
+            && choices[1].starts_with("benchmarks"),
+        "the chart's own table leads: {choices:?}"
     );
 
-    // Confirm with Enter -> adds a layer from `benchmarks` and activates layer 1.
+    // Step to the second and confirm with Enter -> adds a layer from `benchmarks` and activates layer 1.
+    win.press(egui::Key::ArrowDown);
     win.press(egui::Key::Enter);
     assert_eq!(win.app.open_overlay(), None);
     let layers = win.app.shelf_layers();
@@ -264,8 +270,8 @@ fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
         .expect("layer strip stays drawn with two layers");
     assert_eq!(strip_after.layers.len(), 2);
     assert!(
-        strip_after.add_layer.is_none(),
-        "+ Add layer hides once every Protocol table is on the chart"
+        strip_after.add_layer.is_some(),
+        "+ Add layer stays, as any table can be drawn again"
     );
 
     // Clicking the x cell on layer 1 opens `benchmarks`'s columns, NOT `stores`'s.
@@ -484,6 +490,60 @@ fn editing_a_saved_chart_to_add_a_second_table_layer_updates_graph_edges_on_save
         tables_after.contains(&&stores_id) && tables_after.contains(&&benchmarks_id),
         "saved chart node must gain edge from benchmarks after Save, got: {tables_after:?}"
     );
+}
+
+/// A column put on a channel from the Outline is the held table's, so it goes on
+/// a layer that reads that table, whichever layer the shelf is on, and is
+/// refused where the only layer left reads another.
+#[test]
+fn a_column_from_the_outline_goes_only_on_a_layer_that_reads_its_table() {
+    let fx = MultiTableFixture::create("outline_put", false, false);
+    let mut win = Window::open_data(&fx.csv);
+    let stores_id = win.table_id("stores");
+    let benchmarks_id = win.table_id("benchmarks");
+    assert!(win.app.open_draft(&win.ctx, &stores_id));
+    win.settle();
+    let chart_cell = win
+        .app
+        .four_square_specs()
+        .expect("four square")
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|y| !y.contains("vconcat:")))
+        .expect("chart suggestion");
+    assert!(win.app.pick_suggestion(&win.ctx, chart_cell));
+    win.settle();
+    assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
+    win.settle();
+    assert_eq!(win.app.shelf_active_layer(), 1);
+
+    let x = |win: &Window| win.app.shelf_band().expect("a band").channels().x.clone();
+    let put_x = |win: &mut Window, column: &str| {
+        win.app.chart_doc_mut().select_column(column);
+        win.settle();
+        assert_eq!(win.app.protocol_model().outline_column(), Some(column));
+        assert!(win.app.focus_pane(PaneKey::new(OUTLINE)));
+        win.settle();
+        win.press(egui::Key::Z);
+        win.press(egui::Key::X);
+    };
+
+    // With the shelf on `benchmarks`, the column goes on the layer of `stores`.
+    let benchmarks_x = x(&win);
+    put_x(&mut win, "store_name");
+    assert_eq!(x(&win), benchmarks_x, "the layer of benchmarks moved");
+    win.app.select_shelf_layer(0);
+    win.settle();
+    assert_eq!(x(&win), Binding::Column("store_name".to_string()));
+
+    // With the layer of `stores` gone, there is none for it to go on.
+    assert!(win.app.remove_shelf_layer(&win.ctx, 0));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 1);
+    let left = x(&win);
+    put_x(&mut win, "revenue");
+    assert_eq!(x(&win), left, "a column of stores went on benchmarks");
+    let fault = win.app.chart_doc().chart_fault().expect("a refusal");
+    assert!(fault.detail.contains("No layer of this chart"), "{fault:?}");
 }
 
 #[test]

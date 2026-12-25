@@ -9,6 +9,7 @@ use crate::support::operations;
 
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::operation_ui::draft::draft_model;
+use brightfield_shell::protocol::SpineRole;
 use operations::{runner, OpWindow};
 
 const SAMPLE: &str = "california_housing_sample.csv";
@@ -74,11 +75,15 @@ fn a_kept_draft_is_an_unsaved_step_at_the_spines_foot() {
     assert_eq!(kept[0].reads, [win.table()]);
     assert!(win.app.protocol_model().is_typed("h"));
     win.expand_spine();
-    assert!(
-        win.spine_labels().iter().any(|l| l == "Step h"),
-        "{:?}",
-        win.spine_labels()
-    );
+    // The step and the table it makes are one row, which says no file records
+    // the step.
+    let rows = win.rows();
+    let kept_row = rows
+        .iter()
+        .find(|r| r.label == "h")
+        .unwrap_or_else(|| panic!("no row for h: {:?}", win.spine_labels()));
+    assert_eq!(kept_row.role, SpineRole::Asset);
+    assert_eq!(kept_row.kind, "not recorded");
     // Its grid is in front, previewed by running arc's model.
     let columns = win.preview_columns();
     assert!(!columns.is_empty(), "the grid previews h");
@@ -150,10 +155,15 @@ fn remove_step_takes_a_kept_draft_back() {
     let on_table = hide(&win.table());
     keep(&mut win, "h", &on_table);
     win.select_made_by("h");
+    assert!(win.rows().iter().any(|r| r.label == "h"));
     win.d_d();
     assert!(win.kept().is_empty(), "{}", win.banners());
     assert!(!win.app.has_unsaved_work());
-    assert!(!win.spine_labels().iter().any(|l| l == "Step h"));
+    assert!(
+        !win.rows().iter().any(|r| r.label == "h"),
+        "{:?}",
+        win.spine_labels()
+    );
     assert_eq!(win.snapshot(), before);
 }
 

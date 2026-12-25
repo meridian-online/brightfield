@@ -64,12 +64,14 @@
 //! unsampled query supplies the value set, so a class the sample drops keeps
 //! its palette slot for the classes after it.
 //!
-//! It still **refuses** a plot with a band axis or a sequential ramp, and says
-//! which channel. Those domains are read off the rows that were drawn and the
-//! unsampled query's value set does not put them back — a band domain's order
-//! is where the marks are, and a ramp is anchored to the drawn extent — so the
-//! sampled render would place or colour a value differently from the complete
-//! one, under a notice that mentions only the dropped rows.
+//! A band axis keeps its order the same way, and a linear, logarithmic or
+//! stepped colour scale runs between the ends of the unsampled rows.
+//!
+//! It still **refuses** a plot when one of those could not be measured, when a
+//! sampled mark feeds a quantile colour scale, or when it has an opacity column
+//! or a radius column without both `rDomain` and `rRange`, and says which
+//! channel. The sampled render would draw a value differently from the complete
+//! one, under a notice that says only how many rows were drawn.
 //!
 //! # A degraded protocol render says so, on stderr
 //!

@@ -1,0 +1,10 @@
+- layer: 3
+  at: plot 1, mark 2 (lineY), y
+  mosaic: 1260 values, 59.4977 to 177.949, sum 144526
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 3 (lineY), y
+  mosaic: 1260 values, 62.2807 to 173.663, sum 144547
+  brightfield: not read
+  cause: channel-expressions

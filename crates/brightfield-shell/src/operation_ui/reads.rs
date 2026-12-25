@@ -752,22 +752,17 @@ fn read(
         };
         return answer(empty(), 0, 0, Vec::new(), Some(why));
     }
-    // `read-delimited`, `list-files`, and `read-columnar` read local paths,
-    // folders, or globs with no upstream table, so they preview on a bounded
-    // fresh in-memory connection (loading declared extensions before lock).
-    if matches!(
-        ask.request.long_name.as_str(),
-        "read-delimited" | "list-files" | "read-columnar"
-    ) {
-        let op = match ask.request.long_name.as_str() {
-            "read-delimited" => {
-                crate::generated::read_delimited_op(&model.model, source.protocol_dir())
-            }
-            "read-columnar" => {
-                crate::generated::read_columnar_op(&model.model, source.protocol_dir())
-            }
-            _ => crate::generated::list_files_op(&model.model, source.protocol_dir()),
-        };
+    // The file reads (`read-delimited`, `list-files`, `read-columnar` and the
+    // readers beside them) read local paths, folders, or globs with no
+    // upstream table, so they preview on a bounded fresh in-memory connection
+    // (loading declared extensions before lock). One that reads an address,
+    // or that Brightfield does not preview, says Run reads it.
+    if crate::generated::is_file_read(&ask.request.long_name) {
+        let op = crate::generated::file_read_op(
+            &ask.request.long_name,
+            &model.model,
+            source.protocol_dir(),
+        );
         if let PreviewOp::NotPreviewed(why) = op {
             return answer(empty(), 0, 0, Vec::new(), Some(why));
         }

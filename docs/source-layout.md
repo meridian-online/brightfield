@@ -27,7 +27,7 @@ A split preserves behaviour. It changes where code lives and nothing else: not w
 
 A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct in place of the run of positional arguments, because a call of nine positional arguments does not say which is which and the lint is right about it.
 
-- **The struct is named for what it carries** (`SideListConfig`, `ChartRowSpec`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
+- **The struct is named for what it carries** (`ComposeInputs`, `HeldTableContext`, `PaneContext`), is private to its module family, and borrows where the arguments were borrowed.
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
@@ -59,8 +59,10 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
 | `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
+| `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
+| `dashboard_add_sheet.rs` | Add to dashboard: the list of dashboards over the saved chart on the canvas, and adding the chart to the one taken or to a new one. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
@@ -71,6 +73,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
 | `join_workbench.rs` | The window's side of the collapsible Join Profile workbench: Model-edge and Grid draft/committed docking, async `JoinProfileWorker` polling, Spine warning marks, diagnostic tabs and read-only sub-grids, and schema-guarded in-place rewrites. |
 | `keys.rs` | The window's keys: keystroke tokens read as egui keys, the bindings of the navigation, grid and Versions families, and the handlers that take a command's key. |
+| `marks_sheet.rs` | The marks on the grid's rows in the window: their keys and commands, and the list that marks the rows shown or shows the marked ones. |
 | `menus.rs` | The menu bar: its rows read against what the window holds, and the commands chosen from a menu. |
 | `model_pane.rs` | The model pane of an own-files Protocol: its document and spine, its keys and actions, its rows in the grid, and its drawing. |
 | `node_move.rs` | The window moving to the node in focus: that node's rows opened in the chart document's session and the held table changed in place. |
@@ -79,6 +82,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `operation_host.rs` | The window's side of an operation: starting it, reading it as it is made, keeping it, dropping it, and saying what it needs. |
 | `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes and quick open. |
 | `panel_tiles.rs` | A dashboard's panel tiles: opening a tile over the grid and going back, saving the open panel, and reading the panels again after a reload or a run. |
+| `paste_sheet.rs` | Paste a table: the clipboard's text read as a table, the sheet that shows it, and adding it as a file and a source. |
 | `places.rs` | The places above the spine and the title band's place fields: their keys, verbs and tabs, and the Protocol's name and Location fields. |
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
 | `preview_run.rs` | A node no run has reached running on its own as a preview, one at a time, and the move that completes when it lands. |
@@ -86,6 +90,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `rails.rs` | The navigator rail, the right rail and the console: their widths and collapse, the inspector's sections, what an ask borrows of the right rail and gives back (`RailBeforeAsk`), and the extents a rail declares. |
 | `recents.rs` | Recents bookkeeping: the id a document is remembered under, and putting an own-files Protocol at the head of the list. |
 | `secret_gate.rs` | A run waiting for the secrets its steps read: the open-time check behind the canvas banner, the `arc secrets check --runnable` worker, and Secrets for this run ahead of the pack gate. |
+| `sink_edit.rs` | A saved step that writes a file, edited in place: which steps **Edit step** opens in an operation's form, the draft begun from the step's record, and its save through `arc operation update` with the credentials its destination takes. |
 | `ribbon.rs` | The ribbon in the window: its keys and verbs, the commands its selected tab lists, its command row, and the sentence a greyed command or refused key says. |
 | `run.rs` | Running a Protocol: what Run writes and starts, the runs the window waits on, the run state, and landing a finished run. |
 | `save.rs` | Saving: what Cmd+S saves, the unsaved work recorded through arc as steps, and taking on the Protocol the folder holds once written. |
@@ -105,7 +110,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 ## The one long function
 
-`MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
+`MeridianApp::draw` lives whole in `frame.rs`. It is the one long function left in the family, and most of `frame.rs`. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
 
 ## The column explorer's modules
 
@@ -129,6 +134,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
+| `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
@@ -151,6 +157,8 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 
 In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
+
+`crates/brightfield-render/src/pick.rs` answers what a point is on, what a rectangle touches and which row is nearest, over shapes alone. `crates/brightfield-shell/src/pick.rs` reads the values off the row it answers with and makes the clause (`docs/chart-interactions.md`).
 
 ## The engine crate's modules
 
@@ -275,7 +283,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 ## What is left to split
 
-No source file under `crates/*/src` is over 5,000 lines, and no `#[allow(clippy::too_many_arguments)]` attribute remains under `crates/*/src`.
+To list the source files over 5,000 lines, run `find crates -path '*/src/*' -name '*.rs' -exec wc -l {} + | awk '$1 > 5000 && $2 != "total"' | sort -rn`; to list the attributes, `grep -rn 'allow(clippy::too_many_arguments)' crates/*/src`. Each file or function they name is still to split or to group.
 
 ## Not done in a split
 

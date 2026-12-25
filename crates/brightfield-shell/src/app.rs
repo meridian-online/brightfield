@@ -86,7 +86,7 @@ use crate::watch::FileWatcher;
 
 use controls::CHART_PANE;
 pub use controls::{chart_registry, chart_registry_with, publish_item_ids, CHART, CONTROLS};
-pub use editor::{EditorDrawn, Making, PendingWork};
+pub use editor::{EditorDrawn, Making, PendingWork, SavedEdit};
 pub use interact::GRID_CONTRIBUTOR;
 pub use panes::{
     page_offset, plot_window_rect, AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, GridSort,
@@ -306,6 +306,16 @@ impl ExploratoryMove {
     }
 }
 
+/// The spec file of the chart a draft took the place of, kept on the document
+/// so the YAML editor can tell whose file it holds.
+pub(crate) struct BehindDraft {
+    /// The file the set-aside chart was composed from, or was saved to since.
+    path: std::path::PathBuf,
+    /// Whether the editor saved text into it since the chart was set aside,
+    /// while it is a generated file no Save has written to the Protocol.
+    text_saved: bool,
+}
+
 /// A chart document's chart, taken out while a draft is drawn in its place:
 /// what [`ChartDoc::unstash`] puts back.
 pub(crate) struct ChartStash {
@@ -490,6 +500,8 @@ pub struct ChartDoc {
     /// `grid_foot` and `PendingWork` on Save
     /// (`diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on_op`).
     pub(crate) ephemeral_grid_condition: Option<String>,
+    /// The marks on the rows of the table the grid is on ([`crate::row_marks`]).
+    pub(crate) row_marks: crate::row_marks::RowMarks,
     /// Set when the applied view has just become fully recorded, or a kept
     /// statement has been recorded, so the window takes on the Protocol the
     /// folder now holds; see [`Self::take_pending_settled`].
@@ -577,6 +589,11 @@ pub struct ChartDoc {
     /// it to a chart file of the Protocol's. Cleared by that Save, and whenever
     /// the document is replaced.
     generated_text_saved: bool,
+    /// The spec file of the chart a draft took the place of, while one has
+    /// ([`Self::stash`]). Cleared whenever the document is replaced, except by
+    /// the draft's own pages, which carry it
+    /// ([`Self::take_behind_draft`]).
+    behind_draft: Option<BehindDraft>,
     /// The next order stamp: one counter for kept statements and applied grid
     /// views, so what was made first can be recorded first.
     next_stamp: u64,
@@ -608,6 +625,10 @@ pub struct ChartDoc {
     /// ink to the origin the gesture latched instead of holding a second copy
     /// of the arithmetic to itself.
     pub gesture_ink: Option<egui::Rect>,
+    /// **The rectangles of the regions that stand**, in window space, as the
+    /// chart pane drew them on its last frame. Written on a GPU-free frame too,
+    /// for the reason [`Self::gesture_ink`] is.
+    pub region_ink: Vec<egui::Rect>,
     /// **Whether the hero's axes are click targets this frame.** The window
     /// clears it at the head of every frame and sets it when it has drawn the
     /// shelf band: an axis is a way into its settings only where the band is
@@ -968,6 +989,7 @@ impl ChartDoc {
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
             ephemeral_grid_condition: None,
+            row_marks: crate::row_marks::RowMarks::default(),
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -990,6 +1012,7 @@ impl ChartDoc {
             views_are_steps: true,
             unread_chart: None,
             generated_text_saved: false,
+            behind_draft: None,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -997,6 +1020,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             gesture_ink: None,
+            region_ink: Vec::new(),
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
@@ -1085,6 +1109,7 @@ impl ChartDoc {
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
             ephemeral_grid_condition: None,
+            row_marks: crate::row_marks::RowMarks::default(),
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1107,6 +1132,7 @@ impl ChartDoc {
             views_are_steps: true,
             unread_chart: None,
             generated_text_saved: false,
+            behind_draft: None,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -1114,6 +1140,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             gesture_ink: None,
+            region_ink: Vec::new(),
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
@@ -1275,9 +1302,11 @@ impl ChartDoc {
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
         self.ephemeral_grid_condition = None;
+        self.row_marks.clear();
         self.views_are_steps = true;
         self.unread_chart = None;
         self.generated_text_saved = false;
+        self.behind_draft = None;
         self.protocol_save = None;
         self.pending_settled = false;
         self.typed.clear();
@@ -1287,6 +1316,7 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.gesture_ink = None;
+        self.region_ink.clear();
         // …and the readout named a row of the replaced document's table. Left
         // standing it would sit over the incoming chart naming a house nobody
         // is pointing at.
@@ -1381,6 +1411,10 @@ impl ChartDoc {
         // A column kept while its page loads is the stashed chart's edit.
         self.settle_shelf_keep();
         self.cancel_shelf_load();
+        self.behind_draft = self.spec_path.clone().map(|path| BehindDraft {
+            path,
+            text_saved: false,
+        });
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -1415,7 +1449,11 @@ impl ChartDoc {
     }
 
     /// Put back the chart [`Self::stash`] took out, as a document opened anew.
+    ///
+    /// Text the editor saved into the chart's generated file meanwhile is its
+    /// unsaved work, in place of any version it was stepped back to.
     pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        let text_saved = self.text_saved_behind_draft();
         self.open(stash.composed);
         self.live = stash.live;
         self.spec_path = stash.spec_path;
@@ -1435,7 +1473,57 @@ impl ChartDoc {
         self.moved_spec_text = stash.moved_spec_text;
         self.draft_text = stash.draft_text;
         self.exploratory_moves = stash.chart_moves;
+        if text_saved {
+            self.note_generated_text_saved();
+        }
         self.wire_watch();
+    }
+
+    /// **Act on the chart `stash` holds as a Save of it would**: what a Save
+    /// reads and writes of a chart (its file, edits, undo and step back) is the
+    /// stashed chart's while `act` runs, and the draft's again after. Text the
+    /// editor saved behind the draft counts as the stashed chart's.
+    pub(crate) fn with_stashed<T>(
+        &mut self,
+        stash: &mut ChartStash,
+        act: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        // A column kept while its page loads is the draft's edit, so it lands
+        // before the draft's edits are put aside.
+        self.settle_shelf_keep();
+        let text_saved = self.text_saved_behind_draft();
+        self.swap_saved_parts(stash);
+        if text_saved {
+            self.note_generated_text_saved();
+        }
+        let out = act(self);
+        self.behind_draft = self.spec_path.clone().map(|path| BehindDraft {
+            path,
+            text_saved: text_saved && self.generated_text_saved,
+        });
+        self.swap_saved_parts(stash);
+        // A Save to a new file watched it; the document in view is the draft's.
+        self.wire_watch();
+        out
+    }
+
+    /// Exchange the parts of a chart a Save reads and writes with `stash`'s.
+    fn swap_saved_parts(&mut self, stash: &mut ChartStash) {
+        use std::mem::swap;
+        swap(&mut self.spec_path, &mut stash.spec_path);
+        swap(&mut self.unread_chart, &mut stash.unread_chart);
+        swap(
+            &mut self.generated_text_saved,
+            &mut stash.generated_text_saved,
+        );
+        swap(&mut self.protocol_tables, &mut stash.protocol_tables);
+        swap(&mut self.pending_edits, &mut stash.pending_edits);
+        swap(&mut self.stepped_back, &mut stash.stepped_back);
+        swap(&mut self.shelf_undo, &mut stash.shelf_undo);
+        swap(&mut self.plot_edit_undo, &mut stash.plot_edit_undo);
+        swap(&mut self.moved_spec_text, &mut stash.moved_spec_text);
+        swap(&mut self.draft_text, &mut stash.draft_text);
+        swap(&mut self.exploratory_moves, &mut stash.chart_moves);
     }
 
     /// **Take out the work this document holds for the Protocol**, its grid
@@ -1568,10 +1656,17 @@ impl ChartDoc {
     /// on ([`Self::mark_draft_edited`]), an applied grid view not yet
     /// recorded ([`Self::grid_view_unrecorded`]), a statement kept from the
     /// palette ([`Self::typed_steps`]), or a step removed from the spine
-    /// ([`Self::removing_steps`]). The one definition every reader of
+    /// ([`Self::removing_steps`]), or text the YAML editor saved into the
+    /// generated file of the chart a draft took the place of
+    /// (`text_saved_behind_draft`). The one definition every reader of
     /// *unsaved* shares.
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {
+        self.has_unsaved_work_in_view() || self.text_saved_behind_draft()
+    }
+
+    /// [`Self::has_unsaved_work`] without the chart a draft took the place of.
+    pub(crate) fn has_unsaved_work_in_view(&self) -> bool {
         self.has_unsaved_edit()
             || self.draft_edited
             || self.grid_view_unrecorded()

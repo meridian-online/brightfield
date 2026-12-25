@@ -388,7 +388,10 @@ fn the_readout_carries_the_stores_bounds_unrounded() {
     brush_x(&mut app, &ctx, 0, 0.25, 0.7);
 
     let line = readout(app.chart_doc()).expect("a committed brush is shown");
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -457,7 +460,10 @@ fn a_second_brush_replaces_the_line_the_first_one_left() {
          first one's clause, which is the failure nobody sees"
     );
 
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -660,6 +666,48 @@ fn a_highlight_selection_is_shown_as_held_not_as_filtering() {
     );
 }
 
+/// **A brush filters through a selection the file never declares**, the shape
+/// of Mosaic's overview and detail example: `$brush` is named by the overview's
+/// `as:` and the detail's `filterBy:` alone. The detail draws the brushed rows,
+/// the overview keeps all of its own, and no note says the name is undeclared.
+#[test]
+fn an_undeclared_brush_filters_the_detail() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("overview-detail.yaml");
+    let rows: String = (0..40)
+        .map(|t| format!("    - {{ t: {t}, v: {} }}\n", t % 7))
+        .collect();
+    std::fs::write(
+        &path,
+        format!(
+            "data:\n  walk:\n{rows}vconcat:\n\
+             - plot:\n\
+             \x20 - mark: areaY\n    data: {{ from: walk }}\n    x: t\n    y: v\n\
+             \x20 - select: intervalX\n    as: $brush\n\
+             \x20 width: 680\n  height: 200\n\
+             - plot:\n\
+             \x20 - mark: areaY\n    data: {{ from: walk, filterBy: $brush }}\n    x: t\n    y: v\n\
+             \x20 width: 680\n  height: 200\n"
+        ),
+    )
+    .expect("write the spec");
+    let analysis = brightfield_spec::analysis::analyse_spec(&spec_of(&path)).expect("analyses");
+    assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+
+    let mut app = live_window(&path);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(app.chart_doc_mut(), 1), 40, "at rest");
+    brush_x(&mut app, &ctx, 0, 0.3, 0.65);
+
+    let clause = clause_of(&readout(app.chart_doc()).expect("the brush is held"));
+    let brushed = rows_selected_by(&path, &clause, "brush", 1);
+    assert!((1..40).contains(&brushed), "{clause} selects {brushed}");
+    assert_eq!(mark_rows(app.chart_doc_mut(), 1), brushed, "the detail");
+    assert_eq!(mark_rows(app.chart_doc_mut(), 0), 40, "the overview");
+}
+
 // ---------------------------------------------------------------------------
 // 4. The empty and multi-contributor states
 // ---------------------------------------------------------------------------
@@ -762,6 +810,68 @@ fn two_contributors_to_one_selection_read_back_combined() {
         Some("$brush = (temp > 5 AND temp < 30)"),
         "the contributors are conjoined by the fixture's `select: crossfilter`"
     );
+}
+
+/// A view filtered by a selection the file never declares, beside the one whose
+/// brush publishes it. A highlight there reads another such selection.
+const UNDECLARED: &str = "
+data: { t: [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }] }
+hconcat:
+- plot:
+  - { mark: dot, data: { from: t, filterBy: $picked }, x: x, y: y }
+- plot:
+  - { mark: dot, data: { from: t }, x: x, y: y }
+  - { select: intervalX, as: $picked }
+  - { select: highlight, by: $lit }
+";
+
+/// An undeclared selection reads back as the clause its view was filtered by, and
+/// two brushes on it must both hold.
+#[test]
+fn an_undeclared_selection_reads_back_as_the_filter_its_view_ran() {
+    let mut doc = live_doc(UNDECLARED);
+    for (plot, clause) in [("root/hconcat[8]", "x > 1"), ("root/hconcat[9]", "x < 3")] {
+        doc.apply_interaction(Interaction::Select {
+            name: "picked".to_string(),
+            contributor: ComponentPath(plot.to_string()),
+            predicate: SqlPredicate::Expr(clause.to_string()),
+        });
+    }
+    assert_eq!(
+        doc.selection_sql().as_deref(),
+        Some("$picked = (x > 1 AND x < 3)")
+    );
+    assert_eq!(mark_rows(&mut doc, 0), 1);
+    let sql = emitted_chart_sql(
+        doc.live_coordinator().expect("live").session(),
+        &spec_of_str(UNDECLARED),
+        0,
+    );
+    assert!(sql.contains("x > 1 AND x < 3"), "{sql}");
+}
+
+/// The grid's `where` narrows a chart filtered by an undeclared selection, and
+/// leaves alone one that only highlights by it.
+#[test]
+fn the_grids_condition_reaches_an_undeclared_selection_a_view_is_filtered_by() {
+    let mut doc = live_doc(UNDECLARED);
+    let condition = |sql: Option<&str>| brightfield_engine::RowsView {
+        condition: sql.map(str::to_string),
+        ..Default::default()
+    };
+    doc.apply_grid_view(condition(Some("x > 2")));
+    assert_eq!(mark_rows(&mut doc, 0), 1);
+    let held = doc.live_coordinator().expect("live").session();
+    assert_eq!(
+        live_selections(held)
+            .iter()
+            .filter(|(_, clauses)| !clauses.is_empty())
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["picked"]
+    );
+    doc.apply_grid_view(condition(None));
+    assert_eq!(mark_rows(&mut doc, 0), 3);
 }
 
 /// The pane declares the readout on the LEADING end — what the reader came
@@ -936,7 +1046,10 @@ fn a_category_click_reads_back_as_the_clicked_values_own_equality() {
     // equality and NOT the OR chain several values would render as. The one
     // thing wrapped around it is `compile_selection`'s AND-of-one, exactly as
     // in the interval case.
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
     let held = app
         .chart_doc_mut()
         .live_coordinator()
@@ -979,6 +1092,39 @@ fn a_category_click_reads_back_as_the_clicked_values_own_equality() {
         Some("$pick = (\"region\" = 'East')"),
         "the readout did not follow the second click"
     );
+}
+
+/// Every interaction a plot declares hears the hand: a click is each toggle's, a
+/// sweep is the brush's, and none of the three replaces another's clause.
+#[test]
+fn three_interactions_in_one_plot_each_hold_their_own_clause() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("three.yaml");
+    std::fs::write(
+        &path,
+        "data:\n  t: [{ g: a, v: 4 }, { g: b, v: 6 }, { g: c, v: 5 }]\n\
+         plot:\n\
+         - { mark: barY, data: { from: t }, x: g, y: v }\n\
+         - { select: toggleX, as: $first }\n\
+         - { select: toggleX, as: $second }\n\
+         - { select: intervalY, as: $third }\n\
+         width: 400\nheight: 300\n",
+    )
+    .expect("written");
+    let mut app = live_window(&path);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    click_x(&mut app, &ctx, 0, 0.55);
+    assert_eq!(
+        readout(app.chart_doc()).as_deref(),
+        Some("$first = (\"g\" = 'b') \u{b7} $second = (\"g\" = 'b')")
+    );
+    brush_xy(&mut app, &ctx, 0, 0.4, 0.6);
+    let line = readout(app.chart_doc()).expect("three are held");
+    assert!(line.starts_with("$first = (\"g\" = 'b') \u{b7} $second = (\"g\" = 'b')"));
+    assert!(line.contains("$third = ((\"v\" >= "), "{line}");
 }
 
 /// **A second click on the same bar takes the cross-filter off.** The gesture
@@ -1145,22 +1291,13 @@ fn a_multi_value_point_reads_back_as_the_or_chain_it_emits() {
     );
 }
 
-/// **`$name = FALSE` is not reachable from a gesture** — the fact the
-/// `TRUE`-only guard in `LiveDashboard::selection_clauses` rests on, and the
-/// reason an empty `Point` is not filtered out there.
+/// **A click never holds an empty clause**, which reads `$pick = FALSE` and
+/// keeps no row. Every clause a click makes here carries one value, and a click
+/// on no bar at all clears the selection.
 ///
-/// A `Point` with no values renders as `FALSE`, so a readout could in principle
-/// rail `$pick = FALSE`. It cannot today, and this pins why: every point a
-/// click produces carries exactly one value, and a click that resolves nothing
-/// — past the last band, or before the first — dispatches no interaction at all
-/// rather than an empty clause, leaving the previous selection standing.
-///
-/// Only a pixel OUTSIDE the axis range resolves nothing. Band slots tile the
-/// range contiguously and `band_category` floors into them, ignoring the
-/// scale's `padding` — so a click in the visible gap between two bars still
-/// lands in the slot it falls in. That is why the click below is at 0.99.
-/// If a producer ever does hold an empty clause, this test goes red and the
-/// comment on the guard has to be revisited rather than quietly outlived.
+/// The guard in `LiveDashboard::selection_clauses` drops `TRUE` and keeps `FALSE`,
+/// so an empty clause would be shown. A region drawn over nothing does hold one, and is
+/// meant to: it asked for rows and none answer to it.
 #[test]
 fn a_point_gesture_can_never_hold_an_empty_clause() {
     let path = example("point-select-categorical.yaml");
@@ -1168,7 +1305,10 @@ fn a_point_gesture_can_never_hold_an_empty_clause() {
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, Vec::new());
     frame(&mut app, &ctx, Vec::new());
-    let contributor = app.chart_doc().composed.plots[0].path.clone();
+    let contributor = app.chart_doc().composed.plots[0].gestures[0]
+        .contributor
+        .0
+        .clone();
 
     for (at, region) in [(0.25, "North"), (0.55, "South"), (0.85, "East")] {
         click_x(&mut app, &ctx, 0, at);
@@ -1195,13 +1335,12 @@ fn a_point_gesture_can_never_hold_an_empty_clause() {
         );
     }
 
-    // A click on no band at all — past the right-hand end of the last bar — is
-    // not a selection of nothing. It is not a selection.
+    // A click past the last bar is on no bar, so it clears.
     click_x(&mut app, &ctx, 0, 0.99);
     assert_eq!(
         readout(app.chart_doc()).as_deref(),
-        Some("$pick = (\"region\" = 'East')"),
-        "a click that resolved no category disturbed the held selection"
+        None,
+        "a click on no bar clears the selection"
     );
 }
 

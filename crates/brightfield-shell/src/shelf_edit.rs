@@ -56,6 +56,7 @@
 //! the axis titles a projected plot does not draw may appear, which is the
 //! reload-from-disk gate's refusal and not this path's.
 
+mod own;
 mod summary;
 
 use std::fmt;
@@ -76,6 +77,8 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+pub use own::{put_label_layer, put_size_layer};
+pub(crate) use own::{LABEL_KEY, SIZE_KEY};
 pub(crate) use summary::holds_no_numbers;
 pub use summary::{
     axis_summary, put_summary, summary_word, AxisSummary, NO_SUMMARY, SUMMARY_STEPS,
@@ -110,6 +113,20 @@ pub enum ShelfRefusal {
         /// back to and so no none to set.
         counts_rows: bool,
     },
+    /// The chart cannot print this column's values as a label.
+    NotALabel(String),
+    /// The mark draws one figure a group, and the column put on its label has
+    /// many values a group.
+    LabelSplitsSummary,
+    /// This column, put on a dot's size, holds no numbers.
+    SizeNeedsNumbers(String),
+    /// Each dot stands for a group, and the column put on its size has many
+    /// values a group.
+    SizeSplitsSummary {
+        /// Whether the figure is a count of rows, which has no column to go
+        /// back to and so no none to set.
+        counts_rows: bool,
+    },
 }
 
 impl fmt::Display for ShelfRefusal {
@@ -122,6 +139,23 @@ impl fmt::Display for ShelfRefusal {
             ),
             ShelfRefusal::ColourSplitsSummary { counts_rows: false } => f.write_str(
                 "This chart draws one figure for each group, so it cannot be split by a colour column. Set the summary on its x or y to none first.",
+            ),
+            ShelfRefusal::NotALabel(name) => write!(
+                f,
+                "The chart cannot print {name} as a label. Choose a column of numbers, words or dates with no time."
+            ),
+            ShelfRefusal::LabelSplitsSummary => f.write_str(
+                "This chart draws one figure for each group, so its label can be a column of numbers or the column it is grouped by.",
+            ),
+            ShelfRefusal::SizeNeedsNumbers(name) => write!(
+                f,
+                "A dot is sized by a number, and {name} holds none. Choose a column of numbers."
+            ),
+            ShelfRefusal::SizeSplitsSummary { counts_rows: true } => f.write_str(
+                "This chart counts the rows in each group, so its dots cannot be sized by a column.",
+            ),
+            ShelfRefusal::SizeSplitsSummary { counts_rows: false } => f.write_str(
+                "This chart draws one figure for each group, so its dots cannot be sized by a column. Set the summary on its x or y to none first.",
             ),
             ShelfRefusal::AmbiguousColourLegend => f.write_str(
                 "This dashboard shows saved charts beside a colour legend that names no chart, so the chart shelf cannot move the legend. Say which chart the legend belongs to (`for:`) in the dashboard's file.",
@@ -195,9 +229,8 @@ pub struct RuleWritten {
     pub log_x: bool,
 }
 
-/// One editable layer on a plot's shelf: a single non-backdrop mark, or an
-/// adjacent ghost-and-highlighted pair reading the same table with the same
-/// mark kind.
+/// One editable layer on a plot's shelf: a single non-backdrop mark, or a
+/// ghost of a table's rows with the selected rows highlighted over it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShelfLayer {
     /// Ordinals among the plot's marks for the marks belonging to this layer.
@@ -216,8 +249,13 @@ pub(crate) fn mark_source_table(mark: &Mark) -> Option<&str> {
     }
 }
 
-/// The editable layers of `plot`, grouped by the table (`from:`) each mark reads
-/// in first-seen order.
+/// The editable layers of `plot`, one a mark, in the order they are drawn.
+///
+/// Two marks are one layer where the second is the selected rows (`filterBy:`)
+/// of the table whose every row the first draws: a ghost and the highlight over
+/// it, which the shelf edits as one mark. Any other two marks are two layers,
+/// though they read one table and hold the same columns, because a line over
+/// bars is edited apart from the bars whatever each of them draws.
 ///
 /// A leading automatic countries backdrop (`ordinal == 0` when another mark is
 /// present) is skipped so generated point maps do not expose the background
@@ -225,10 +263,7 @@ pub(crate) fn mark_source_table(mark: &Mark) -> Option<&str> {
 /// after existing marks stays visible and editable. Auxiliary marks without a
 /// named `from:` table (such as a `ruleY` with inline `data: [0]` or a `frame`)
 /// are omitted when at least one mark reads a named table, and grouped into one
-/// layer when no mark names a table. Marks reading the same table (such as a
-/// ghost-and-highlighted pair, or `lineY` + `dot` over one table) share one
-/// layer so single-table multi-mark plots keep whole-plot shelf editing, while
-/// marks reading a different table form separate layers.
+/// layer when no mark names a table.
 #[must_use]
 pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
     let marks = marks_of(plot);
@@ -246,12 +281,21 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
             continue;
         }
         let existing = match table.as_deref() {
-            Some(table_name) => layers.iter_mut().find(|layer| {
-                layer
-                    .table
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case(table_name))
-            }),
+            Some(table_name) => layers
+                .iter_mut()
+                .rfind(|layer| {
+                    layer
+                        .table
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(table_name))
+                })
+                .filter(|layer| {
+                    reads_selection(mark)
+                        && !layer
+                            .mark_ordinals
+                            .iter()
+                            .any(|&o| reads_selection(marks[o]))
+                }),
             None => layers.first_mut(),
         };
         if let Some(existing) = existing {
@@ -312,6 +356,21 @@ pub fn put_column_over(
     if !table.iter().any(|c| c.name == column) {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
+    own::with_labels_off(spec, plot, table, |spec| {
+        place_column(spec, plot, axis, column, table, old)
+    })
+}
+
+/// [`put_column_over`] for a `column` the table has, on a plot whose text marks
+/// have no label.
+fn place_column(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    axis: PlotAxis,
+    column: &str,
+    table: &[ColumnProfile],
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let channel = channel_key(axis);
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
@@ -424,6 +483,25 @@ pub fn put_column_layer(
     if !table.iter().any(|c| c.name == column) {
         return Err(ShelfRefusal::NoSuchColumn(column.to_string()));
     }
+    own::with_labels_off(spec, plot, table, |spec| {
+        place_column_on_layer(spec, plot, layer_index, axis, column, table, old)
+    })
+}
+
+/// [`put_column_layer`] for a `column` the table has, on a plot of more than
+/// one layer whose text marks have no label.
+fn place_column_on_layer(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    column: &str,
+    table: &[ColumnProfile],
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let layers = shelf_layers(target);
     let channel = channel_key(axis);
     let marks = marks_of(target);
     if marks.is_empty() {
@@ -1519,7 +1597,9 @@ pub fn offer_marks_for_layer(
 /// hexbin draws no literal ink, so a ghost retyped with it would stand as solid
 /// hexagons around the counted ones. A mark that becomes a bar over a number in
 /// `table` starts on the average, a summary or a bar order the new kind cannot
-/// draw comes out, and a summary it can draw stays. Asking for the kind the plot
+/// draw comes out, and a summary it can draw stays. A mark that becomes a text
+/// prints the figure it stood at, and one that stops being a text or a dot
+/// leaves its label or the column it was sized by. Asking for the kind the plot
 /// already carries yields no edits and leaves `spec` equal.
 ///
 /// # Errors
@@ -1567,6 +1647,7 @@ pub fn put_mark_layer(
     let mut edits: Vec<ChartEdit> = Vec::new();
     for &mark_ordinal in &ordinals {
         let mark = marks[mark_ordinal];
+        edits.extend(own::leave_behind(plot, mark_ordinal, mark, new_kind));
         edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
         if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
             mark.options.get("sort")
@@ -1597,6 +1678,15 @@ pub fn put_mark_layer(
     };
     edits.extend(summary::settle(&mut edited, &changed)?);
     edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
+    if new_kind == MarkKind::Text {
+        edits.extend(own::start_labels(
+            &mut edited,
+            plot,
+            &ordinals,
+            &before,
+            table,
+        )?);
+    }
     *spec = edited;
     Ok(edits)
 }
@@ -1702,9 +1792,16 @@ pub fn put_mark_setting(
 ///   `geometry:` when that column is not named `geom`);
 /// - a `dot` mark bound to `table_profiles`'s coordinate pair when the plot
 ///   carries a `projectionType` and `table_profiles` has one;
-/// - a `dot` mark matching the primary layer's plain `x` and `y` column names
-///   when `table_profiles` has columns of both names (ignoring case);
+/// - a `dot` mark at the primary layer's `x` and `y` when `table_profiles` has
+///   the columns both are drawn from (ignoring case), a summary of a number
+///   included: over bars of each weather's average wind it starts on the same
+///   averages;
 /// - otherwise an unbound `dot` mark ready for the shelf's column pickers.
+///
+/// Over a table the plot draws already, the mark reads through the selection the
+/// last mark on that table does (`filterBy:`), keeps the rows its `filter:`
+/// keeps, and is split into the same small charts (`fx`, `fy`), so both draw the
+/// same rows.
 ///
 /// # Errors
 ///
@@ -1718,13 +1815,25 @@ pub fn add_layer(
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
     let mark_ordinal = marks_of(target).len();
+    let beside = marks_of(target).into_iter().rev().find(|m| {
+        !is_backdrop(m) && mark_source_table(m).is_some_and(|t| t.eq_ignore_ascii_case(table_name))
+    });
+    let (filter_by, filter) = match beside.and_then(|m| m.data.as_ref()) {
+        Some(MarkData::From {
+            filter_by, extras, ..
+        }) => (filter_by.clone(), extras.get("filter").cloned()),
+        _ => (None, None),
+    };
     let mut mark = Mark {
         kind: MarkKind::Dot,
         status: MarkKind::Dot.status(),
         data: Some(MarkData::From {
             source: table_name.to_string(),
-            filter_by: None,
-            extras: Default::default(),
+            filter_by,
+            extras: filter
+                .map(|f| ("filter".to_string(), f))
+                .into_iter()
+                .collect(),
         }),
         options: Default::default(),
     };
@@ -1756,27 +1865,12 @@ pub fn add_layer(
                 );
             }
         } else if let Some(primary) = primary_mark(target) {
-            if let (Some(x_name), Some(y_name)) = (column_of(primary, "x"), column_of(primary, "y"))
-            {
-                let matched_x = table_profiles
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(x_name))
-                    .map(|c| c.name.clone());
-                let matched_y = table_profiles
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(y_name))
-                    .map(|c| c.name.clone());
-                if let (Some(mx), Some(my)) = (matched_x, matched_y) {
-                    mark.options.insert(
-                        "x".to_string(),
-                        ValueOrParamRef::Value(SpecValue::String(mx)),
-                    );
-                    mark.options.insert(
-                        "y".to_string(),
-                        ValueOrParamRef::Value(SpecValue::String(my)),
-                    );
-                }
-            }
+            summary::start_on(&mut mark, primary, table_profiles);
+        }
+    }
+    for key in ["fx", "fy"] {
+        if let Some(split) = beside.and_then(|m| m.options.get(key)) {
+            mark.options.insert(key.to_string(), split.clone());
         }
     }
     let edit = ChartEdit::InsertMark {
@@ -2117,11 +2211,11 @@ fn mark_reason_for_layer(
             None
         }
         MarkKind::Text => {
-            if !has_opt("text") {
-                return Some("needs a text channel".to_string());
-            }
             if !x.is_positionable() || !y.is_positionable() {
                 return Some("needs x and y columns".to_string());
+            }
+            if !has_opt(LABEL_KEY) && own::starting_label(primary, table).is_none() {
+                return Some("needs a column it can print on x or y".to_string());
             }
             None
         }
@@ -2183,10 +2277,7 @@ fn summarised_reason(
     axis: &str,
     across: ChannelState,
 ) -> Option<String> {
-    let retyped = Mark {
-        kind,
-        ..primary.clone()
-    };
+    let retyped = own::retyped(primary, kind);
     if !brightfield_spec::analysis::mark_could_summarise(&retyped, axis) {
         let names_a_column = summary::column_drawn(primary, axis).is_some();
         return Some(if names_a_column {
@@ -2562,7 +2653,7 @@ mod layer_tests {
     }
 
     #[test]
-    fn single_table_multi_mark_plot_stays_one_layer_and_moves_both_marks() {
+    fn two_marks_over_one_table_are_two_layers_edited_apart() {
         let mut spec = parse_spec(
             "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales }\n    x: month\n    y: revenue\n",
             Format::Yaml,
@@ -2572,8 +2663,9 @@ mod layer_tests {
         let plot = ComponentPath("root".to_string());
         let p = plot_at_path(&spec, "root").expect("plot");
         let layers = shelf_layers(p);
-        assert_eq!(layers.len(), 1);
-        assert_eq!(layers[0].mark_ordinals, vec![0, 1]);
+        assert_eq!(layers.len(), 2, "though both draw the same columns");
+        assert_eq!(layers[0].mark_ordinals, vec![0]);
+        assert_eq!(layers[1].mark_ordinals, vec![1]);
 
         let sales_cols = [
             col("month", "INTEGER"),
@@ -2583,17 +2675,127 @@ mod layer_tests {
         put_column_layer(
             &mut spec,
             &plot,
-            0,
+            1,
             PlotAxis::X,
             "week",
             &sales_cols,
             &RuleWritten::default(),
         )
-        .expect("rebind x across both single-table marks");
+        .expect("rebind x on the dots");
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
-        assert_eq!(column_of(marks[0], "x"), Some("week"));
+        assert_eq!(column_of(marks[0], "x"), Some("month"));
         assert_eq!(column_of(marks[1], "x"), Some("week"));
+    }
+
+    /// The layer a plot's own table gives, as the mark's options and data are
+    /// written, and the layers the plot has then.
+    fn own_table_layer(plot_text: &str) -> (Mark, Vec<Vec<usize>>) {
+        let mut spec = parse_spec(plot_text, Format::Yaml).expect("parses").spec;
+        let plot = ComponentPath("root".to_string());
+        let days = [
+            col("weather", "VARCHAR"),
+            col("month", "VARCHAR"),
+            col("wind", "DOUBLE"),
+        ];
+        let (edits, _) = add_layer(&mut spec, &plot, "days", &days).expect("add");
+        let ChartEdit::InsertMark { mark, .. } = &edits[0] else {
+            panic!("{edits:?}");
+        };
+        let target = plot_at_path(&spec, "root").expect("plot");
+        let layers = shelf_layers(target)
+            .into_iter()
+            .map(|l| l.mark_ordinals)
+            .collect();
+        ((**mark).clone(), layers)
+    }
+
+    #[test]
+    fn a_layer_starts_on_the_summary_the_first_layer_draws() {
+        for (x, y) in [
+            ("weather", "{ avg: wind }"),
+            ("weather", "{ count: }"),
+            ("{ sum: wind }", "weather"),
+        ] {
+            let bars = format!("barY\n    data: {{ from: days }}\n    x: {x}\n    y: {y}\n");
+            let bars = if x.starts_with('{') {
+                bars.replacen("barY", "barX", 1)
+            } else {
+                bars
+            };
+            let text = format!("plot:\n  - mark: {bars}");
+            let first = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let first = marks_of(plot_at_path(&first, "root").expect("plot"))[0].clone();
+            let (mark, layers) = own_table_layer(&text);
+            assert_eq!(mark.options, first.options, "{x} by {y}");
+            assert_eq!(layers, [vec![0], vec![1]]);
+        }
+        // A histogram's bins are neither a column nor a summary to start on.
+        let (mark, _) = own_table_layer(
+            "plot:\n  - mark: rectY\n    data: { from: days }\n    x: { bin: wind }\n    y: { count: }\n",
+        );
+        assert!(mark.options.is_empty(), "{:?}", mark.options);
+    }
+
+    #[test]
+    fn a_summary_does_not_start_a_layer_over_a_table_whose_column_holds_names() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: barY\n    data: { from: days }\n    x: weather\n    y: { avg: wind }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plot = ComponentPath("root".to_string());
+        let words = [col("weather", "VARCHAR"), col("wind", "VARCHAR")];
+        add_layer(&mut spec, &plot, "words", &words).expect("add");
+        let marks = marks_of(plot_at_path(&spec, "root").expect("plot"));
+        assert!(marks[1].options.is_empty(), "{:?}", marks[1].options);
+    }
+
+    #[test]
+    fn a_layer_over_highlighted_bars_follows_their_selection_and_stays_its_own() {
+        let (mark, layers) = own_table_layer(
+            "params:\n  sel: { select: crossfilter }\nplot:\n  - mark: barY\n    data: { from: days }\n    x: weather\n    y: { avg: wind }\n    fx: month\n    fill: '#b7b3ae'\n  - mark: barY\n    data: { from: days, filterBy: $sel }\n    x: weather\n    y: { avg: wind }\n    fx: month\n",
+        );
+        assert!(reads_selection(&mark), "a brush narrows the bars alone");
+        assert_eq!(column_of(&mark, "fx"), Some("month"));
+        assert_eq!(layers, [vec![0, 1], vec![2]]);
+    }
+
+    /// A `filter:` is part of which rows a mark draws, so a layer over the same
+    /// table takes it, with its param, and Save writes it. A table new to the
+    /// plot has other columns, and starts unfiltered.
+    #[test]
+    fn a_layer_over_a_filtered_table_keeps_the_filter_and_another_table_does_not() {
+        let data_of = |spec: &Spec, at: usize| {
+            marks_of(plot_at_path(spec, "root").expect("plot"))[at]
+                .data
+                .clone()
+        };
+        let plot = ComponentPath("root".to_string());
+        let columns = [col("weather", "VARCHAR"), col("wind", "DOUBLE")];
+        for filter in ["wind > $threshold", "wind > 3"] {
+            let text = format!(
+                "params:\n  threshold: 3\nplot:\n  - mark: barY\n    data: {{ from: days, filter: \"{filter}\" }}\n    x: weather\n    y: {{ avg: wind }}\n"
+            );
+            let first = parse_spec(&text, Format::Yaml).expect("parses").spec;
+
+            let mut same = first.clone();
+            let (edits, _) = add_layer(&mut same, &plot, "days", &columns).expect("add");
+            assert_eq!(data_of(&same, 1), data_of(&first, 0), "{filter}");
+
+            let saved =
+                brightfield_protocol::chart_text::write_chart_edit(&text, &edits[0]).expect("save");
+            let reopened = parse_spec(&saved, Format::Yaml).expect("reads back").spec;
+            assert_eq!(data_of(&reopened, 1), data_of(&first, 0), "{saved}");
+
+            let mut other = first.clone();
+            add_layer(&mut other, &plot, "targets", &columns).expect("add");
+            let Some(MarkData::From { extras, .. }) = data_of(&other, 1) else {
+                panic!("the layer reads a table");
+            };
+            assert!(extras.is_empty(), "{extras:?}");
+        }
     }
 
     #[test]
@@ -2759,7 +2961,7 @@ mod layer_tests {
     #[test]
     fn put_mark_layer_on_mixed_kind_layer_retypes_only_primary_kind() {
         let mut spec = parse_spec(
-            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: targets }\n    x: month\n    y: goal\n",
+            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales, filterBy: $sel }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: targets }\n    x: month\n    y: goal\n",
             Format::Yaml,
         )
         .expect("parses")
@@ -2769,13 +2971,12 @@ mod layer_tests {
         put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY, &[]).expect("retype layer 0 to barY");
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
-        assert_eq!(marks[0].kind, MarkKind::BarY);
+        let kinds: Vec<MarkKind> = marks.iter().map(|m| m.kind).collect();
         assert_eq!(
-            marks[1].kind,
-            MarkKind::Dot,
-            "auxiliary dot in layer 0 must not be retyped into a duplicate barY"
+            kinds,
+            [MarkKind::LineY, MarkKind::BarY, MarkKind::Dot],
+            "only the highlighted dots, which name the layer, are retyped"
         );
-        assert_eq!(marks[2].kind, MarkKind::Dot);
     }
 
     #[test]

@@ -460,6 +460,9 @@ pub struct MakingOperator {
     /// Credential sheet action raised on the most recent frame (`New secret…`
     /// or `Manage credentials…`), drained by the window host.
     pub picker_action: Option<crate::secrets_picker::PickerAction>,
+    /// The Destination modal asked for on the most recent frame, with the
+    /// `with:` field it is for, drained by the window host.
+    pub destination_ask: Option<(String, crate::destination_picker::DestinationAsk)>,
     /// Existing step and table names taken in the Protocol when this form
     /// opened, used to keep automatic `name_rule` updates deduplicated.
     pub existing_step_names: Vec<String>,
@@ -480,6 +483,11 @@ pub struct MakingOperator {
     pub expanded_groups: BTreeSet<String>,
     /// Whether the user has manually edited `draft.step_name`.
     pub step_name_edited: bool,
+    /// The value the slot's [`OperatorUi::follow`] hook last gave its key,
+    /// while the key still holds it; `None` once the reader has typed another
+    /// value there, when the slot has no hook, or when the step is a saved one
+    /// being edited or a kept one being corrected.
+    pub followed: Option<String>,
     /// Whether initial keyboard focus has been placed.
     pub initial_focus_done: bool,
     /// Event raised on the last frame the form drew.
@@ -538,6 +546,7 @@ impl MakingOperator {
             protocol_bindings: BTreeMap::new(),
             secret_picks: BTreeMap::new(),
             picker_action: None,
+            destination_ask: None,
             existing_step_names: init.existing_step_names,
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
@@ -547,10 +556,29 @@ impl MakingOperator {
             optional_expanded: false,
             expanded_groups: BTreeSet::new(),
             step_name_edited: false,
+            followed: None,
             initial_focus_done: false,
             event: OperatorFormEvent::None,
             multiline_ids: Vec::new(),
         };
+        // A new draft opens on the name its slot derives. When the Protocol
+        // already has a table of that name, the draft takes the free one
+        // before the form is first drawn.
+        if let Some((key, derived)) = making.derived_now() {
+            let held = making
+                .draft
+                .with
+                .get(key)
+                .and_then(serde_json::Value::as_str);
+            if held == Some(derived.as_str()) {
+                let free = making.free_table_name(&derived);
+                making
+                    .draft
+                    .with
+                    .insert(key.to_string(), serde_json::Value::String(free.clone()));
+                making.followed = Some(free);
+            }
+        }
         making.seed_buffers_from_draft();
         // Expand optional settings automatically when editing a step that
         // already sets one of the folded optional keys.
@@ -564,6 +592,16 @@ impl MakingOperator {
         }
         making.revalidate();
         making
+    }
+
+    /// Set the top-level field `key` to the destination `path` the Destination
+    /// modal gave, and check the form again.
+    pub fn take_destination(&mut self, key: &str, path: &str) {
+        self.draft
+            .with
+            .insert(key.to_string(), serde_json::Value::String(path.to_string()));
+        self.event = OperatorFormEvent::Changed;
+        self.revalidate();
     }
 
     /// Populate YAML, numeric, and key-value buffers from the current values in
@@ -679,6 +717,63 @@ impl MakingOperator {
             | SchemaWidgetKind::Boolean
             | SchemaWidgetKind::StringPlain
             | SchemaWidgetKind::StringArray => {}
+        }
+    }
+
+    /// What the slot's [`OperatorUi::follow`] hook gives for the draft as it
+    /// stands: the key that follows and the value the slot derives for it.
+    /// `None` when the slot has no hook, and when the step is a saved one
+    /// being edited or a kept one being corrected, whose table later steps
+    /// may read under the name it has.
+    fn derived_now(&self) -> Option<(&'static str, String)> {
+        if self.step_name_locked() {
+            return None;
+        }
+        let hook = self.slot?.follow?;
+        hook(&self.draft)
+    }
+
+    /// `name`, or `name_2`, `name_3` and so on when the Protocol already has a
+    /// table or a step called `name` in any case, so a followed table name
+    /// does not replace a table another step makes
+    /// (`a_followed_output_steps_past_a_table_the_protocol_has`).
+    fn free_table_name(&self, name: &str) -> String {
+        let taken: Vec<String> = self
+            .tables
+            .iter()
+            .chain(&self.existing_step_names)
+            .cloned()
+            .collect();
+        operator_ui::unique_step_name(name, &taken)
+    }
+
+    /// The key that follows and the value it should hold now: what
+    /// [`Self::derived_now`] gives, kept off the names the Protocol has taken.
+    fn follow_now(&self) -> Option<(&'static str, String)> {
+        let (key, derived) = self.derived_now()?;
+        Some((key, self.free_table_name(&derived)))
+    }
+
+    /// Run the slot's [`OperatorUi::follow`] hook after a change: its key takes
+    /// the new value while it still holds the last one given, and stops
+    /// following once it holds another.
+    pub fn apply_follow(&mut self) {
+        let Some(last) = self.followed.clone() else {
+            return;
+        };
+        let Some((key, next)) = self.follow_now() else {
+            return;
+        };
+        let held = self.draft.with.get(key).and_then(serde_json::Value::as_str);
+        if held != Some(last.as_str()) {
+            self.followed = None;
+            return;
+        }
+        if next != last {
+            self.draft
+                .with
+                .insert(key.to_string(), serde_json::Value::String(next.clone()));
+            self.followed = Some(next);
         }
     }
 
@@ -1108,6 +1203,8 @@ struct FieldRenderCx<'a> {
     parse_errors: &'a mut BTreeMap<String, String>,
     expanded_groups: &'a mut BTreeSet<String>,
     multiline_ids: &'a mut Vec<egui::Id>,
+    destination_ask: &'a mut Option<(String, crate::destination_picker::DestinationAsk)>,
+    protocol_dir: Option<&'a std::path::Path>,
     check_faults: &'a [arc::spec::WithFault],
     changed: bool,
 }
@@ -1356,6 +1453,7 @@ pub fn draw_operator_form(
     }
 
     if changed {
+        making.apply_follow();
         if !making.step_name_locked() && !making.step_name_edited {
             if let Some(slot) = making.slot {
                 let proposed = (slot.name_rule)(&making.draft);
@@ -1463,6 +1561,23 @@ fn section_heading(ui: &mut egui::Ui, text: &str, style: &DrawStyle) {
     );
 }
 
+/// Keep a destination's refusal as its field's fault, or clear the one kept.
+fn record_refusal(
+    parse_errors: &mut BTreeMap<String, String>,
+    path: &str,
+    refused: Option<&'static str>,
+) {
+    let with_path = format!("with.{path}");
+    if let Some(why) = refused {
+        parse_errors.insert(with_path, why.to_string());
+    } else if parse_errors
+        .get(&with_path)
+        .is_some_and(|held| held == crate::destination_picker::INSIDE_ONLY)
+    {
+        parse_errors.remove(&with_path);
+    }
+}
+
 /// Draw one top-level `with:` property, giving the slot's [`OperatorUi::field_widget`]
 /// hook first refusal before falling through to the shared schema renderer.
 fn draw_top_level_field(
@@ -1488,11 +1603,13 @@ fn draw_top_level_field(
             protocol_bindings: &making.protocol_bindings,
             secret_picks: &mut making.secret_picks,
             picker_action: &mut making.picker_action,
+            destination_ask: &mut making.destination_ask,
+            refused: None,
             changed: false,
             mode: style.mode,
         };
         if hook(&field.key, &mut cx, ui) {
-            let mutated = cx.changed;
+            let (mutated, refused) = (cx.changed, cx.refused);
             if mutated {
                 // Keep text/YAML/map caches aligned if the bespoke widget wrote
                 // into `draft.with`.
@@ -1504,6 +1621,7 @@ fn draw_top_level_field(
                     field.required,
                 );
             }
+            record_refusal(&mut making.parse_errors, &field.key, refused);
             return mutated;
         }
     }
@@ -1526,6 +1644,8 @@ fn draw_top_level_field(
         parse_errors: &mut making.parse_errors,
         expanded_groups: &mut making.expanded_groups,
         multiline_ids: &mut making.multiline_ids,
+        destination_ask: &mut making.destination_ask,
+        protocol_dir: making.protocol_dir.as_deref(),
         check_faults: &check_faults,
         changed: false,
     };
@@ -1835,6 +1955,11 @@ fn draw_number_widget(
     }
 }
 
+/// Whether `path` is a property of `with:` itself, not one inside another.
+fn is_top_level(path: &str) -> bool {
+    !path.contains(['.', '['])
+}
+
 fn draw_string_widget(
     ui: &mut egui::Ui,
     meta: &PropMeta<'_>,
@@ -1847,6 +1972,40 @@ fn draw_string_widget(
         .unwrap_or_default()
         .to_string();
     let before = text.clone();
+    // A field inside another keeps plain text: the modal answers a top-level one.
+    let x_kind = meta
+        .schema
+        .get("x-kind")
+        .and_then(serde_json::Value::as_str);
+    if x_kind == Some("output_path") && is_top_level(meta.path) {
+        let directory = meta.role_kind == Some("directory");
+        let options = crate::destination_picker::operator_options("", directory);
+        match crate::destination_picker::field(
+            ui,
+            field_id(meta.path),
+            &mut text,
+            directory,
+            options,
+            rcx.protocol_dir,
+        ) {
+            crate::destination_picker::FieldEvent::None => {}
+            crate::destination_picker::FieldEvent::Changed => {
+                rcx.changed = true;
+                *value = (!text.is_empty()).then_some(serde_json::Value::String(text));
+            }
+            crate::destination_picker::FieldEvent::Browse(ask) => {
+                *rcx.destination_ask = Some((meta.path.to_string(), ask));
+            }
+        }
+        let written = value.as_ref().and_then(serde_json::Value::as_str);
+        let refused = crate::destination_picker::refusal(
+            written.unwrap_or_default(),
+            options,
+            rcx.protocol_dir,
+        );
+        record_refusal(rcx.parse_errors, meta.path, refused);
+        return;
+    }
     let is_secret_env = meta
         .schema
         .get("x-kind")
@@ -2862,6 +3021,7 @@ mod tests {
             defaults: empty_defaults,
             field_widget: Some(custom_dest),
             name_rule: export_name,
+            follow: None,
         };
 
         let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
@@ -2944,6 +3104,7 @@ mod tests {
             defaults: empty_defaults,
             field_widget: Some(mutate_dest),
             name_rule: export_name,
+            follow: None,
         };
 
         let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
@@ -3018,5 +3179,220 @@ mod tests {
             },
         );
         assert_eq!(making.draft.step_name, "export_orders");
+    }
+
+    fn pdf_read_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "pdf_read".to_string(),
+            kind: "operator".to_string(),
+            stage: "connect".to_string(),
+            version: "1".to_string(),
+            title: "Read the text of a PDF".to_string(),
+            sentence: "Reads the text of a PDF into a table.".to_string(),
+            aliases: Vec::new(),
+            summary: "PDF read.".to_string(),
+            reads: vec![role("path", "file", true)],
+            writes: vec![role("output", "table", true)],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string" },
+                    "output": { "type": "string" },
+                    "on_error": { "type": "string", "enum": ["fail", "skip"], "default": "fail" }
+                },
+                "required": ["path", "output"]
+            }),
+            wraps: Vec::new(),
+            example: "- name: report_pages\n  op: pdf_read@1\n  with:\n    path: raw/annual-report.pdf\n    output: report_pages\n".to_string(),
+        }
+    }
+
+    fn making_pdf_read(mode: OperatorFormMode, output: &str) -> MakingOperator {
+        making_pdf_read_beside(mode, output, &[])
+    }
+
+    /// A `pdf_read` form over a Protocol that has `tables`.
+    fn making_pdf_read_beside(
+        mode: OperatorFormMode,
+        output: &str,
+        tables: &[&str],
+    ) -> MakingOperator {
+        let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
+        draft.step_name = "read_pdf".to_string();
+        draft.with.insert(
+            "output".to_string(),
+            serde_json::Value::String(output.to_string()),
+        );
+        MakingOperator::new(OperatorFormInit {
+            mode,
+            slot: Some(&operator_ui::pdf_read::UI),
+            description: pdf_read_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: tables.iter().map(|table| (*table).to_string()).collect(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        })
+    }
+
+    fn set_with(making: &mut MakingOperator, key: &str, value: &str) {
+        making.draft.with.insert(
+            key.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+        making.apply_follow();
+    }
+
+    fn with_str<'a>(making: &'a MakingOperator, key: &str) -> Option<&'a str> {
+        making
+            .draft
+            .with
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    }
+
+    #[test]
+    fn a_followed_output_takes_the_files_stem_until_the_reader_types_a_name() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "pdf_pages");
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages"));
+
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        set_with(&mut making, "path", "raw/Annual Report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("annual_report"));
+        making.draft.with.remove("path");
+        making.apply_follow();
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages"));
+
+        set_with(&mut making, "output", "pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/other.pdf");
+        assert_eq!(with_str(&making, "output"), Some("pages"));
+        // Typing the derived name back does not start the following again.
+        set_with(&mut making, "output", "other");
+        set_with(&mut making, "path", "raw/third.pdf");
+        assert_eq!(with_str(&making, "output"), Some("other"));
+    }
+
+    #[test]
+    fn an_output_that_is_not_the_derived_name_is_never_followed() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "my_pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("my_pages"));
+    }
+
+    #[test]
+    fn a_saved_steps_output_does_not_follow_its_path() {
+        let mut making = making_pdf_read(OperatorFormMode::Edit, "pdf_pages");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages"));
+    }
+
+    #[test]
+    fn a_kept_step_being_corrected_keeps_its_output_when_its_path_changes() {
+        // The kept step's output is the name its path derives, as it is when
+        // the reader never typed one, and it stays put all the same.
+        let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
+        draft.step_name = "read_report".to_string();
+        for (key, value) in [("path", "raw/report.pdf"), ("output", "report")] {
+            draft.with.insert(
+                key.to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
+        }
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(&operator_ui::pdf_read::UI),
+            description: pdf_read_description(),
+            draft,
+            corrects: Some("read_report".to_string()),
+            original_description: None,
+            protocol_dir: None,
+            tables: vec!["report".to_string()],
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: vec!["read_report".to_string()],
+        });
+        assert_eq!(making.followed, None);
+        assert_eq!(with_str(&making, "output"), Some("report"));
+
+        set_with(&mut making, "path", "raw/other.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+    }
+
+    #[test]
+    fn a_followed_output_steps_past_a_table_the_protocol_has() {
+        let mut making = making_pdf_read_beside(OperatorFormMode::Create, "pdf_pages", &["survey"]);
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages"));
+
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_2"));
+        // A file whose name is free takes it, and the taken one is stepped
+        // past again when the path comes back to it.
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_2"));
+
+        // A typed name is the reader's own, taken or not.
+        set_with(&mut making, "output", "survey");
+        assert_eq!(making.followed, None);
+        set_with(&mut making, "path", "raw/third.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey"));
+    }
+
+    #[test]
+    fn a_followed_output_steps_past_a_table_named_in_another_case() {
+        let mut making = making_pdf_read_beside(
+            OperatorFormMode::Create,
+            "pdf_pages",
+            &["Survey", "SURVEY_2"],
+        );
+        set_with(&mut making, "path", "raw/survey.pdf");
+        assert_eq!(with_str(&making, "output"), Some("survey_3"));
+    }
+
+    #[test]
+    fn a_new_draft_opens_past_a_taken_default_table() {
+        // A second PDF step in a Protocol whose first still writes the
+        // default table opens on the next free name and follows from there.
+        let mut making =
+            making_pdf_read_beside(OperatorFormMode::Create, "pdf_pages", &["pdf_pages"]);
+        assert_eq!(with_str(&making, "output"), Some("pdf_pages_2"));
+        assert_eq!(making.followed.as_deref(), Some("pdf_pages_2"));
+
+        set_with(&mut making, "path", "raw/report.pdf");
+        assert_eq!(with_str(&making, "output"), Some("report"));
+    }
+
+    #[test]
+    fn typing_a_path_in_the_drawn_form_moves_the_output_and_the_step_name() {
+        let mut making = making_pdf_read(OperatorFormMode::Create, "pdf_pages");
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = draw_operator_form(&mut making, ui, Mode::Light);
+        });
+        ctx.memory_mut(|m| m.request_focus(field_id("path")));
+        let mut event = OperatorFormEvent::None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("raw/report.pdf".to_string())],
+                ..Default::default()
+            },
+            |ui| {
+                event = draw_operator_form(&mut making, ui, Mode::Light);
+            },
+        );
+        assert_eq!(event, OperatorFormEvent::Changed);
+        assert_eq!(with_str(&making, "path"), Some("raw/report.pdf"));
+        assert_eq!(with_str(&making, "output"), Some("report"));
+        assert_eq!(making.draft.step_name, "read_report");
+        assert!(making.can_keep(), "{:?}", making.first_fault());
     }
 }

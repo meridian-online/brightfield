@@ -1,0 +1,35 @@
+- layer: 3
+  at: plot 1, mark 1 (arrow)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: arrow'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (text), fill
+  mosaic: currentColor
+  brightfield: the mark's default colour
+  cause: inherited-colour
+- layer: 3
+  at: plot 1, mark 2 (text), filter
+  mosaic: 195 values, 1 to 1, sum 8, 187 empty (#9f3500c5)
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, x scale
+  mosaic: log 100900 to 20126100
+  brightfield: log 100937 to 20126100
+  cause: common-marks
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 3.3 to 8.7
+  brightfield: linear 3.9 to 8.7
+  cause: common-marks
+- layer: 3
+  at: plot 1, color scale
+  mosaic: diverging -3.8 to 3.8
+  brightfield: none
+  cause: common-marks
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $bend is false
+  brightfield: no control drawn
+  cause: inputs

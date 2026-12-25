@@ -36,7 +36,6 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::live_spec;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_spec::analysis::ComponentPath;
 use brightfield_sql::ir::ScalarValue;
 
 use crate::support::harness::{button, example};
@@ -248,7 +247,10 @@ fn brush(app: &mut MeridianApp, ctx: &egui::Context, plot: usize, from: f32, to:
 /// A press and release on the same pixel — a click, which an interval binding
 /// reads as "retract this plot's contribution".
 fn click(app: &mut MeridianApp, ctx: &egui::Context, plot: usize, fraction: f32) {
-    let pos = at(app, plot, fraction);
+    click_at(app, ctx, at(app, plot, fraction));
+}
+
+fn click_at(app: &mut MeridianApp, ctx: &egui::Context, pos: egui::Pos2) {
     frame(
         app,
         ctx,
@@ -405,8 +407,8 @@ fn the_bands_ink_is_not_the_in_progress_gestures_ink() {
 /// filtered away.**
 ///
 /// The fixture's left plot holds a committed category on x (a real click) and a
-/// committed interval on y (written through the interaction seam — see the
-/// spec's own description for why the pointer cannot make both). The right
+/// committed interval on y (written through the interaction seam, to hold exact
+/// figures). The right
 /// plot's brush then filters North out of the left plot's data, the left plot's
 /// band scale is re-inferred without it, and North has no slot to be drawn in.
 ///
@@ -438,18 +440,23 @@ fn a_committed_band_survives_the_other_axis_losing_its_category_to_a_sibling_fil
         "a dashboard nobody has clicked draws no selection band"
     );
 
-    // A real click on North's slot. The slot is read off the scale the click is
-    // resolved through, not guessed as a fraction of the plot.
-    let across = {
+    // A real click on one of North's dots, placed by the scales it is drawn on.
+    let dot = {
         let plot = &app.chart_doc().composed.plots[0];
-        let centre = plot
+        let x = plot
             .scales
             .get(Channel::X)
             .and_then(|s| s.map_category("North"))
             .expect("fixture check: North has a slot before anything is filtered");
-        (centre / plot.rect.width) as f32
+        let y = plot
+            .scales
+            .get(Channel::Y)
+            .expect("a revenue scale")
+            .map_f64(14.0);
+        let raster = app.chart_doc().raster_rect.expect("the raster is placed");
+        raster.min + egui::vec2((plot.rect.x + x) as f32, (plot.rect.y + y) as f32)
     };
-    click(&mut app, &ctx, 0, across);
+    click_at(&mut app, &ctx, dot);
     assert!(
         app.chart_doc().selection_active(),
         "fixture check: the click committed a category"
@@ -468,7 +475,13 @@ fn a_committed_band_survives_the_other_axis_losing_its_category_to_a_sibling_fil
 
     // The same plot's second clause: a revenue interval inside the range the
     // data still covers once North has gone.
-    let contributor = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    let contributor = app.chart_doc().composed.plots[0]
+        .gestures
+        .iter()
+        .find(|g| g.selection == "band")
+        .expect("the brush hears a sweep")
+        .contributor
+        .clone();
     assert!(
         app.chart_doc_mut().apply_interaction(Interaction::Select {
             name: "band".to_string(),

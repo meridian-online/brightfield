@@ -20,6 +20,7 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
+use super::own::{retyped, unlabelled, with_labels_off};
 use super::{
     channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
     reads_selection, take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
@@ -100,6 +101,7 @@ pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Opti
         .map(|&i| marks[i])
         .find(|m| reads_selection(m))
         .or_else(|| ordinals.first().map(|&i| marks[i]))?;
+    let mark = &unlabelled(mark);
     let channel = channel_key(axis);
     if !mark_could_summarise(mark, channel) {
         return None;
@@ -136,7 +138,10 @@ fn other(channel: &str) -> &'static str {
 /// A range the file set for the old figures goes back to auto in the same list,
 /// and so do the tick format and title a generated tile wrote for the column
 /// when the axis comes to count: a count of prices is not in pounds. Both are
-/// the first layer's, so a summary changed on another layer leaves them.
+/// the first layer's, so a summary changed on another layer leaves them. A text
+/// mark's label is worked out again beside the figure: another column of numbers
+/// in `table` is summarised with it, and a label that is neither numbers nor the
+/// group says the figure.
 ///
 /// Where the row does not apply ([`axis_summary`]), and where a count of rows
 /// names no column to summarise, there are no edits.
@@ -146,6 +151,21 @@ fn other(channel: &str) -> &'static str {
 /// [`ShelfRefusal::Edit`] when `plot` names no plot or the layer has no mark.
 /// Either way `spec` is left as it was.
 pub fn put_summary(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    func: Option<AggregateFunc>,
+    old: &RuleWritten,
+    table: &[ColumnProfile],
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    with_labels_off(spec, plot, table, |spec| {
+        summarise(spec, plot, layer_index, axis, func, old)
+    })
+}
+
+/// [`put_summary`] on a plot whose text marks have no label.
+fn summarise(
     spec: &mut Spec,
     plot: &ComponentPath,
     layer_index: usize,
@@ -243,6 +263,51 @@ pub(super) fn column_edit(
         .map(|(func, _)| func)
         .filter(|_| classify_column(column, table) == ColClass::Numeric);
     Some(write(plot, mark_ordinal, channel, func, column))
+}
+
+/// Put `mark`, a new mark over `table`, on the x and y `primary` draws, matching
+/// each column by its name in any case. A summary goes with its column. `mark`
+/// is left as it was where `table` lacks either column, or holds no numbers for
+/// a summary of one, or where either axis is neither a column nor a summary
+/// `mark` can draw.
+pub(super) fn start_on(mark: &mut Mark, primary: &Mark, table: &[ColumnProfile]) {
+    let named = |name: &str| {
+        table
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.name.clone())
+    };
+    let held = |channel: &str| {
+        if let Some((func, column)) = aggregate_of(primary, channel) {
+            let column = match column {
+                Some(column) => Some(named(column)?),
+                None => None,
+            };
+            let summarised = func == AggregateFunc::Count
+                || column
+                    .as_deref()
+                    .is_some_and(|c| classify_column(c, table) == ColClass::Numeric);
+            return summarised.then_some(SpecValue::Aggregate { func, column });
+        }
+        column_of(primary, channel)
+            .and_then(named)
+            .map(SpecValue::String)
+    };
+    let (Some(x), Some(y)) = (held("x"), held("y")) else {
+        return;
+    };
+    let mut started = mark.clone();
+    for (channel, value) in [("x", x), ("y", y)] {
+        started
+            .options
+            .insert(channel.to_string(), ValueOrParamRef::Value(value));
+    }
+    let drawable = ["x", "y"].into_iter().all(|channel| {
+        aggregate_of(&started, channel).is_none() || mark_could_summarise(&started, channel)
+    });
+    if drawable {
+        *mark = started;
+    }
 }
 
 /// Whether `column` is known from `table` to hold no numbers, so that rows
@@ -450,10 +515,7 @@ pub(super) fn undrawable(
     mark: &Mark,
     kind: MarkKind,
 ) -> Vec<ChartEdit> {
-    let retyped = Mark {
-        kind,
-        ..mark.clone()
-    };
+    let retyped = retyped(mark, kind);
     ["x", "y"]
         .into_iter()
         .filter_map(|channel| {

@@ -1,0 +1,75 @@
+- layer: 3
+  at: plot 1, mark 1 (frame)
+  mosaic: drawn
+  brightfield: 'not drawn: emit failed: unsupported mark kind: frame'
+  cause: common-marks
+- layer: 3
+  at: plot 1, mark 2 (hexgrid), binWidth
+  mosaic: '18'
+  brightfield: '20'
+  cause: hexagons
+- layer: 3
+  at: plot 1, mark 2 (hexgrid), strokeOpacity
+  mosaic: '0.05'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 3 (hexbin), clip
+  mosaic: 'true'
+  brightfield: nothing written, nothing set
+  cause: hexagons
+- layer: 3
+  at: plot 1, mark 3 (hexbin), tip
+  mosaic: '{"format":{"x":false,"y":false}}'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 3 (hexbin), r
+  mosaic: 663 values, 1 to 1745, sum 32943
+  brightfield: not read
+  cause: channel-expressions
+- layer: 3
+  at: plot 1, mark 3 (hexbin), x
+  mosaic: 663 values, -0.45 to 50.85, sum 16602.8
+  brightfield: 272 values, -1.11111 to 51.1111, sum 6795.56 (#6cc4fd23)
+  cause: hexagons
+- layer: 3
+  at: plot 1, mark 3 (hexbin), y
+  mosaic: 663 values, -0.0299889 to 85.7065, sum 14497.6
+  brightfield: 272 values, 0 to 84.1282, sum 7285.5 (#74b264a8)
+  cause: hexagons
+- layer: 3
+  at: plot 1, mark 3 (hexbin), fill
+  mosaic: 663 values, 0 to 3, sum 491.5
+  brightfield: 272 values, 0 to 3, sum 167.722 (#2bed4319)
+  cause: hexagons
+- layer: 3
+  at: plot 1, mark 4 (line), strokeLinecap
+  mosaic: butt
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 4 (line), strokeOpacity
+  mosaic: '0.5'
+  brightfield: not read
+  cause: mark-options
+- layer: 3
+  at: plot 1, mark 4 (line), z
+  mosaic: 1005 values, 0 to 1, sum 2
+  brightfield: not read
+  cause: grouping-column
+- layer: 3
+  at: plot 1, r scale
+  mosaic: log 1 to 1745
+  brightfield: none
+  cause: scale-types
+- layer: 4
+  at: input 1 (menu), choose
+  mosaic: $filter is Atlanta Dream
+  brightfield: no control drawn
+  cause: inputs
+- layer: 4
+  at: input 2 (menu), choose
+  mosaic: $filter is A'ja Wilson
+  brightfield: no control drawn
+  cause: inputs

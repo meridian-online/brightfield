@@ -7,6 +7,7 @@ use peniko::{Color, Fill};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
+use crate::pick::{Element, Outline};
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::number_ramp_for;
@@ -683,6 +684,10 @@ pub(crate) fn geo_projected_bbox(
 }
 
 impl MarkRenderer for GeoRenderer {
+    fn ramp_channel(&self) -> Option<Channel> {
+        Some(Channel::Fill)
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -990,6 +995,18 @@ impl GeoFeatures {
             .rev()
             .find(|(_, path)| path.winding(px) != 0)
             .map(|(row, _)| *row)
+    }
+
+    /// The features as shapes to pick from ([`crate::pick`]).
+    #[must_use]
+    pub fn into_elements(self) -> Vec<Element> {
+        self.paths
+            .into_iter()
+            .map(|(row, path)| Element {
+                row,
+                outline: Outline::Filled(path),
+            })
+            .collect()
     }
 
     /// How many features were drawn.

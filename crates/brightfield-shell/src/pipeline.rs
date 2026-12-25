@@ -39,7 +39,7 @@ use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
 use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
-use brightfield_spec::ast::{Mark, MarkData};
+use brightfield_spec::ast::{declared_table, Mark, MarkData};
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, Spec};
@@ -51,7 +51,8 @@ use vello::Scene;
 use crate::design::Mode;
 pub(crate) use compose::page_has_no_charts;
 use compose::{
-    compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
+    compose_from_results, marks_beyond_frame, resolved_sample, rows_without_selection,
+    unsampled_facts, ComposeInputs,
 };
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
@@ -94,16 +95,20 @@ pub const COMPOSITION_FILE_READS: u32 = 0;
 pub struct GestureBinding {
     /// The selection name the gesture writes to (`as: $brush` → `"brush"`).
     pub selection: String,
-    /// The contributor identity (the parent plot's node path) — crossfilter
-    /// self-exclusion compares this, so it is carried, never re-derived.
+    /// The name the gesture's clause is held under, which also says what it
+    /// spares under a crossfilter ([`brightfield_spec::contributor`]). Carried,
+    /// never re-derived.
     pub contributor: ComponentPath,
     /// Which gesture the interactor declared (interval axes / point toggle).
     pub kind: BrushKind,
     /// The x channel's field — a column, or a binned expression — when the
-    /// first mark names one.
+    /// marks the interactor acts on name one.
     pub x_field: Option<ChannelField>,
-    /// The y channel's field, when the first mark names one.
+    /// The y channel's field, when those marks name one.
     pub y_field: Option<ChannelField>,
+    /// The drawn marks a click, a hover or a region picks from. `None` for a
+    /// brush and for a click on a shape.
+    pub pick: Option<crate::pick::Pick>,
 }
 
 /// One spec-declared scalar parameter with a slider widget behind it: what the
@@ -782,6 +787,7 @@ fn compose_with(
     let results = session.execute_all();
     let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
+    let unselected = rows_without_selection(&mut session, &spec, &results, None);
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
     let beyond = marks_beyond_frame(&session, &spec, results.len());
@@ -804,6 +810,7 @@ fn compose_with(
             session: Some(&session),
             plot_placements: None,
             mark_query_ms: &mark_query_ms,
+            unselected: &unselected,
         },
         &mut PlotPins::new(),
         &mut None,
@@ -956,7 +963,9 @@ pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
     }
     let marks = collect_marks(spec);
     let from = |at: usize| match marks.get(at)?.data.as_ref()? {
-        MarkData::From { source, .. } => Some((at, source.clone())),
+        MarkData::From { source, .. } => {
+            Some((at, declared_table(source, &spec.params).to_string()))
+        }
         MarkData::Inline(_) => None,
     };
     from(presenting_rows_mark(spec))

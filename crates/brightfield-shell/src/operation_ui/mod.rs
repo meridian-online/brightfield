@@ -80,6 +80,12 @@ pub mod promote_headers;
 pub mod read_columnar;
 pub mod read_delimited;
 pub mod read_file;
+pub mod read_google_sheet;
+pub mod read_html_table;
+pub mod read_log;
+pub mod read_ods;
+pub mod read_xml;
+pub mod read_yaml;
 pub mod reads;
 pub mod rename_column;
 pub mod reorder_columns;
@@ -156,6 +162,36 @@ pub enum Start {
     FootField(FootField),
     /// The sources browser.
     SourcesBrowser,
+    /// The Destination modal ([`crate::destination_picker`]), for an operation
+    /// that writes a file: it asks where before the operation's form opens.
+    DestinationModal {
+        /// The extension the file is given, without its dot; empty for none.
+        default_ext: &'static str,
+        /// Whether the operation can write a folder.
+        allow_directory: bool,
+        /// Whether the operation can write to an object store.
+        allow_remote: bool,
+    },
+}
+
+impl Start {
+    /// What the operation may write, when it starts from the Destination modal.
+    #[must_use]
+    pub const fn destination(self) -> Option<crate::destination_picker::DestinationOptions> {
+        match self {
+            Self::DestinationModal {
+                default_ext,
+                allow_directory,
+                allow_remote,
+            } => Some(crate::destination_picker::DestinationOptions {
+                default_ext,
+                allow_directory,
+                allow_remote,
+                inside_only: false,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// A part of a column's header an operation can start from.
@@ -411,6 +447,8 @@ pub struct FormCx<'a> {
     pub answer: Option<&'a DraftAnswer>,
     /// Other tables in the Protocol, each with its known columns when available.
     pub other_tables: &'a [(String, Vec<String>)],
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<&'a std::path::Path>,
     /// The theme's mode.
     pub mode: crate::design::Mode,
 }
@@ -426,6 +464,8 @@ pub enum FormEvent {
     Keep,
     /// It asked for the draft to be dropped.
     Cancel,
+    /// It asked for the Destination modal over the value named.
+    BrowseDestination(&'static str, crate::destination_picker::DestinationAsk),
 }
 
 /// How an operation's step is named: `<table>_<word>`, with what
@@ -547,7 +587,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 62] = [
+pub const OPERATIONS: [(&str, Slot); 75] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -604,12 +644,25 @@ pub const OPERATIONS: [(&str, Slot); 62] = [
     ("generate-rows", generate_rows::ui),
     ("manage-ddl", manage_ddl::ui),
     ("read-columnar", read_columnar::ui),
+    ("read-elements", unbuilt),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
+    ("parse-address", unbuilt),
     ("write-file", unbuilt),
     ("write-delimited", unbuilt),
     ("write-json", unbuilt),
     ("write-columnar", unbuilt),
+    ("read-yaml", read_yaml::ui),
+    ("read-log", read_log::ui),
+    ("read-ods", read_ods::ui),
+    ("read-google-sheet", read_google_sheet::ui),
+    ("read-xml", read_xml::ui),
+    ("read-html-table", read_html_table::ui),
+    ("write-xlsx", unbuilt),
+    ("write-xml", unbuilt),
+    ("write-html-table", unbuilt),
+    ("write-feed", unbuilt),
+    ("write-map", unbuilt),
 ];
 
 /// The slot of an operation arc holds and the window has no form for yet: no

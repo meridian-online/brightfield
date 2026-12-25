@@ -105,10 +105,11 @@ and this engine's pre-aggregation layer keys its cubes off that structured
 clause — the only path that reaches it is selection propagation. A slider
 wired to a scalar param arrives at the query layer as a substituted expression
 predicate, which decomposes into no cube at all; measuring that would measure
-a different mechanism under the slider's name. The vocabulary has no
-slider-to-selection widget form yet, so the scenario spec declares the
-contributor as the interval interactor it does have, and the harness drives it
-with slider-shaped steps. **No row in any committed record took the
+a different mechanism under the slider's name. The scenario spec
+declares the contributor as an interval interactor, and the harness drives it
+with slider-shaped steps. (An interval slider, as in
+`examples/interval-slider.yaml`, writes a selection too; this scenario does not
+use one.) **No row in any committed record took the
 scalar-param path.**
 
 The slider's steps land exactly on the brushed axis's forty stops. A step

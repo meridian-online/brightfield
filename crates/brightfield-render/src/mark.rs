@@ -14,6 +14,7 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
+use crate::layout::Insets;
 use crate::scale::{
     apply_colour_override, ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
@@ -24,6 +25,7 @@ mod cell;
 mod contour;
 mod density;
 mod dot;
+mod drawn;
 mod geo;
 mod heatmap;
 mod hexbin;
@@ -43,6 +45,7 @@ pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::DotRenderer;
+pub use drawn::{band_keys, elements, row_points};
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
@@ -413,6 +416,26 @@ pub trait MarkRenderer {
         None
     }
 
+    /// The colour channel this mark builds a ramp under when the channel names
+    /// a number column: `fill` for a dot, `stroke` for a line. `None` for a mark
+    /// that takes no ramp from its own column, whose numbers therefore do not
+    /// move the ends of a ramp it shares a plot with.
+    ///
+    /// A sampled plot asks it to know which ramps its sampled marks feed
+    /// ([`crate::scene::complete_ramps`]).
+    fn ramp_channel(&self) -> Option<Channel> {
+        None
+    }
+
+    /// How far, in pixels, this mark's drawing reaches past the place its row
+    /// stands at, on each side it is moved towards. The plot's inset keeps that
+    /// room at each end of a continuous axis, so the figure over the tallest bar
+    /// is inside the frame the marks are clipped at. Zero for a mark drawn where
+    /// its row stands, which the default inset has room for.
+    fn reach(&self, _batch: &RecordBatch, _channel_map: &ChannelMap) -> Insets {
+        Insets::default()
+    }
+
     /// Contribute positional scales this mark needs but that generic column
     /// inference can't supply from the executed batch. The scene builders call
     /// this once per mark after `infer_scales`/`infer_scales_multi`, before
@@ -614,6 +637,13 @@ const DENSITY_COUNT_COL: &str = "__bf_count";
 pub(crate) fn column_as_f64(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<f64>>> {
     let idx = batch.schema().index_of(col_name).ok()?;
     array_as_f64(batch.column(idx).as_ref())
+}
+
+/// Whether a mark can build a colour ramp from this column: the renderer reads
+/// it as numbers, so a text or boolean column is `false` and feeds no ramp.
+#[must_use]
+pub fn feeds_colour_ramp(batch: &RecordBatch, col_name: &str) -> bool {
+    column_as_f64(batch, col_name).is_some()
 }
 
 /// [`column_as_f64`] over an array already in hand.
@@ -1542,6 +1572,14 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.zero_baseline_channel()
     }
 
+    fn ramp_channel(&self) -> Option<Channel> {
+        self.inner.ramp_channel()
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        self.inner.reach(batch, channel_map)
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -2222,6 +2260,42 @@ mod tests {
         // Unimplemented kinds should return None (no silent fallback). Voronoi is
         // the always-unimplemented census stand-in (geo's former role).
         assert!(find_renderer(&registry, MarkKind::Voronoi).is_none());
+    }
+
+    /// Every renderer that turns a number column into a ramp says so, and no
+    /// other does: a sampled plot restores and judges ramps by the answer, so a
+    /// mark left out would draw colours a sample had moved.
+    #[test]
+    fn a_renderer_names_the_channel_it_builds_a_ramp_under() {
+        let schema = Arc::new(Schema::new(
+            ["x", "y", "v"]
+                .map(|name| Field::new(name, DataType::Float64, false))
+                .to_vec(),
+        ));
+        let column = || Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as _;
+        let batch = RecordBatch::try_new(schema, vec![column(), column(), column()]).unwrap();
+        let mut named = 0;
+        for (kind, renderer) in default_renderers() {
+            for channel in [Channel::Fill, Channel::Stroke] {
+                let mut cm = ChannelMap::new();
+                cm.insert(Channel::X, "x".to_string());
+                cm.insert(Channel::Y, "y".to_string());
+                cm.insert(channel, "v".to_string());
+                let mut scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                renderer.augment_scales(&mut scales, &batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
+                assert_eq!(
+                    built,
+                    renderer.ramp_channel() == Some(channel),
+                    "{kind:?} on {channel:?}"
+                );
+                named += usize::from(built);
+            }
+        }
+        assert!(
+            named > 0,
+            "no renderer built a ramp, so nothing was compared"
+        );
     }
 
     #[test]
