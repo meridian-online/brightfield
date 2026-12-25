@@ -52,7 +52,8 @@ use crate::design::Mode;
 use crate::pictures::PictureStore;
 pub(crate) use compose::page_has_no_charts;
 use compose::{
-    compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
+    compose_from_results, marks_beyond_frame, resolved_sample, rows_without_selection,
+    unsampled_facts, ComposeInputs,
 };
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
@@ -838,6 +839,7 @@ fn compose_with(parsed: ParseOutput, page: &OneShot<'_>) -> Result<Composed, Str
     let results = session.execute_all();
     let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
+    let unselected = rows_without_selection(&mut session, &spec, &results, None);
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
     let beyond = marks_beyond_frame(&session, &spec, results.len());
@@ -865,6 +867,7 @@ fn compose_with(parsed: ParseOutput, page: &OneShot<'_>) -> Result<Composed, Str
             plot_placements: None,
             mark_query_ms: &mark_query_ms,
             pictures: pictures.snapshot().0,
+            unselected: &unselected,
         },
         &mut PlotPins::new(),
         &mut None,

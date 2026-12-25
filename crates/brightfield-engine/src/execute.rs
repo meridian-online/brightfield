@@ -1,8 +1,9 @@
 //! Mark SQL emission, DuckDB execution, unsampled fact measurement, and primitive count estimates.
 
+use brightfield_spec::ast::Spec;
 use brightfield_sql::bar_sums::BarSumPass;
 use brightfield_sql::binding::{EmittedQuery, ParamValues};
-use brightfield_sql::emit::emit_query_keyed;
+use brightfield_sql::emit::{emit_query_keyed, without_filter_by};
 use brightfield_sql::ir::{SampleRate, SelectionPredicate};
 use brightfield_sql::passes::Pass;
 use duckdb::arrow::datatypes::SchemaRef;
@@ -86,6 +87,33 @@ impl Session {
         self.execute_emitted(index, &mark_kind, &emitted)
     }
 
+    /// The rows the mark at `index` would draw if its `filterBy` were not
+    /// written, under the parameters and the zoom in force. `None` when the
+    /// mark names no selection, or the selection leaves its query as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_mark`].
+    pub fn execute_mark_unselected(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<Vec<RecordBatch>, EngineError>> {
+        let spec = without_filter_by(&self.spec, index)?;
+        let params = (!self.param_state.is_empty()).then_some(&self.param_state);
+        let emitted = match self.emit_for_mark_in(&spec, index, params, None) {
+            Ok(emitted) => emitted,
+            Err(e) => return Some(Err(e)),
+        };
+        if self
+            .emitted_sql_for_mark(index)
+            .is_ok_and(|sql| sql == emitted.sql)
+        {
+            return None;
+        }
+        let mark_kind = self.mark_kind_at(index);
+        Some(self.execute_emitted_unrecorded(index, &mark_kind, &emitted))
+    }
+
     /// The Arrow schema this mark's own draw query reports, without needing a
     /// single matching row: DuckDB's `Arrow::get_schema` reads the prepared
     /// statement's own result columns, so this is exact even when [`Self::execute_mark`]
@@ -148,6 +176,18 @@ impl Session {
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, EngineError> {
+        self.emit_for_mark_in(&self.spec, index, params, selections)
+    }
+
+    /// [`Self::emit_for_mark`] over `spec`, which is the session's own but for
+    /// what a mark is filtered by.
+    fn emit_for_mark_in(
+        &self,
+        spec: &Spec,
+        index: usize,
+        params: Option<&ParamValues>,
+        selections: Option<&[SelectionPredicate]>,
+    ) -> Result<EmittedQuery, EngineError> {
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
         if self.sums_bar_rows(index, params)? {
@@ -157,7 +197,7 @@ impl Session {
             }
         }
         emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections,
@@ -325,7 +365,36 @@ impl Session {
     /// # Errors
     /// Returns the DuckDB error if the facts query fails.
     pub fn unsampled_mark_facts(&mut self, index: usize) -> Option<Result<MarkFacts, EngineError>> {
+        self.measure_mark_facts(index, None)
+    }
+
+    /// [`Self::unsampled_mark_facts`] for the rows
+    /// [`Self::execute_mark_unselected`] draws a sample of. `None` when the
+    /// mark names no selection, and where that one answers `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsampled_mark_facts`].
+    pub fn unselected_mark_facts(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<MarkFacts, EngineError>> {
         self.sample?;
+        let spec = without_filter_by(&self.spec, index)?;
+        self.measure_mark_facts(index, Some(&spec))
+    }
+
+    /// The facts of the mark at `index`: under its selection, or over
+    /// `unselected`, the session's spec with that mark's `filterBy` taken off.
+    /// The two answers are kept apart, so a chart its selection has emptied
+    /// asks for neither again as it is redrawn.
+    fn measure_mark_facts(
+        &mut self,
+        index: usize,
+        unselected: Option<&Spec>,
+    ) -> Option<Result<MarkFacts, EngineError>> {
+        self.sample?;
+        let kept_as = (index, unselected.is_some());
         let params = if self.param_state.is_empty() {
             None
         } else {
@@ -338,20 +407,25 @@ impl Session {
             Ok(false) => {}
             Err(e) => return Some(Err(e)),
         }
-        let selections = self.selection_predicates_for_emit();
-        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
-            None
-        } else {
-            Some(selections.as_slice())
+        // A mark without its selection is asked for as
+        // [`Self::execute_mark_unselected`] asks, passing no selection. A
+        // `highlight` would otherwise write the live one into the statement,
+        // and each move of a brush would measure the same rows again
+        // (`a_moving_brush_does_not_re_measure_the_facts_without_it`).
+        let selections = match unselected {
+            Some(_) => Vec::new(),
+            None => self.selection_predicates_for_emit(),
         };
+        let selections_ref = (!selections.is_empty()).then_some(selections.as_slice());
         // Emitted with NO rate: this is the picture the sample is a sample OF.
         // The navigation passes are carried on BOTH sides of the comparison
         // below — the question is whether the RATE reached this mark, and a
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
+        let spec = unselected.unwrap_or(&self.spec);
         let unsampled = match emit_query_keyed(
-            &self.spec,
+            spec,
             index,
             params,
             selections_ref,
@@ -364,7 +438,7 @@ impl Session {
         };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
-        match self.emit_for_mark(index, params, selections_ref) {
+        match self.emit_for_mark_in(spec, index, params, selections_ref) {
             Ok(sampled) if sampled.sql == unsampled.sql => return None,
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
@@ -376,7 +450,7 @@ impl Session {
         // mark that no longer is.
         if let Some((_, facts)) = self
             .facts_cache
-            .get(&index)
+            .get(&kept_as)
             .filter(|(statement, _)| *statement == unsampled.sql)
         {
             return Some(Ok(facts.clone()));
@@ -505,7 +579,8 @@ impl Session {
         // the fact set is cached with that gap in it. That is the same answer
         // the next call would compute, and re-running a statement DuckDB has
         // just refused would spend the whole measurement to arrive back here.
-        self.facts_cache.insert(index, (unsampled.sql, out.clone()));
+        self.facts_cache
+            .insert(kept_as, (unsampled.sql, out.clone()));
         Some(Ok(out))
     }
 
@@ -1967,6 +2042,40 @@ plot:
             before.rows,
             after.rows
         );
+    }
+
+    /// The facts without a selection hold still as a brush moves, on a plot
+    /// that also highlights by it: the second brush measures nothing.
+    #[test]
+    fn a_moving_brush_does_not_re_measure_the_facts_without_it() {
+        let yaml = format!(
+            "{}  - select: highlight\n    by: $sel\n",
+            facts_fixture("warm", ", filterBy: $sel")
+        );
+        let mut session = facts_session(&yaml);
+        let mut measure = |brush: &str| {
+            session.propagate_selection(
+                "sel",
+                ComponentPath("plot0".to_string()),
+                Predicate::Expr(brush.to_string()),
+            );
+            let drawn = session.emitted_sql_for_mark(0).expect("the mark emits");
+            assert!(
+                drawn.contains("__bf_selected"),
+                "the fixture does not highlight, so this test proves nothing: {drawn}"
+            );
+            session.clear_executed_sql();
+            let facts = session
+                .unselected_mark_facts(0)
+                .expect("the mark is sampled and names a selection")
+                .expect("the facts query runs");
+            (facts.rows, session.executed_sql().len())
+        };
+
+        let (rows, statements) = measure("\"spread\" < -1");
+        assert_eq!(rows, 1024);
+        assert!(statements > 0, "the first brush measures the facts");
+        assert_eq!(measure("\"spread\" < -2"), (1024, 0));
     }
 
     /// **A navigation extent re-measures the facts, for the same reason.**

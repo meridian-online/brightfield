@@ -285,7 +285,7 @@ impl MarkKind {
     /// A bar summarises along its length alone
     /// ([`Self::band_aggregate_axes`]), and so do the marks that name an
     /// orientation. A `line` joins its points in x order, so it summarises y alone,
-    /// and `lineX` is the line to summarise x on; a `dot` takes either.
+    /// and `lineX` is the line to summarise x on; a `dot` and a `text` take either.
     ///
     /// The parser's lift and `brightfield-sql`'s lowerers both read this list,
     /// so a kind here is one whose rows are grouped before it is drawn.
@@ -294,7 +294,7 @@ impl MarkKind {
         match self {
             Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
             Self::BarX | Self::WaffleX | Self::LineX | Self::AreaX => &[("x", "y")],
-            Self::Dot => &[("y", "x"), ("x", "y")],
+            Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
             _ => &[],
         }
     }

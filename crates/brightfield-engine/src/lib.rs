@@ -327,9 +327,10 @@ pub struct Session {
     ///
     /// Uncapped, unlike [`SqlCache`], because the KEY is the mark index and
     /// the statement rides in the value: a param drag replaces a mark's one
-    /// entry rather than adding another, so the LRU cap that bounds a cache
-    /// keyed by interpolated SQL has nothing to bound here.
-    facts_cache: HashMap<usize, (String, MarkFacts)>,
+    /// entry rather than adding another, so it needs no LRU cap of the kind
+    /// that bounds a cache keyed by interpolated SQL. The flag beside the
+    /// index marks the facts of the mark's rows without its selection.
+    facts_cache: HashMap<(usize, bool), (String, MarkFacts)>,
     /// The session's semantic type source, if [`LoadOptions::type_source`]
     /// named a bundle and it came up. `None` leaves every column's
     /// [`ColumnProfile::semantic`] at [`SemanticType::NotAsked`].

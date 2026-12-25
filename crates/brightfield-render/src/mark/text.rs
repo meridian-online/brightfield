@@ -5,9 +5,10 @@ use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use vello::Scene;
 
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{Channel, ChannelMap, AGGREGATE_LABEL_COL};
+use crate::layout::Insets;
 use crate::scale::ScaleSet;
-use crate::text::{draw_text, TextAnchor};
+use crate::text::{draw_text, measure_width, TextAnchor};
 
 use super::{
     apply_highlight, column_as_f64, column_as_string, position_keys, resolve_position, FillColour,
@@ -17,9 +18,25 @@ use super::{
 /// Font size for text-mark labels, in logical pixels.
 const TEXT_MARK_SIZE: f32 = 11.0;
 
+/// How far a line of text rises above its baseline, as a share of its size:
+/// Inter's capitals and figures are 0.73 of it.
+const RISE: f64 = 0.75;
+
+/// How far a line of text falls below its baseline, as a share of its size.
+const FALL: f64 = 0.25;
+
+/// The step a label's room beside its place is rounded up to, in pixels, so a
+/// digit more or less as a brush moves seldom moves the axis.
+const REACH_STEP: f64 = 8.0;
+
+/// The most room a label takes from one side of a plot, in pixels. A longer one
+/// is cut at the frame rather than leaving the bars no width.
+const REACH_MOST: f64 = 64.0;
+
 /// Renders a `text` mark: a string label centred at each `(x, y)` data position.
 /// The label content comes from the `text` channel: a string column as it is,
-/// or a number column as `column_as_labels` writes its numbers; `x`/`y`
+/// or a number column as `column_as_labels` writes its numbers, or a summary
+/// (`text: {avg: wind}`) as `summary_label` rounds it; `x`/`y`
 /// position it (numeric or categorical, like the dot mark). A row with no label
 /// or an unresolvable position is skipped.
 pub struct TextRenderer;
@@ -58,7 +75,7 @@ impl MarkRenderer for TextRenderer {
         let x_str = position_keys(batch, x_col, x_scale);
         let y_f64 = column_as_f64(batch, y_col);
         let y_str = position_keys(batch, y_col, y_scale);
-        let labels = match column_as_labels(batch, text_col) {
+        let labels = match printed(batch, text_col) {
             Some(v) => v,
             None => return,
         };
@@ -101,6 +118,81 @@ impl MarkRenderer for TextRenderer {
             );
         }
     }
+
+    /// The room a label moved off its place by `dx` or `dy` needs on the side it
+    /// was moved towards: the move, and the label's own extent beyond it.
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        let dx = channel_map.dx().unwrap_or(0.0);
+        let dy = channel_map.dy().unwrap_or(0.0);
+        let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+        let mut reach = Insets::default();
+        if dy < 0.0 {
+            reach.top = (f64::from(size).mul_add(RISE, -dy)).min(REACH_MOST);
+        } else if dy > 0.0 {
+            reach.bottom = (f64::from(size).mul_add(FALL, dy)).min(REACH_MOST);
+        }
+        if dx != 0.0 {
+            let widest = channel_map
+                .get(Channel::Text)
+                .and_then(|column| printed(batch, column))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|label| measure_width(&label, size))
+                .fold(0.0, f64::max);
+            let beside = ((dx.abs() + widest / 2.0) / REACH_STEP).ceil() * REACH_STEP;
+            let beside = beside.min(REACH_MOST);
+            if dx > 0.0 {
+                reach.right = beside;
+            } else {
+                reach.left = beside;
+            }
+        }
+        reach
+    }
+}
+
+/// What a text mark prints for each row of `batch` from its label's column: a
+/// summary's figure rounded by [`summary_label`], or the column as
+/// [`column_as_labels`] writes it. A summary that is a date or a word, the
+/// largest or smallest of its column, is written as the column's own are.
+fn printed(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
+    let written = column_as_labels(batch, column)?;
+    if column != AGGREGATE_LABEL_COL || column_as_string(batch, column).is_some() {
+        return Some(written);
+    }
+    let figures = column_as_f64(batch, column)?;
+    Some(
+        figures
+            .into_iter()
+            .map(|v| v.and_then(summary_label))
+            .collect(),
+    )
+}
+
+/// A figure worked out over a group, as a label prints it: to three significant
+/// digits, with no digit left of the point rounded away and no trailing zeros,
+/// so an average of 3.6692667706708 reads `3.67` and a count of 641 reads
+/// `641`. A column's own values are printed as the table holds them
+/// ([`column_as_labels`]); a figure worked out has no digits of its own to keep.
+/// A NaN or infinite figure gets no label.
+fn summary_label(v: f64) -> Option<String> {
+    if !v.is_finite() {
+        return None;
+    }
+    if v == 0.0 {
+        return Some("0".to_string());
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let magnitude = v.abs().log10().floor() as i32;
+    let decimals = usize::try_from(2 - magnitude).unwrap_or(0).min(12);
+    let written = format!("{v:.decimals$}");
+    let trimmed = if written.contains('.') {
+        written.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        written.as_str()
+    };
+    Some(if trimmed == "-0" { "0" } else { trimmed }.to_string())
 }
 
 /// One column's values as a text mark's labels: [`column_as_string`]'s
@@ -203,11 +295,11 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use vello::Scene;
 
-    use crate::channel::{Channel, ChannelMap};
+    use crate::channel::{Channel, ChannelMap, AGGREGATE_LABEL_COL};
     use crate::scale::infer_scales;
 
     use super::super::count_scene_glyphs;
-    use super::{column_as_labels, MarkRenderer, TextRenderer};
+    use super::{column_as_labels, printed, summary_label, MarkRenderer, TextRenderer};
 
     // --- mark breadth: text labels ---
 
@@ -241,6 +333,52 @@ mod tests {
             5,
             "one glyph per label character"
         );
+    }
+
+    #[test]
+    fn a_figure_worked_out_is_rounded_to_what_a_reader_can_use() {
+        for (figure, said) in [
+            (3.669_266_770_670_8, "3.67"),
+            (641.0, "641"),
+            (2352.449, "2352"),
+            (1_234_567.8, "1234568"),
+            (12.0, "12"),
+            (-0.001_234_5, "-0.00123"),
+            (0.0, "0"),
+            (-0.0, "0"),
+        ] {
+            assert_eq!(summary_label(figure).as_deref(), Some(said), "{figure}");
+        }
+        assert_eq!(summary_label(f64::NAN), None);
+        assert_eq!(summary_label(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_summary_that_is_a_date_or_a_word_is_printed_as_it_is() {
+        use arrow::array::{Date32Array, Decimal128Array};
+        let label_of = |values: Arc<dyn arrow::array::Array>| {
+            let field = Field::new(AGGREGATE_LABEL_COL, values.data_type().clone(), false);
+            let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![values]);
+            printed(&batch.unwrap(), AGGREGATE_LABEL_COL).map(|mut all| all.remove(0))
+        };
+        let said = |s: &str| Some(Some(s.to_string()));
+        assert_eq!(
+            label_of(Arc::new(Date32Array::from(vec![19_723]))),
+            said("2024-01-01")
+        );
+        assert_eq!(
+            label_of(Arc::new(StringArray::from(vec!["Oslo"]))),
+            said("Oslo")
+        );
+        assert_eq!(
+            label_of(Arc::new(Float64Array::from(vec![3.669_266]))),
+            said("3.67")
+        );
+        let price = Decimal128Array::from(vec![1_210]).with_precision_and_scale(10, 2);
+        assert_eq!(label_of(Arc::new(price.unwrap())), said("12.1"));
+        // A timestamp is not a number to a reader, summarised or not.
+        let at = TimestampMicrosecondArray::from(vec![1_000_000]);
+        assert_eq!(label_of(Arc::new(at)), None);
     }
 
     #[test]

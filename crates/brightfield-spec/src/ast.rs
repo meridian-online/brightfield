@@ -154,7 +154,8 @@ pub enum DataSourceKind {
     File(String),
     /// Entry has a `query:` or inline SQL — materialised via DuckDB.
     Query(String),
-    /// Entry is an inline array of row objects (or array-of-arrays).
+    /// Entry is an inline array of row objects (or array-of-arrays), written
+    /// alone or under `data:` beside its options.
     InlineRows(Vec<SpecValue>),
     /// Entry uses a `type:`-discriminated shape we accept but don't further
     /// classify in v1.

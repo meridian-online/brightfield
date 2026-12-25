@@ -16,7 +16,7 @@
 - layer: 3
   at: plot 1, mark 2 (text), y
   mosaic: '28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  brightfield: '11538 values, 28 different: athletics x2363, aquatics x1445, football x611 (#0c2d70dc)'
+  brightfield: '11208 values, 28 different: athletics x2196, aquatics x1396, football x601 (#dff06bd3)'
   cause: channel-expressions
 - layer: 3
   at: plot 1, x scale
@@ -26,7 +26,7 @@
 - layer: 3
   at: plot 1, y scale
   mosaic: 'point, basketball first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  brightfield: 'band, athletics first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  brightfield: 'band, aquatics first, golf last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
   cause: common-marks
 - layer: 3
   at: plot 1, color scale

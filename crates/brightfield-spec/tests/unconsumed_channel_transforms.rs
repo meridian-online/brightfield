@@ -445,8 +445,8 @@ plot:
         lone_count.contains("y:count"),
         "a `count` with no positional `bin` opposite it is uncomputed: {lone_count:?}"
     );
-    // A mark that draws no summary on an axis at all: `text` writes a row's own
-    // words, which a grouped row does not hold.
+    // A `text` whose label is a column of its own has a label a row, which a
+    // grouped row does not hold.
     let text = transforms(
         "data:
   athletes: { file: data/athletes.parquet }
@@ -455,11 +455,12 @@ plot:
   data: { from: athletes }
   x: { sum: gold }
   y: nationality
+  text: name
 ",
     );
     assert!(
         text.contains("x:sum"),
-        "a `text` draws no summary, so its positional aggregate is uncomputed: {text:?}"
+        "a `text` labelled a row at a time draws no summary, so its positional aggregate is uncomputed: {text:?}"
     );
     // The aggregate on the WRONG half of a barX's pair. `barX` runs its bars
     // along `x`; an aggregate on `y` with the category on `x` is a barY

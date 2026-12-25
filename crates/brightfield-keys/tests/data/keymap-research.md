@@ -123,6 +123,7 @@ because they walk the graph's edges, not pixel geometry.
 | `protocol-drill-in` | `enter` | 4 / 4 / 5 | enter = dive (miller-columns); pushes the drill stack |
 | `protocol-drill-out` | `escape` | 4 / 4 / 5 | esc = pop one level (Esc ladder); breadcrumb tracks the pop |
 | `open-steps-sheet` | `shift-s` | 3 / 5 / 4 | `S` = steps sheet (VisiData sheet family); answers "where is my step list" |
+| `fit-graph` | `f` | 3 / 5 / 4 | `f` = fit, and frame in 3D and node editors; left-hand home row, and the chart keeps `=`, `-` and `0` for its own zoom |
 | `yank-address` | `y` | 3 / 5 / 4 | `y` = yank (vim); a Data verb — logged by longname + dotted address |
 | `remove-step` | `d d` | 2 / 5 / 5 | `d d` = delete the line (vim); doubled so a stray `d` removes nothing; `d d` again puts the step back; the Protocol context keeps it apart from the chart's `remove-mark` on `d` |
 | `pick-step` | `s` | 3 / 5 / 3 | `s` = step (mnemonic); left-hand home row, Protocol-only so it does not collide with Grid `split-column` |
@@ -150,6 +151,8 @@ mark's cell rather than popping out, because Esc is the way out. On a settings r
 | `go-to-x-cell` | `x` | 3 / 5 / 3 | `x` = the x channel, printed on the cell; the Shelf context keeps it apart from `cycle-axis-lock` |
 | `go-to-y-cell` | `y` | 3 / 5 / 3 | `y` = the y channel, printed on the cell; the Shelf context keeps it apart from `yank-address` |
 | `go-to-colour-cell` | `c` | 3 / 5 / 3 | `c` = colour, printed on the cell; the Shelf context keeps it apart from `cycle-colour-scheme` |
+| `go-to-label-cell` | `t` | 2 / 4 / 3 | `t` = the text a label prints, printed on the cell; `l` is the cell to the right; a `text` mark alone has the cell |
+| `go-to-size-cell` | `s` | 2 / 5 / 3 | `s` = size, printed on the cell; a `dot` alone has the cell |
 | `add-shelf-layer` | `a` | 3 / 5 / 4 | `a` = add, the button's own word; opens the Add layer sheet from the band or an open list; a Data verb |
 | `move-shelf-next-row` | `j` · `down` | 5 / 4 / 5 | home-row `j` = down/next (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `j` |
 | `move-shelf-prev-row` | `k` · `up` | 5 / 4 / 5 | home-row `k` = up/prev (vim, lazygit); the arrow is its twin; agrees with the Workspace's and the Protocol panel's `k` |

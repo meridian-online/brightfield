@@ -13,7 +13,10 @@
 //!    time) positional scale end, EXCEPT the end pinned to zero by a renderer
 //!    that declares a [`zero_baseline_channel`](crate::mark::MarkRenderer::zero_baseline_channel)
 //!    — bars and areas stay flush on their baseline. Band axes get no default;
-//!    an explicit `Some(0.0)` is the Mosaic-exact opt-out.
+//!    an explicit `Some(0.0)` is the Mosaic-exact opt-out. Where a mark's drawing
+//!    [reaches](crate::mark::MarkRenderer::reach) further than the default past
+//!    the place its row stands at, as a figure moved clear of its bar does, that
+//!    end keeps the room it needs.
 //!
 //! The final four pixels are stamped into both [`ChartLayout`](crate::layout::ChartLayout)
 //! models (render + ui) so scale ranges, brush inversion, and hit-testing all
@@ -62,7 +65,20 @@ pub fn resolve_insets_for_marks(
     let y_class = positional_axis_class(&pairs, Channel::Y);
     let x_zero = zero_pinned_end(entries, Channel::X);
     let y_zero = zero_pinned_end(entries, Channel::Y);
-    overlay(explicit, x_class, y_class, x_zero, y_zero, default)
+    let mut room = Insets {
+        left: default,
+        right: default,
+        top: default,
+        bottom: default,
+    };
+    for (batch, channels, renderer) in entries {
+        let reach = renderer.reach(batch, channels);
+        room.left = room.left.max(reach.left);
+        room.right = room.right.max(reach.right);
+        room.top = room.top.max(reach.top);
+        room.bottom = room.bottom.max(reach.bottom);
+    }
+    overlay(explicit, x_class, y_class, x_zero, y_zero, room)
 }
 
 /// Pure composition of the explicit insets over the per-axis defaults. Split
@@ -75,27 +91,28 @@ fn overlay(
     y_class: Option<AxisClass>,
     x_zero: Option<RangeEnd>,
     y_zero: Option<RangeEnd>,
-    default: f64,
+    room: Insets,
 ) -> Insets {
     Insets {
         // x range: left = Start, right = End.
         left: explicit
             .left
-            .unwrap_or_else(|| axis_default(x_class, x_zero, RangeEnd::Start, default)),
+            .unwrap_or_else(|| axis_default(x_class, x_zero, RangeEnd::Start, room.left)),
         right: explicit
             .right
-            .unwrap_or_else(|| axis_default(x_class, x_zero, RangeEnd::End, default)),
+            .unwrap_or_else(|| axis_default(x_class, x_zero, RangeEnd::End, room.right)),
         // y range (inverted): bottom = Start, top = End.
         top: explicit
             .top
-            .unwrap_or_else(|| axis_default(y_class, y_zero, RangeEnd::End, default)),
+            .unwrap_or_else(|| axis_default(y_class, y_zero, RangeEnd::End, room.top)),
         bottom: explicit
             .bottom
-            .unwrap_or_else(|| axis_default(y_class, y_zero, RangeEnd::Start, default)),
+            .unwrap_or_else(|| axis_default(y_class, y_zero, RangeEnd::Start, room.bottom)),
     }
 }
 
-/// The default inset for one end of one axis: [`DEFAULT_SCALE_INSET`] iff the
+/// The inset for one end of one axis nobody set: `default`, the room its marks
+/// need, iff the
 /// axis is continuous and this end is not the zero-baseline-pinned end;
 /// otherwise 0 (band ends, the flush baseline end, and augment-only/absent
 /// axes get no default).
@@ -159,6 +176,12 @@ mod tests {
     use super::*;
 
     const D: f64 = DEFAULT_SCALE_INSET;
+    const ROOM: Insets = Insets {
+        left: D,
+        right: D,
+        top: D,
+        bottom: D,
+    };
 
     fn none() -> SideInsets {
         SideInsets::default()
@@ -175,7 +198,7 @@ mod tests {
             Some(AxisClass::Continuous),
             None,
             None,
-            D,
+            ROOM,
         );
         assert_eq!(
             got,
@@ -198,7 +221,7 @@ mod tests {
             Some(AxisClass::Continuous),
             None,
             Some(RangeEnd::Start),
-            D,
+            ROOM,
         );
         assert_eq!(
             got,
@@ -221,7 +244,7 @@ mod tests {
             Some(AxisClass::Continuous),
             None,
             Some(RangeEnd::Start),
-            D,
+            ROOM,
         );
         assert_eq!(
             got,
@@ -243,7 +266,7 @@ mod tests {
             Some(AxisClass::Continuous),
             None,
             Some(RangeEnd::End),
-            D,
+            ROOM,
         );
         assert_eq!(got.top, 0.0);
         assert_eq!(got.bottom, D);
@@ -252,7 +275,7 @@ mod tests {
     #[test]
     fn absent_axis_no_default() {
         // Augment-only / absent axis (None class) → no default either end.
-        let got = overlay(none(), None, None, None, None, D);
+        let got = overlay(none(), None, None, None, None, ROOM);
         assert_eq!(got, Insets::default());
     }
 
@@ -272,7 +295,7 @@ mod tests {
             Some(AxisClass::Continuous),
             None,
             None,
-            D,
+            ROOM,
         );
         assert_eq!(
             got,
@@ -294,7 +317,7 @@ mod tests {
             top: None,
             bottom: None,
         };
-        let got = overlay(explicit, Some(AxisClass::Band), None, None, None, D);
+        let got = overlay(explicit, Some(AxisClass::Band), None, None, None, ROOM);
         assert_eq!(got.left, 4.0);
         assert_eq!(got.right, 0.0); // band, no explicit → no default
     }
@@ -488,6 +511,52 @@ mod tests {
                 insets.bottom, D,
                 "straddle-zero → baseline is interior, both ends inset"
             );
+        }
+
+        /// The figure over the tallest bar, and past the end of the longest one
+        /// that runs across, is inside the frame, and the bars stand on their
+        /// baseline.
+        #[test]
+        fn a_label_moved_clear_of_its_bar_has_room_inside_the_frame() {
+            use crate::mark::TextRenderer;
+            let batch = bar_batch();
+            let moved = |mut cm: ChannelMap, dx: f64, dy: f64| {
+                cm.insert(Channel::Text, "val".into());
+                cm.set_dx(dx);
+                cm.set_dy(dy);
+                cm
+            };
+            let resolve = |bars: &ChannelMap, text: &ChannelMap, axis: BarAxis| {
+                let bar = BarRenderer { axis };
+                let entries: Vec<MarkInsetEntry> =
+                    vec![(&batch, bars, &bar), (&batch, text, &TextRenderer)];
+                resolve_insets_for_marks(SideInsets::default(), &entries, D)
+            };
+
+            let up = resolve(
+                &bar_channels(),
+                &moved(bar_channels(), 0.0, -8.0),
+                BarAxis::Y,
+            );
+            assert!(up.top >= 16.0, "{up:?}");
+            assert_eq!((up.left, up.right, up.bottom), (0.0, 0.0, 0.0));
+
+            let across = resolve(
+                &barx_channels(),
+                &moved(barx_channels(), 18.0, 0.0),
+                BarAxis::X,
+            );
+            let half = crate::text::measure_width("5", 11.0) / 2.0;
+            assert!(across.right >= 18.0 + half, "{across:?}");
+            assert_eq!((across.left, across.top, across.bottom), (0.0, 0.0, 0.0));
+
+            // A label left where its row stands takes no more than a dot does.
+            let still = resolve(
+                &bar_channels(),
+                &moved(bar_channels(), 0.0, 0.0),
+                BarAxis::Y,
+            );
+            assert_eq!(still.top, D);
         }
 
         #[test]

@@ -4,10 +4,10 @@ Mosaic publishes 57 example specs. The check runs each one in Brightfield and co
 
 ## Running it
 
-- `cargo run --bin conformance -- --layers 3,4 --corpus observed` compares the 50 that need no downloaded DuckDB extension and names the seven it leaves out. The gate's `conformance` step runs it, and the ten curated examples with it.
+- `cargo run --bin conformance -- --layers 3,4 --corpus observed` compares the 49 that need no downloaded DuckDB extension and names the eight it leaves out. The gate's `conformance` step runs it, and the ten curated examples with it.
 - `--record` writes the differences found and leaves a new one's cause empty, so recording alone never turns the check green. Give each new line its cause, then run `cargo run --bin generate-mosaic-support`.
 - `--show NAME` prints what Brightfield encodes for one example, which is the quickest way to see why it differs.
-- `--with-extensions` compares those seven as well, so all 57. `--record` does so too.
+- `--with-extensions` compares those eight as well, so all 57. `--record` does so too.
 - `--require-all` does the same and fails when an example was not compared. The nightly's network step passes it.
 - `scripts/mosaic-capture/README.md` says how to capture Mosaic's side again, which is only needed when the examples or Mosaic's version change.
 
@@ -59,6 +59,6 @@ These files alone settle layers 3 and 4. A deviation's `conformance_layers_suppr
 
 ## Examples that need the network
 
-Seven map examples read their data with DuckDB's `spatial` extension, which DuckDB downloads. A pull request's gate leaves them out and names them, whether or not it has a network, so its verdict never depends on a download. The nightly compares them: its `conformance` step passes `--with-extensions`, where a difference makes `nightly-gate` red, and its network step passes `--require-all`, where a failed download is an alarm on `nightly-network`.
+Seven map examples and `nyc-taxi-rides` read their data with DuckDB's `spatial` extension, which DuckDB downloads. A pull request's gate leaves them out and names them, whether or not it has a network, so its verdict never depends on a download. The nightly compares them: its `conformance` step passes `--with-extensions`, where a difference makes `nightly-gate` red, and its network step passes `--require-all`, where a failed download is an alarm on `nightly-network`.
 
 Five examples read large remote files (`flights-10m`, `gaia`, `linear-regression-10m`, `nyc-taxi-rides`, `observable-latency`), 225 MB together. Both sides read the same small extract of each file, about 1 MB in all, from `mosaic-data/remote/`. One action is left out: the menu in `linear-regression-10m` switches between tables Mosaic samples at random, so its result does not repeat.

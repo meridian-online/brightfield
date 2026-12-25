@@ -1151,6 +1151,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
         return None;
     };
+    // A `select:` is SQL, so what it leaves is for DuckDB to say.
+    if ds.extras.contains_key("select") {
+        return None;
+    }
     match rows.first()? {
         SpecValue::Object(first) => Some(first.keys().cloned().collect()),
         SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
@@ -2368,6 +2372,18 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
         && crate::parse::PER_ROW_FIELDS
             .iter()
             .any(|key| match mark.options.get(*key) {
+                // A `text` mark's label has one value a group where it is the
+                // group's own name or an aggregate.
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+                    if mark.kind == MarkKind::Text && *key == "text" =>
+                {
+                    false
+                }
+                Some(ValueOrParamRef::Value(SpecValue::String(s)))
+                    if mark.kind == MarkKind::Text && *key == "text" && s == group_column =>
+                {
+                    false
+                }
                 Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                     s.trim().parse::<f64>().is_err()
                 }
@@ -2385,7 +2401,7 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
 }
 
 /// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
-/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// `line`, `area` or `text` with an aggregate on one axis. Its rows are groups, so it
 /// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
 fn summarises_without_a_part(mark: &Mark) -> bool {
     mark.kind.band_aggregate_axes().is_none()
@@ -2869,6 +2885,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
 
     // Type mismatch warnings.
     warnings.extend(check_param_type_mismatches(spec));
+
+    // A loading option under `data:` that the source's reader does not use.
+    warnings.extend(crate::source_options::unused_source_options(spec));
 
     // A plot whose file asks for a scale this build does not draw.
     warnings.extend(check_undrawn_scales(spec));
