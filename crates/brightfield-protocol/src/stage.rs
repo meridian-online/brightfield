@@ -1150,7 +1150,7 @@ fn derive_badges(
         let mut badges = BTreeSet::new();
         match &seam.kind {
             SeamKind::Op { name, .. } => match name.as_str() {
-                "http_fetch" | "opendal_fetch" | "html_link_discover" => {
+                "http_fetch" | "opendal_fetch" | "opendal_list" | "html_link_discover" => {
                     badges.insert(KindBadge::Http);
                 }
                 "dlt" => {

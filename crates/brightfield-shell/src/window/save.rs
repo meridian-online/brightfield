@@ -809,9 +809,10 @@ impl MeridianApp {
                         }
                     }
                     // A step this edition cannot run is recorded as authored, and said so as it is
-                    // added: the Protocol keeps it, and Brightfield Studio runs it.
+                    // added: the Protocol keeps it, and what runs it, where something does, is named.
                     let beyond = if let Some(op) = &step.operator {
-                        crate::beyond_edition::operator_step(
+                        crate::beyond_edition::operator_step_in(
+                            &dir,
                             &step.name,
                             &op.op_ref,
                             &op.with,
@@ -825,16 +826,16 @@ impl MeridianApp {
                         )
                     };
                     if let Some(beyond) = beyond {
-                        let body = if beyond.wants_newer() {
+                        let body = if beyond.full_edition_runs_it() {
+                            format!(
+                                "{} The step is kept, and Brightfield Studio runs it.",
+                                crate::beyond_edition::sentence(&beyond),
+                            )
+                        } else {
                             format!(
                                 "{} The step is kept. {}",
                                 crate::beyond_edition::sentence(&beyond),
                                 beyond.runs_it()
-                            )
-                        } else {
-                            format!(
-                                "{} The step is kept, and Brightfield Studio runs it.",
-                                crate::beyond_edition::sentence(&beyond),
                             )
                         };
                         self.notifications.raise(

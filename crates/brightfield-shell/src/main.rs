@@ -1581,7 +1581,7 @@ fn main() -> Result<(), String> {
     // is this binary.
     // Likewise for dovetail, the own-files discoverer, under its own variable.
     if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
-        || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+        || brightfield_shell::run::started_as_runner()
         || std::env::var_os(brightfield_shell::secrets_probe::PROBE_ENV).is_some()
     {
         brightfield_shell::rosetta::refuse_if_translated(false);

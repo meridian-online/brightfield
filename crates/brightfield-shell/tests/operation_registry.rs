@@ -262,6 +262,8 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: registry_test_step_name,
     };
     static TEST_FETCH: OperatorUi = OperatorUi {
@@ -274,6 +276,8 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: registry_test_step_name,
     };
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];

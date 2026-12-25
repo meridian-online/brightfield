@@ -180,27 +180,59 @@ struct Without {
 }
 
 /// The operators that write a file or publish one for others to read, each with
-/// the `with:` keys that say where on this machine: the operators arc stages as
-/// `publish`, less those that only check a file
+/// the `with:` keys that say where, on this machine or at an address: the
+/// operators arc stages as `publish`, less those that only check a file
 /// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 5] = [
+const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
+    ("opendal_put", &["to"]),
+    ("archive_create", &["dest"]),
+    ("stata_write", &["dest"]),
+    ("google_sheets_write", &["spreadsheet"]),
 ];
+
+/// The publishers that send to a service, wherever their keys seem to point: a
+/// spreadsheet's id reads as the name of a file in the folder, and is none.
+const SENDS_AWAY: [&str; 2] = ["opendal_put", "google_sheets_write"];
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
-const REFUSES_LINKS: [&str; 2] = ["run_protocol", "ydf"];
+const REFUSES_LINKS: [&str; 5] = [
+    "run_protocol",
+    "ydf",
+    "opendal_list",
+    "archive_create",
+    "stata_write",
+];
 
 /// The operator `op` names, with or without a version.
 fn op_name(op: &str) -> &str {
     op.split_once('@').map_or(op, |(name, _)| name).trim()
+}
+
+/// Whether arc refuses to run `step` over the stand-in's links: one of
+/// [`REFUSES_LINKS`], or an operator arc runs over links except with a setting
+/// that has it check a folder as those do. `archive_extract` asked to remove
+/// what an earlier extraction left checks that the folder it clears is inside
+/// the Protocol's, and `http_fetch` sending a file as the request's body checks
+/// that the file is.
+fn refuses_links(step: &Value) -> bool {
+    let Some(op) = step.get("op").and_then(Value::as_str).map(op_name) else {
+        return false;
+    };
+    let set = |key: &str| step.get("with").and_then(|with| with.get(key));
+    match op {
+        "archive_extract" => set("remove_stale").and_then(Value::as_bool) == Some(true),
+        "http_fetch" => set("body_file").is_some_and(|file| !file.is_null()),
+        _ => REFUSES_LINKS.contains(&op),
+    }
 }
 
 /// The `with:` keys naming what the operator `op`, as a step writes it with or
@@ -284,7 +316,8 @@ impl Without {
                     .collect();
                 // A lake may be on a server, whatever its catalogue is named.
                 let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
-                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                let away = op.is_some_and(|op| SENDS_AWAY.contains(&op_name(op)));
+                if a_copy && !lake && !away && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -438,8 +471,7 @@ impl Without {
             .flatten()
             .chain(hooks.into_iter().flat_map(|hooks| hooks.values()))
         {
-            let op = step.get("op").and_then(Value::as_str).map(op_name);
-            if op.is_some_and(|op| REFUSES_LINKS.contains(&op)) {
+            if refuses_links(step) {
                 return Err(format!("{} does not run over links", name_of(step)));
             }
             let mut read = vec![sql_of(step)];
@@ -1074,6 +1106,116 @@ mod tests {
             without.left_out,
             BTreeSet::from(["away", "publish"].map(String::from))
         );
+    }
+
+    /// A file sent to a store and a table sent to a spreadsheet leave the machine, so no copy
+    /// runs them, though a spreadsheet's id has the look of a file in the folder.
+    #[test]
+    fn a_copy_runs_no_operator_that_sends_to_a_service() {
+        let steps = "steps:\n  - name: export\n    op: parquet_export@1\n    with:\n      \
+                     input: a\n      dest: out/all.parquet\n  \
+                     - name: send\n    op: opendal_put@1\n    with:\n      \
+                     from: out/all.parquet\n      to: s3://bucket/all.parquet\n  \
+                     - name: sheet\n    op: google_sheets_write@1\n    with:\n      input: a\n      \
+                     spreadsheet: 1AbCdEfGhIjKlMnOpQrStUvWxYz\n      sheet: Totals\n      \
+                     credentials_env: GOOGLE_SHEETS_KEY\n";
+        let dir = protocol(steps, &[]);
+        let in_a_copy = Without::of(dir.path(), true)
+            .unwrap()
+            .expect("it sends to a service");
+        assert_eq!(
+            in_a_copy.left_out,
+            BTreeSet::from(["send", "sheet"].map(String::from))
+        );
+        // In the Protocol's own folder each of the three is the analyst's to run.
+        let in_place = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            in_place.left_out,
+            BTreeSet::from(["export", "send", "sheet"].map(String::from))
+        );
+    }
+
+    /// An archive, a Stata file and a store's listing are each written through a folder arc
+    /// will not follow a link out of, so a preview that would run one over links is held. So
+    /// is an extraction that removes what an earlier one left, and a fetch that sends a file
+    /// as its body, while an extraction and a fetch without those settings are previewed.
+    #[test]
+    fn a_step_that_writes_through_a_folder_arc_checks_holds_the_preview() {
+        let export = "  - name: export\n    op: parquet_export@1\n    with:\n      \
+                      input: a\n      dest: /elsewhere/a.parquet\n";
+        for (name, step) in [
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n      \
+                 remove_stale: true\n",
+            ),
+            (
+                "ask",
+                "  - name: ask\n    op: http_fetch@1\n    with:\n      \
+                 url: https://example.invalid/ask\n      method: POST\n      \
+                 body_file: ask.xml\n      out: raw/answer.xml\n",
+            ),
+            (
+                "listing",
+                "  - name: listing\n    op: opendal_list@1\n    with:\n      \
+                 from: s3://bucket/raw/\n      to: raw/listing.parquet\n",
+            ),
+            (
+                "pack",
+                "  - name: pack\n    op: archive_create@1\n    with:\n      \
+                 files: [README.md]\n      dest: out/all.zip\n",
+            ),
+            (
+                "stata",
+                "  - name: stata\n    op: stata_write@1\n    with:\n      input: a\n      \
+                 dest: out/a.dta\n",
+            ),
+        ] {
+            let dir = protocol(&format!("steps:\n{step}{export}"), &[]);
+            std::fs::write(dir.path().join("README.md"), "").unwrap();
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let held = Without::of(dir.path(), true).err();
+            assert_eq!(
+                held,
+                Some(format!("{name} does not run over links")),
+                "{name}"
+            );
+        }
+        // Without the setting that has arc check a folder, each is run over the links, and
+        // the export beside it is what the preview leaves out.
+        for (name, step) in [
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n",
+            ),
+            (
+                "unpack",
+                "  - name: unpack\n    op: archive_extract@1\n    with:\n      \
+                 archive: raw/a.zip\n      members: [a.csv]\n      dest: raw/unpacked\n      \
+                 remove_stale: false\n",
+            ),
+            (
+                "ask",
+                "  - name: ask\n    op: http_fetch@1\n    with:\n      \
+                 url: https://example.invalid/ask\n      method: POST\n      \
+                 body: '{\"item\": 1}'\n      out: raw/answer.json\n",
+            ),
+        ] {
+            let dir = protocol(&format!("steps:\n{step}{export}"), &[]);
+            arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+            let previewed = Without::of(dir.path(), true)
+                .unwrap_or_else(|why| panic!("{name} is previewed: {why}"))
+                .expect("the export is left out");
+            assert_eq!(
+                previewed.left_out,
+                BTreeSet::from(["export".to_string()]),
+                "{name}"
+            );
+        }
     }
 
     #[test]

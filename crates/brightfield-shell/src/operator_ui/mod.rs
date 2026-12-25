@@ -10,6 +10,8 @@
 
 pub mod convert_charset;
 pub mod encrypt_column;
+pub mod run_protocol;
+pub mod script;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -151,6 +153,10 @@ pub struct OperatorFieldCx<'a> {
     pub mode: crate::design::Mode,
 }
 
+/// A slot's own check of a draft, given the Protocol's folder when it is
+/// known: the faults it finds, each a `with:` key and a sentence.
+pub type SlotCheck = fn(&OperatorDraft, Option<&Path>) -> Vec<(String, String)>;
+
 /// Declarative slot for one packaged operator built in Brightfield's window.
 pub struct OperatorUi {
     /// Bare operator name matching `arc::words::of` (e.g. `"parquet_export"`).
@@ -172,6 +178,14 @@ pub struct OperatorUi {
     /// Optional per-key custom widget hook; returns `true` when the slot drew a
     /// bespoke widget and `false` to fall through to the shared schema renderer.
     pub field_widget: Option<fn(&str, &mut OperatorFieldCx<'_>, &mut egui::Ui) -> bool>,
+    /// Optional check of the draft against what arc reads only when the step
+    /// runs, such as a file in the Protocol's folder (the second argument, when
+    /// it is known). Each fault is a `with:` key and the sentence drawn under
+    /// that key's field, and any fault stops Keep and Save.
+    pub check: Option<SlotCheck>,
+    /// Whether the step starts a program from outside the app, which only the
+    /// full edition runs: the command is then greyed in the other edition.
+    pub full_edition: bool,
     /// Default slugged lower-case step name derived from the draft.
     pub name_rule: fn(&OperatorDraft) -> String,
 }
@@ -184,6 +198,7 @@ impl std::fmt::Debug for OperatorUi {
             .field("verb", &self.verb)
             .field("stage", &self.stage)
             .field("start", &self.start)
+            .field("full_edition", &self.full_edition)
             .finish_non_exhaustive()
     }
 }
@@ -195,6 +210,10 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 pub const OPERATORS: &[(&str, Slot)] = &[
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
+    ("uv", script::uv_slot),
+    ("bun", script::bun_slot),
+    ("uvr", script::uvr_slot),
+    ("run_protocol", run_protocol::slot),
 ];
 
 thread_local! {
@@ -203,7 +222,8 @@ thread_local! {
 
 /// Build the [`VerbEntry`] for `ui`, reusing the pre-declared entry's static
 /// label and help text from `brightfield_keys::operations::all_operator_entries`
-/// when present and deriving availability needs and altitudes from `ui.start`.
+/// when present and deriving availability needs and altitudes from `ui.start`
+/// and `ui.full_edition`.
 #[must_use]
 pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
     let declared = brightfield_keys::operations::all_operator_entries()
@@ -214,17 +234,24 @@ pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
     let help = declared
         .as_ref()
         .map_or("Configure and record an operator step", |entry| entry.help);
-    let (needs, scope_applicability) = match ui.start {
-        OperatorStart::Protocol => (
-            brightfield_keys::operations::OPERATOR_NEEDS_PROTOCOL,
+    use brightfield_keys::operations as keys;
+    let (needs, scope_applicability) = match (ui.start, ui.full_edition) {
+        (OperatorStart::Protocol, false) => (
+            keys::OPERATOR_NEEDS_PROTOCOL,
             vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         ),
-        OperatorStart::Table { .. } => (
-            brightfield_keys::operations::OPERATOR_NEEDS_TABLE,
+        (OperatorStart::Protocol, true) => (
+            keys::OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
+            vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        ),
+        (OperatorStart::Table { .. }, false) => (keys::OPERATOR_NEEDS_TABLE, vec![Altitude::View]),
+        (OperatorStart::Table { .. }, true) => (
+            keys::OPERATOR_NEEDS_TABLE_FULL_EDITION,
             vec![Altitude::View],
         ),
-        OperatorStart::Spine { .. } => (
-            brightfield_keys::operations::OPERATOR_NEEDS_SPINE,
+        (OperatorStart::Spine { .. }, false) => (keys::OPERATOR_NEEDS_SPINE, vec![Altitude::View]),
+        (OperatorStart::Spine { .. }, true) => (
+            keys::OPERATOR_NEEDS_SPINE_FULL_EDITION,
             vec![Altitude::View],
         ),
     };
@@ -401,13 +428,33 @@ mod tests {
         binding_specs: &[],
         defaults: empty_defaults,
         field_widget: None,
+        check: None,
+        full_edition: false,
         name_rule: export_name,
     };
 
     #[test]
     fn default_production_built_slots_match_registered_operators() {
         let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
-        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            names,
+            vec![
+                "convert_charset",
+                "encrypt_column",
+                "uv",
+                "bun",
+                "uvr",
+                "run_protocol"
+            ]
+        );
+        for (verb, op_name) in [
+            ("op-uv", "uv"),
+            ("op-bun", "bun"),
+            ("op-uvr", "uvr"),
+            ("op-run-protocol", "run_protocol"),
+        ] {
+            assert_eq!(by_verb(verb).map(|u| u.op_name), Some(op_name));
+        }
         assert_eq!(
             by_verb("op-convert-charset").map(|u| u.op_name),
             Some("convert_charset")
@@ -418,6 +465,41 @@ mod tests {
         );
         assert!(by_verb("op-parquet-export").is_none());
         assert!(by_op_name("parquet_export").is_none());
+    }
+
+    #[test]
+    fn a_full_edition_slot_needs_the_full_edition_and_the_others_do_not() {
+        use brightfield_keys::{Grant, Need};
+        let grant = Need::Grant(Grant::FullEdition);
+        for ui in built() {
+            let entry = verb_entry(ui);
+            assert_eq!(
+                entry.needs.iter().any(|r| r.need == grant),
+                ui.full_edition,
+                "{}",
+                ui.verb
+            );
+        }
+        assert!(by_verb("op-uv").is_some_and(|u| u.full_edition));
+        assert!(by_verb("op-convert-charset").is_some_and(|u| !u.full_edition));
+        assert!(by_verb("op-run-protocol").is_some_and(|u| !u.full_edition));
+        static FULL: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export",
+            stage: Stage::Publish,
+            icon: "download",
+            start: OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: None,
+            check: None,
+            full_edition: true,
+            name_rule: export_name,
+        };
+        let needs = verb_entry(&FULL).needs;
+        assert!(needs.iter().any(|r| r.need == grant));
+        assert_eq!(needs.len(), verb_entry(&PARQUET_SLOT).needs.len() + 1);
     }
 
     #[test]

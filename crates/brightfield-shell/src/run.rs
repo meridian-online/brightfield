@@ -88,6 +88,42 @@ use zeroize::{Zeroize, Zeroizing};
 /// process is.
 pub const RUNNER_ENV: &str = "BRIGHTFIELD_RUN_AS_ARC";
 
+/// The environment variable `arc` sets on the run it starts for a step that
+/// runs another Protocol: how many Protocols deep that run is.
+///
+/// `arc` starts that run from the executable it is running in, which under
+/// [`RUNNER_ENV`] is this binary, and gives it a cleared environment that
+/// holds a short list of variables. [`RUNNER_ENV`] is not on the list, so
+/// this is how the binary knows it was started as that run.
+pub const CHILD_RUN_DEPTH_ENV: &str = "ARC_SUBFLOW_DEPTH";
+
+/// Whether a process with these arguments (the program's name left out), and
+/// with [`CHILD_RUN_DEPTH_ENV`] set or not, was started by `arc` as the run of
+/// another Protocol: the variable is set, the command is `run`, and the
+/// arguments name the folder the other Protocol was copied from, as that run's
+/// do. A window opened from a shell that happens to hold the variable is not
+/// one. Nor is a process that run starts from this executable for a line of
+/// shell, whose command is `shell`: [`serve_as_runner_if_asked`] sets
+/// [`RUNNER_ENV`] for those.
+#[must_use]
+pub fn is_child_run<S: AsRef<OsStr>>(depth_set: bool, args: &[S]) -> bool {
+    depth_set
+        && args.first().is_some_and(|first| first.as_ref() == "run")
+        && args.iter().any(|arg| arg.as_ref() == "--source-dir")
+}
+
+/// Whether this process was started to be `arc` and not a window: under
+/// [`RUNNER_ENV`], or by `arc` itself as the run of another Protocol
+/// ([`is_child_run`]).
+#[must_use]
+pub fn started_as_runner() -> bool {
+    if std::env::var_os(RUNNER_ENV).is_some() {
+        return true;
+    }
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    is_child_run(std::env::var_os(CHILD_RUN_DEPTH_ENV).is_some(), &args)
+}
+
 /// The environment variable `arc` reads for its local downloaded assets root:
 /// `ASSETS_DIR_ENV` in arc's private `local_assets` module. In the managed
 /// edition, `arc_command` points it inside the App Sandbox container unless
@@ -302,8 +338,20 @@ pub fn check_staged_engine(program: &Path, linked: &str) -> EngineCheck {
 /// a layout, opens a window or interprets `run` as a file to open. `arc`
 /// parses the argv itself and ends the process with its own exit code on an
 /// error; a run that succeeds returns here and the process ends with 0.
+///
+/// A run `arc` started for another Protocol ([`is_child_run`]) is not under
+/// [`RUNNER_ENV`], and `arc` runs each command line of that Protocol, a
+/// `command:` step or a shell precondition, by starting this executable again
+/// with `shell` as its argument and this process's environment. So the
+/// variable is set here first, while the process has one thread, and each
+/// process this one starts from the executable is `arc` too
+/// (`a_command_step_in_the_other_protocol_runs_and_its_output_lands`, in
+/// `tests/run_protocol_form.rs`).
 pub fn serve_as_runner_if_asked() {
-    if std::env::var_os(RUNNER_ENV).is_some() {
+    if started_as_runner() {
+        if std::env::var_os(RUNNER_ENV).is_none() {
+            std::env::set_var(RUNNER_ENV, "1");
+        }
         arc::cli_main();
         std::process::exit(0);
     }
@@ -1432,6 +1480,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_arc_starts_for_another_protocol_is_told_from_a_window() {
+        let child = [
+            "run",
+            "--dir",
+            "/p/build/.arcform/subflows/s/work",
+            "--db",
+            "/p/build/.arcform/subflows/s/db/child.duckdb",
+            "--source-dir",
+            "/child",
+            "--no-notify",
+            "--no-publish",
+        ];
+        assert!(is_child_run(true, &child));
+        // Without arc's variable the same arguments are a window's.
+        assert!(!is_child_run(false, &child));
+        // With it, a window opened on a file, or with no argument, is a window.
+        assert!(!is_child_run(true, &["/data/run"]));
+        assert!(!is_child_run(true, &["sales.csv", "--source-dir"]));
+        assert!(!is_child_run(true, &["run", "--dir", "/p"]));
+        assert!(!is_child_run::<&str>(true, &[]));
+    }
 
     /// Watched redden, three mutations, each alone: the tarball candidate
     /// renamed to `engine/duckdb-cli`, the app candidate to

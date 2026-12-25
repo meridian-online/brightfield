@@ -1682,6 +1682,14 @@ impl MeridianApp {
                         {
                             UnheldGrid::NewerBrightfield
                         }
+                        None if self
+                            .restricted
+                            .as_ref()
+                            .and_then(|r| r.beyond.as_ref())
+                            .is_some_and(|beyond| !beyond.full_edition_runs_it()) =>
+                        {
+                            UnheldGrid::HeldBack
+                        }
                         None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
                             UnheldGrid::BeyondEdition
                         }

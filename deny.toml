@@ -138,12 +138,13 @@ ignore = [
   # by their central-directory names; none uses `ZipStreamReader`.
   "RUSTSEC-2026-0548",
   # atomic-polyfill 1.0.3: an unmaintained-crate NOTICE, not a vulnerability,
-  # with no safe upgrade. Arrives with dovetail through finetype-core's
-  # phonenumber build dependency (heapless 0.7 -> postcard 1.1), which reads
-  # phone-number metadata into a table at build time. Drop when finetype-core
-  # moves off the crate.
+  # with no safe upgrade. Arrives with phonenumber's build dependency
+  # (heapless 0.7 -> postcard 1.1), which reads phone-number metadata into a
+  # table at build time, by two routes: dovetail through finetype-core, and
+  # arcform, whose standardise_contact operator reads phone numbers with it.
+  # Drop when both have moved off the crate.
   "RUSTSEC-2023-0089",
-  # chrono 0.4.44, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
+  # chrono 0.4.41, chrono-tz 0.10.4 and humantime 2.4.0 — unmaintained-crate
   # NOTICES, not vulnerabilities, published together when chrono's maintainers
   # stopped; the humantime advisory says it wraps chrono, though the humantime
   # in Cargo.lock depends on nothing, so here it is chrono's notice only. No safe upgrade
@@ -168,4 +169,20 @@ ignore = [
   # in the analyst's own process, on a key they supplied, and answers no
   # stranger's request. Drop this waiver when reqsign moves to rsa 0.10.
   "RUSTSEC-2023-0071",
+  # suppaftp 8.0.5, a VULNERABILITY: an argument holding a carriage return or
+  # a line feed is written to the FTP control channel as it is, so it can carry
+  # a second command. It arrives with arcform, whose opendal_fetch, opendal_list
+  # and opendal_put steps reach an `ftp://` address through it, directly and
+  # through OpenDAL's FTP service. Both ask for suppaftp 8, so the fixed 10.0.2
+  # cannot be chosen from here. arc refuses a store URL holding any control
+  # character before it connects, and decodes no percent escape in it, so the
+  # path a step names carries no line break; the user name and password are the
+  # analyst's own, read from their environment. One route stays open: a
+  # recursive opendal_list lists each folder the server named, by the name the
+  # server gave, so a folder made on that server with a carriage return in its
+  # name could add a command to the analyst's session on the same server.
+  # Accepted until the fix can be taken, since it needs write access to a
+  # server the analyst chose to list, and reaches that server only. Drop this
+  # waiver when arcform and OpenDAL move to suppaftp 10.0.2 or later.
+  "RUSTSEC-2026-0271",
 ]

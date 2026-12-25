@@ -24,7 +24,7 @@
 use std::cell::RefCell;
 
 use crate::altitude::Altitude;
-use crate::availability::{Condition, Need, Requirement, Selected};
+use crate::availability::{Condition, Grant, Need, Requirement, Selected};
 use crate::registry::{
     BindingContext, BindingSpec, CommandTier, Drives, Scores, VerbEntry, VerbStatus,
 };
@@ -69,6 +69,23 @@ pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::AnotherTable)),
 ];
 
+/// The full edition, which an operator that starts a program from outside the
+/// app needs. It is said first, since nothing the window holds changes it.
+const FULL_EDITION: Requirement = Requirement::of(Need::Grant(Grant::FullEdition));
+/// As [`OPERATOR_NEEDS_PROTOCOL`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_PROTOCOL_FULL_EDITION: &[Requirement] = &[FULL_EDITION, EDITABLE_PROTOCOL];
+/// As [`OPERATOR_NEEDS_TABLE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_TABLE_FULL_EDITION: &[Requirement] =
+    &[FULL_EDITION, EDITABLE_PROTOCOL, ROWS, RECORDED];
+/// As [`OPERATOR_NEEDS_SPINE`], for an operator that needs the full edition.
+pub const OPERATOR_NEEDS_SPINE_FULL_EDITION: &[Requirement] = &[
+    FULL_EDITION,
+    EDITABLE_PROTOCOL,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+
 /// Build a [`VerbEntry`] for a packaged operator slot.
 ///
 /// Operator slots are palette-, ribbon-, and menu-first (`binding_specs` is
@@ -104,6 +121,20 @@ fn protocol_operator(longname: &'static str, label: &'static str, help: &'static
         longname,
         label,
         OPERATOR_NEEDS_PROTOCOL,
+        Vec::new(),
+        vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        help,
+        None,
+    )
+}
+
+/// A `Protocol`-scoped operator that runs a script the Protocol carries, with
+/// a program from outside the app.
+fn script_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_PROTOCOL_FULL_EDITION,
         Vec::new(),
         vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         help,
@@ -1079,21 +1110,31 @@ pub fn is_operation_verb(longname: &str) -> bool {
 
 const OP_HTTP_FETCH_BUILT: bool = false;
 const OP_OPENDAL_FETCH_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = false;
 const OP_DLT_BUILT: bool = false;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = false;
-const OP_UV_BUILT: bool = false;
+const OP_UV_BUILT: bool = true;
+const OP_BUN_BUILT: bool = true;
+const OP_UVR_BUILT: bool = true;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
-const OP_RUN_PROTOCOL_BUILT: bool = false;
+const OP_RUN_PROTOCOL_BUILT: bool = true;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
+const OP_STANDARDISE_CONTACT_BUILT: bool = false;
+const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_SPLINK_BUILT: bool = false;
+const OP_RECONCILE_BUILT: bool = false;
 const OP_YDF_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = false;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+const OP_ARCHIVE_CREATE_BUILT: bool = false;
+const OP_STATA_WRITE_BUILT: bool = false;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1113,8 +1154,26 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             Stage::Connect,
             protocol_operator(
                 "op-opendal-fetch",
-                "Fetch from cloud storage",
-                "Copy an object from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the protocol directory",
+                "Fetch from a store or file server",
+                "Copy one file from a storage service, a file server, HDFS or an HTTPS address into the protocol directory",
+            ),
+        ),
+        (
+            OP_OPENDAL_LIST_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-opendal-list",
+                "List stored files",
+                "List the files a storage service, file server or HDFS holds, one row each, with their size and date",
+            ),
+        ),
+        (
+            OP_OPENDAL_PUT_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-opendal-put",
+                "Send a file to a store",
+                "Copy a file, as it is, to a storage service, a file server or HDFS",
             ),
         ),
         (
@@ -1138,10 +1197,28 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_UV_BUILT,
             Stage::Shape,
-            protocol_operator(
+            script_operator(
                 "op-uv",
                 "Run a Python script",
                 "Execute a digest-pinned Python script in an isolated uv environment with declared dependencies and assets",
+            ),
+        ),
+        (
+            OP_BUN_BUILT,
+            Stage::Shape,
+            script_operator(
+                "op-bun",
+                "Run a JavaScript or TypeScript script",
+                "Execute a digest-pinned JavaScript or TypeScript file with Bun, with declared packages and assets",
+            ),
+        ),
+        (
+            OP_UVR_BUILT,
+            Stage::Shape,
+            script_operator(
+                "op-uvr",
+                "Run an R script",
+                "Execute a digest-pinned R script with uvr, with a declared R version, packages and assets",
             ),
         ),
         (
@@ -1190,12 +1267,39 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
             ),
         ),
         (
+            OP_STANDARDISE_CONTACT_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-standardise-contact",
+                "Standardise names and phone numbers",
+                "Split people's names into their parts and write phone numbers in one form, marking each number valid or not",
+            ),
+        ),
+        (
+            OP_PARSE_INTERNATIONAL_ADDRESS_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-parse-international-address",
+                "Split international addresses",
+                "Split addresses from any country into house number, road, city, postcode and other parts with libpostal",
+            ),
+        ),
+        (
             OP_SPLINK_BUILT,
             Stage::Model,
             protocol_operator(
                 "op-splink",
                 "Score record pairs with Splink",
                 "Score record pairs across one or more Parquet files with a pre-trained Splink Fellegi-Sunter model",
+            ),
+        ),
+        (
+            OP_RECONCILE_BUILT,
+            Stage::Model,
+            table_operator(
+                "op-reconcile",
+                "Match names to a reference service",
+                "Match a column's values to the entities a reconciliation service holds, keeping the best match, its score and whether it needs review",
             ),
         ),
         (
@@ -1250,6 +1354,33 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-datapackage-describe",
                 "Describe a Data Package",
                 "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+        (
+            OP_ARCHIVE_CREATE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-archive-create",
+                "Pack files into an archive",
+                "Pack named or matched files into a zip, tar or gzipped tar archive",
+            ),
+        ),
+        (
+            OP_STATA_WRITE_BUILT,
+            Stage::Publish,
+            table_operator(
+                "op-stata-write",
+                "Write a Stata file",
+                "Write a table or view of the pipeline database to a Stata data file",
+            ),
+        ),
+        (
+            OP_GOOGLE_SHEETS_WRITE_BUILT,
+            Stage::Publish,
+            table_operator(
+                "op-google-sheets-write",
+                "Write to Google Sheets",
+                "Replace what one sheet of a Google Sheets spreadsheet holds with a table",
             ),
         ),
     ]

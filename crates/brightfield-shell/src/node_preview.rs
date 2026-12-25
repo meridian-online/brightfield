@@ -33,7 +33,21 @@ pub const NOT_SAMPLEABLE: &str =
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
 /// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
+pub const NETWORK_OPS: &[&str] = &[
+    "http_fetch",
+    "opendal_fetch",
+    "opendal_list",
+    "html_link_discover",
+    "dlt",
+    "reconcile",
+];
+
+/// The operators of [`NETWORK_OPS`] that arc runs on every run, whatever is on
+/// disk (`Operator::always_runs` in arc, at the pinned revision): the file one
+/// wrote last time does not stand in for it, since a run in the folder reads
+/// over the network again
+/// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`).
+const READS_EVERY_RUN: &[&str] = &["opendal_list"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -56,9 +70,10 @@ const SAMPLEABLE: &[(&str, &str)] = &[
 /// How a node no run has reached is run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewPlan {
-    /// The Protocol runs in its own folder: no step the node needs reads over
-    /// the network for a file that is not on disk already, and none is one
-    /// arc generated that writes a file.
+    /// The Protocol runs in its own folder, as it does when a fetch's file is
+    /// on disk (`a_fetch_whose_file_is_on_disk_runs_in_the_folder`) and does
+    /// not when a store's listing is
+    /// (`a_store_listing_whose_file_is_on_disk_is_still_not_run`).
     Run,
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },
@@ -111,7 +126,8 @@ impl Upstream {
     }
 }
 
-/// A step of a manifest that reads over the network for a file not on disk.
+/// A step of a manifest that a run would read over the network for: one whose
+/// file is not on disk, or one arc runs on each run ([`READS_EVERY_RUN`]).
 struct NetworkStep {
     /// Its index among the manifest's steps.
     at: usize,
@@ -161,7 +177,8 @@ pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String>
 }
 
 /// The steps of `manifest`, run in `dir`, that the node standing on `needs`
-/// needs and that read over the network for a file not on disk.
+/// needs and that a run would read over the network for: each whose file is
+/// not on disk, and each arc runs on each run ([`READS_EVERY_RUN`]).
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
     manifest
         .steps
@@ -173,7 +190,9 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
             if !needs.needs(&step.name, out.as_deref()) {
                 return None;
             }
-            if out.as_deref().is_some_and(|out| dir.join(out).exists()) {
+            // arc skips a fetch whose file is there, and runs a listing all the same.
+            let reads_again = READS_EVERY_RUN.contains(&op.split_once('@').map_or(op, |(n, _)| n));
+            if !reads_again && out.as_deref().is_some_and(|out| dir.join(out).exists()) {
                 return None;
             }
             let url = step
@@ -196,7 +215,8 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 
 /// **How to run the Protocol in `dir`, whose manifest is `manifest`, to show
 /// a node no run has reached that stands on `needs`**: decided from the steps
-/// it needs that read over the network for a file not on disk. An
+/// it needs that a run would read over the network for, a file not on disk
+/// or a step arc runs on each run. An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one
@@ -622,6 +642,57 @@ mod tests {
         );
         assert!(is_network_op("dlt@1"));
         assert!(!is_network_op("parquet_export"));
+    }
+
+    /// A listing of a store names its address under `from` and a file under `to`, and a
+    /// reconciliation names neither: each reads over the network, and neither is sampled.
+    #[test]
+    fn a_store_listing_and_a_reconciliation_are_not_run_by_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(
+            "name: p\nsteps:\n  - name: listing\n    op: opendal_list@1\n    with:\n      \
+             from: s3://bucket/raw/\n      to: raw/listing.parquet\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "s3://bucket/raw/".to_string()
+            }
+        );
+        let m = manifest(
+            "name: p\nsteps:\n  - name: match_banks\n    op: reconcile@1\n    with:\n      \
+             input: banks\n      output: banks_matched\n      candidates: bank_candidates\n      \
+             column: bank_name\n      service: https://h/api\n      threshold: 90\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "match_banks".to_string()
+            }
+        );
+    }
+
+    /// arc lists a store on every run, so the listing a run left on disk is no reason to run
+    /// in the folder: a node that stands on it is not sampled, and one that does not is run
+    /// apart from it.
+    #[test]
+    fn a_store_listing_whose_file_is_on_disk_is_still_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("raw")).unwrap();
+        std::fs::write(dir.path().join("raw/listing.parquet"), "").unwrap();
+        let m = manifest(
+            "name: p\nsteps:\n  - name: listing\n    op: opendal_list@1\n    with:\n      \
+             from: s3://bucket/raw/\n      to: raw/listing.parquet\n  \
+             - name: a\n    sql: models/a.sql\n",
+        );
+        assert_eq!(
+            preview_plan(dir.path(), &m, &Upstream::default()),
+            PreviewPlan::CannotSample {
+                source: "s3://bucket/raw/".to_string()
+            }
+        );
+        let needs = Upstream::new(["a".to_string()], Vec::new());
+        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Isolated);
     }
 
     #[test]
