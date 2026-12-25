@@ -673,9 +673,10 @@ impl ProtocolModel {
     }
 
     /// Post-Run output summary for a fresh or up-to-date file-writing sink
-    /// `step`, or `None` when the step is not a sink, has not run, only ran in
-    /// a preview (which strips file writes), failed, or is stale from a
-    /// subsequent edit.
+    /// `step`, or `None` when the step is not a sink, has not run, ran in a
+    /// preview (which strips file writes;
+    /// `preview_run_never_reports_sink_output_or_filled_file_marker`), failed,
+    /// or is stale from a subsequent edit.
     ///
     /// Pass `cache` from [`crate::window::MeridianApp`] so recursive directory
     /// file counts are computed once per `(full_path, run_id)` rather than
