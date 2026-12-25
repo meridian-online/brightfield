@@ -4508,10 +4508,7 @@ mod tests {
             .spec;
         let mut live = crate::pipeline::LiveDashboard::load(spec, None).expect("loads");
         let composed = live.present().expect("composes");
-        let mut doc = ChartDoc::headless(composed);
-        doc.attach_live(live);
-
-        let plot = doc.composed.plots[0].clone();
+        let plot = &composed.plots[0];
         let area = plot.data_area();
         // The whole plot, so both rows are in it.
         let whole = from_to(
@@ -4520,8 +4517,12 @@ mod tests {
         );
         let binding = plot.gestures[0].clone();
         let pick = binding.pick.clone().expect("a region picks");
-        let chosen = resolve_region(&binding, &pick, &plot, whole, None).expect("publishes");
-        doc.keep_region(RegionDrawn::of(&binding, &pick, &plot, whole).expect("has a rectangle"));
+        let chosen = resolve_region(&binding, &pick, plot, whole, None).expect("publishes");
+        let region = RegionDrawn::of(&binding, &pick, plot, whole).expect("has a rectangle");
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.keep_region(region);
         assert!(doc.apply_interaction(chosen));
         let drawn = ChartItem::region_on(&doc, &binding, &doc.composed.plots[0]);
         assert!(drawn.is_some());
