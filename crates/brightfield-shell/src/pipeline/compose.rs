@@ -1034,8 +1034,9 @@ pub(super) fn compose_from_results(
 
             // Whether this plot's spec asked its colour to run the other way —
             // `colorReverse`, read from the spec this composition draws so a param
-            // that holds it is read as it stands now. The dots are the marks that
-            // turn it: a plot that draws none keeps the ramp it draws today.
+            // that holds it is read as it stands now.
+            // `colour_reverse_applies` says which marks turn it: a plot that draws
+            // none of them keeps the ramp it draws today.
             let colour_reverse = plot_node
                 .is_some_and(|node| resolve_colour_reverse(node, &spec.params))
                 && colour_reverse_applies(&plot_marks);
@@ -1044,11 +1045,11 @@ pub(super) fn compose_from_results(
             // `colorDomain` and `colorRange` — and the steps it cuts the ramp into,
             // `colorScale: quantize` with `colorN`, read from the spec this
             // composition draws so a param that holds any of them is read as it
-            // stands now. Dots and hexbins take all of them; a plot with neither
-            // keeps the ramp it draws today
-            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). A line, an area, a
-            // bar, a rectangle, a cell or text takes the categories and colours the
-            // plot writes for a categorical colour scale and leaves a fill ramp
+            // stands now. `colour_override_applies` says which marks take all of them;
+            // a cell, a heatmap or a raster keeps the ramp it draws today
+            // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
+            // `colour_categories_apply` names take the categories and colours the
+            // plot writes for a categorical colour scale and leave a fill ramp
             // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node

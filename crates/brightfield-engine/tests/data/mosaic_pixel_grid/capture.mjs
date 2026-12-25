@@ -64,6 +64,8 @@ const cases = {
   lines_one_series: [{ nx: 101, ny: 10, z: [] }, lines],
   lines_dates: [{ x: 'd', nx: 101, ny: 9 }, lines],
   lines_cut: [{ nx: 101, ny: 12, xe: [5, 15], ye: [0, 40] }, lines],
+  // The ends d3's scaleLinear().domain([-20.5, 71.5]).nice() gives.
+  lines_nice: [{ nx: 101, ny: 12, ye: [-30, 80] }, lines],
   points: [{ nx: 20, ny: 12 }, points],
   points_unpadded: [{ nx: 20, ny: 12, pad: 0 }, points],
   points_weighted: [{ nx: 20, ny: 12, weight: true }, points],

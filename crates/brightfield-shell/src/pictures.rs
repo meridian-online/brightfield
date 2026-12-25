@@ -130,7 +130,7 @@ impl PictureStore {
 
     /// Let go of the pictures a chart that now draws `wanted` no longer shows,
     /// when what it has read is near a limit, so the limits hold what is drawn
-    /// and not everything ever drawn. A picture left out for want of room is
+    /// now and not what was drawn before. A picture left out for want of room is
     /// asked for again once this has made some.
     pub(crate) fn let_go_of_others(&self, wanted: &[String]) {
         let mut state = self.0.state();
@@ -214,7 +214,7 @@ impl PictureStore {
     }
 
     /// How long until a picture still being read is given up on, or `None` when
-    /// nothing is being read.
+    /// there is no such picture.
     #[must_use]
     pub fn pending_for(&self) -> Option<Duration> {
         let state = self.0.state();

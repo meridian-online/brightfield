@@ -1,4 +1,14 @@
 - layer: 3
+  at: plot 1, mark 1 (denseLine), x cells
+  mosaic: 1110970000 wide
+  brightfield: 1164730000 wide
+  cause: cell-size
+- layer: 3
+  at: plot 1, mark 1 (denseLine), y cells
+  mosaic: 1.05263 wide
+  brightfield: 2736.84 wide
+  cause: data-file-options
+- layer: 3
   at: plot 1, y scale
   mosaic: linear 0 to 100
   brightfield: linear 0 to 300000
@@ -7,6 +17,16 @@
   at: plot 1, color scale
   mosaic: pow 0 to 298.083
   brightfield: linear 0 to 2
+  cause: data-file-options
+- layer: 3
+  at: plot 2, mark 1 (denseLine), x cells
+  mosaic: 1110970000 wide
+  brightfield: 1164730000 wide
+  cause: cell-size
+- layer: 3
+  at: plot 2, mark 1 (denseLine), y cells
+  mosaic: 1.05263 wide
+  brightfield: 2736.84 wide
   cause: data-file-options
 - layer: 3
   at: plot 2, y scale

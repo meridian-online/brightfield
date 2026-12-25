@@ -68,6 +68,7 @@ fn lowered(mark: &Mark, keys: &IndexMap<String, GeometryKey>) -> String {
         scales: PlotScales::default(),
         stack_offset: StackOffset::default(),
         domains: Default::default(),
+        axis_ends: Default::default(),
         facets: brightfield_spec::layout::MarkFacets::default(),
         geometry_keys: keys,
         dates: &dates,

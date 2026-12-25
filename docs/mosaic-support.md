@@ -39,11 +39,11 @@ An option is counted once for each mark that takes it, and those not supported a
 | `common-marks` | 18 | 46 | The marks frame, ruleX, ruleY, tickY, errorbarX, textX, arrow, gridX, gridY, axisX, axisY and axisFy are not drawn, and an axis does not reach over them. |
 | `inputs` | 16 | 34 | Menus, sliders, search boxes and tables with no control in the window are not drawn, and a menu's starting value filters nothing. |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
-| `cell-size` | 10 | 28 | Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's. |
+| `cell-size` | 10 | 32 | Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's. |
 | `grid-colours` | 8 | 15 | The colour of a raster, heatmap, contour or density mark is a count of rows: it is not split by a column, taken from an aggregate or drawn on the scale the spec asks for. |
 | `interactions` | 5 | 7 | Pointing at the nearest mark, sweeping over marks and brushing a split plot select nothing. |
 | `scale-types` | 5 | 8 | No size, opacity or symbol scale is made for the mark, because its channel is not read. |
-| `data-file-options` | 4 | 14 | A data file's `where` and `select` are not read, so every row and column loads. |
+| `data-file-options` | 4 | 16 | A data file's `where` and `select` are not read, so every row and column loads. |
 | `grouping-column` | 4 | 7 | The column `z` that splits a line, or `null` to keep it whole, is not read. |
 | `legends` | 4 | 15 | A legend whose plot draws no mark is not drawn, and a click on this legend selects nothing. A click on any other legend leaves the plot it belongs to unfiltered. |
 | `hexagons` | 3 | 23 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
@@ -91,11 +91,11 @@ An option is counted once for each mark that takes it, and those not supported a
 | gaia | 8 | 0 |
 | legends | 11 | 1 |
 | line | 3 | no interaction |
-| line-density | 4 | 2 |
+| line-density | 8 | 2 |
 | line-multi-series | 10 | 1 |
 | linear-regression | 1 | 0 |
 | linear-regression-10m | 5 | 0 |
-| mark-types | 18 | no interaction |
+| mark-types | 20 | no interaction |
 | moving-average | 6 | 1 |
 | normalize | 6 | 1 |
 | nyc-taxi-rides | 1 | 1 |

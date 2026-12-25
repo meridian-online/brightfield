@@ -84,6 +84,16 @@
   brightfield: linear 0 to 0.170722
   cause: grid-colours
 - layer: 3
+  at: plot 10, mark 1 (denseLine), x cells
+  mosaic: 0.06 wide
+  brightfield: 0.09 wide
+  cause: cell-size
+- layer: 3
+  at: plot 10, mark 1 (denseLine), y cells
+  mosaic: 0.1 wide
+  brightfield: 0.18 wide
+  cause: cell-size
+- layer: 3
   at: plot 10, color scale
   mosaic: linear 0 to 0.180274
   brightfield: linear 0 to 0.115631

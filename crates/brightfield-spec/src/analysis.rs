@@ -2244,7 +2244,7 @@ pub struct HighlightBinding {
 /// (`apply_highlight`) and draws a shape for each row, and therefore dims. They
 /// lower via `SimpleLowerer` (row-level `SELECT * FROM table`), so the
 /// `__bf_selected` membership projection over them evaluates against the full
-/// source table and is always SQL-safe (the correctness anchor). The other
+/// source table and is safe in SQL (the correctness anchor). The other
 /// families stay highlight no-ops.
 pub fn mark_honours_highlight(kind: MarkKind) -> bool {
     matches!(

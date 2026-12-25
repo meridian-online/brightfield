@@ -638,6 +638,16 @@ fn enclosing_plot_domains(
         .unwrap_or_default()
 }
 
+/// Whether the mark's enclosing plot rounds the ends of its axes.
+fn enclosing_plot_axis_ends(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::AxisEnds {
+    plot_of_each_mark(spec)
+        .get(mark_index)
+        .copied()
+        .flatten()
+        .map(|plot| brightfield_spec::layout::resolve_axis_ends_in(plot, &spec.params))
+        .unwrap_or_default()
+}
+
 /// Collect marks paired with their depth-first component paths.
 ///
 /// Path format mirrors `brightfield-engine`'s `build_mark_index_map`:
@@ -867,6 +877,7 @@ pub fn lower_mark_plan_keyed(
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
         domains: enclosing_plot_domains(spec, mark_index),
+        axis_ends: enclosing_plot_axis_ends(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys: &facts.geometry_keys,
         dates: &facts.dates,
@@ -1974,6 +1985,7 @@ mod query_tests {
             scales: brightfield_spec::layout::PlotScales::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             domains: Default::default(),
+            axis_ends: Default::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
             dates: &std::collections::BTreeSet::new(),

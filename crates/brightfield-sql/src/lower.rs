@@ -56,6 +56,9 @@ pub struct LowerCtx<'a> {
     /// them, so its cells stay a pixel wide on a plot that shows part of its
     /// data; the other lowerers do not read them.
     pub domains: brightfield_spec::layout::DomainReadings,
+    /// Whether the mark's enclosing plot rounds the ends of its axes (`xNice` /
+    /// `yNice`), resolved at emit time. The same grid spans the rounded ends.
+    pub axis_ends: brightfield_spec::layout::AxisEnds,
     /// The columns the mark is split into small multiples by (`fx` / `fy`),
     /// resolved against its enclosing plot at emit time. A lowerer that groups
     /// adds them to its keys, so each panel has its own groups; one that
@@ -690,9 +693,9 @@ pub enum DensityLowerKind {
     TwoD,
 }
 
-/// Each column a density, raster, heatmap or contour cuts into a grid, as the
-/// table it is read from and its SQL. The engine asks DuckDB which are dates
-/// and hands the answer back as [`SourceFacts::dates`].
+/// Each column a mark cuts into a grid of cells, as the table it is read from
+/// and its SQL. The engine asks DuckDB which are dates and hands the answer back
+/// as [`SourceFacts::dates`].
 #[must_use]
 pub fn grid_operands(
     spec: &brightfield_spec::ast::Spec,
@@ -708,6 +711,8 @@ pub fn grid_operands(
                 | MarkKind::Raster
                 | MarkKind::Heatmap
                 | MarkKind::Contour
+                | MarkKind::DenseLine
+                | MarkKind::RasterTile
         );
         let Some(MarkData::From { source, .. }) = mark.data.as_ref().filter(|_| cuts_a_grid) else {
             continue;
@@ -2441,6 +2446,7 @@ mod tests {
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
             domains: Default::default(),
+            axis_ends: Default::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
             dates: Box::leak(Box::default()),
@@ -2490,6 +2496,7 @@ mod tests {
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
             domains: Default::default(),
+            axis_ends: Default::default(),
             facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
             dates: Box::leak(Box::default()),

@@ -5,10 +5,11 @@
 //! Both queries follow Mosaic's own: the same bins, the same line steps and the
 //! same normalisation. They return one row for each cell that holds anything,
 //! as whole numbers counted from the low end of each axis, beside the two ends
-//! of each axis in the column's own type, so a date axis stays one.
+//! of each axis in the column's own type, so a date axis stays one. Ends the plot
+//! rounds come back as numbers.
 
 use brightfield_spec::ast::{MarkData, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::DomainReading;
+use brightfield_spec::layout::{DomainReading, PlotAxis, ScaleType};
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use crate::error::EmitError;
@@ -42,6 +43,9 @@ pub struct GridAxis {
     /// The two ends as SQL, where the plot or a selection sets them; the
     /// column's own least and greatest values otherwise.
     pub ends: Option<(String, String)>,
+    /// Whether the column's own least and greatest values are rounded outward,
+    /// as `xNice` and `yNice` ask. Ends that are set are left as they are.
+    pub nice: bool,
     /// How many cells it has, as SQL.
     pub cells: String,
     /// The plot's scale over `{}`, a number: the space the cells are even in.
@@ -95,7 +99,7 @@ impl PixelGrid {
     ///
     /// A line is cut at the edge of the grid and not at the last of its points
     /// inside, so its rows are not narrowed by them. An axis whose ends the plot
-    /// writes keeps them, and a range on it changes nothing, for either mark: it
+    /// writes keeps them whatever the range on it, for either mark: it
     /// is what Mosaic does, whose `plotExtent` returns a written domain before
     /// it reads the filter.
     pub fn narrow(&mut self, predicate: Predicate) -> Predicate {
@@ -150,12 +154,20 @@ impl PixelGrid {
         };
         let (x, y, pad) = (&self.x, &self.y, &self.pad);
         let groups = keys("g", self.groups.len());
+        let (mut rounded, mut ends) = (String::new(), "e".to_string());
+        for (axis, name) in [(x, "x"), (y, "y")] {
+            if axis.nice && axis.ends.is_none() {
+                rounded.push_str(&rounded_ends(name, &ends));
+                ends = format!("{name}_nice");
+            }
+        }
         // One row of ends, whether they are the least and greatest values or all
         // four are written and the query would give them again for each row.
         let head = format!(
             "WITH e AS (SELECT {} AS x0, {} AS x1, {} AS y0, {} AS y1 FROM ({rows}) AS _e \
-             LIMIT 1), \
-             n AS (SELECT *, {} AS nx, {} AS ny, {} AS xl, {} AS xh, {} AS yl, {} AS yh FROM e), \
+             LIMIT 1), {rounded}\
+             n AS (SELECT *, {} AS nx, {} AS ny, {} AS xl, {} AS xh, {} AS yl, {} AS yh \
+             FROM {ends}), \
              s AS (SELECT *, CASE WHEN xh = xl THEN 0 ELSE (nx - {pad}) / (xh - xl) END AS xs, \
              CASE WHEN yh = yl THEN 0 ELSE (ny - {pad}) / (yh - yl) END AS ys FROM n)",
             end(x, 0),
@@ -275,6 +287,53 @@ impl PixelGrid {
     }
 }
 
+/// Steps that take the one row of `from` and round the ends of `axis` outward
+/// into `<axis>_nice`, by the rule of d3's `scaleLinear().nice()`, which is the
+/// one Mosaic uses here: outward to a multiple of the step ten ticks would be
+/// drawn at, and again if the wider range has a larger step. The second time
+/// settles it, since a range widened by less than two of its own steps moves up
+/// one size of step and no more
+/// (`rounded_ends_are_the_ones_d3_gives` holds this to d3's own answers).
+///
+/// As in d3, a step below one is held as the number of steps in one, written as
+/// a negative number, so a multiple of a tenth is a whole number divided by ten
+/// and two equal steps compare as equal.
+fn rounded_ends(axis: &str, from: &str) -> String {
+    let (lo, hi) = (format!("{axis}0"), format!("{axis}1"));
+    let step = |lo: &str, hi: &str, from: &str| {
+        format!(
+            "SELECT *, ({hi} - {lo}) / 10 AS raw, floor(log10(nullif(raw, 0))) AS ten, \
+             raw / pow(10, ten) AS rest, CASE WHEN rest >= sqrt(50) THEN 10 \
+             WHEN rest >= sqrt(10) THEN 5 WHEN rest >= sqrt(2) THEN 2 ELSE 1 END AS size, \
+             CASE WHEN ten < 0 THEN pow(10, -ten) / size END AS parts, \
+             coalesce(-parts, pow(10, ten) * size) AS step FROM {from}"
+        )
+    };
+    let round = |to: &str, value: &str| {
+        format!(
+            "coalesce(CASE WHEN parts IS NULL THEN {to}({value} / step) * step \
+             ELSE {to}({value} * parts) / parts END, {value})"
+        )
+    };
+    format!(
+        "{axis}_a AS (SELECT {} AS lo, {} AS hi FROM {from}), \
+         {axis}_b AS ({}), \
+         {axis}_c AS (SELECT {} AS lo, {} AS hi, step AS was FROM {axis}_b), \
+         {axis}_d AS ({}), \
+         {axis}_nice AS (SELECT {from}.* REPLACE ( \
+         CASE WHEN step = was THEN d.lo ELSE {} END AS {lo}, \
+         CASE WHEN step = was THEN d.hi ELSE {} END AS {hi}) FROM {from}, {axis}_d AS d), ",
+        as_number(&lo),
+        as_number(&hi),
+        step("lo", "hi", &format!("{axis}_a")),
+        round("floor", "lo"),
+        round("ceil", "hi"),
+        step("lo", "hi", &format!("{axis}_c")),
+        round("floor", "d.lo"),
+        round("ceil", "d.hi"),
+    )
+}
+
 /// `g0, g1, ` for two columns, and nothing for none.
 fn keys(prefix: &str, n: usize) -> String {
     (0..n).map(|i| format!("{prefix}{i}, ")).collect()
@@ -341,15 +400,24 @@ impl MarkLower for PixelGridLowerer {
         );
         let (width, height) = ctx.plot_px.unwrap_or(FALLBACK_PLOT_PX);
         let pixel = option_sql(mark, "pixelSize").unwrap_or_else(|| "1".to_string());
-        let axis = |column: String, pixels: f64, key: &str, domain: &DomainReading, scale| {
+        let axis = |column: String, pixels: f64, key: &str, on: PlotAxis| {
+            let scale = ctx.scales.axis(on);
+            let nice = match on {
+                PlotAxis::X => ctx.axis_ends.x.nice,
+                PlotAxis::Y => ctx.axis_ends.y.nice,
+            };
+            let operand = (source.clone(), column.clone());
             let cells = option_sql(mark, key)
                 .unwrap_or_else(|| format!("round({pixels} / nullif({pixel}, 0))"));
             GridAxis {
                 column,
-                ends: match domain {
+                ends: match ctx.domains.axis(on) {
                     DomainReading::Ends { lo, hi, .. } => Some((lo.to_string(), hi.to_string())),
                     _ => None,
                 },
+                // The axis itself rounds the ends of a linear scale over numbers
+                // and of no other, so the grid does the same.
+                nice: nice && scale == ScaleType::Linear && !ctx.dates.contains(&operand),
                 cells: format!("CAST(least({MOST_CELLS}, greatest(1, {cells})) AS INTEGER)"),
                 space: bin_space_expr("{}", scale),
             }
@@ -394,8 +462,8 @@ impl MarkLower for PixelGridLowerer {
         Ok(QueryPlan::PixelGrid {
             input: Box::new(rows.clone()),
             grid: Box::new(PixelGrid {
-                x: axis(column("x")?, width, "width", &ctx.domains.x, ctx.scales.x),
-                y: axis(column("y")?, height, "height", &ctx.domains.y, ctx.scales.y),
+                x: axis(column("x")?, width, "width", PlotAxis::X),
+                y: axis(column("y")?, height, "height", PlotAxis::Y),
                 rows: Box::new(rows),
                 groups: option_column(mark, "fill").into_iter().collect(),
                 pad: option_sql(mark, "pad").unwrap_or_else(|| "1".to_string()),

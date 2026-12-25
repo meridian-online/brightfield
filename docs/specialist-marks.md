@@ -37,6 +37,7 @@ What differs on purpose is DEV-0022 in `DEVIATIONS.md`.
 - **A dense line is the same each time.** Mosaic leaves the order of two points of one line in one column to the database. They are ordered by exact position here.
 - **A written axis holds against a brush.** `denseLine` and `rasterTile` cover the brushed range of their own columns. Where the plot writes `xDomain` or `yDomain` the grid keeps it, and the brush on that axis changes nothing, as in Mosaic.
 - **Colours are set as a dot's are.** `colorDomain`, `colorRange`, `colorReverse` and the ramp's steps set the colours of the marks drawn as shapes. `denseLine` and `rasterTile` take the colours a plot writes for categories, and keep their ramp.
+- **A rounded axis rounds the grid.** Where the plot sets `xNice` or `yNice`, the cells of `denseLine` and `rasterTile` cover the range rounded by d3's rule, as in Mosaic, and not the data's own range. A log, symlog or date axis is not rounded here, so its grid is not either.
 - **A globe shows the whole globe.** A plot holding `sphere` or `graticule` takes Plot's frame for its projection, not the extent of its data, until the reader pans or zooms. A `graticule` mark replaces the grid drawn behind a map by itself, so a map never has two grids.
 
 ## Pictures

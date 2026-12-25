@@ -8,9 +8,11 @@
 
 use std::collections::BTreeMap;
 
+use brightfield_spec::ast::SpecValue;
 use brightfield_spec::{parse_spec, Format};
-use brightfield_sql::emit::{emit_all_queries, plan_for_mark, plan_returns_rows};
+use brightfield_sql::emit::{emit_all_queries, emit_query_keyed, plan_for_mark, plan_returns_rows};
 use brightfield_sql::ir::{Predicate, QueryPlan, ScalarValue};
+use brightfield_sql::lower::{grid_operands, SourceFacts};
 use brightfield_sql::pixel_grid::{GridCells, PixelGrid};
 use duckdb::Connection;
 
@@ -216,6 +218,121 @@ fn the_ends_keep_the_columns_types_and_follow_the_plots() {
         );
     }
     assert_eq!(types(&spec), ("DATE".to_string(), 40.0));
+}
+
+/// `chart` with `attribute` set on its plot.
+fn chart_with(
+    mark: &str,
+    options: &str,
+    attribute: &str,
+    value: SpecValue,
+) -> brightfield_spec::ast::Spec {
+    let mut spec = chart(mark, options);
+    let Some(brightfield_spec::ast::Component::Plot(plot)) = &mut spec.root else {
+        panic!("the chart is a plot");
+    };
+    plot.attributes.insert(attribute.to_string(), value);
+    spec
+}
+
+/// A plot that rounds its axis has a grid over the rounded range, as Mosaic's
+/// does.
+#[test]
+fn a_rounded_axis_rounds_the_grid() {
+    let options = "x: x, y: y, width: 101, height: 12, z: k";
+    let cells = |spec: &brightfield_spec::ast::Spec| {
+        let query = emit_all_queries(spec, None)
+            .remove(0)
+            .expect("the mark lowers");
+        read(&table(), &query.sql, false)
+    };
+    let nice = chart_with("denseLine", options, "yNice", SpecValue::Bool(true));
+    assert_same("lines_nice", &cells(&nice));
+    let plain = chart_with("denseLine", options, "yNice", SpecValue::Bool(false));
+    assert_same("lines", &cells(&plain));
+}
+
+/// The least and greatest values, and the ends d3 7.9's
+/// `scaleLinear().domain(..).nice().domain()` gives for them.
+const D3_NICE: [([f64; 2], [f64; 2]); 8] = [
+    ([0.0, 25.0], [0.0, 26.0]),
+    ([0.0, 255_500.0], [0.0, 260_000.0]),
+    ([3.0, 3.0], [3.0, 3.0]),
+    ([0.8, 1.12], [0.8, 1.15]),
+    ([0.1, 0.3], [0.1, 0.3]),
+    ([1.1, 10.9], [1.0, 11.0]),
+    (
+        [0.000_131_001_546_529_714_44, 0.000_227_380_268_011_407_97],
+        [0.000_13, 0.000_23],
+    ),
+    (
+        [-5.233_186_564_261_569e-9, -4.383_142_468_945_922e-9],
+        [-5.3e-9, -4.3e-9],
+    ),
+];
+
+#[test]
+fn rounded_ends_are_the_ones_d3_gives() {
+    let spec = chart_with(
+        "rasterTile",
+        "x: v, y: v, width: 20, height: 12",
+        "xNice",
+        SpecValue::Bool(true),
+    );
+    let query = emit_all_queries(&spec, None)
+        .remove(0)
+        .expect("the mark lowers");
+    for ([lo, hi], expected) in D3_NICE {
+        let conn = Connection::open_in_memory().expect("DuckDB opens");
+        conn.execute_batch(&format!(
+            "CREATE TABLE t AS SELECT unnest([{lo:e}::DOUBLE, {hi:e}::DOUBLE]) AS v;"
+        ))
+        .expect("the table is made");
+        let ends: [f64; 4] = conn
+            .query_row(
+                &format!(
+                    "SELECT __bf_grid_x0, __bf_grid_x1, __bf_grid_y0, __bf_grid_y1 \
+                     FROM ({}) LIMIT 1",
+                    query.sql
+                ),
+                [],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+            )
+            .expect("the query runs");
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (hi - lo);
+        assert!(
+            near(ends[0], expected[0]) && near(ends[1], expected[1]),
+            "{lo} to {hi}: {ends:?}, not {expected:?}"
+        );
+        assert_eq!([ends[2], ends[3]], [lo, hi], "y asks for no rounding");
+    }
+}
+
+/// A date axis is not rounded, so a grid over one keeps the dates' own ends.
+#[test]
+fn a_rounded_axis_leaves_a_grid_of_dates_alone() {
+    let spec = chart_with(
+        "denseLine",
+        "x: d, y: y, z: k",
+        "xNice",
+        SpecValue::Bool(true),
+    );
+    let operands = grid_operands(&spec, &SourceFacts::default());
+    let date = ("t".to_string(), "\"d\"".to_string());
+    assert!(operands.contains(&date), "{operands:?}");
+    let facts = SourceFacts {
+        dates: [date].into(),
+        ..SourceFacts::default()
+    };
+    let query = emit_query_keyed(&spec, 0, None, None, &[], None, &facts).expect("the mark lowers");
+    let kind: String = table()
+        .query_row(
+            &format!("SELECT typeof(__bf_grid_x0) FROM ({}) LIMIT 1", query.sql),
+            [],
+            |r| r.get(0),
+        )
+        .expect("the query runs");
+    assert_eq!(kind, "DATE");
 }
 
 /// A plot that writes both its axes, and a brush over both, draw each row once.
