@@ -408,9 +408,10 @@ impl Session {
             Err(e) => return Some(Err(e)),
         }
         // A mark without its selection is asked for as
-        // [`Self::execute_mark_unselected`] asks: with no selection at all. A
+        // [`Self::execute_mark_unselected`] asks, passing no selection. A
         // `highlight` would otherwise write the live one into the statement,
-        // and each move of a brush would measure the same rows again.
+        // and each move of a brush would measure the same rows again
+        // (`a_moving_brush_does_not_re_measure_the_facts_without_it`).
         let selections = match unselected {
             Some(_) => Vec::new(),
             None => self.selection_predicates_for_emit(),
