@@ -33,7 +33,7 @@ use vello::Scene;
 
 use super::compose::{
     active_marks_for_placements, automatic_sample, compose_from_results, marks_beyond_frame,
-    unsampled_facts, ComposeInputs,
+    rows_without_selection, unsampled_facts, ComposeInputs,
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::set_declared_width;
@@ -1058,6 +1058,12 @@ impl LiveDashboard {
         self.composes += 1;
         let query_started = std::time::Instant::now();
         let (results, facts, mark_query_ms) = self.execute_for_present();
+        let unselected = rows_without_selection(
+            self.coordinator.session_mut(),
+            &self.spec,
+            &results,
+            self.plot_placements.as_deref(),
+        );
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1083,6 +1089,7 @@ impl LiveDashboard {
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
                 mark_query_ms: &mark_query_ms,
+                unselected: &unselected,
             },
             &mut self.pins,
             &mut self.right_legends,
@@ -1960,25 +1967,27 @@ fn channel_slot<'a>(
     None
 }
 
-/// Whether a clause's `column` is what a plot draws on one axis, given the
-/// name the axis was bound to and the field the plot's own gesture sweeps there.
+/// Whether a clause's `column` lies on one of a plot's axes, given the name the
+/// axis was bound to and the field the plot's own gesture sweeps there.
 ///
-/// A binned expression is matched on the spelling its gesture writes,
-/// `("revenue" / 1e9)`, against the plot whose axis carries that expression's
-/// text — the name its bin is aliased to. A plot draws the clause it
-/// contributed ([`plot_selection`]), so the gesture that wrote such a clause is
-/// this plot's own; `a_sweep_over_a_binned_expression_filters_and_draws_its_band`
-/// draws one. Every other axis is matched on the column's name, as above.
+/// A swept column is matched on its name, beside the name the axis was bound
+/// to. The two differ when the axis takes its name from an earlier mark: bars
+/// of row counts under a dot plot name the axis by their count, and the brush
+/// sweeps the dots' column (`a_sweep_over_a_later_marks_column_draws_its_band`).
+///
+/// A swept expression is matched on the spelling its gesture writes, such as
+/// `("revenue" / 1e9)`
+/// (`a_sweep_over_a_binned_expression_filters_and_draws_its_band`), and on
+/// nothing else: the axis is in the expression's units, not a column's.
 fn clause_names_axis(column: &str, drawn: Option<&str>, swept: Option<&ChannelField>) -> bool {
-    let Some(drawn) = drawn else {
-        return false;
-    };
-    match swept {
-        Some(field @ ChannelField::Expression(expr)) => {
-            expr == drawn && field.clause(crate::sql_ident::quote) == column
-        }
-        _ => crate::sql_ident::name_of(column) == drawn,
+    if let Some(field @ ChannelField::Expression(_)) = swept {
+        return field.clause(crate::sql_ident::quote) == column;
     }
+    let name = crate::sql_ident::name_of(column);
+    [drawn, swept.and_then(ChannelField::column)]
+        .into_iter()
+        .flatten()
+        .any(|axis| name == axis)
 }
 
 /// A bound's position in the units its scale reads — microseconds for the two
