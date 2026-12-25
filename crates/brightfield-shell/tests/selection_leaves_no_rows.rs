@@ -105,6 +105,9 @@ fn assert_same_frame(name: &str, before: &PlotHandle, after: &PlotHandle) {
     );
 }
 
+/// The case with a layer the engine refuses, for naming a missing column.
+const REFUSED_LAYER: &str = "dots beside a refused layer";
+
 /// Between two rows of `temp`, so the brush holds none.
 const BETWEEN_ROWS: (f64, f64) = (11.0, 12.0);
 
@@ -207,13 +210,13 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
 ",
         ),
         (
-            "dots beside a refused layer",
+            REFUSED_LAYER,
             r"
       - mark: dot
         data: { from: readings, filterBy: $brush }
         x: temp
         y: load
-      - mark: dot
+      - mark: regressionY
         data: { from: readings, filterBy: $brush }
         x: no_such_column
         y: load
@@ -234,6 +237,9 @@ fn a_brush_that_holds_no_rows_leaves_every_kind_of_chart_its_frame() {
             2,
             "{name}: the emptied chart was dropped"
         );
+        let refused = usize::from(name == REFUSED_LAYER);
+        assert_eq!(whole.mark_faults.len(), refused, "{name}");
+        assert_eq!(emptied.mark_faults.len(), refused, "{name}");
         assert_same_frame(name, &whole.plots[1], &emptied.plots[1]);
         assert!(
             paths(&emptied) < paths(&held),

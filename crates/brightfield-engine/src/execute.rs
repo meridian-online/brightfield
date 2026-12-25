@@ -407,12 +407,15 @@ impl Session {
             Ok(false) => {}
             Err(e) => return Some(Err(e)),
         }
-        let selections = self.selection_predicates_for_emit();
-        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
-            None
-        } else {
-            Some(selections.as_slice())
+        // A mark without its selection is asked for as
+        // [`Self::execute_mark_unselected`] asks: with no selection at all. A
+        // `highlight` would otherwise write the live one into the statement,
+        // and each move of a brush would measure the same rows again.
+        let selections = match unselected {
+            Some(_) => Vec::new(),
+            None => self.selection_predicates_for_emit(),
         };
+        let selections_ref = (!selections.is_empty()).then_some(selections.as_slice());
         // Emitted with NO rate: this is the picture the sample is a sample OF.
         // The navigation passes are carried on BOTH sides of the comparison
         // below — the question is whether the RATE reached this mark, and a
@@ -2038,6 +2041,40 @@ plot:
             before.rows,
             after.rows
         );
+    }
+
+    /// The facts without a selection hold still as a brush moves, on a plot
+    /// that also highlights by it: the second brush measures nothing.
+    #[test]
+    fn a_moving_brush_does_not_re_measure_the_facts_without_it() {
+        let yaml = format!(
+            "{}  - select: highlight\n    by: $sel\n",
+            facts_fixture("warm", ", filterBy: $sel")
+        );
+        let mut session = facts_session(&yaml);
+        let mut measure = |brush: &str| {
+            session.propagate_selection(
+                "sel",
+                ComponentPath("plot0".to_string()),
+                Predicate::Expr(brush.to_string()),
+            );
+            let drawn = session.emitted_sql_for_mark(0).expect("the mark emits");
+            assert!(
+                drawn.contains("__bf_selected"),
+                "the fixture does not highlight, so this test proves nothing: {drawn}"
+            );
+            session.clear_executed_sql();
+            let facts = session
+                .unselected_mark_facts(0)
+                .expect("the mark is sampled and names a selection")
+                .expect("the facts query runs");
+            (facts.rows, session.executed_sql().len())
+        };
+
+        let (rows, statements) = measure("\"spread\" < -1");
+        assert_eq!(rows, 1024);
+        assert!(statements > 0, "the first brush measures the facts");
+        assert_eq!(measure("\"spread\" < -2"), (1024, 0));
     }
 
     /// **A navigation extent re-measures the facts, for the same reason.**
