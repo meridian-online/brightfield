@@ -294,6 +294,8 @@ impl MeridianApp {
         self.poll_node_preview(&ctx);
         // Live SQL editor preview replies for `StepPane`.
         self.poll_step_preview(&ctx);
+        // Background read-only DuckDB DESCRIBE/EXPLAIN measurements for expanded CTEs.
+        self.poll_cte_measurements(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);

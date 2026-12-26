@@ -1,0 +1,330 @@
+//! End-to-end Protocol canvas & Inspector CTE measurement tests:
+//! verifies that expanding a SQL step's CTEs measures DESCRIBE schema columns
+//! and EXPLAIN estimated row counts strictly read-only from the Protocol's
+//! DuckDB database, surfaces them in the Inspector as estimates, clears them on
+//! collapse, refreshes them when the database changes, and stays honestly
+//! unmeasured when no database exists.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use brightfield_protocol::cte_id;
+use brightfield_protocol::layout::Flow;
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::load_protocol_offline;
+use brightfield_shell::window::{Boot, MeridianApp};
+use duckdb::Connection;
+
+use crate::support::harness::collect_text;
+
+fn drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    let mut out = Vec::new();
+    for clipped in shapes {
+        collect_text(&clipped.shape, &mut out);
+    }
+    out.into_iter().map(|(_, text)| text).collect()
+}
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn scratch_dir(label: &str) -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "bf-shell-cte-measure-{}-{}-{n}",
+        std::process::id(),
+        label
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+fn write_cte_protocol(dir: &Path) -> PathBuf {
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).expect("create models dir");
+    let manifest = r#"name: cte_shell_demo
+engine: duckdb
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: summary
+    sql: models/summary.sql
+"#;
+    let seed_sql = "CREATE OR REPLACE TABLE raw_orders AS \
+        SELECT i AS order_id, 'r' || (i % 4) AS region, CAST(i * 10 AS BIGINT) AS amount \
+        FROM range(100) t(i);";
+    let summary_sql = r#"CREATE OR REPLACE TABLE regional_summary AS
+WITH
+  filtered AS (
+    SELECT order_id, region, amount
+    FROM raw_orders
+    WHERE amount >= 200
+  ),
+  by_region AS (
+    SELECT region, count(*) AS order_count, sum(amount) AS total_amount
+    FROM filtered
+    GROUP BY region
+  )
+SELECT * FROM by_region;"#;
+
+    let manifest_path = dir.join("arcform.yaml");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    std::fs::write(models.join("seed.sql"), seed_sql).unwrap();
+    std::fs::write(models.join("summary.sql"), summary_sql).unwrap();
+    manifest_path
+}
+
+fn populate_db(dir: &Path, row_count: usize) {
+    let db_path = arc::spec::protocol_db_path(dir).expect("protocol db path");
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).expect("create db parent dir");
+    }
+    let conn = Connection::open(&db_path).expect("open protocol db");
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TABLE raw_orders AS \
+         SELECT i AS order_id, 'r' || (i % 4) AS region, CAST(i * 10 AS BIGINT) AS amount \
+         FROM range({row_count}) t(i);"
+    ))
+    .expect("seed raw_orders");
+}
+
+struct Live {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+}
+
+impl Live {
+    fn open(manifest_path: &Path) -> Self {
+        let inputs =
+            load_protocol_offline(&manifest_path.to_string_lossy()).expect("load protocol");
+        let mut live = Self {
+            app: MeridianApp::headless(Boot::protocol(inputs, Flow::Horizontal, None), Mode::Light),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1100.0)),
+        };
+        live.frame();
+        live
+    }
+
+    fn frame(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            ..Default::default()
+        };
+        self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
+    }
+
+    fn settle_cte_measurements(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut shapes = self.frame();
+        while self.app.cte_measurements_in_flight() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            shapes = self.frame();
+        }
+        assert!(
+            !self.app.cte_measurements_in_flight(),
+            "CTE measurement worker did not finish within 5s"
+        );
+        // One more frame so Inspector and canvas reflect the landed measurements.
+        self.frame();
+        let _ = shapes;
+        self.frame()
+    }
+}
+
+#[test]
+fn expanded_cte_measures_describe_schema_and_explain_estimate_in_window_and_inspector() {
+    let dir = scratch_dir("live");
+    let manifest_path = write_cte_protocol(&dir);
+    populate_db(&dir, 100);
+
+    let mut win = Live::open(&manifest_path);
+    assert!(
+        win.app.protocol_model().cte_measurements().is_empty(),
+        "collapsed graph opens no DuckDB connection and holds no CTE measurements"
+    );
+
+    // Expand `summary`'s CTEs and wait for background read-only measurement.
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+
+    let filtered_id = cte_id("cte_shell_demo", "regional_summary", "filtered");
+    let by_region_id = cte_id("cte_shell_demo", "regional_summary", "by_region");
+    let measurements = win.app.protocol_model().cte_measurements().clone();
+
+    let filtered = measurements
+        .get(&filtered_id)
+        .expect("filtered CTE measured");
+    assert_eq!(filtered.columns.len(), 3);
+    assert_eq!(filtered.columns[0].name, "order_id");
+    assert_eq!(filtered.columns[1].name, "region");
+    assert_eq!(filtered.columns[2].name, "amount");
+    let est_100 = filtered
+        .estimated_rows
+        .expect("filtered has EXPLAIN estimated row count");
+    assert!(est_100 > 0);
+    let est_label = filtered
+        .estimated_rows_label()
+        .expect("formatted estimate label");
+    assert!(
+        est_label.starts_with('~') && est_label.contains("(est.)"),
+        "estimate must read clearly as estimated: {est_label}"
+    );
+
+    let by_region = measurements
+        .get(&by_region_id)
+        .expect("by_region CTE measured");
+    assert_eq!(by_region.columns.len(), 3);
+    assert!(by_region.estimated_rows.is_some());
+
+    // Select `filtered` and verify the Inspector draws both Estimated rows and Schema.
+    win.app.protocol_model_mut().select_id(filtered_id.clone());
+    let shapes = win.frame();
+    let texts = drawn_texts(&shapes);
+    assert!(
+        texts.iter().any(|t| t == "ESTIMATED ROWS"),
+        "Inspector shows ESTIMATED ROWS label: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == &est_label),
+        "Inspector shows formatted estimate {est_label}: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "SCHEMA"),
+        "Inspector shows SCHEMA section: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "3 columns"),
+        "Inspector shows column count: {texts:?}"
+    );
+    for col in ["order_id", "region", "amount"] {
+        assert!(
+            texts.iter().any(|t| t == col),
+            "Inspector lists DESCRIBE column {col}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t.contains("No measured values yet")),
+        "Measured CTE must not show the unmeasured fallback notice"
+    );
+
+    // Collapsing CTEs clears the cached measurements immediately.
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.frame();
+    assert!(
+        win.app.protocol_model().cte_measurements().is_empty(),
+        "collapsing CTEs clears CTE measurements"
+    );
+
+    // Updating the underlying DuckDB database invalidates the cache key and
+    // yields a fresh EXPLAIN estimate when CTEs are expanded again.
+    populate_db(&dir, 5_000);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+    let est_5000 = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&filtered_id)
+        .and_then(|m| m.estimated_rows)
+        .expect("re-measured after DB update");
+    assert!(
+        est_5000 > est_100,
+        "re-measured estimate ({est_5000}) should reflect larger table than {est_100}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn expanded_cte_without_database_stays_honestly_unmeasured() {
+    let dir = scratch_dir("no_db");
+    let manifest_path = write_cte_protocol(&dir);
+    // Intentionally do NOT create the DuckDB file.
+
+    let mut win = Live::open(&manifest_path);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+    assert!(
+        win.app.protocol_model().cte_measurements().is_empty(),
+        "missing DB leaves CTEs honestly unmeasured"
+    );
+
+    let filtered_id = cte_id("cte_shell_demo", "regional_summary", "filtered");
+    win.app.protocol_model_mut().select_id(filtered_id);
+    let shapes = win.frame();
+    let texts = drawn_texts(&shapes);
+    assert!(
+        !texts.iter().any(|t| t == "ESTIMATED ROWS"),
+        "unmeasured CTE must not fabricate an estimate"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("No measured values yet")),
+        "unmeasured CTE keeps honest unmeasured notice"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn untrusted_protocol_never_opens_duckdb_for_cte_measurement() {
+    let dir = scratch_dir("untrusted");
+    let manifest_path = write_cte_protocol(&dir);
+    populate_db(&dir, 100);
+
+    // Opening via `open_protocol_path` on a fresh temp folder lands in the
+    // untrusted/restricted state because the folder has not been trusted.
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    app.open_protocol_path(&ctx, &manifest_path.to_string_lossy());
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+
+    {
+        let model = app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+
+    assert!(
+        !app.cte_measurements_in_flight(),
+        "untrusted Protocol must not spawn a DuckDB CTE measurement worker"
+    );
+    assert!(
+        app.protocol_model().cte_measurements().is_empty(),
+        "untrusted Protocol must hold no CTE measurements"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

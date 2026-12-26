@@ -685,12 +685,14 @@ fn inspector_body(
         run_state_field(ui, mode, effective);
     }
 
-    // Measured values exist only after a real run; the offline manifest carries
-    // lineage only, so say that rather than show blank rows. This is a *field*
-    // that is not yet measured, not a pane with nothing in it — the pane's
-    // empty state is the `Subject`'s, and it says something else entirely.
-    let measured =
-        facts.row_count.is_some() || facts.bytes.is_some() || facts.materialized.is_some();
+    // Measured values exist only after a real run (or from read-only DuckDB
+    // DESCRIBE/EXPLAIN for an expanded CTE); an offline manifest with no
+    // database carries lineage only, so say that rather than show blank rows.
+    let cte_measured = facts.estimated_rows.is_some() || !facts.schema.is_empty();
+    let measured = facts.row_count.is_some()
+        || facts.bytes.is_some()
+        || facts.materialized.is_some()
+        || cte_measured;
     if measured {
         if let Some(rc) = facts.row_count {
             field(
@@ -701,6 +703,45 @@ fn inspector_body(
                 "Row count measured on the last run.",
                 false,
             );
+        } else if let Some(est) = facts.estimated_rows {
+            field(
+                ui,
+                mode,
+                "Estimated rows",
+                &brightfield_protocol::format_estimated_rows(est),
+                "Estimated row count from EXPLAIN without running this CTE.",
+                false,
+            );
+        }
+        if !facts.schema.is_empty() {
+            let count_label = if facts.schema.len() == 1 {
+                "1 column".to_string()
+            } else {
+                format!("{} columns", facts.schema.len())
+            };
+            field(
+                ui,
+                mode,
+                "Schema",
+                &count_label,
+                "Columns reported by DESCRIBE without running this CTE.",
+                false,
+            );
+            ui.add_space(spacing::SPACE_1);
+            for col in &facts.schema {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(&col.name)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.primary)),
+                    );
+                    ui.label(
+                        egui::RichText::new(&col.data_type)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.muted)),
+                    );
+                });
+            }
         }
         if let Some(b) = facts.bytes {
             field(

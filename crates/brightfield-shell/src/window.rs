@@ -994,6 +994,8 @@ pub struct MeridianApp {
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
     /// What the Destination modal keeps while it is not on screen.
     destination: Box<destination::DestinationHost>,
+    /// Background read-only DuckDB measurement cache and worker for expanded CTEs.
+    cte_measure: cte_measure::CteMeasureHost,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1897,6 +1899,7 @@ impl MeridianApp {
             grant_ask: None,
             grant_asker: None,
             destination: Box::default(),
+            cte_measure: cte_measure::CteMeasureHost::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -2417,6 +2420,7 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
+        self.cte_measure.reset();
         self.sink_output_dir_cache = None;
         self.last_revealed_path = None;
         self.last_copied_uri = None;
@@ -3806,6 +3810,7 @@ mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
 mod credentials_state;
+mod cte_measure;
 mod dashboard_add_sheet;
 mod destination;
 mod paste_sheet;

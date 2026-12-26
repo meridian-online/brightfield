@@ -61,6 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
@@ -194,6 +195,9 @@ pub struct ProtocolModel {
     /// Whether the compact Spine filter strip is currently expanded (used when
     /// the canvas holds a view other than Graph).
     pub spine_filter_open: bool,
+    /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
+    /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
+    cte_measurements: BTreeMap<AssetId, CteMeasurement>,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -416,6 +420,7 @@ impl ProtocolModel {
             filter_matches: FilterMatches::default(),
             filter_search_focused: false,
             spine_filter_open: false,
+            cte_measurements: BTreeMap::new(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -1017,6 +1022,7 @@ pub(crate) struct RailGraphInput<'a> {
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
     pub row_counts: &'a BTreeMap<AssetId, u64>,
+    pub cte_measurements: &'a BTreeMap<AssetId, CteMeasurement>,
     pub warning_badges: &'a BTreeMap<AssetId, String>,
     pub picked_step: Option<&'a StepId>,
     pub override_hash: u64,
@@ -1053,11 +1059,13 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
     h
 }
 
-/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts` and
-/// `warning_badges`) so [`CanvasKey`] and [`RailGraphKey`] stay `Copy` and
-/// invalidate whenever row counts or warning badges change.
+/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts`,
+/// `cte_measurements`, and `warning_badges`) so [`CanvasKey`] and
+/// [`RailGraphKey`] stay `Copy` and invalidate whenever row counts, CTE
+/// schemas/estimates, or warning badges change.
 fn hash_graph_metadata(
     row_counts: &BTreeMap<AssetId, u64>,
+    cte_measurements: &BTreeMap<AssetId, CteMeasurement>,
     warning_badges: &BTreeMap<AssetId, String>,
 ) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1072,6 +1080,22 @@ fn hash_graph_metadata(
     for (id, count) in row_counts {
         mix(id.as_bytes());
         mix(&count.to_le_bytes());
+    }
+    mix(&[0xfd]);
+    for (id, cte) in cte_measurements {
+        mix(id.as_bytes());
+        mix(&(cte.columns.len() as u64).to_le_bytes());
+        for col in &cte.columns {
+            mix(col.name.as_bytes());
+            mix(col.data_type.as_bytes());
+        }
+        match cte.estimated_rows {
+            Some(est) => {
+                mix(&[1]);
+                mix(&est.to_le_bytes());
+            }
+            None => mix(&[0]),
+        }
     }
     mix(&[0xfe]);
     for (id, badge) in warning_badges {
@@ -1928,7 +1952,11 @@ impl ProtocolDoc {
         };
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
-        let metadata_hash = hash_graph_metadata(input.row_counts, input.warning_badges);
+        let metadata_hash = hash_graph_metadata(
+            input.row_counts,
+            input.cte_measurements,
+            input.warning_badges,
+        );
         let key = RailGraphKey {
             generation,
             filter_gen,
@@ -1957,6 +1985,7 @@ impl ProtocolDoc {
                 filter_matches: (input.override_hash == 0 && self.model.filter_matches.active)
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(input.row_counts),
+                cte_measurements: Some(input.cte_measurements),
                 warning_badges: Some(input.warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
@@ -2364,7 +2393,8 @@ impl ProtocolDoc {
         let marks_hash = hash_step_marks(&self.model.step_marks());
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         self.canvas_key(ppp, mode, marks_hash, metadata_hash)
     }
 
@@ -2384,7 +2414,8 @@ impl ProtocolDoc {
         let row_counts = self.model.graph_row_counts();
         let warning_badges = self.model.graph_warning_badges();
         let marks_hash = hash_step_marks(&marks);
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash =
+            hash_graph_metadata(&row_counts, self.model.cte_measurements(), &warning_badges);
         let (key, dev) = self.canvas_key(ppp, mode, marks_hash, metadata_hash);
         if self.canvas.presented(&key) {
             return;
@@ -2418,6 +2449,7 @@ impl ProtocolDoc {
                     .active
                     .then_some(&self.model.filter_matches),
                 row_counts: Some(&row_counts),
+                cte_measurements: Some(self.model.cte_measurements()),
                 warning_badges: Some(&warning_badges),
             };
             brightfield_render::asset_scene::detail::render_asset_graph_at_scale(

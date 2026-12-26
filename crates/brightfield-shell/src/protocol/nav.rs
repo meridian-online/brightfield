@@ -166,6 +166,12 @@ impl ProtocolModel {
             source_steps: &self.source_steps,
         };
         self.folded = fold_graph(&self.graph_full, &input, &self.fold_state);
+        if self.fold_state.cte_expanded.is_empty() {
+            self.cte_measurements.clear();
+        } else {
+            self.cte_measurements
+                .retain(|id, _| self.folded.graph.nodes.contains_key(id));
+        }
 
         let project = |id: &AssetId| -> Option<AssetId> {
             if self.folded.graph.nodes.contains_key(id) {

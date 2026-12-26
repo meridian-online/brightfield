@@ -622,11 +622,13 @@ pub(super) fn draw_model_navigator_rail(
                 }
             }
             if spine_width == crate::spine::SpineWidth::Graph {
+                let empty_cte = std::collections::BTreeMap::new();
                 let input = crate::protocol::RailGraphInput {
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
                     row_counts: &model_row_counts,
+                    cte_measurements: &empty_cte,
                     warning_badges: &model_warning_badges,
                     picked_step: None,
                     override_hash: crate::protocol::hash_graph(&model_graph),
