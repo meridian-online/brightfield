@@ -1647,7 +1647,18 @@ fn open_all_inner(
         // pass runs dovetail again and says why in the status line if it fails too.
         let stand_in = crate::discovery::StandIn;
         let model = if one_part.is_none() {
-            let mut model = crate::discovery::sample_pass(dovetail, &protocol).or_else(|e| {
+            let sample = match cancel {
+                Some(c) => crate::discovery::sample_pass_unless_cancelled(
+                    dovetail,
+                    &protocol,
+                    &crate::discovery::Cancel::from_flag(c.shared_flag()),
+                ),
+                None => crate::discovery::sample_pass(dovetail, &protocol),
+            };
+            if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+                return Err(own::OPEN_CANCELLED.to_string());
+            }
+            let mut model = sample.or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables open unclear: {e}");
                 crate::discovery::sample_pass(&stand_in, &protocol)
             })?;

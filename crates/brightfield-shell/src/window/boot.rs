@@ -1212,8 +1212,19 @@ impl Boot {
     /// # Errors
     ///
     /// As [`Boot::data_file`], plus a chart file that will not parse or load.
-    fn saved_protocol(chosen: &str, mode: Mode) -> Result<(Self, Option<String>), String> {
-        Self::with_saved_chart_bound(crate::data_file::open_in_mode(chosen, mode)?, mode)
+    fn saved_protocol(
+        chosen: &str,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<(Self, Option<String>), String> {
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let opened = crate::data_file::open_in_mode(chosen, mode)?;
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        Self::with_saved_chart_bound(opened, mode)
     }
 
     /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
@@ -1596,6 +1607,18 @@ impl Boot {
         Self::open_sampled_in_mode(spec, flow, focus, None, mode)
     }
 
+    /// [`Self::open_in_mode`], propagating teardown cancellation into
+    /// panel-tile DuckDB loading and between saved-Protocol open stages.
+    pub(super) fn open_in_mode_cancellable(
+        spec: &str,
+        flow: Flow,
+        focus: Option<String>,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<Self, String> {
+        Self::open_inner(spec, flow, focus, None, false, mode, Some(cancel)).map(|(boot, _)| boot)
+    }
+
     /// [`Boot::open`] at an explicit pushed-down sample rate.
     ///
     /// `None` is [`Boot::open`] exactly — no clause, no extra query, the same
@@ -1634,7 +1657,7 @@ impl Boot {
         sample: Option<SampleRate>,
         mode: Mode,
     ) -> Result<Self, String> {
-        Self::open_inner(spec, flow, focus, sample, false, mode).map(|(boot, _)| boot)
+        Self::open_inner(spec, flow, focus, sample, false, mode, None).map(|(boot, _)| boot)
     }
 
     /// Open a Protocol manifest through the app's own [`Boot::open`] dispatch
@@ -1648,7 +1671,7 @@ impl Boot {
     #[cfg(feature = "bench-hooks")]
     pub fn open_for_bench(spec: &str) -> Result<BenchProtocolBoot, String> {
         let (boot, saved_spec_text) =
-            Self::open_inner(spec, Flow::default(), None, None, true, Mode::Light)?;
+            Self::open_inner(spec, Flow::default(), None, None, true, Mode::Light, None)?;
         Ok(BenchProtocolBoot {
             boot,
             saved_spec_text,
@@ -1662,7 +1685,11 @@ impl Boot {
         sample: Option<SampleRate>,
         prefer_richest_dashboard: bool,
         mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
     ) -> Result<(Self, Option<String>), String> {
+        if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
         // An own-files Protocol, or a folder, workbook or database file, opens through the front
         // door's own open once the window exists: it runs its Protocol with the window's runner,
         // and may land in the model pane, which only a window holds.
@@ -1746,11 +1773,13 @@ impl Boot {
             }
             let body = boot_tile_body(crate::protocol_panels::panel_count(&dir));
             let inputs = agent_protocol_inputs(&dir);
+            let reload = crate::protocol_panels::ReloadCancel::default();
+            let _cancel_guard = cancel.map(|c| c.attach_reload(reload.clone()));
             let boot = match crate::protocol_panels::load_in(
                 &dir,
                 crate::panel_tiles::viewport(body),
                 mode,
-                &crate::protocol_panels::ReloadCancel::default(),
+                &reload,
             ) {
                 Ok(panels) => {
                     for tile in &panels.tiles {
@@ -1766,6 +1795,9 @@ impl Boot {
                     }
                 }
                 Err(problem) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
                     eprintln!("{spec}: {}", problem.message());
                     Self {
                         panels_problem: Some((dir, problem)),
@@ -1798,7 +1830,7 @@ impl Boot {
             // string or the two routes would restore two different layouts
             // for one document. Made absolute, as Save remembers it: see
             // `remembered_id`.
-            return Self::saved_protocol(&data.to_string_lossy(), mode).map(
+            return Self::saved_protocol(&data.to_string_lossy(), mode, cancel).map(
                 |(boot, saved_spec)| {
                     (
                         Self {
@@ -1827,7 +1859,7 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::saved_protocol(&generated.data.to_string_lossy(), mode).map(
+            return Self::saved_protocol(&generated.data.to_string_lossy(), mode, cancel).map(
                 |(boot, saved_spec)| {
                     (
                         Self {

@@ -1408,20 +1408,27 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
-        for worker in &self.open_writers {
-            worker.cancel.cancel();
-        }
-        for worker in &self.open_readers {
-            worker.cancel.cancel();
-        }
-        // Join every in-flight open-protocol worker to completion (after
-        // signalling cancellation and interrupting any active DuckDB query
-        // above) so none remain inside DuckDB when the process tears down.
-        for worker in self
+        // Cancel every in-flight open-protocol worker, repeatedly interrupting
+        // any active DuckDB query or panel reload (since DuckDB clears its
+        // interrupted flag at statement boundaries), and join them all to
+        // completion so none remain inside DuckDB when the process tears down.
+        let open_workers: Vec<_> = self
             .open_writers
             .drain(..)
             .chain(self.open_readers.drain(..))
-        {
+            .collect();
+        for worker in &open_workers {
+            worker.cancel.cancel();
+        }
+        while open_workers.iter().any(|w| !w.handle.is_finished()) {
+            for worker in &open_workers {
+                if !worker.handle.is_finished() {
+                    worker.cancel.interrupt_active();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for worker in open_workers {
             let _ = worker.handle.join();
         }
         if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {

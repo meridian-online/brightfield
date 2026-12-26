@@ -1835,10 +1835,9 @@ impl MeridianApp {
         if let Some(then) = then {
             let asked = path.to_string();
             let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
-                if cancel.is_cancelled() {
-                    return OpenRead::Saved(Err(crate::own_files::OPEN_CANCELLED.to_string()));
-                }
-                OpenRead::Saved(Boot::open_in_mode(&asked, flow, None, mode))
+                OpenRead::Saved(Boot::open_in_mode_cancellable(
+                    &asked, flow, None, mode, cancel,
+                ))
             });
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }

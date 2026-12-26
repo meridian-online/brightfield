@@ -108,13 +108,14 @@ fn add_and_open(
         return Err(crate::own_files::OPEN_CANCELLED.to_string());
     }
     let discoverer = crate::discovery::Dovetail::new(&job.runner);
-    let added = crate::own_files::add_sources_named_with(
+    let added = crate::own_files::add_sources_named_with_cancel(
         &mut protocol,
         job.paths,
         job.joins,
         job.name_as,
         &job.runner,
         &discoverer,
+        cancel,
     );
     if job.written && added.is_err() {
         for name in job.paths.iter().filter_map(|path| path.file_name()) {
