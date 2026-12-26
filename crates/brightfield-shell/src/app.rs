@@ -822,6 +822,10 @@ pub struct ChartDoc {
     /// and a headless test drives it; see [`crate::interval_drag`] for why the
     /// handle position cannot live in [`Self::composed`].
     pub interval_drags: IntervalDrags,
+    /// Live models and drawn rects for spec-declared page inputs (`menu`,
+    /// `slider`, `search`, `table`). Cleared on document swaps and rebuilt
+    /// lazily on first draw.
+    pub page_inputs: crate::inputs::PageInputsState,
     /// Whether an input widget is being dragged on this frame — see
     /// [`Self::set_input_dragging`].
     input_dragging: bool,
@@ -1062,6 +1066,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1182,6 +1187,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1243,6 +1249,7 @@ impl ChartDoc {
         self.explorer_filter.clear();
         // The handle positions described the replaced document's sliders.
         self.interval_drags.clear();
+        self.page_inputs.clear();
         self.input_dragging = false;
         // …and the fault described the replaced document's gesture. Left
         // standing it would put the outgoing spec's banner over the incoming
@@ -1416,6 +1423,7 @@ impl ChartDoc {
             path,
             text_saved: false,
         });
+        self.page_inputs.clear();
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -1586,7 +1594,47 @@ impl ChartDoc {
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
+        let _ = self.replace_live(live);
+    }
+
+    /// Register non-grid selection clauses currently held by the live session
+    /// (such as a menu declaring an initial `value:`) so `selection_active()`
+    /// and `clear_selection()` track and retract them.
+    pub(super) fn register_seeded_selections(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        for (name, entries) in live.session().current_selections() {
+            for (contributor, _) in entries {
+                if contributor.0 != crate::app::GRID_CONTRIBUTOR {
+                    let entry = (name.clone(), contributor.clone());
+                    if !self.active_selections.contains(&entry) {
+                        self.active_selections.push(entry);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Install a new live session, clearing cached page-input widgets so the
+    /// next frame rebuilds them for the incoming spec, and register seeded
+    /// non-grid selections held on the incoming session.
+    pub(super) fn replace_live(&mut self, live: LiveDashboard) -> Option<LiveDashboard> {
+        self.page_inputs.clear();
+        let previous = self.live.replace(live);
+        self.register_seeded_selections();
+        previous
+    }
+
+    /// Install a rebuilt `(live, composed)` pair, resetting prior gestures and
+    /// cached page-input widgets while keeping selections seeded on load by
+    /// the rebuilt session.
+    pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
+        self.page_inputs.clear();
         self.live = Some(live);
+        self.composed = composed;
+        self.forget_gestures();
+        self.register_seeded_selections();
     }
 
     /// Take the live dashboard out of this document so it can be parked back in
@@ -1594,6 +1642,7 @@ impl ChartDoc {
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
         self.settle_shelf_keep();
         self.cancel_shelf_load();
+        self.page_inputs.clear();
         self.live.take()
     }
 

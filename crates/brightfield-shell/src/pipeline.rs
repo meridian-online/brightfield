@@ -266,6 +266,8 @@ pub struct IntervalControl {
     /// `max:` — the whole range admitted, which is what an untouched slider
     /// should mean).
     pub value: f64,
+    /// `true` when `select: point` (equality predicate), `false` for interval.
+    pub is_point: bool,
 }
 
 impl IntervalControl {
@@ -276,17 +278,24 @@ impl IntervalControl {
         &self.contributor.0
     }
 
-    /// The interval `[min, value]` this slider means at `value` — the same
-    /// structured clause a plot brush pushes, which is what puts a drag on the
-    /// selection path (and so through the pre-aggregation cube) rather than the
-    /// param path.
+    /// The clause this slider means at `value` — `[min, value]` for an interval
+    /// slider, or `column = value` for a `select: point` slider.
     #[must_use]
     pub fn predicate(&self, value: f64) -> brightfield_engine::SqlPredicate {
-        brightfield_engine::SqlPredicate::Interval {
-            column: self.column.clone(),
-            lo: brightfield_sql::ir::ScalarValue::Float(self.min),
-            hi: brightfield_sql::ir::ScalarValue::Float(value),
-            meta: None,
+        let quoted = crate::sql_ident::quote(&self.column);
+        if self.is_point {
+            brightfield_engine::SqlPredicate::Point {
+                column: quoted,
+                values: vec![brightfield_sql::ir::ScalarValue::Float(value)],
+                meta: None,
+            }
+        } else {
+            brightfield_engine::SqlPredicate::Interval {
+                column: quoted,
+                lo: brightfield_sql::ir::ScalarValue::Float(self.min),
+                hi: brightfield_sql::ir::ScalarValue::Float(value),
+                meta: None,
+            }
         }
     }
 
@@ -326,6 +335,9 @@ pub struct Composed {
     pub params: Vec<ParamControl>,
     /// The spec's interval sliders — the selection-writing half of the rail.
     pub intervals: Vec<IntervalControl>,
+    /// Composition-level page inputs placed by layout (`menu`, `slider`,
+    /// `search`, `table`), with their page-space bounding rects.
+    pub page_inputs: Vec<brightfield_spec::layout::PlacedInput>,
     /// What the load of this spec had to SAY: the parts of it brightfield
     /// cannot draw, and every warning the parse and the analysis produced.
     ///
@@ -547,6 +559,7 @@ impl Composed {
             plots: Vec::new(),
             params: Vec::new(),
             intervals: Vec::new(),
+            page_inputs: Vec::new(),
             diagnostics: LoadDiagnostics::default(),
             run_state: None,
             mark_faults: Vec::new(),
@@ -1083,32 +1096,30 @@ fn compute_row_count(session: &Session, spec: &Spec) -> Option<RowCount> {
 
 /// The spec's slider-backed scalar params: every `input: slider` widget bound
 /// `as: $param` whose param currently holds a number, with the widget's own
-/// `min:`/`max:`/`step:` range. Read off the spec, never invented — a rail
-/// slider over a range the spec did not declare would be a control whose ends
-/// mean nothing.
-fn param_controls(spec: &Spec) -> Vec<ParamControl> {
-    use brightfield_spec::ast::{Component, Input, ParamNode, SpecValue, ValueOrParamRef};
+/// `min:`/`max:`/`step:` range (or data-derived range when `from:` + `column:`
+/// are declared and `session` is present).
+fn param_controls(spec: &Spec, session: Option<&Session>) -> Vec<ParamControl> {
+    use brightfield_model::inputs::slider::{PageSliderModel, SliderSelectMode};
+    use brightfield_model::inputs::InputTarget;
+    use brightfield_spec::ast::{Component, Input, ParamNode, SpecValue};
     use brightfield_spec::vocab::InputKind;
 
-    fn numeric(v: &SpecValue) -> Option<f64> {
-        match v {
-            SpecValue::Integer(i) => Some(*i as f64),
-            SpecValue::Float(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    fn collect<'s>(component: &'s Component, out: &mut Vec<&'s Input>) {
+    fn collect<'s>(component: &'s Component, path: &str, out: &mut Vec<(String, &'s Input)>) {
         match component {
-            Component::Input(input) => out.push(input),
+            Component::Input(input) => out.push((path.to_string(), input)),
             Component::Plot(node) => {
-                for item in &node.items {
-                    collect(item, out);
+                for (i, item) in node.items.iter().enumerate() {
+                    collect(item, &format!("{path}/plot[{i}]"), out);
                 }
             }
-            Component::HConcat(node) | Component::VConcat(node) => {
-                for item in &node.items {
-                    collect(item, out);
+            Component::HConcat(node) => {
+                for (i, item) in node.items.iter().enumerate() {
+                    collect(item, &format!("{path}/hconcat[{i}]"), out);
+                }
+            }
+            Component::VConcat(node) => {
+                for (i, item) in node.items.iter().enumerate() {
+                    collect(item, &format!("{path}/vconcat[{i}]"), out);
                 }
             }
             _ => {}
@@ -1117,65 +1128,105 @@ fn param_controls(spec: &Spec) -> Vec<ParamControl> {
 
     let mut inputs = Vec::new();
     if let Some(root) = &spec.root {
-        collect(root, &mut inputs);
+        collect(root, "root", &mut inputs);
     }
 
     let mut out = Vec::new();
-    for input in inputs {
+    for (path, input) in inputs {
         if input.kind != InputKind::Slider {
             continue;
         }
-        let Some(param) = &input.as_param else {
+        let Some(mut model) = PageSliderModel::from_input(spec, &path, input) else {
             continue;
         };
-        let name = param.0.clone();
-        let Some(ParamNode::Value(value)) = spec.params.get(&name) else {
+        let Some(InputTarget::Param(name)) = model.target.clone() else {
             continue;
         };
-        let Some(value) = numeric(value) else {
+        if model.mode != SliderSelectMode::Param {
             continue;
-        };
-        let option = |key: &str| match input.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => numeric(v),
-            _ => None,
-        };
+        }
+        let is_numeric_param = matches!(
+            spec.params.get(&name),
+            Some(ParamNode::Value(
+                SpecValue::Integer(_) | SpecValue::Float(_)
+            ))
+        );
+        if !is_numeric_param {
+            continue;
+        }
+        if let Some(session) = session {
+            let _ = model.refresh(session);
+        }
         out.push(ParamControl {
             name,
-            value,
-            min: option("min").unwrap_or(0.0),
-            max: option("max").unwrap_or(1.0),
-            step: option("step"),
+            value: model.value,
+            min: model.min,
+            max: model.max,
+            step: model.step,
         });
     }
     out
 }
 
-/// The spec's interval sliders as the rail's control type.
+/// The spec's selection sliders as the rail's control type.
 ///
-/// A thin map over [`brightfield_spec::analysis::build_interval_sliders`],
-/// which owns the walk and the acceptance rule. It used to own them here, and
-/// the cost was that the spec layer could not see a slider's `column:` — so
-/// the cross-filter column check, which is derived from plot channels, never
-/// looked at it and a typo'd column reached the user as a chart that never
-/// filtered. One collector, one rule, and both consumers read it.
-///
-/// The warnings for nodes that asked for a slider and will not get one are
-/// raised by `analyse_spec` (they ride to the surface on the composition's
-/// diagnostics), so the sink here is correct: this call re-walks for the
-/// widgets, not for the diagnosis.
-fn interval_controls(spec: &Spec) -> Vec<IntervalControl> {
+/// Maps [`brightfield_spec::analysis::build_interval_sliders`], filling in
+/// data-derived `min`/`max` and default 1/500th `step` from `session` when the
+/// spec declares `from:` + `column:` without literal bounds.
+fn interval_controls(spec: &Spec, session: Option<&Session>) -> Vec<IntervalControl> {
     let mut sink = Vec::new();
     brightfield_spec::analysis::build_interval_sliders(spec, &mut sink)
         .into_iter()
-        .map(|s| IntervalControl {
-            selection: s.selection,
-            column: s.column,
-            contributor: s.path,
-            label: s.label,
-            min: s.min,
-            max: s.max,
-            step: s.step,
-            value: s.value,
+        .filter_map(|s| {
+            let (mut min, mut max) = (s.min, s.max);
+            let mut derived_from_data = false;
+            if min.is_none() || max.is_none() {
+                if let (Some(session), Some(from), Some(col)) =
+                    (session, s.from.as_deref(), s.source_column.as_deref())
+                {
+                    if let Ok(Some((lo, hi))) = session.column_min_max(
+                        &brightfield_engine::TableSource::plain(from),
+                        col,
+                        s.filter_by.as_deref(),
+                        &s.path.0,
+                    ) {
+                        if min.is_none() {
+                            min = Some(lo);
+                            derived_from_data = true;
+                        }
+                        if max.is_none() {
+                            max = Some(hi);
+                            derived_from_data = true;
+                        }
+                    }
+                }
+            }
+            let (Some(min), Some(max)) = (min, max) else {
+                return None;
+            };
+            let step = s.step.or_else(|| {
+                if derived_from_data && max > min {
+                    Some((max - min) / 500.0)
+                } else {
+                    None
+                }
+            });
+            let default_value = if s.is_point { (min + max) / 2.0 } else { max };
+            let value = s
+                .value
+                .unwrap_or(default_value)
+                .clamp(min.min(max), min.max(max));
+            Some(IntervalControl {
+                selection: s.selection,
+                column: s.column,
+                contributor: s.path,
+                label: s.label,
+                min,
+                max,
+                step,
+                value,
+                is_point: s.is_point,
+            })
         })
         .collect()
 }

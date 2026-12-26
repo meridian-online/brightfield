@@ -80,7 +80,10 @@ pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
-pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
+pub use rows::{
+    CellLiteral, DistinctValues, RegionReader, RowsView, TableInputColumn, TableInputPage,
+    TableInputQuery, TableInputRow, TableSource, Unmatched, UNMATCHED_BLANK,
+};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_ast::{
     analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,

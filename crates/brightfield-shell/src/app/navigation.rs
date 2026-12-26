@@ -490,9 +490,15 @@ impl ChartDoc {
     /// Drive one spec-declared scalar parameter — the controls rail's slider,
     /// bound to the seam instead of to a field nothing reads.
     pub fn set_param(&mut self, name: &str, value: f64) -> bool {
+        self.set_param_value(name, SpecValue::Float(value))
+    }
+
+    /// Drive one spec-declared scalar parameter with any [`SpecValue`] (string,
+    /// number, boolean, null, or array), used by page menus and sliders.
+    pub fn set_param_value(&mut self, name: &str, value: SpecValue) -> bool {
         self.apply_interaction(Interaction::SetParam {
             name: name.to_string(),
-            value: SpecValue::Float(value),
+            value,
         })
     }
 }

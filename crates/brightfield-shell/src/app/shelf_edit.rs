@@ -751,9 +751,7 @@ impl ChartDoc {
         let changed = spec != clean_before;
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if changed {
                     let pending_len_before = self.pending_edits.len();
@@ -1160,7 +1158,7 @@ impl ChartDoc {
     ) -> bool {
         match page {
             Ok((live, composed)) => {
-                let shown_live = self.live.replace(live);
+                let shown_live = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page before this one is the kept page when no preview
                 // was up, and the previous preview's — dropped — when one was.
@@ -1555,9 +1553,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 if let Some(data_path) = data_path {
                     self.hold_layer_table(table_name, data_path, table_profiles);
@@ -1646,9 +1642,7 @@ impl ChartDoc {
         let added = edits.len();
         match self.rebuild(spec) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let words = format!("remove layer: {label}");
                 self.shelf_undo.push(
@@ -2111,10 +2105,8 @@ impl ChartDoc {
     fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
         match page {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
+                self.install_rebuilt_live(live, composed);
                 self.interaction_fault = None;
-                self.forget_gestures();
                 self.publish_grid_condition();
                 for step in keep.steps {
                     let words = format!(
@@ -2794,9 +2786,7 @@ impl ChartDoc {
         let named_chart_paths = edit.before_named_chart_paths.clone();
         match self.rebuild_with_named_charts(restored, named_chart_paths) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 let KeptShelfEdit {
                     words,
@@ -2845,9 +2835,7 @@ impl ChartDoc {
         self.preserve_stack_offsets(&mut restored);
         match self.rebuild(restored) {
             Ok((live, composed)) => {
-                self.live = Some(live);
-                self.composed = composed;
-                self.forget_gestures();
+                self.install_rebuilt_live(live, composed);
                 self.publish_grid_condition();
                 self.pending_edits.truncate(snapshot.pending_len_before);
                 self.shelf_undo.restore_sealed(snapshot.sealed_undo);
@@ -2921,7 +2909,7 @@ impl ChartDoc {
                 self.activity.end(Activity::EngineQuery);
             }
         }
-        self.live = Some(live);
+        let _ = self.replace_live(live);
         self.composed = composed;
         self.publish_grid_condition();
         self.canvas.invalidate();

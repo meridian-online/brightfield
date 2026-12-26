@@ -403,6 +403,7 @@ impl LiveDashboard {
     /// hidden from the grid — see [`crate::flat_cast::raw_columns_declared`].
     fn raw_hidden(mut dash: Self) -> Self {
         dash.tell_session_of_rows();
+        dash.seed_initial_menu_selections();
         dash
     }
 
@@ -418,6 +419,32 @@ impl LiveDashboard {
             .set_stored_row_order(from_run);
         let raw = crate::flat_cast::raw_columns_declared(&self.spec);
         self.coordinator.session_mut().set_hidden_columns(raw);
+    }
+
+    /// Publish initial clauses for any `input: menu` that declares an explicit
+    /// `value:` bound to a selection (such as `sorted-bars.yaml`), so the first
+    /// paint opens already filtered to that value.
+    fn seed_initial_menu_selections(&mut self) {
+        use brightfield_model::inputs::menu::PageMenuModel;
+        use brightfield_model::inputs::InputAction;
+        use brightfield_spec::layout::collect_input_nodes;
+
+        let actions: Vec<InputAction> = collect_input_nodes(&self.spec)
+            .into_iter()
+            .filter_map(|(path, inp)| PageMenuModel::from_input(&self.spec, &path, inp))
+            .filter_map(|model| model.initial_action())
+            .collect();
+        let session = self.coordinator.session_mut();
+        for action in actions {
+            if let InputAction::Select {
+                name,
+                contributor,
+                predicate,
+            } = action
+            {
+                session.set_selection_state(&name, contributor, predicate);
+            }
+        }
     }
 
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
@@ -544,6 +571,20 @@ impl LiveDashboard {
     #[must_use]
     pub fn spec(&self) -> &Spec {
         &self.spec
+    }
+
+    /// Read-only access to the live DuckDB [`Session`], used by page inputs to
+    /// query option lists, column ranges, and table batches.
+    #[must_use]
+    pub fn session(&self) -> &Session {
+        self.coordinator.session()
+    }
+
+    /// The coordinator's current interaction generation, incremented on every
+    /// applied selection or parameter change.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.coordinator.generation()
     }
 
     /// **The source the rows at [`Self::rows_mark`] are read from**, by its
@@ -1247,6 +1288,7 @@ impl LiveDashboard {
         self.plot_placements = None;
         self.unmatched.clear();
         self.tell_session_of_rows();
+        self.seed_initial_menu_selections();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);

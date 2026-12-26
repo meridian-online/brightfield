@@ -365,6 +365,28 @@ impl ChartDoc {
         }
     }
 
+    /// Dispatch a framework-free [`brightfield_model::inputs::InputAction`]
+    /// emitted by a page input widget through the coordinator seam.
+    pub fn apply_input_action(&mut self, action: brightfield_model::inputs::InputAction) -> bool {
+        use brightfield_model::inputs::InputAction;
+        let interaction = match action {
+            InputAction::SetParam { name, value } => Interaction::SetParam { name, value },
+            InputAction::Select {
+                name,
+                contributor,
+                predicate,
+            } => Interaction::Select {
+                name,
+                contributor,
+                predicate,
+            },
+            InputAction::ClearSelect { name, contributor } => {
+                Interaction::ClearSelect { name, contributor }
+            }
+        };
+        self.apply_interaction(interaction)
+    }
+
     /// Push one interaction through the coordinator seam and present the
     /// re-composite: the predicate goes into DuckDB, the affected marks
     /// re-query, and the identical layout/scene path repaints. Returns whether

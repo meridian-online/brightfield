@@ -1,0 +1,82 @@
+# Page inputs: menu, slider, search and table working together on one page.
+#
+#   cargo run -p brightfield-shell -- examples/page-inputs.yaml
+#
+# - Pick a sport from the menu (or choose All to clear) to filter the chart,
+#   search box suggestions, and table.
+# - Drag the max-height slider to narrow the height range.
+# - Type into the Name search box to match athlete names (case-insensitive).
+# - Hover a row in the table and let the pointer rest to highlight that athlete
+#   on the scatter plot, or click a column header to sort (Cmd-click to reset).
+#
+# (Inputs are live-window only; a headless PNG leaves the input rects empty.)
+meta:
+  title: Page inputs — menu, slider, search and table
+params:
+  query: { select: intersect }
+  hover: { select: intersect }
+data:
+  athletes:
+    - { name: "Michael Phelps", sport: aquatics, height: 1.93, weight: 88 }
+    - { name: "Katie Ledecky", sport: aquatics, height: 1.83, weight: 70 }
+    - { name: "Caeleb Dressel", sport: aquatics, height: 1.91, weight: 88 }
+    - { name: "Usain Bolt", sport: athletics, height: 1.95, weight: 94 }
+    - { name: "Shelly-Ann Fraser-Pryce", sport: athletics, height: 1.52, weight: 52 }
+    - { name: "Eliud Kipchoge", sport: athletics, height: 1.67, weight: 52 }
+    - { name: "Simone Biles", sport: gymnastics, height: 1.42, weight: 47 }
+    - { name: "Kohei Uchimura", sport: gymnastics, height: 1.62, weight: 52 }
+    - { name: "Ki Bo-bae", sport: archery, height: 1.67, weight: 57 }
+    - { name: "Brady Ellison", sport: archery, height: 1.80, weight: 86 }
+vconcat:
+  - hconcat:
+      - input: menu
+        label: Sport
+        as: $query
+        from: athletes
+        column: sport
+      - hspace: 8
+      - input: slider
+        select: interval
+        label: Max Height
+        as: $query
+        from: athletes
+        column: height
+      - hspace: 8
+      - input: search
+        label: Name
+        as: $query
+        from: athletes
+        column: name
+        filterBy: $query
+        type: contains
+  - vspace: 10
+  - hconcat:
+      - name: scatter
+        plot:
+          - mark: dot
+            data: { from: athletes, filterBy: $query }
+            x: weight
+            y: height
+            fill: sport
+            r: 4
+            opacity: 0.7
+          - mark: dot
+            data: { from: athletes, filterBy: $hover }
+            x: weight
+            y: height
+            fill: sport
+            stroke: black
+            r: 7
+        width: 540
+        height: 260
+      - legend: color
+        for: scatter
+  - vspace: 10
+  - input: table
+    from: athletes
+    filterBy: $query
+    as: $hover
+    columns: [name, sport, height, weight]
+    header: { height: "Height (m)", weight: "Weight (kg)" }
+    width: { name: 220, sport: 140, height: 120, weight: 120 }
+    height: 180

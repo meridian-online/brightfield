@@ -1711,7 +1711,10 @@ pub(super) fn compose_from_results(
     };
 
     let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
-    let no_charts = page_has_no_charts(spec);
+    let page_inputs =
+        brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
+    let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
+    let no_charts = page_has_no_charts(spec) || inputs_only;
     if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
@@ -1737,12 +1740,14 @@ pub(super) fn compose_from_results(
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         let h = plots
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
             .fold(1.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
@@ -1750,12 +1755,14 @@ pub(super) fn compose_from_results(
         let w = placed
             .iter()
             .map(|p| p.rect.x + p.rect.width)
+            .chain(page_inputs.iter().map(|i| i.rect.x + i.rect.width))
             .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
         let h = placed
             .iter()
             .map(|p| p.rect.y + p.rect.height)
+            .chain(page_inputs.iter().map(|i| i.rect.y + i.rect.height))
             .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
@@ -1797,8 +1804,9 @@ pub(super) fn compose_from_results(
         height,
         title,
         plots,
-        params: param_controls(spec),
-        intervals: interval_controls(spec),
+        params: param_controls(spec, inputs.session),
+        intervals: interval_controls(spec, inputs.session),
+        page_inputs,
         // Attached by the load path, which is the only place that holds the
         // ParseOutput. `compose_from_results` is also reached on every
         // re-present after an interaction, where re-deriving diagnostics from

@@ -44,6 +44,7 @@
 pub mod arg_collector;
 pub mod boot;
 pub mod dock_state_file;
+pub mod inputs;
 pub mod log_model;
 pub mod menu;
 pub mod menu_resolve;

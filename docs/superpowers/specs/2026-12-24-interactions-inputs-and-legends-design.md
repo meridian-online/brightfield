@@ -76,12 +76,7 @@ The three existing rules hold. A drag (region, a continuous legend, a slider, ty
 
 ### Inputs
 
-- `input` is read before `select`, so `input: slider, select: interval` is an input in the tree and `select: point` is no longer refused.
-- `brightfield-model` holds one framework-free model for each input. `brightfield-shell/src/inputs/` draws them on the page, at the place the file gives. The sliders in the rail stay and share the model.
-- Option lists and data ranges come from DuckDB, honour `filterBy`, and are read again when it changes.
-- `menu` has an **All** entry when its options come from data, takes `{ value, label }`, `null` and list values, and `listMatch`.
-- `slider` takes its range from the data when none is given, with a step of a 500th of it.
-- `table` reads rows in batches as it scrolls, sorts on a header click, and publishes the row under the pointer.
+Moved into `docs/page-inputs.md` (`menu`, `slider`, `search` and `table` are implemented and drawn on the page).
 
 ### Legends
 
