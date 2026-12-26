@@ -341,8 +341,8 @@ fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
             "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
-            | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
-            | "read-html-table" => Stage::Connect,
+            | "read-elements" | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet"
+            | "read-xml" | "read-html-table" => Stage::Connect,
             "join-tables"
             | "append-rows"
             | "join-positional"

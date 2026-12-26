@@ -4145,6 +4145,7 @@ mod tests {
                             "CSV",
                             "PDF",
                             "XML",
+                            "HTML",
                             "YAML",
                             "Google",
                             "Sheet",

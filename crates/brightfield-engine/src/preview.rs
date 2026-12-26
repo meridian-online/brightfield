@@ -143,6 +143,8 @@ pub enum LocalReader {
     Xml,
     /// `read-log`, over DuckDB's own `read_text`.
     Log,
+    /// `read-elements`, over DuckDB's own `read_text` with `webbed` loaded pre-lock.
+    Elements,
 }
 
 impl LocalReader {
@@ -154,6 +156,7 @@ impl LocalReader {
             Self::Ods => "read-ods",
             Self::Xml => "read-xml",
             Self::Log => "read-log",
+            Self::Elements => "read-elements",
         }
     }
 
@@ -164,7 +167,7 @@ impl LocalReader {
             Self::Yaml => "read_yaml",
             Self::Ods => "read_sheet",
             Self::Xml => "read_xml",
-            Self::Log => "read_text",
+            Self::Log | Self::Elements => "read_text",
         }
     }
 }
@@ -4389,10 +4392,11 @@ ORDER BY matched.filename, line_number;
                 LocalReader::Ods,
                 LocalReader::Xml,
                 LocalReader::Log,
+                LocalReader::Elements,
             ]
             .into_iter()
-            .filter(|other| *other != reader)
             .map(LocalReader::function)
+            .filter(|f| *f != reader.function())
             .chain(["read_csv", "read_blob", "delta_scan"]);
             for function in others {
                 let swapped = format!(
@@ -4416,6 +4420,79 @@ ORDER BY matched.filename, line_number;
             let why = reader_refusal(&conn, reader, &scalar, path, &loaded);
             assert!(why.contains("disallowed external function"), "{why}");
         }
+    }
+
+    #[test]
+    fn local_reader_preview_admits_read_elements_html_and_xml_models() {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let path = Path::new("/protocols/p/raw/page.html");
+        let loaded = BTreeSet::from(["webbed".to_owned()]);
+        let html_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, content AS text\n\
+               FROM read_text('{p}')\n\
+             ), found AS (\n\
+               SELECT file, text, unnest(range(1, html_extract_text(text, 'count(//tr)')[1]::BIGINT + 1)) AS position\n\
+               FROM files\n\
+             )\n\
+             SELECT\n\
+               html_extract_text(found.text, '(//tr)[' || found.position || ']/td[1]')[1] AS \"label\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = path.display()
+        );
+        let validated = validate_local_file_model(
+            &conn,
+            "t",
+            &html_model,
+            &[LocalReader::Elements.function()],
+            path,
+            &loaded,
+        )
+        .expect("html read-elements model validates");
+        assert_eq!(validated.reader_arg, path.to_string_lossy());
+
+        let xml_path = Path::new("/protocols/p/raw/items.xml");
+        let xml_model = format!(
+            "-- generated: read-elements\n\
+             LOAD webbed;\n\
+             CREATE OR REPLACE TABLE \"t\" AS\n\
+             WITH files AS (\n\
+               SELECT filename AS file, CASE WHEN xml_valid(content) THEN content ELSE error(filename || ' is not well-formed XML') END AS text\n\
+               FROM (SELECT filename, regexp_replace(content, '^\\x{{FEFF}}?(<\\?xml[^>]*?)\\s+encoding\\s*=\\s*(\"[^\"]*\"|''[^'']*'')', '\\1') AS content FROM read_text('{p}'))\n\
+             ), found AS (\n\
+               SELECT file, generate_subscripts(elements, 1) AS position, unnest(elements) AS element\n\
+               FROM (SELECT file, xml_extract_elements(text, '//item') AS elements FROM files)\n\
+             )\n\
+             SELECT\n\
+               xml_extract_text(found.element, '/*/name')[1] AS \"name\"\n\
+             FROM found\n\
+             ORDER BY found.file, found.position;\n",
+            p = xml_path.display()
+        );
+        let validated_xml = validate_local_file_model(
+            &conn,
+            "t",
+            &xml_model,
+            &[LocalReader::Elements.function()],
+            xml_path,
+            &loaded,
+        )
+        .expect("xml read-elements model validates");
+        assert_eq!(validated_xml.reader_arg, xml_path.to_string_lossy());
+
+        // Without webbed loaded, the `LOAD webbed;` line is refused.
+        let why = reader_refusal(
+            &conn,
+            LocalReader::Elements,
+            &html_model,
+            path,
+            &BTreeSet::new(),
+        );
+        assert!(why.contains("must open with"), "{why}");
     }
 
     #[test]

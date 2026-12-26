@@ -343,7 +343,9 @@ mod tests {
                     .find(|v| v.longname == longname)
                     .unwrap_or_else(|| panic!("{}: {longname} is not in the registry", menu.title));
                 assert!(!verb.is_reserved(), "{longname} is reserved");
-                if !crate::operations::is_operator_verb(longname) {
+                if !crate::operations::is_operator_verb(longname)
+                    && !crate::operations::is_unbound_operation(longname)
+                {
                     assert!(!verb.binding_specs.is_empty(), "{longname} binds no key");
                 }
             }

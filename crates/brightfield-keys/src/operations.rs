@@ -154,6 +154,29 @@ fn entry(
     }
 }
 
+/// An operation's entry without a Grid key binding, reached from the command
+/// palette, ribbon tab, and menu bar.
+fn unbound_entry(
+    longname: &'static str,
+    label: &'static str,
+    needs: &'static [Requirement],
+    help: &'static str,
+) -> VerbEntry {
+    VerbEntry {
+        longname,
+        label,
+        needs,
+        tier: CommandTier::View,
+        binding_specs: Vec::new(),
+        scope_applicability: vec![Altitude::View],
+        drives: Drives::Navigation,
+        status: VerbStatus::Built,
+        reserved_reason: None,
+        help,
+        scores: None,
+    }
+}
+
 // ---- hide-column ----
 const HIDE_COLUMN_BUILT: bool = true;
 fn hide_column() -> VerbEntry {
@@ -921,6 +944,17 @@ fn read_columnar() -> VerbEntry {
     )
 }
 
+// ---- read-elements ----
+const READ_ELEMENTS_BUILT: bool = true;
+fn read_elements() -> VerbEntry {
+    unbound_entry(
+        "read-elements",
+        "Read HTML or XML elements",
+        NEEDS_PROTOCOL,
+        "Extract rows by XPath from saved HTML or XML files into a table",
+    )
+}
+
 // ---- parse-xml ----
 const PARSE_XML_BUILT: bool = true;
 fn parse_xml() -> VerbEntry {
@@ -1092,6 +1126,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (GENERATE_ROWS_BUILT, generate_rows()),
         (MANAGE_DDL_BUILT, manage_ddl()),
         (READ_COLUMNAR_BUILT, read_columnar()),
+        (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
         (READ_YAML_BUILT, read_yaml()),
@@ -1119,10 +1154,9 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
-        | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
-            Some(Stage::Connect)
-        }
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-elements"
+        | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
+        | "read-html-table" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1161,6 +1195,15 @@ pub fn is_operation_verb(longname: &str) -> bool {
     all_operation_entries()
         .iter()
         .any(|(_, entry)| entry.longname == longname)
+}
+
+/// Whether `longname` is an intentionally unbound operation verb (reached via
+/// palette, ribbon, and menu bar rather than a Grid key).
+#[must_use]
+pub fn is_unbound_operation(longname: &str) -> bool {
+    all_operation_entries()
+        .iter()
+        .any(|(_, entry)| entry.longname == longname && entry.binding_specs.is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,6 +1727,7 @@ mod tests {
             "generate-rows",
             "manage-ddl",
             "read-columnar",
+            "read-elements",
             "parse-xml",
             "tokenise-text",
             "read-yaml",
@@ -1699,10 +1743,17 @@ mod tests {
         for (_, entry) in &entries {
             assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);
             assert!(is_operation_verb(entry.longname));
-            assert_eq!(entry.binding_specs.len(), 1, "{}", entry.longname);
-            let scores = entry.scores.as_ref().expect("a bound key has scores");
-            for score in [scores.frequency, scores.mnemonic, scores.convention] {
-                assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+            assert!(entry.binding_specs.len() <= 1, "{}", entry.longname);
+            assert_eq!(
+                entry.scores.is_some(),
+                !entry.binding_specs.is_empty(),
+                "{}",
+                entry.longname
+            );
+            if let Some(scores) = &entry.scores {
+                for score in [scores.frequency, scores.mnemonic, scores.convention] {
+                    assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+                }
             }
         }
         assert!(!is_operation_verb("filter-rows-at-cursor"));
