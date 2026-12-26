@@ -27,7 +27,7 @@ pub const DEFAULT_WORDS: &str = "FineType's default";
 
 /// The number formats offered, each a d3-format specifier and its words.
 const NUMBER_FORMATS: [(&str, &str); 5] = [
-    (",", "grouped"),
+    (",~f", "grouped"),
     (",.2f", "two places"),
     ("d", "whole, ungrouped"),
     (".1%", "percentage"),
@@ -351,7 +351,7 @@ mod tests {
         handle.choose("amount", &offer.choices[1]);
         assert_eq!(
             handle.take_chosen(),
-            Some(("amount".into(), FormatKind::Number, Some(",".into())))
+            Some(("amount".into(), FormatKind::Number, Some(",~f".into())))
         );
         assert_eq!(handle.take_chosen(), None, "a choice is taken once");
     }

@@ -164,6 +164,27 @@ pub fn representation_of(
     number_representation(column, display, record, cast)
 }
 
+/// A d3-format specifier safe for a linear axis's ticks.
+///
+/// With no type letter and no precision (such as `,`, which FineType assigns to
+/// `decimal_number`), d3-scale's `tickFormat` infers significant digits via
+/// `precisionRound` and formats as `g`, which prints ordinary tick values like
+/// `-10` and `10` over `[-12, 14]` in scientific notation (`-1e+1` and `1e+1`).
+/// Appending `~f` keeps the same grouping and flags while stepping by fixed
+/// decimals in both Brightfield and Mosaic (`decimal_number_axis_ticks_never_print_scientific_notation`).
+fn axis_tick_specifier(spec: &str) -> String {
+    match NumberFormat::parse(spec) {
+        Some(parsed) if !parsed.has_type() && !parsed.has_precision() => {
+            if spec.ends_with('~') {
+                format!("{spec}f")
+            } else {
+                format!("{spec}~f")
+            }
+        }
+        _ => spec.to_owned(),
+    }
+}
+
 /// The representation of a column stored as a number.
 fn number_representation(
     column: &ColumnProfile,
@@ -196,7 +217,7 @@ fn number_representation(
         } else {
             (preferred.to_owned(), preferred.to_owned())
         };
-        (tick, cell.clone(), cell, None)
+        (axis_tick_specifier(&tick), cell.clone(), cell, None)
     } else if let Some(labelled) = labelled {
         if fraction {
             let decimals = spread_decimals(range, if cast { 100.0 } else { 1.0 });
@@ -249,7 +270,7 @@ fn number_representation(
             (tick, cell, compact, scale)
         } else {
             (
-                labelled.to_owned(),
+                axis_tick_specifier(labelled),
                 labelled.to_owned(),
                 labelled.to_owned(),
                 None,
@@ -1812,5 +1833,90 @@ mod tests {
         assert_eq!(format_count(Some(&pct_fmt), 13), "13");
         let usd_fmt = NumberFormat::parse("$,.2f").unwrap();
         assert_eq!(format_count(Some(&usd_fmt), 13), "13");
+    }
+
+    #[test]
+    fn decimal_number_axis_ticks_never_print_scientific_notation() {
+        // `representation.numeric.decimal_number` carries `,` in FineType's
+        // displays. Passing `,` straight to `tick_format` over [-12, 14] by 5
+        // would infer precision 1 in `g` notation and print `-1e+1` and `1e+1`.
+        for label in [
+            "representation.numeric.decimal_number",
+            "representation.numeric.decimal_number_comma",
+        ] {
+            let rep = representation_of(
+                &column("DOUBLE", -12.0, 14.0),
+                Some(&display(label)),
+                None,
+                false,
+            );
+            assert_eq!(rep.tick_format.as_deref(), Some(",~f"), "{label}");
+            assert_eq!(rep.cell_format.as_deref(), Some(","), "{label}");
+            assert_eq!(tick(&rep, -12.0, 14.0, 5.0, -10.0), "\u{2212}10");
+            assert_eq!(tick(&rep, -12.0, 14.0, 5.0, 10.0), "10");
+            assert_eq!(tick(&rep, 0.0, 100.0, 20.0, 100.0), "100");
+            assert_eq!(tick(&rep, 0.0, 1000.0, 200.0, 1000.0), "1,000");
+
+            // Bin hover edges follow the same fixed-point rule rather than
+            // printing `-1e+1` or `1e+1`.
+            let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                format_bin_range(Some(&rep), Some(&axis), false, false, -10.0, -5.0, 5.0),
+                "\u{2212}10\u{2013}\u{2212}5"
+            );
+            assert_eq!(
+                format_bin_range(Some(&rep), Some(&axis), false, false, 5.0, 10.0, 5.0),
+                "5\u{2013}10"
+            );
+        }
+
+        // A legacy or hand-written preference of `,` also gets `,~f` on axes.
+        let legacy = FieldRecord {
+            prefer: Prefer {
+                number_format: Some(",".to_string()),
+                date_format: None,
+            },
+            ..FieldRecord::default()
+        };
+        let rep = representation_of(&column("DOUBLE", -12.0, 14.0), None, Some(&legacy), false);
+        assert_eq!(rep.tick_format.as_deref(), Some(",~f"));
+        assert_eq!(rep.cell_format.as_deref(), Some(","));
+        assert_eq!(tick(&rep, -12.0, 14.0, 5.0, -10.0), "\u{2212}10");
+        assert_eq!(tick(&rep, -12.0, 14.0, 5.0, 10.0), "10");
+    }
+
+    #[test]
+    fn every_non_scientific_finetype_display_prints_plain_ten_over_utc_offset_range() {
+        let displays = FinetypeDisplays::vendored();
+        let col = column("DOUBLE", -12.0, 14.0);
+        for (label, block) in displays.iter() {
+            if block.number_format.is_none()
+                || label == "representation.numeric.scientific_notation"
+            {
+                continue;
+            }
+            for cast in [false, true] {
+                let rep = representation_of(&col, Some(block), None, cast);
+                let Some(spec) = rep.tick_format.as_deref() else {
+                    continue;
+                };
+                let nf = NumberFormat::parse(spec)
+                    .unwrap_or_else(|| panic!("{label}: `{spec}` must parse"));
+                let linear = nf.tick_format(-12.0, 14.0, 5.0);
+                let decade = nf.decade_format();
+                for value in [-10.0, 10.0] {
+                    let lin_text = linear.format(value);
+                    let dec_text = decade.format(value);
+                    assert!(
+                        !lin_text.contains('e') && !lin_text.contains('E'),
+                        "{label} (cast={cast}, spec={spec:?}) linear tick for {value} printed {lin_text:?}"
+                    );
+                    assert!(
+                        !dec_text.contains('e') && !dec_text.contains('E'),
+                        "{label} (cast={cast}, spec={spec:?}) decade tick for {value} printed {dec_text:?}"
+                    );
+                }
+            }
+        }
     }
 }
