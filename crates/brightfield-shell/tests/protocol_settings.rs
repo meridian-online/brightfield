@@ -513,3 +513,47 @@ fn step_settings_are_refused_on_a_protocol_that_is_not_trusted() {
         .operation_said()
         .is_some_and(|said| said.contains("Trust this Protocol")));
 }
+
+/// **A two-line `command: |` precondition nobody edited stays byte for byte**:
+/// saving an untouched form writes nothing, and changing only attempts saves
+/// and runs without rewriting or refusing the block scalar.
+#[test]
+fn a_block_scalar_command_precondition_stays_byte_for_byte_when_untouched() {
+    let (_held, root) = isolate("block_scalar_command");
+    let block = concat!(
+        "    preconditions:\n",
+        "      - command: |\n",
+        "          test -f missing_a\n",
+        "          test -f missing_b\n",
+    );
+    let manifest = format!("{}{block}", working_manifest());
+    let dir = protocol(&root, &manifest);
+    let mut win = Window::over(&root, &dir);
+
+    win.open_settings("picked");
+    win.cmd_s();
+    assert!(
+        win.app.making_settings().is_none(),
+        "untouched form closes; said={:?}",
+        win.app.operation_said()
+    );
+    assert_eq!(manifest_text(&dir), manifest);
+
+    win.open_settings("picked");
+    win.type_into(step_settings::field_id("attempts"), "2");
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.run_protocol(&ctx),
+        "Run saves attempts without refusing the block scalar; said={:?}",
+        win.app.operation_said()
+    );
+    assert!(win.app.making_settings().is_none());
+    win.wait_for_run();
+
+    let after = manifest_text(&dir);
+    assert!(after.contains(block), "{after}");
+    assert!(
+        after.contains("    retry:\n      max_attempts: 2\n"),
+        "{after}"
+    );
+}
