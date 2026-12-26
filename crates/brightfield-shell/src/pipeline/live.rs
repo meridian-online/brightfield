@@ -1927,13 +1927,12 @@ fn plot_selection(
     for (_, contributors) in selections {
         for (contributor, predicate) in contributors {
             // A resting pointer's row and a region's rows are not a band.
-            let banded = !plot.gestures.iter().any(|g| {
-                g.contributor == *contributor
-                    && matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region)
-            });
+            let gesture = plot.gestures.iter().find(|g| g.contributor == *contributor);
+            let banded = !gesture
+                .is_some_and(|g| matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region));
             let asked = only.is_none_or(|only| only == contributor);
             if banded && asked && from_plot(&contributor.0, &plot.path) {
-                gather_selected(predicate, plot, &mut held);
+                gather_selected(predicate, plot, gesture, &mut held);
             }
         }
     }
@@ -1949,18 +1948,23 @@ fn plot_selection(
 /// in force. Nothing is drawn for a shape this cannot represent.
 ///
 /// The first clause naming a channel is the one drawn.
-fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut CommittedSelection) {
+fn gather_selected(
+    predicate: &Predicate,
+    plot: &PlotHandle,
+    gesture: Option<&GestureBinding>,
+    held: &mut CommittedSelection,
+) {
     match predicate {
         Predicate::And(parts) => {
             for part in parts {
-                gather_selected(part, plot, held);
+                gather_selected(part, plot, gesture, held);
             }
         }
         Predicate::Interval { column, lo, hi, .. } => {
             let (Some(lo), Some(hi)) = (bound_position(lo), bound_position(hi)) else {
                 return;
             };
-            if let Some(slot) = channel_slot(plot, column, held) {
+            if let Some(slot) = channel_slot(plot, gesture, column, held) {
                 *slot = Some(Selected::Interval(lo, hi));
             }
         }
@@ -1990,7 +1994,7 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
             if categories.is_empty() || categories.len() != values.len() {
                 return;
             }
-            if let Some(slot) = channel_slot(plot, column, held) {
+            if let Some(slot) = channel_slot(plot, gesture, column, held) {
                 *slot = Some(Selected::Categories(categories));
             }
         }
@@ -2026,9 +2030,48 @@ fn gather_selected(predicate: &Predicate, plot: &PlotHandle, held: &mut Committe
 /// one place that knows they are the same column.
 fn channel_slot<'a>(
     plot: &PlotHandle,
+    gesture: Option<&GestureBinding>,
     column: &str,
     held: &'a mut CommittedSelection,
 ) -> Option<&'a mut Option<Selected>> {
+    if let Some(gesture) = gesture {
+        let allows_x = !matches!(gesture.kind, BrushKind::IntervalY | BrushKind::PointY);
+        let allows_y = !matches!(gesture.kind, BrushKind::IntervalX | BrushKind::PointX);
+        // Match the gesture's own swept field before falling back to the plot's
+        // first drawn axis column, so a y brush whose layer reuses the first
+        // layer's x column lands on y rather than stealing x.
+        if allows_x
+            && held.x.is_none()
+            && gesture
+                .x_field
+                .as_ref()
+                .is_some_and(|field| clause_names_axis(column, None, Some(field)))
+        {
+            return Some(&mut held.x);
+        }
+        if allows_y
+            && held.y.is_none()
+            && gesture
+                .y_field
+                .as_ref()
+                .is_some_and(|field| clause_names_axis(column, None, Some(field)))
+        {
+            return Some(&mut held.y);
+        }
+        if allows_x
+            && held.x.is_none()
+            && clause_names_axis(column, plot.x_column.as_deref(), gesture.x_field.as_ref())
+        {
+            return Some(&mut held.x);
+        }
+        if allows_y
+            && held.y.is_none()
+            && clause_names_axis(column, plot.y_column.as_deref(), gesture.y_field.as_ref())
+        {
+            return Some(&mut held.y);
+        }
+        return None;
+    }
     let named = |drawn: Option<&str>, field: fn(&GestureBinding) -> Option<&ChannelField>| {
         let mut swept = plot.gestures.iter().filter_map(field).peekable();
         match swept.peek() {

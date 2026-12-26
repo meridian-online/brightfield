@@ -502,6 +502,68 @@ width: 480
     );
 }
 
+/// **Appending a second-table mark on a plot with a trailing brush writes the
+/// new mark after the brush** and preserves comments on the existing items.
+#[test]
+fn appending_a_mark_after_an_interactor_keeps_the_interactor_in_place_and_preserves_comments() {
+    let source = "\
+# Sales over time
+params:
+  brush: { select: crossfilter }
+plot:
+  # Primary layer
+  - mark: dot
+    data: { from: sales }
+    x: month
+    y: revenue
+  # Brush on sales
+  - select: intervalX
+    as: $brush
+width: 480
+";
+    let plot = ComponentPath("root".to_string());
+    let mark = brightfield_spec::ast::Mark {
+        kind: MarkKind::Dot,
+        status: MarkKind::Dot.status(),
+        data: Some(brightfield_spec::ast::MarkData::From {
+            source: "targets".to_string(),
+            filter_by: None,
+            extras: Default::default(),
+        }),
+        options: Default::default(),
+    };
+    let edit = ChartEdit::InsertMark {
+        plot: plot.clone(),
+        mark_ordinal: 1,
+        mark: Box::new(mark),
+    };
+    let written = write_chart_edit(source, &edit).expect("appending mark succeeds");
+    assert!(
+        written.contains("# Sales over time")
+            && written.contains("# Primary layer")
+            && written.contains("# Brush on sales"),
+        "existing comments preserved:\n{written}"
+    );
+    let parsed = parse_spec(&written, Format::Yaml)
+        .expect("result parses")
+        .spec;
+    let mut expected = parse_spec(source, Format::Yaml)
+        .expect("source parses")
+        .spec;
+    edit::apply_for_fresh_load(&mut expected, &edit).expect("applies edit");
+    assert_eq!(parsed, expected, "text reads back as the edited spec");
+    let brightfield_spec::Component::Plot(p) = parsed.root.expect("root plot") else {
+        panic!("expected root plot");
+    };
+    assert!(
+        matches!(
+            p.items.get(1),
+            Some(brightfield_spec::Component::Interactor(_))
+        ) && matches!(p.items.get(2), Some(brightfield_spec::Component::Mark(_))),
+        "new mark lands after the existing brush:\n{written}"
+    );
+}
+
 /// **A mark taken out of a plot of two is written as that item gone**, the
 /// comment above it with it, and the comments on the items around it kept
 /// where they were; the text reads back as the edited spec.
