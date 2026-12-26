@@ -671,7 +671,6 @@ impl MeridianApp {
         }
     }
 
-    /// The file whose record a column's format is kept in: the file the dashboard reads, where its
     /// The file whose column record (`datapackage.json`) holds the held table's columns, where a
     /// lasting record is kept: the file the dashboard or chart reads, excluding the model pane's
     /// own grid, a temporary run-table copy, a table held from a Protocol Brightfield did not
@@ -803,11 +802,15 @@ impl MeridianApp {
         if !offer.kind.accepts(&offer.specifier) {
             return;
         }
-        let (profiles, is_held) = self.active_layer_profiles();
-        if !is_held {
+        if !self.active_layer_reads_held_table() {
             return;
         }
-        let Some(profile) = profiles.iter().find(|p| p.name == offer.column) else {
+        let Some(profile) =
+            super::node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model)
+                .iter()
+                .find(|p| p.name == offer.column)
+                .cloned()
+        else {
             return;
         };
         let now = crate::data_file::preference_of(&file, &offer.column);
@@ -825,7 +828,7 @@ impl MeridianApp {
         };
         let existing_facts = self.charts.doc.column_facts().get(&offer.column).cloned();
         let label = existing_facts.as_ref().and_then(|f| f.label.as_deref());
-        let rep = crate::dashboard::representation_with_record(profile, label, &record, false);
+        let rep = crate::dashboard::representation_with_record(&profile, label, &record, false);
         self.protocol
             .doc
             .model

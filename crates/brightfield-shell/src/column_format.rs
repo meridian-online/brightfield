@@ -85,13 +85,16 @@ impl FormatKind {
         }
     }
 
-    /// Whether `specifier` parses as a format of this kind under the spec's own reader: a number
-    /// format whose type letter is one d3-format names, or a date format carrying at least one
-    /// directive.
+    /// Whether `specifier` parses as a format of this kind under the spec's own reader: a
+    /// non-empty number format whose type letter is one d3-format names, or a date format carrying
+    /// at least one directive.
     #[must_use]
     pub fn accepts(self, specifier: &str) -> bool {
         use brightfield_spec::ast::SpecValue;
         use brightfield_spec::layout::{read_tick_format, AxisFormat, TickFormatReading};
+        if specifier.is_empty() {
+            return false;
+        }
         match (
             self,
             read_tick_format(&SpecValue::String(specifier.to_string())),
@@ -392,6 +395,11 @@ mod tests {
             "unknown type letters are rejected"
         );
         assert!(!FormatKind::Number.accepts("~~"));
+        assert!(
+            !FormatKind::Number.accepts(""),
+            "empty specifier is rejected"
+        );
+        assert!(!FormatKind::Date.accepts(""), "empty specifier is rejected");
         for valid in ["%Y-%m-%d", "%d %b %Y", "%b %Y", "%Y"] {
             assert!(FormatKind::Date.accepts(valid), "{valid} is a date format");
             assert!(

@@ -150,7 +150,7 @@ fn with_preference_offers_gates_on_specifier_rule_current_prefer_and_kind() {
     );
     assert_eq!(crossed_date.format.and_then(|f| f.prefer_offer), None);
 
-    // No offer for an unknown d3 type letter.
+    // No offer for an unknown d3 type letter or an empty specifier.
     let unknown_type = format_row_with(
         "xTickFormat: '.2q'",
         None,
@@ -159,6 +159,15 @@ fn with_preference_offers_gates_on_specifier_rule_current_prefer_and_kind() {
         ShelfChannel::X,
     );
     assert_eq!(unknown_type.format.and_then(|f| f.prefer_offer), None);
+
+    let empty_spec = format_row_with(
+        "xTickFormat: ''",
+        None,
+        Some(("revenue", FormatKind::Number, None)),
+        None,
+        ShelfChannel::X,
+    );
+    assert_eq!(empty_spec.format.and_then(|f| f.prefer_offer), None);
 }
 
 /// Draw `list` in a headless context at `width` and return `(drawn, collisions)`.
@@ -990,4 +999,112 @@ fn accepting_the_offer_while_another_protocol_opens_on_a_worker_is_refused_and_k
         win.run(Vec::new());
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+#[test]
+fn kept_preference_survives_in_place_protocol_run_reload() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    open_axis_format_row(&mut win, ShelfChannel::X, Some(INCOME));
+    // Step to `short` (~s) and keep as median_income's preference.
+    for _ in 0..2 {
+        win.run(vec![
+            key_event(egui::Key::L),
+            egui::Event::Text("l".to_string()),
+        ]);
+        win.settle();
+    }
+    click_prefer_offer(&mut win);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .column_facts()
+            .get(INCOME)
+            .and_then(|f| f.representation.cell_format.as_deref()),
+        Some("~s")
+    );
+
+    // Completing a Protocol run calls `land_run`, which reloads ProtocolModel from `source`.
+    // The kept preference must survive that in-place reload.
+    win.run_to_end();
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .column_facts()
+            .get(INCOME)
+            .and_then(|f| f.representation.cell_format.as_deref()),
+        Some("~s"),
+        "in-place Protocol run reload must keep the recorded preference representation"
+    );
+}
+
+#[test]
+fn second_layer_reading_another_table_offers_nothing_even_without_cached_layer_profiles() {
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let opened = data_file::open(&dir.join(SAMPLE).to_string_lossy()).expect("sample opens");
+        opened.protocol.save_to(dir).expect("Protocol saves");
+        brightfield_shell::operation::record(
+            &operations::runner(),
+            dir,
+            "limit-rows",
+            "california_housing_sample",
+            "top",
+            &[("count", "10")],
+        )
+        .expect("arc records top");
+    });
+    win.run_to_end();
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+
+    // Add derived step table `top` as layer 1 on the chart.
+    let top_id = win
+        .app
+        .protocol_model()
+        .tables()
+        .into_iter()
+        .find(|(_, label, _)| label == "top")
+        .map(|(id, _, _)| id)
+        .expect("Protocol has table top");
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.add_layer_from_table(&ctx, &top_id),
+        "layer 1 added for top"
+    );
+    win.settle();
+
+    // Save the two-layer chart, which reopens the saved YAML through `ChartDoc::open` and clears
+    // `layer_profiles`.
+    win.key_with(
+        egui::Key::S,
+        egui::Modifiers {
+            command: true,
+            mac_cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    assert!(
+        win.app.shelf_layers().len() >= 2,
+        "saved and reopened chart keeps both layers: {:?}",
+        win.app.shelf_layers()
+    );
+    win.app.select_shelf_layer(1);
+    win.settle();
+    assert_eq!(win.app.shelf_active_layer(), 1);
+
+    open_axis_format_row(&mut win, ShelfChannel::X, Some(INCOME));
+    win.run(vec![
+        key_event(egui::Key::L),
+        egui::Event::Text("l".to_string()),
+    ]);
+    win.settle();
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None,
+        "a layer reading another table must never offer to write the held table's column preference"
+    );
 }

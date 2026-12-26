@@ -593,6 +593,20 @@ impl MeridianApp {
             .find(|t| t.eq_ignore_ascii_case(label) || (held && names_held_table(t, label)))
     }
 
+    /// Whether the shelf's currently active layer reads the held table (or names no explicit
+    /// `from:` table). Unlike `active_layer_profiles()`, this never falls back to `true` when
+    /// another layer's profiles are missing (such as after reopening a saved multi-layer chart).
+    pub(super) fn active_layer_reads_held_table(&self) -> bool {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        let active = self
+            .charts
+            .shelf
+            .active_layer
+            .min(layers.len().saturating_sub(1));
+        let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
+        self.reads_held_table(layer_table)
+    }
+
     /// The column profiles for the shelf's currently active layer: the held
     /// table's profiles when the active layer reads the held table (or has no
     /// named `from:` table), and the cached/lazily-profiled table profiles when
@@ -651,8 +665,11 @@ impl MeridianApp {
         if !list_open {
             return;
         }
-        let (table_profiles, is_held) = self.active_layer_profiles();
-        let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
+        let (table_profiles, _) = self.active_layer_profiles();
+        let prefs = self
+            .active_layer_reads_held_table()
+            .then(|| self.cached_column_preferences())
+            .flatten();
         let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
@@ -694,8 +711,11 @@ impl MeridianApp {
         if self.protocol.doc.model.column_list().is_none() {
             return;
         }
-        let (table_profiles, is_held) = self.active_layer_profiles();
-        let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
+        let (table_profiles, _) = self.active_layer_profiles();
+        let prefs = self
+            .active_layer_reads_held_table()
+            .then(|| self.cached_column_preferences())
+            .flatten();
         let settings = hero_axis_settings(
             &self.charts.doc,
             layer,
@@ -992,7 +1012,10 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
-                    let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
+                    let prefs = self
+                        .active_layer_reads_held_table()
+                        .then(|| self.cached_column_preferences())
+                        .flatten();
                     let settings = hero_axis_settings(
                         &self.charts.doc,
                         layer,
