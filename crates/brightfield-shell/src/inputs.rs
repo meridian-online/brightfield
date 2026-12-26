@@ -3,8 +3,8 @@
 //! `brightfield_model::inputs`.
 //!
 //! Each input draws at the page rect `brightfield_spec::layout::placed_inputs`
-//! assigned it, respecting the pane clip so off-screen inputs never register
-//! hit rects. Sliders on the page share `ChartDoc::interval_drags` and
+//! assigned it, respecting the pane clip so off-screen inputs are skipped from
+//! hit registration. Sliders on the page share `ChartDoc::interval_drags` and
 //! `ChartDoc::composed.params` / `intervals` with the controls rail.
 
 use brightfield_model::inputs::menu::PageMenuModel;
@@ -29,7 +29,7 @@ pub struct PageInputsState {
     /// `input: slider` models, keyed by component path.
     pub sliders: IndexMap<String, PageSliderModel>,
     /// Screen-space rects drawn this frame for hit-testing (`(contributor_key, rect)`).
-    /// Cleared at the start of every `draw_page_inputs` call.
+    /// Cleared at the start of `draw_page_inputs`.
     pub rects: Vec<(String, egui::Rect)>,
     /// Whether models have been built for the current live document.
     built: bool,
@@ -119,7 +119,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     doc.page_inputs = state;
 }
 
-/// Draw every placed page input over `page_rect`, returning `true` when an
+/// Draw the placed page inputs over `page_rect`, returning `true` when an
 /// interaction or pending coalesced drag requests a repaint.
 pub(crate) fn draw_page_inputs(
     doc: &mut ChartDoc,

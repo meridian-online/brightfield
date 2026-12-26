@@ -1,11 +1,12 @@
 //! Framework-free model for `input: slider` widgets on the page and in the
 //! controls rail.
 //!
-//! Covers every Mosaic `slider` option (`as`, `from`, `column`, `field`,
+//! Supports Mosaic's `slider` options (`as`, `from`, `column`, `field`,
 //! `filterBy`, `label`, `min`, `max`, `step`, `value`, `select: point |
 //! interval`, `width`). When `min` or `max` is omitted and `from` + `column`
-//! are declared, the range is queried from DuckDB (honouring `filterBy`), with
-//! a default `step` of `(max - min) / 500`.
+//! are declared, the range is queried from DuckDB (honouring `filterBy`, held
+//! by `slider_range_honours_filter_by`), with a default `step` of
+//! `(max - min) / 500` (`slider_derives_range_and_one_five_hundredth_step_from_data`).
 
 use brightfield_engine::Session;
 use brightfield_spec::analysis::ComponentPath;

@@ -1,10 +1,12 @@
 //! Framework-free model for `input: menu` widgets on the page.
 //!
-//! Covers every Mosaic `menu` option (`as`, `from`, `column`, `field`,
+//! Supports Mosaic's `menu` options (`as`, `from`, `column`, `field`,
 //! `filterBy`, `label`, `options` as literals or `{ value, label }` objects,
 //! `value`, `listMatch: any | all`) plus Brightfield's `style:` (`menu`,
-//! `radio`, `checkbox`). Data-driven menus prepend an **All** entry, honour
-//! `filterBy`, and re-query when `filterBy` changes.
+//! `radio`, `checkbox`). Data-driven menus prepend a leading "All" entry
+//! (`data_derived_menu_has_all_entry_and_publishes_and_clears`), honour
+//! `filterBy`, and re-query when `filterBy` changes
+//! (`menu_honours_filter_by_and_re_queries_when_it_changes`).
 
 use brightfield_engine::Session;
 use brightfield_spec::analysis::ComponentPath;
@@ -225,8 +227,7 @@ impl PageMenuModel {
             {
                 self.selected = idx;
             } else {
-                // Keep the currently held choice visible if `filterBy` narrowed
-                // it out of the dropdown, or fall back to All.
+                // Fall back to index 0 when `filterBy` narrows out the prior choice.
                 self.selected = 0;
             }
         }

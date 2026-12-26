@@ -2485,7 +2485,7 @@ impl Item<ChartDoc> for ChartItem {
             // Spec-declared inputs (`menu`, `slider`, `search`, `table`) drawn
             // at the rects layout placed them in on the page. Drawn before
             // `drive_gestures` so pointer presses on a page input register as
-            // `on_chrome` and never start a plot brush underneath.
+            // `on_chrome` rather than starting a plot brush underneath.
             if crate::inputs::draw_page_inputs(doc, ui, rect, mode) {
                 cx.request_repaint();
             }
