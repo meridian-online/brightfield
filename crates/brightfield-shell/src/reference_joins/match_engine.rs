@@ -732,9 +732,9 @@ pub fn match_table_in_db_stoppable(
         PathBuf::from(s)
     };
 
-    // Hold `DbReadGuard` across the entire DuckDB attach/query lifetime so
-    // `protocol_panels::wait_for_db_reads` and writer drains never race the
-    // read-only `.duckdb` handle. Drop `conn` strictly before `_db_guard`.
+    // Hold `DbReadGuard` across the DuckDB attach/query lifetime so
+    // `protocol_panels::wait_for_db_reads` and writer drains wait for this
+    // read-only `.duckdb` handle to close. Drop `conn` before `_db_guard`.
     let _db_guard = protocol_dir.map(crate::protocol_panels::DbReadGuard::enter);
     let sampled: Vec<(&ReferenceColumnInput, Vec<String>)> = {
         let Ok(conn) = open_confined_duckdb(spill.path(), &[db_path, &wal], &[spill.path()]) else {

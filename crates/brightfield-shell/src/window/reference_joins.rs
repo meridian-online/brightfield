@@ -231,7 +231,7 @@ impl ReferenceJoinsHost {
         self.joined_cache = None;
     }
 
-    /// Cached set of recorded reference joins in `dir`, refreshed only when
+    /// Cached set of recorded reference joins in `dir`, refreshed when
     /// `dir`, `step_values_revision`, or `arcform.yaml`'s mtime changes.
     fn joined_keys_for(&mut self, dir: &Path, revision: u64) -> &JoinedKeySet {
         let mtime = std::fs::metadata(dir.join(arc::spec::MANIFEST_FILENAME))
