@@ -5526,6 +5526,71 @@ plot:
         );
     }
 
+    /// A vertical brush on a second layer whose y column shares its name with
+    /// the first layer's x column draws its committed band horizontally along y
+    /// rather than stealing x.
+    #[test]
+    fn a_y_brush_whose_column_matches_an_earlier_layers_x_draws_on_y() {
+        const SPEC: &str = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    - { price: 1.0, score: 10.0, target: 100.0 }
+    - { price: 5.0, score: 50.0, target: 200.0 }
+    - { price: 9.0, score: 90.0, target: 300.0 }
+width: 400
+height: 300
+plot:
+  - { mark: dot, data: { from: t }, x: price, y: score }
+  - { mark: dot, data: { from: t }, x: target, y: price }
+  - { select: intervalY, as: $brush }
+"#;
+        let mut live = crate::pipeline::LiveDashboard::load_str(SPEC, None).expect("loads");
+        let composed = live.present().expect("presents");
+        let plot = &composed.plots[0];
+        let binding = plot
+            .gestures
+            .first()
+            .cloned()
+            .expect("the plot carries the y brush");
+        assert_eq!(binding.kind, BrushKind::IntervalY);
+        assert_eq!(
+            binding.y_field.as_ref().and_then(ChannelField::column),
+            Some("price")
+        );
+        assert_eq!(plot.x_column.as_deref(), Some("price"));
+        assert_eq!(plot.y_column.as_deref(), Some("score"));
+
+        let y_scale = plot.scales.get(Channel::Y).expect("a y scale");
+        let at_y = |v: f64| kurbo::Point::new(plot.rect.x, plot.rect.y + y_scale.map_f64(v));
+        let predicate = interval_predicate(&binding, plot, at_y(2.0), at_y(8.0), Cut::Outward)
+            .expect("a y sweep inverts");
+        let y_lo = at_y(8.0).y.min(at_y(2.0).y);
+        let y_hi = at_y(8.0).y.max(at_y(2.0).y);
+        let data_area = plot.data_area();
+
+        let composed = live
+            .apply(Interaction::Select {
+                name: binding.selection.clone(),
+                contributor: binding.contributor.clone(),
+                predicate,
+            })
+            .expect("the plot re-presents under the y brush");
+        let band = composed.plots[0]
+            .committed_rect
+            .expect("the committed y band is drawn");
+        assert!(
+            (band.x - data_area.x).abs() < 1.0 && (band.width - data_area.width).abs() < 1.0,
+            "a y brush spans the full plot width ({:?}), not a slice of x: {band:?}",
+            data_area
+        );
+        assert!(
+            (band.y - y_lo).abs() < 1.0 && (band.y + band.height - y_hi).abs() < 1.0,
+            "the band spans the swept y range ({y_lo}, {y_hi}), got {band:?}"
+        );
+    }
+
     #[test]
     fn axis_bar_and_tint_rects_stay_outside_the_data_area() {
         let tile = egui::pos2(240.0, 100.0);

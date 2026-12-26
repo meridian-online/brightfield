@@ -106,9 +106,13 @@ pub enum ChartEdit {
         mark_ordinal: usize,
     },
     /// Put `mark` into the focused plot so it is the plot's mark at
-    /// `mark_ordinal`, ahead of the mark that held that ordinal, or after the
-    /// last mark when the ordinal is the mark count. Count-CHANGING. The edit
-    /// that puts back a mark [`ChartEdit::RemoveMark`] took out.
+    /// `mark_ordinal`, ahead of the mark that held that ordinal, or at the end
+    /// of the plot's items when the ordinal is the mark count (after any
+    /// existing brush or other interactor, so an appended layer leaves earlier
+    /// interactors on their marks:
+    /// `appending_a_mark_leaves_an_existing_brush_on_the_earlier_mark`).
+    /// Count-CHANGING. The edit that puts back a mark [`ChartEdit::RemoveMark`]
+    /// took out.
     InsertMark {
         /// Plot-node path of the focused plot.
         plot: ComponentPath,
@@ -632,13 +636,10 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
         ChartEdit::InsertMark {
             mark_ordinal, mark, ..
         } => {
-            // Ahead of the mark at the ordinal, or just after the last mark.
-            let at = nth_mark_item_index(p, *mark_ordinal).unwrap_or_else(|| {
-                p.items
-                    .iter()
-                    .rposition(|c| matches!(c, Component::Mark(_)))
-                    .map_or(p.items.len(), |last| last + 1)
-            });
+            // Ahead of the mark at the ordinal, or at the end of the plot's
+            // items so an appended layer lands after any existing brush or
+            // other interactor and leaves its columns alone.
+            let at = nth_mark_item_index(p, *mark_ordinal).unwrap_or(p.items.len());
             p.items.insert(at, Component::Mark((**mark).clone()));
         }
         // Placed above, before the plot is looked up: the edit reaches past
@@ -3121,5 +3122,103 @@ vconcat:
             vec!["root/vconcat[1]".to_string()],
             "wrapping plot 0 in a vconcat leaves sibling 1 at its own path"
         );
+    }
+
+    #[test]
+    fn appending_a_mark_leaves_an_existing_brush_on_the_earlier_mark() {
+        const DASHBOARD: &str = "\
+params:
+  brush: { select: crossfilter }
+data:
+  stores:
+    - { revenue: 10, margin: 1 }
+    - { revenue: 50, margin: 5 }
+  targets:
+    - { period: 10, goal: 2 }
+    - { period: 50, goal: 4 }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: stores, filterBy: $brush }
+        x: revenue
+        y: margin
+      - select: intervalX
+        as: $brush
+  - plot:
+      - mark: dot
+        data: { from: stores, filterBy: $brush }
+        x: revenue
+        y: margin
+";
+        let mut spec = parse(DASHBOARD);
+        let plot = ComponentPath("root/hconcat[0]".to_string());
+        let mut target_mark = Mark {
+            kind: MarkKind::Dot,
+            status: MarkKind::Dot.status(),
+            data: Some(crate::ast::MarkData::From {
+                source: "targets".to_string(),
+                filter_by: None,
+                extras: Default::default(),
+            }),
+            options: Default::default(),
+        };
+        target_mark.options.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("period".to_string())),
+        );
+        target_mark.options.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("goal".to_string())),
+        );
+        apply_for_fresh_load(
+            &mut spec,
+            &ChartEdit::InsertMark {
+                plot: plot.clone(),
+                mark_ordinal: 1,
+                mark: Box::new(target_mark),
+            },
+        )
+        .expect("appends mark");
+
+        let p = plot_at_path(&spec, &plot.0).expect("plot 0");
+        assert!(
+            matches!(p.items.get(1), Some(Component::Interactor(_)))
+                && matches!(p.items.get(2), Some(Component::Mark(_))),
+            "appended mark lands after the existing interactor: {:?}",
+            p.items
+        );
+        let analysis = crate::analysis::analyse_spec(&spec)
+            .expect("sibling over stores still cross-filters without error");
+        assert_eq!(
+            analysis.brushable_bindings[0]
+                .channels
+                .x
+                .as_ref()
+                .and_then(crate::analysis::ChannelField::column),
+            Some("revenue"),
+            "existing brush keeps the earlier mark's column"
+        );
+
+        // Inserting at ordinal 0 still places a backdrop ahead of the first mark.
+        let backdrop = Mark {
+            kind: MarkKind::Frame,
+            status: MarkKind::Frame.status(),
+            data: None,
+            options: Default::default(),
+        };
+        apply_for_fresh_load(
+            &mut spec,
+            &ChartEdit::InsertMark {
+                plot: plot.clone(),
+                mark_ordinal: 0,
+                mark: Box::new(backdrop),
+            },
+        )
+        .expect("prepends mark");
+        let p = plot_at_path(&spec, &plot.0).expect("plot 0");
+        assert!(matches!(
+            p.items.first(),
+            Some(Component::Mark(m)) if m.kind == MarkKind::Frame
+        ));
     }
 }

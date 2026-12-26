@@ -4421,6 +4421,32 @@ plot:
         );
     }
 
+    /// A brush reads the last mark before it on each axis and ignores a mark
+    /// written after it, matching Mosaic's placement rule.
+    #[test]
+    fn a_brush_reads_the_last_mark_before_it_and_ignores_later_ones() {
+        let after_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                          - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                          - { mark: ruleX, data: { from: t }, x: target }\n  \
+                          - { select: intervalX, as: $sel }\n";
+        let before_rule = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                           - { mark: dot, data: { from: t }, x: price, y: weight }\n  \
+                           - { select: intervalX, as: $sel }\n  \
+                           - { mark: ruleX, data: { from: t }, x: target }\n";
+        let x_of = |yaml: &str| {
+            let bindings =
+                build_brushable_bindings(&parse_spec(yaml, Format::Yaml).expect("parses").spec);
+            assert_eq!(bindings.len(), 1);
+            bindings[0]
+                .channels
+                .x
+                .as_ref()
+                .map(|f| f.name().to_string())
+        };
+        assert_eq!(x_of(after_rule).as_deref(), Some("target"));
+        assert_eq!(x_of(before_rule).as_deref(), Some("price"));
+    }
+
     /// A plot whose marks name no column on an axis has nothing there to sweep.
     #[test]
     fn a_brush_over_marks_with_no_columns_reads_none() {
