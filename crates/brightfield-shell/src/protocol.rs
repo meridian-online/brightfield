@@ -1817,8 +1817,38 @@ impl ProtocolDoc {
         let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
         let saved_search_focused = same_dir && self.model.filter_search_focused;
         let saved_fit = same_dir && self.model.fit_graph;
+        let prev_run_id = same_dir
+            .then(|| self.model.adopted_run_id().map(str::to_owned))
+            .flatten();
+        let prev_edited = if prev_run_id.is_some() {
+            self.model.edited_steps()
+        } else {
+            Vec::new()
+        };
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.model.fit_graph = saved_fit;
+        if prev_run_id.is_some() && self.model.adopted_run_id() == prev_run_id.as_deref() {
+            // Carry forward in-memory edit markers that `mark_stale_edits` does
+            // not re-derive from disk SQL (saved operator steps whose adopted
+            // record has no `sql_text`, and reloads that bypass
+            // `mark_stale_edits`). SQL steps on data-file Protocols stay
+            // governed by `mark_stale_edits` so reverting a SQL edit returns it
+            // to `Fresh`.
+            let recomputes_sql = self.model.source().is_some();
+            let carry: Vec<String> = prev_edited
+                .into_iter()
+                .filter(|step| {
+                    self.model.step_in_adopted_run(step)
+                        && (!recomputes_sql
+                            || self
+                                .model
+                                .steps
+                                .get(step)
+                                .is_some_and(|view| view.sql_text.is_none()))
+                })
+                .collect();
+            self.model.mark_steps_edited(&carry);
+        }
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
             // while inheriting fresh default open state for newly introduced

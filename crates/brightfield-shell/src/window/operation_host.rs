@@ -5004,25 +5004,12 @@ impl MeridianApp {
     /// what was selected (the edited step's output when the edit came from the
     /// Step section), so the step's new values show
     /// (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
-    ///
-    /// Previously marked edits (such as earlier in-place operator edits, which
-    /// `mark_stale_edits` does not re-derive from SQL text) are carried across
-    /// the reload while the adopted `run_id` stays unchanged.
     pub(super) fn adopt_edited_step(&mut self) {
         let model = &self.protocol.doc.model;
         let held = model.selected().cloned();
         let picked = model.picked_step().cloned();
-        let prev_run_id = model.adopted_run_id().map(str::to_owned);
-        let prev_edited = model.edited_steps();
         self.adopt_saved_protocol();
         let model = &mut self.protocol.doc.model;
-        if prev_run_id.is_some() && model.adopted_run_id() == prev_run_id.as_deref() {
-            let carry: Vec<String> = prev_edited
-                .into_iter()
-                .filter(|step| model.step_in_adopted_run(step))
-                .collect();
-            model.mark_steps_edited(&carry);
-        }
         if let Some(step) = picked.filter(|step| model.knows_step(step)) {
             model.select_step(step);
         } else if let Some(id) = held.filter(|id| model.displayed_graph().nodes.contains_key(id)) {

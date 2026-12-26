@@ -201,4 +201,24 @@ fn write_xlsx_palette_preview_keep_save_run_summary_and_edit() {
         RunState::StaleOwnEdit
     );
     assert_eq!(reopened.app.inspected_sink_output(), None);
+
+    // Reverting the SQL sink edit back to its last-run settings returns it to
+    // Fresh and restores the post-Run Inspector output summary.
+    open_edit_step(&mut reopened);
+    reopened.click_text("Write column names in the first row");
+    reopened.settle();
+    assert!(reopened
+        .making()
+        .expect("edit draft")
+        .value("header")
+        .unwrap_or_default()
+        .is_empty());
+    cmd_s_close_form(&mut reopened);
+    reopened.show_grid_of("orders_xlsx");
+    show_inspector(&mut reopened);
+    assert_eq!(
+        reopened.app.protocol_model().step_run_state("orders_xlsx"),
+        RunState::Fresh
+    );
+    assert!(reopened.app.inspected_sink_output().is_some());
 }

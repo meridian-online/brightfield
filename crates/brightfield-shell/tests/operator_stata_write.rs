@@ -491,4 +491,35 @@ fn stata_write_unrun_edit_stays_never_run_and_sequential_edits_preserve_stale_st
             .step_run_state("export_orders_stata_2"),
         RunState::StaleOwnEdit
     );
+
+    // Keeping a new draft step (triggers `lay_out_typed_steps` -> `open_for_reload`
+    // over the same run_id) must preserve both edited operator steps as StaleOwnEdit.
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-stata-write", &ctx));
+    win.wait_for_operator_form();
+    {
+        let making = win.app.making_operator_mut().expect("third form open");
+        making.draft.with.insert(
+            "dest".to_string(),
+            serde_json::json!("exports/third_draft.dta"),
+        );
+        making.revalidate();
+    }
+    win.settle();
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata"),
+        RunState::StaleOwnEdit,
+        "keeping a draft step must preserve operator StaleOwnEdit across open_for_reload"
+    );
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata_2"),
+        RunState::StaleOwnEdit,
+        "keeping a draft step must preserve second operator StaleOwnEdit across open_for_reload"
+    );
 }
