@@ -151,6 +151,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     "open-run-log",
     "open-run-quality",
     "open-chart-versions",
+    crate::versions::OPEN_PROTOCOL_VERSIONS,
     brightfield_keys::places::NEXT_PLACE,
     brightfield_keys::places::PREV_PLACE,
     brightfield_keys::places::CLOSE_PLACE,

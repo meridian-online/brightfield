@@ -693,7 +693,9 @@ fn write_updated_model(dir: &Path, model: &Model) -> Result<(), String> {
         relationships: foreign_kept,
         roles: Vec::new(),
     };
-    crate::discovery::write_model_file(dir, &crate::model_file::written(model, &kept))
+    crate::discovery::write_model_file(dir, &crate::model_file::written(model, &kept))?;
+    brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
+    Ok(())
 }
 
 fn update_model_for_materialised_join(

@@ -847,6 +847,7 @@ impl MeridianApp {
         if !self.model.as_ref().is_some_and(ModelDoc::shown)
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
+            || (self.versions_hold && self.versions_are_shown())
         {
             return;
         }

@@ -278,6 +278,7 @@ mod protocol_panels;
 mod protocol_panels_window;
 mod protocol_run_start;
 mod protocol_settings;
+mod protocol_versions;
 mod protocols_dir;
 mod quick_open;
 mod rail_entry_ids;

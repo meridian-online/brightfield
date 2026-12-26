@@ -42,8 +42,13 @@ pub fn write(dir: &Path, edits: &[SpecEdit], history: Option<&HistoryStore>) -> 
     let _hold = crate::run::hold_for(dir);
     match history {
         Some(store) => {
+            let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(store, dir);
             let history = store.open().map_err(|e| e.to_string())?;
-            arc::spec::edit_spec_with_history(dir, edits, &history)
+            let res = arc::spec::edit_spec_with_history(dir, edits, &history);
+            if res.is_ok() {
+                snap.finish();
+            }
+            res
         }
         None => arc::spec::edit_spec(dir, edits),
     }

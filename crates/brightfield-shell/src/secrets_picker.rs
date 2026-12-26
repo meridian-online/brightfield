@@ -268,7 +268,10 @@ pub fn record_picks(
         ));
     }
     if !edits.is_empty() {
+        let store = brightfield_protocol::HistoryStore::At(history.root().to_path_buf());
+        let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
         arc::spec::edit_spec_with_history(dir, edits, history).map_err(|e| e.to_string())?;
+        snap.finish();
     }
     for pick in picks {
         vault
