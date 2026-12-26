@@ -1503,14 +1503,12 @@ pub fn foot_band(
             } else {
                 egui::Sense::hover()
             };
-            let chip_cursor = if interactive {
-                egui::CursorIcon::Text
-            } else {
-                egui::CursorIcon::PointingHand
-            };
-            let chip_resp = child
-                .interact(field_rect, field.id(), chip_sense)
-                .on_hover_cursor(chip_cursor);
+            let mut chip_resp = child.interact(field_rect, field.id(), chip_sense);
+            if interactive {
+                chip_resp = chip_resp.on_hover_cursor(egui::CursorIcon::Text);
+            } else if fixed.is_some() {
+                chip_resp = chip_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
             if field_rect.is_positive() {
                 let clip_painter = ui.painter_at(field_rect);
                 let paint_params =
