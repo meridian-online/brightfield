@@ -41,17 +41,18 @@ Today `brightfield_engine::extensions::statement_kinds` classifies `SET VARIABLE
 
 #### Post-Run output summary for publishing operators
 
-`ProtocolModel::is_sink_step` currently returns `false` for all `SeamKind::Operator` steps, even though `sink_output_summary` already reads `ContractAssetKind::File`, `Directory`, and `Remote` outputs recorded by `arc`'s run contract (`contract_graph.rs` populates `AssetMeta::path` from `asset.name` for `Remote` assets).
+`ProtocolModel::is_sink_step` currently returns `false` for all `SeamKind::Op` steps, even though `sink_output_summary` already reads `ContractAssetKind::File`, `Directory`, and `Remote` outputs recorded by `arc`'s run contract (`contract_graph.rs` populates `AssetMeta::path` from `asset.name` for `Remote` assets).
 
 - Expose `pub(crate) fn is_publisher_op(op: &str) -> bool` from `preview_writes.rs` backed by `PUBLISHERS` (which already lists `parquet_export`, `archive_create`, `stata_write`, `google_sheets_write`, and the lake/store publishers, and excludes fetch/extract/read operators).
-- Extend `ProtocolModel::is_sink_step` to return `true` when `self.step_seam_kind(step)` is `Some(SeamKind::Operator { op })` and `crate::preview_writes::is_publisher_op(op)`.
+- Extend `ProtocolModel::is_sink_step` to return `true` when `self.step_seam_kind(step)` is `Some(SeamKind::Op { name, .. })` and `crate::preview_writes::is_publisher_op(name)`.
 - After Run succeeds (or skips as `hash_clean`), `stata_write` and `archive_create` show their written file path, exact byte size, and **Reveal in Finder**; `google_sheets_write` shows its spreadsheet tab URL and **Copy URI**; editing the step in place transitions it to `StaleOwnEdit` and hides the stale summary until the next Run.
 
 #### Shared single-secret environment-variable picker (`operator_ui`)
 
 `encrypt_column` and `google_sheets_write` both bind a single Keychain secret to a logical environment-variable name (`key_env` and `credentials_env`) without storing secret values in `arcform.yaml` or reading Keychain values while drawing the form.
 
-- Extract `select_secret_candidate_for`, `ordered_secret_candidates`, and `draw_secret_env_widget` into a small shared module under `operator_ui/` (or `operator_ui/secret_env.rs`), and call it from both `encrypt_column.rs` and `google_sheets_write.rs`.
+- Extract `select_secret_candidate_for`, `ordered_secret_candidates`, and `draw_secret_env_widget` into a shared module `operator_ui/secret_env.rs`, and call it from both `encrypt_column.rs` and `google_sheets_write.rs`.
+- Update `MeridianApp::perform_credentials_action` (`crates/brightfield-shell/src/window/credentials_state.rs`) for `AddSingleTarget::StageOperatorPick` so creating a new secret via **New secret…** stages its `SecretPick` and updates the draft field for both `encrypt_column` (`key_env`) and `google_sheets_write` (`credentials_env`), preserving `encrypt_column`'s existing behaviour covered by `encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly`.
 
 #### Unbound Publish operations and Table-scoped publish operators (`brightfield-keys`)
 
@@ -157,8 +158,10 @@ All three register in `operator_ui::OPERATORS`, sit under `Stage::Publish`, alre
 ### 4. Existing Test Suite Updates
 
 - `crates/brightfield-keys/src/operations.rs`: update `an_operations_verb_is_its_long_name_and_writes_nothing` to include the five unbound Publish operations (`binding_specs.is_empty()` and `scores.is_none()` for Publish sinks).
+- `crates/brightfield-keys/src/registry.rs`: add `"HTML"`, `"RSS"`, `"Atom"`, and `"Sheets"` to the proper-noun allowlist in `every_verb_has_a_unique_label_in_sentence_case` so the new catalogue-matched labels (`"Write an HTML table"`, `"Write an RSS or Atom feed"`, `"Write to Google Sheets"`) pass sentence-case validation.
 - `crates/brightfield-keys/src/menus.rs`: allow unbound operations in `every_menu_command_is_a_built_verb_with_a_key` (unbound Publish operations and operators both legitimately have empty `binding_specs`).
 - `crates/brightfield-shell/src/operator_ui/mod.rs`: update `default_production_built_slots_match_registered_operators` to include `stata_write`, `google_sheets_write`, and `archive_create`.
+- `crates/brightfield-shell/tests/palette_words.rs`: update the `baseline` operator list in `registered_operator_slot_interleaves_seamlessly_under_its_stage` to include `stata_write`, `google_sheets_write`, and `archive_create`.
 - `crates/brightfield-shell/tests/operation_registry.rs`: add `Stage::Publish` arm in `each_built_operation_is_filed_under_its_stage`, and confirm the default destination with `Enter` in `every_place_names_an_operation_by_its_title` when starting a `DestinationModal` operation opens `"destination"`.
 - `crates/brightfield-shell/tests/overlay_wiring.rs`: allow `Some("destination")` overlay when confirming a `DestinationModal` operation verb from the chart palette if a runner is present.
 

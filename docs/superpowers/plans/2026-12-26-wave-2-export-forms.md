@@ -23,7 +23,9 @@
 - Create: `crates/brightfield-shell/src/operator_ui/secret_env.rs`
 - Modify: `crates/brightfield-shell/src/operator_ui/mod.rs`
 - Modify: `crates/brightfield-shell/src/operator_ui/encrypt_column.rs`
+- Modify: `crates/brightfield-shell/src/window/credentials_state.rs`
 - Modify: `crates/brightfield-keys/src/operations.rs`
+- Modify: `crates/brightfield-keys/src/registry.rs`
 - Modify: `crates/brightfield-keys/src/menus.rs`
 
 - [ ] **Step 1: Add `StatementKind::SetOption` and accept it in `is_sink_model`**
@@ -33,11 +35,12 @@
 
 - [ ] **Step 2: Extend `ProtocolModel::is_sink_step` to publishing operators**
   - In `crates/brightfield-shell/src/preview_writes.rs`, add `pub(crate) fn is_publisher_op(op: &str) -> bool { published_by(op).is_some() }`.
-  - In `crates/brightfield-shell/src/protocol/queries.rs`, update `ProtocolModel::is_sink_step` to return `true` for `Some(SeamKind::Operator { op }) if crate::preview_writes::is_publisher_op(op)` (in addition to existing SQL sink checks). Add unit tests verifying that `stata_write@1`, `archive_create@1`, and `google_sheets_write@1` produce `SinkOutputSummary` after a real run (and `None` for preview runs or non-publisher operators like `http_fetch@1`).
+  - In `crates/brightfield-shell/src/protocol/queries.rs`, update `ProtocolModel::is_sink_step` to return `true` for `Some(SeamKind::Op { name, .. }) if crate::preview_writes::is_publisher_op(name)` (in addition to existing SQL sink checks). Add unit tests verifying that `stata_write@1`, `archive_create@1`, and `google_sheets_write@1` produce `SinkOutputSummary` after a real run (and `None` for preview runs or non-publisher operators like `http_fetch@1`).
 
-- [ ] **Step 3: Extract shared single-secret env-var picker into `operator_ui/secret_env.rs`**
+- [ ] **Step 3: Extract shared single-secret env-var picker into `operator_ui/secret_env.rs` and wire `credentials_state.rs`**
   - Move the generic single-secret selection, candidate ordering, and widget rendering out of `crates/brightfield-shell/src/operator_ui/encrypt_column.rs` into `crates/brightfield-shell/src/operator_ui/secret_env.rs`, parameterised by `(field_key, default_env, hint, scroll_id)`.
   - Keep `encrypt_column::{DEFAULT_KEY_ENV, select_secret_candidate, ordered_candidates}` public delegating to `secret_env` so no existing caller or test breaks.
+  - Update `MeridianApp::perform_credentials_action` (`crates/brightfield-shell/src/window/credentials_state.rs`) for `AddSingleTarget::StageOperatorPick` so creating a new secret via **New secret…** delegates through `secret_env` for both `encrypt_column` (`key_env`) and `google_sheets_write` (`credentials_env`), keeping `encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly` passing.
 
 - [ ] **Step 4: Prepare `brightfield-keys` for unbound Publish operations and table-scoped export operators**
   - In `crates/brightfield-keys/src/operations.rs`:
@@ -45,6 +48,7 @@
     - Add `WRITE_XLSX_BUILT`, `WRITE_XML_BUILT`, `WRITE_HTML_TABLE_BUILT`, `WRITE_FEED_BUILT`, `WRITE_MAP_BUILT` (all `false` in this task, flipped `true` in Tasks 2–3) and their entries in `all_operation_entries()`, plus `Stage::Publish` mapping in `operation_stage`.
     - Switch `op-stata-write` and `op-google-sheets-write` from `protocol_operator` to `table_operator` (keeping `OP_*_BUILT = false` until Task 4).
     - Update `an_operations_verb_is_its_long_name_and_writes_nothing` to expect `binding_specs.is_empty()` / `scores.is_none()` for the five Publish sink entries and `binding_specs.len() == 1` / `scores.is_some()` for all bound operations.
+  - In `crates/brightfield-keys/src/registry.rs`, add `"HTML"`, `"RSS"`, `"Atom"`, and `"Sheets"` to the proper-noun allowlist in `every_verb_has_a_unique_label_in_sentence_case`.
   - In `crates/brightfield-keys/src/menus.rs`, allow unbound operations (`operation_stage(longname) == Some(Stage::Publish)`) in `every_menu_command_is_a_built_verb_with_a_key`.
 
 - [ ] **Step 5: Verify and commit**
@@ -137,6 +141,7 @@
 - Create: `crates/brightfield-shell/src/operator_ui/archive_create.rs`
 - Modify: `crates/brightfield-shell/src/operator_ui/mod.rs`
 - Modify: `crates/brightfield-keys/src/operations.rs`
+- Modify: `crates/brightfield-shell/tests/palette_words.rs`
 - Create: `crates/brightfield-shell/tests/operator_stata_write.rs`
 - Create: `crates/brightfield-shell/tests/operator_google_sheets_write.rs`
 - Create: `crates/brightfield-shell/tests/operator_archive_create.rs`
@@ -146,19 +151,20 @@
   - `stata_write.rs`: `OperatorStart::Table { role: "input" }`, `Stage::Publish`, icon `"chart-histogram"`, default `dest: exports/<table>.dta`, `field_widget` calling `destination_picker::operator_field(key, cx, ui, "dta", false)`, `name_rule` `export_<table>_stata`, unit tests.
   - `google_sheets_write.rs`: `OperatorStart::Table { role: "input" }`, `Stage::Publish`, icon `"grid-dots"`, defaults `sheet: <table>` and `credentials_env: GOOGLE_SHEETS_KEY`, `field_widget` calling `secret_env::draw_secret_env_widget`, `name_rule` `publish_<table>_sheet`, unit tests.
   - `archive_create.rs`: `OperatorStart::Protocol`, `Stage::Publish`, icon `"package"`, default `dest: exports/<protocol_or_archive>.zip`, `field_widget` calling `destination_picker::operator_field(key, cx, ui, "zip", false)`, `name_rule` `pack_<dest_stem>`, unit tests.
-  - Register all three in `operator_ui::OPERATORS`, flip `OP_STATA_WRITE_BUILT`, `OP_GOOGLE_SHEETS_WRITE_BUILT`, `OP_ARCHIVE_CREATE_BUILT` to `true`, and update `operator_ui::mod::tests::default_production_built_slots_match_registered_operators`.
+  - Register all three in `operator_ui::OPERATORS`, flip `OP_STATA_WRITE_BUILT`, `OP_GOOGLE_SHEETS_WRITE_BUILT`, `OP_ARCHIVE_CREATE_BUILT` to `true`, and update both `operator_ui::mod::tests::default_production_built_slots_match_registered_operators` and `tests/palette_words.rs::registered_operator_slot_interleaves_seamlessly_under_its_stage`.
 
 - [ ] **Step 2: Write end-to-end tests (`operator_stata_write.rs`, `operator_google_sheets_write.rs`, `operator_archive_create.rs`) and register in `tests/shell.rs`**
   - `operator_stata_write.rs`: palette start -> `input` & `exports/<table>.dta` seeded -> Browse… modal enforces inside-Protocol-folder rule -> Keep -> Save -> Run -> verify `.dta` written on disk ending with `</stata_dta>` & post-Run Inspector summary + Reveal in Finder -> Edit step in place.
-  - `operator_google_sheets_write.rs`: palette start -> `input`, `sheet`, `GOOGLE_SHEETS_KEY` seeded -> pick saved Keychain secret -> enter spreadsheet URL -> Keep -> Save -> verify `arcform.yaml` holds only `credentials_env` and `credentials.json` holds explicit binding -> Edit step in place -> verify post-Run Inspector summary + Copy URI from a recorded remote contract.
+  - `operator_google_sheets_write.rs`: palette start -> `input`, `sheet`, `GOOGLE_SHEETS_KEY` seeded -> pick saved Keychain secret and verify **New secret…** stages a pick without binding before Save -> enter spreadsheet URL -> Keep -> Save -> verify `arcform.yaml` holds only `credentials_env` and `credentials.json` holds explicit binding -> Edit step in place -> verify post-Run Inspector summary + Copy URI from a recorded remote contract.
   - `operator_archive_create.rs`: palette start -> default `exports/...zip` seeded -> add files/pattern -> Browse… modal enforces inside-Protocol-folder rule -> Keep -> Save -> Run -> verify `.zip` archive on disk with expected members & post-Run Inspector summary + Reveal in Finder -> Edit step to `.tar.gz` and Run again.
 
 - [ ] **Step 3: Verify and commit**
   - Run:
     ```bash
     cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo xtask ci --step shell-test-suites
+    cargo nextest run -p brightfield-keys --lib
     cargo nextest run -p brightfield-shell --lib operator_ui::
-    cargo nextest run -p brightfield-shell --test shell operator_stata_write:: operator_google_sheets_write:: operator_archive_create:: operation_registry::
+    cargo nextest run -p brightfield-shell --test shell operator_stata_write:: operator_google_sheets_write:: operator_archive_create:: operator_column_forms:: palette_words:: operation_registry::
     ```
   - Expected: all tests pass.
   - Commit and run `cargo xtask ci --step comment-citations`.
@@ -188,5 +194,5 @@
   - Expected: every suite passes cleanly.
   - Commit and run `cargo xtask ci --step comment-citations`.
 
-- [ ] **Step 3: Push, open PR, run `cargo xtask gate <pr>` and branch `roborev`, and finish**
-  - Push branch, open PR with gate totals and calls made on Hugh's behalf (plain words, no private planning identifiers), start `cargo xtask gate <pr>` and `roborev review --branch --wait --agent "$(orbit pace reviewer --fallback claude-code || echo claude-code)"`, address any Medium+ findings, re-run gate + review until Pass (`P`) and green CI, and run `orbit finish`.
+- [ ] **Step 3: Push, open PR, run the pull request gate and branch review, and finish**
+  - Push branch, open PR with gate totals and calls made on the owner's behalf (plain words, no private planning identifiers), run `cargo xtask gate <pr>` and `roborev review --branch --wait`, address any Medium+ findings, and re-run the gate and review until green and Pass (`P`).
