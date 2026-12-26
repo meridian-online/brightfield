@@ -264,8 +264,9 @@ SELECT * FROM good;"#
     }
 }
 
-/// Relative `read_parquet(...)` paths inside a CTE resolve via `protocol_dir`
-/// when `measure_ctes_in_db` sets DuckDB's `file_search_path`.
+/// Relative `read_parquet(...)` paths inside a CTE are rewritten against
+/// `protocol_dir` under DuckDB's `allowed_directories` and
+/// `enable_external_access = false` sandbox.
 #[test]
 fn relative_file_reads_in_cte_resolve_against_protocol_dir() {
     let dir = scratch_dir("relative_parquet");

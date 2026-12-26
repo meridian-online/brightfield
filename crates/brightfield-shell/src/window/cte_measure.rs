@@ -5,10 +5,11 @@
 //! untrusted), has at least one SQL step with expanded CTEs, and has a DuckDB
 //! file on disk. Coordinates with concurrent `arc run` writes through
 //! [`ProtocolDbGate`] with a registered [`PreviewStop`] and bounded deadline so
-//! a run interrupts in-flight read-only probes promptly without stalling the UI.
+//! a run (or an obsolete/cancelled request) interrupts in-flight read-only
+//! probes promptly without stalling the UI.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
 
@@ -43,7 +44,25 @@ enum CteMeasureReply {
 
 struct InFlight {
     key: CteMeasureKey,
+    stop: PreviewStop,
     rx: Receiver<CteMeasureReply>,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // Interrupt superseded or cancelled workers immediately so they release
+        // `ProtocolDbGate::lock_attach()` without waiting for the 5 s deadline.
+        self.stop.stop();
+    }
+}
+
+/// Cached local reader paths parsed from `(expanded_sql, protocol_dir)` so
+/// steady frames only `stat` the resolved paths instead of re-parsing SQL on
+/// every repaint.
+struct CachedReaderPaths {
+    expanded_sql: BTreeMap<StepId, String>,
+    protocol_dir: Option<PathBuf>,
+    paths: Vec<PathBuf>,
 }
 
 /// Window-owned cache and worker slot for background CTE measurements.
@@ -51,19 +70,45 @@ struct InFlight {
 pub(super) struct CteMeasureHost {
     settled: Option<(CteMeasureKey, BTreeMap<AssetId, CteMeasurement>)>,
     in_flight: Option<InFlight>,
+    reader_paths: Option<CachedReaderPaths>,
 }
 
 impl CteMeasureHost {
-    /// Drop any in-flight measurement and cached results (called on document
-    /// swaps and reloads).
+    /// Drop any in-flight measurement (signalling its [`PreviewStop`]) and
+    /// clear cached results and parsed reader paths (called on document swaps
+    /// and reloads).
     pub(super) fn reset(&mut self) {
         self.settled = None;
         self.in_flight = None;
+        self.reader_paths = None;
     }
 
     /// Whether a background CTE measurement worker is currently running.
     pub(super) fn is_in_flight(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    /// Return the resolved local reader paths for `(expanded_sql, protocol_dir)`,
+    /// reusing the parsed list across steady frames.
+    fn local_reader_paths(
+        &mut self,
+        expanded_sql: &BTreeMap<StepId, String>,
+        protocol_dir: Option<&Path>,
+    ) -> &[PathBuf] {
+        let hit = self.reader_paths.as_ref().is_some_and(|c| {
+            &c.expanded_sql == expanded_sql && c.protocol_dir.as_deref() == protocol_dir
+        });
+        if !hit {
+            let paths = extract_local_reader_paths(expanded_sql, protocol_dir);
+            self.reader_paths = Some(CachedReaderPaths {
+                expanded_sql: expanded_sql.clone(),
+                protocol_dir: protocol_dir.map(Path::to_path_buf),
+                paths,
+            });
+        }
+        self.reader_paths
+            .as_ref()
+            .map_or(&[], |c| c.paths.as_slice())
     }
 }
 
@@ -79,15 +124,173 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(wal)
 }
 
-/// Collect `(path, mtime, len)` stamps for local files read by `read_*` calls
-/// inside `expanded_sql`, resolved against `protocol_dir` so editing a read
-/// file without modifying the DuckDB file invalidates [`CteMeasureKey`]
-/// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`).
-fn reader_file_stamps(
+fn has_glob_meta(s: &str) -> bool {
+    s.contains('*') || s.contains('?') || s.contains('[')
+}
+
+/// Simple wildcard matcher supporting `*`, `?`, and `[...]` character classes
+/// on a single path component.
+fn glob_match_segment(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    fn inner(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        match p[0] {
+            '*' => {
+                // Match zero or more characters.
+                inner(&p[1..], t) || (!t.is_empty() && inner(p, &t[1..]))
+            }
+            '?' => !t.is_empty() && inner(&p[1..], &t[1..]),
+            '[' => {
+                if t.is_empty() {
+                    return false;
+                }
+                let Some(close) = p[1..].iter().position(|&c| c == ']').map(|i| i + 1) else {
+                    return t[0] == '[' && inner(&p[1..], &t[1..]);
+                };
+                let class = &p[1..close];
+                let (neg, chars) = if class.first() == Some(&'!') || class.first() == Some(&'^') {
+                    (true, &class[1..])
+                } else {
+                    (false, class)
+                };
+                let mut matched = false;
+                let mut i = 0;
+                while i < chars.len() {
+                    if i + 2 < chars.len() && chars[i + 1] == '-' {
+                        if t[0] >= chars[i] && t[0] <= chars[i + 2] {
+                            matched = true;
+                        }
+                        i += 3;
+                    } else {
+                        if t[0] == chars[i] {
+                            matched = true;
+                        }
+                        i += 1;
+                    }
+                }
+                (matched != neg) && inner(&p[close + 1..], &t[1..])
+            }
+            ch => !t.is_empty() && t[0] == ch && inner(&p[1..], &t[1..]),
+        }
+    }
+    inner(&p, &t)
+}
+
+/// Deterministically expand a local filesystem path that may contain `*`, `?`,
+/// `[...]`, or `**` glob components into matching file paths.
+fn expand_local_glob(pattern: &Path) -> Vec<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut rest: Vec<String> = Vec::new();
+    let mut seen_glob = false;
+    for comp in pattern.components() {
+        match comp {
+            Component::Prefix(p) => prefix.push(p.as_os_str()),
+            Component::RootDir => prefix.push(comp.as_os_str()),
+            Component::CurDir => {
+                if seen_glob {
+                    rest.push(".".to_string());
+                } else {
+                    prefix.push(".");
+                }
+            }
+            Component::ParentDir => {
+                if seen_glob {
+                    rest.push("..".to_string());
+                } else {
+                    prefix.push("..");
+                }
+            }
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if !seen_glob && !has_glob_meta(&s) {
+                    prefix.push(seg);
+                } else {
+                    seen_glob = true;
+                    rest.push(s.into_owned());
+                }
+            }
+        }
+    }
+    if !seen_glob {
+        return vec![pattern.to_path_buf()];
+    }
+    let mut matches = Vec::new();
+    const MAX_GLOB_MATCHES: usize = 512;
+    fn walk(dir: &Path, segs: &[String], out: &mut Vec<PathBuf>) {
+        if out.len() >= MAX_GLOB_MATCHES {
+            return;
+        }
+        let Some((head, tail)) = segs.split_first() else {
+            if dir.is_file() {
+                out.push(dir.to_path_buf());
+            }
+            return;
+        };
+        if head == "**" {
+            // Zero directories match: advance pattern without descending.
+            walk(dir, tail, out);
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for sub in dirs {
+                if out.len() >= MAX_GLOB_MATCHES {
+                    return;
+                }
+                walk(&sub, segs, out);
+            }
+            return;
+        }
+        if !has_glob_meta(head) {
+            let next = dir.join(head);
+            if next.exists() {
+                walk(&next, tail, out);
+            }
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| glob_match_segment(head, &n.to_string_lossy()))
+            })
+            .collect();
+        children.sort();
+        for child in children {
+            if out.len() >= MAX_GLOB_MATCHES {
+                return;
+            }
+            walk(&child, tail, out);
+        }
+    }
+    let start = if prefix.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        prefix
+    };
+    walk(&start, &rest, &mut matches);
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+fn extract_local_reader_paths(
     expanded_sql: &BTreeMap<StepId, String>,
     protocol_dir: Option<&Path>,
-) -> BTreeMap<PathBuf, Option<(SystemTime, u64)>> {
-    let mut stamps = BTreeMap::new();
+) -> Vec<PathBuf> {
+    let mut unique = std::collections::BTreeSet::new();
     for sql in expanded_sql.values() {
         for stmt in extract_statement_assets(sql) {
             let StatementAssets::Parsed { consumed_files, .. } = stmt else {
@@ -105,10 +308,35 @@ fn reader_file_stamps(
                 } else {
                     raw_path.to_path_buf()
                 };
-                stamps
-                    .entry(resolved.clone())
-                    .or_insert_with(|| file_stamp(&resolved));
+                unique.insert(resolved);
             }
+        }
+    }
+    unique.into_iter().collect()
+}
+
+/// Stamp local files (including glob patterns) referenced by `read_*` calls in
+/// expanded CTEs so adding, removing, or editing a matched file without
+/// modifying the DuckDB file invalidates [`CteMeasureKey`]
+/// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`,
+/// `modifying_glob_files_read_by_cte_invalidates_measurement_cache`).
+fn stamp_reader_paths(paths: &[PathBuf]) -> BTreeMap<PathBuf, Option<(SystemTime, u64)>> {
+    let mut stamps = BTreeMap::new();
+    for path in paths {
+        let s = path.to_string_lossy();
+        if has_glob_meta(&s) {
+            let matched = expand_local_glob(path);
+            if matched.is_empty() {
+                stamps.entry(path.clone()).or_insert(None);
+            } else {
+                for m in matched {
+                    stamps.entry(m.clone()).or_insert_with(|| file_stamp(&m));
+                }
+            }
+        } else {
+            stamps
+                .entry(path.clone())
+                .or_insert_with(|| file_stamp(path));
         }
     }
     stamps
@@ -170,7 +398,10 @@ impl MeridianApp {
             return;
         };
 
-        let reader_file_stamps = reader_file_stamps(&expanded_sql, protocol_dir.as_deref());
+        let cached_paths = self
+            .cte_measure
+            .local_reader_paths(&expanded_sql, protocol_dir.as_deref());
+        let reader_file_stamps = stamp_reader_paths(cached_paths);
         let key = CteMeasureKey {
             protocol: self.protocol.doc.model.protocol.clone(),
             db_stamp: file_stamp(&db_path),
@@ -187,7 +418,7 @@ impl MeridianApp {
                 Ok(CteMeasureReply::Done(res)) => {
                     if flight.key == key {
                         let measurements = res.unwrap_or_default();
-                        self.cte_measure.settled = Some((flight.key, measurements.clone()));
+                        self.cte_measure.settled = Some((flight.key.clone(), measurements.clone()));
                         self.apply_cte_measurements(measurements, ctx);
                         return;
                     }
@@ -203,8 +434,8 @@ impl MeridianApp {
                         self.cte_measure.in_flight = Some(flight);
                         return;
                     }
-                    // Key changed; drop the obsolete receiver and spawn for the
-                    // current key.
+                    // Key changed; dropping `flight` signals its `PreviewStop`
+                    // so the obsolete worker aborts and releases `attach_mu`.
                 }
             }
         }
@@ -227,18 +458,19 @@ impl MeridianApp {
         }
 
         let (tx, rx) = mpsc::channel();
+        let stop = PreviewStop::default();
+        let worker_stop = stop.clone();
         let spawn_key = key.clone();
         let wake_ctx = ctx.clone();
         std::thread::Builder::new()
             .name("bf-cte-measure".to_string())
             .spawn(move || {
-                let stop = PreviewStop::default();
-                let _stop_guard = gate.register_stop_guard(&stop);
+                let _stop_guard = gate.register_stop_guard(&worker_stop);
                 let _attach_guard = gate.lock_attach();
-                let reply = if gate.is_run_active() || stop.is_stopped() {
+                let reply = if gate.is_run_active() || worker_stop.is_stopped() {
                     CteMeasureReply::Deferred
                 } else {
-                    let raw_stop = stop.raw_flag();
+                    let raw_stop = worker_stop.raw_flag();
                     match measure_ctes_in_db_cancellable(
                         &spawn_key.db_path,
                         spawn_key.protocol_dir.as_deref(),
@@ -261,7 +493,7 @@ impl MeridianApp {
             })
             .ok()
             .inspect(|_| {
-                self.cte_measure.in_flight = Some(InFlight { key, rx });
+                self.cte_measure.in_flight = Some(InFlight { key, stop, rx });
             });
     }
 

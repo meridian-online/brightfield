@@ -256,58 +256,180 @@ impl LineStarts {
     }
 }
 
+/// Match a `path` or `path_or_paths` named parameter of a DuckDB file reader.
+fn is_path_arg(name: &str) -> bool {
+    name.eq_ignore_ascii_case("path") || name.eq_ignore_ascii_case("path_or_paths")
+}
+
+/// Skip balanced parentheses/brackets starting at `open_idx`, returning the
+/// index one past the matching closer (or `code.len()` if unbalanced).
+fn skip_balanced(code: &[&sqlparser::tokenizer::TokenWithSpan], open_idx: usize) -> usize {
+    let mut depth = 0i32;
+    for (k, tw) in code.iter().enumerate().skip(open_idx) {
+        match tw.token {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => {
+                depth -= 1;
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// Record a replacement for a single-quoted relative local path literal at `tw`.
+fn push_relative_string_replacement(
+    sql: &str,
+    lines: &LineStarts,
+    tw: &sqlparser::tokenizer::TokenWithSpan,
+    base_dir: &Path,
+    replacements: &mut Vec<(usize, usize, String)>,
+) {
+    let Token::SingleQuotedString(raw_path) = &tw.token else {
+        return;
+    };
+    if raw_path.contains("://") || Path::new(raw_path).is_absolute() {
+        return;
+    }
+    let start = lines.offset(sql, tw.span.start.line, tw.span.start.column);
+    let end = lines.offset(sql, tw.span.end.line, tw.span.end.column);
+    if start < end && end <= sql.len() {
+        let joined = base_dir.join(raw_path);
+        replacements.push((start, end, quote_duckdb_string(&joined.to_string_lossy())));
+    }
+}
+
+/// Rewrite relative single-quoted path literals in a path expression slice
+/// (either a single `'path'` literal or a `['a', 'b']` list literal).
+fn collect_path_expr_replacements(
+    sql: &str,
+    lines: &LineStarts,
+    expr_tokens: &[&sqlparser::tokenizer::TokenWithSpan],
+    base_dir: &Path,
+    replacements: &mut Vec<(usize, usize, String)>,
+) {
+    match expr_tokens {
+        [single] => push_relative_string_replacement(sql, lines, single, base_dir, replacements),
+        [first, middle @ .., last]
+            if matches!(first.token, Token::LBracket) && matches!(last.token, Token::RBracket) =>
+        {
+            for tw in middle {
+                push_relative_string_replacement(sql, lines, tw, base_dir, replacements);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Rewrite relative literal path arguments inside `read_*` table function calls
 /// against `base_dir` so DuckDB's `allowed_directories` + `enable_external_access = false`
 /// check resolves them relative to the Protocol folder instead of the process
-/// working directory. Any `..` escape remains checked and rejected by DuckDB.
+/// working directory. Handles positional single paths, `['a', 'b']` list
+/// literals, and `path` / `path_or_paths` named arguments (`=>`, `:=`, `=`),
+/// matching `sql_assets::read_fn_paths`
+/// (`rewrite_relative_readers_handles_positional_lists_and_named_args`).
+/// Any `..` escape remains checked and rejected by DuckDB.
 fn rewrite_relative_readers(sql: &str, base_dir: &Path) -> String {
     let dialect = DuckDbDialect {};
     let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize_with_location() else {
         return sql.to_string();
     };
     let lines = LineStarts::new(sql);
-    let code: Vec<_> = tokens
+    let code: Vec<&sqlparser::tokenizer::TokenWithSpan> = tokens
         .iter()
         .filter(|t| !matches!(t.token, Token::Whitespace(_)))
         .collect();
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
-    for idx in 0..code.len().saturating_sub(2) {
+    let mut idx = 0usize;
+    while idx + 2 < code.len() {
         let Token::Word(w) = &code[idx].token else {
+            idx += 1;
             continue;
         };
         if !READ_FNS
             .iter()
             .any(|name| w.value.eq_ignore_ascii_case(name))
+            || !matches!(code[idx + 1].token, Token::LParen)
         {
+            idx += 1;
             continue;
         }
-        if !matches!(code[idx + 1].token, Token::LParen) {
+        let close = skip_balanced(&code, idx + 1);
+        if close <= idx + 2 {
+            idx += 1;
             continue;
         }
-        let Token::SingleQuotedString(raw_path) = &code[idx + 2].token else {
-            continue;
-        };
-        if raw_path.contains("://") || Path::new(raw_path).is_absolute() {
-            continue;
+        let inner = &code[idx + 2..close - 1];
+        // Split top-level comma-separated arguments inside `read_*( ... )`.
+        let mut arg_start = 0usize;
+        let mut depth = 0i32;
+        let mut positional_seen = false;
+        for pos in 0..=inner.len() {
+            let at_split = if pos == inner.len() {
+                true
+            } else {
+                match inner[pos].token {
+                    Token::LParen | Token::LBracket => {
+                        depth += 1;
+                        false
+                    }
+                    Token::RParen | Token::RBracket => {
+                        depth -= 1;
+                        false
+                    }
+                    Token::Comma if depth == 0 => true,
+                    _ => false,
+                }
+            };
+            if !at_split {
+                continue;
+            }
+            let arg = &inner[arg_start..pos];
+            arg_start = pos + 1;
+            if arg.is_empty() {
+                continue;
+            }
+            // Check for named argument: `name => expr`, `name := expr`, or `name = expr`.
+            let named = match arg {
+                [name_tok, op_tok, rest @ ..]
+                    if matches!(name_tok.token, Token::Word(_))
+                        && matches!(
+                            op_tok.token,
+                            Token::RArrow | Token::Assignment | Token::Eq
+                        ) =>
+                {
+                    if let Token::Word(nw) = &name_tok.token {
+                        Some((nw.value.as_str(), rest))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((arg_name, val_tokens)) = named {
+                if is_path_arg(arg_name) {
+                    collect_path_expr_replacements(
+                        sql,
+                        &lines,
+                        val_tokens,
+                        base_dir,
+                        &mut replacements,
+                    );
+                }
+            } else if !positional_seen {
+                positional_seen = true;
+                collect_path_expr_replacements(sql, &lines, arg, base_dir, &mut replacements);
+            }
         }
-        let start = lines.offset(
-            sql,
-            code[idx + 2].span.start.line,
-            code[idx + 2].span.start.column,
-        );
-        let end = lines.offset(
-            sql,
-            code[idx + 2].span.end.line,
-            code[idx + 2].span.end.column,
-        );
-        if start < end && end <= sql.len() {
-            let joined = base_dir.join(raw_path);
-            replacements.push((start, end, quote_duckdb_string(&joined.to_string_lossy())));
-        }
+        idx += 1;
     }
     if replacements.is_empty() {
         return sql.to_string();
     }
+    replacements.sort_by_key(|(start, _, _)| *start);
     let mut out = String::with_capacity(sql.len() + replacements.len() * 64);
     let mut cursor = 0usize;
     for (start, end, repl) in replacements {
@@ -352,6 +474,7 @@ fn harden_readonly_connection(
     let folders = allowed.join(", ");
     let sql = format!(
         "SET autoinstall_known_extensions = false; \
+         SET autoload_known_extensions = false; \
          SET custom_extension_repository = '/dev/null/brightfield-no-network'; \
          SET allowed_directories = [{folders}]; \
          SET enable_external_access = false; \
@@ -664,16 +787,26 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_relative_readers_rewrites_relative_paths_and_leaves_urls_and_abs_alone() {
+    fn rewrite_relative_readers_handles_positional_lists_and_named_args() {
         let base = Path::new("/tmp/proto");
         let sql = "WITH a AS (SELECT * FROM read_parquet('build/in.parquet')), \
                    b AS (SELECT * FROM read_csv('/abs/x.csv')), \
-                   c AS (SELECT * FROM read_parquet('https://example.com/r.parquet')) \
+                   c AS (SELECT * FROM read_parquet('https://example.com/r.parquet')), \
+                   d AS (SELECT * FROM read_parquet(['build/a.parquet', 'build/b.parquet'])), \
+                   e AS (SELECT * FROM read_csv(delim = ',', path => 'build/c.csv')), \
+                   f AS (SELECT * FROM read_parquet(path_or_paths := ['build/d.parquet', '/abs/e.parquet'])) \
                    SELECT * FROM a";
         let rewritten = rewrite_relative_readers(sql, base);
         assert!(rewritten.contains("read_parquet('/tmp/proto/build/in.parquet')"));
         assert!(rewritten.contains("read_csv('/abs/x.csv')"));
         assert!(rewritten.contains("read_parquet('https://example.com/r.parquet')"));
+        assert!(rewritten.contains(
+            "read_parquet(['/tmp/proto/build/a.parquet', '/tmp/proto/build/b.parquet'])"
+        ));
+        assert!(rewritten.contains("read_csv(delim = ',', path => '/tmp/proto/build/c.csv')"));
+        assert!(rewritten.contains(
+            "read_parquet(path_or_paths := ['/tmp/proto/build/d.parquet', '/abs/e.parquet'])"
+        ));
     }
 
     #[test]

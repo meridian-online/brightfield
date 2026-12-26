@@ -545,3 +545,84 @@ fn in_place_reload_with_unchanged_db_preserves_cte_measurements_and_inspector() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn modifying_glob_files_read_by_cte_invalidates_measurement_cache() {
+    let dir = scratch_dir("reader_glob");
+    let models = dir.join("models");
+    let build = dir.join("build");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&build).unwrap();
+
+    let manifest = r#"name: cte_glob_demo
+engine: duckdb
+steps:
+  - name: load_glob
+    sql: models/load_glob.sql
+"#;
+    let sql = r#"CREATE OR REPLACE TABLE out_parts AS
+WITH all_parts AS (
+  SELECT id, label FROM read_parquet('build/part_*.parquet')
+)
+SELECT * FROM all_parts;"#;
+    let manifest_path = dir.join("arcform.yaml");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    std::fs::write(models.join("load_glob.sql"), sql).unwrap();
+
+    let db_path = arc::spec::protocol_db_path(&dir).expect("protocol db path");
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE sentinel (x INTEGER);")
+            .unwrap();
+    }
+
+    let write_part = |name: &str, rows: usize| {
+        let pq = build.join(name);
+        let escaped = pq.to_string_lossy().replace('\'', "''");
+        let mem = Connection::open_in_memory().unwrap();
+        mem.execute_batch(&format!(
+            "COPY (SELECT i AS id, 'p_' || i AS label FROM range({rows}) t(i)) TO '{escaped}' (FORMAT PARQUET);"
+        ))
+        .unwrap();
+    };
+    write_part("part_1.parquet", 10);
+
+    let mut win = Live::open(&manifest_path);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("load_glob");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+
+    let all_id = cte_id("cte_glob_demo", "out_parts", "all_parts");
+    let est_10 = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&all_id)
+        .and_then(|m| m.estimated_rows)
+        .expect("initial glob estimate measured");
+    assert_eq!(est_10, 10);
+
+    // Add a second matching Parquet file without touching the DuckDB file.
+    write_part("part_2.parquet", 25);
+    win.settle_cte_measurements();
+
+    let est_after = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&all_id)
+        .and_then(|m| m.estimated_rows)
+        .expect("updated glob estimate measured");
+    assert!(
+        est_after > est_10,
+        "adding a glob-matched file must invalidate the CTE cache and increase the estimate (before={est_10}, after={est_after})"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
