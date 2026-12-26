@@ -327,10 +327,9 @@ fn is_fixed_width_preview(answer: &super::reads::DraftAnswer) -> bool {
 
 /// Resolve selectable table columns for a form field: prefer `cx.begin.columns`,
 /// falling back to the preview page's columns from `cx.answer` when `begin` had
-/// no schema (`editing_partitioned_sink_on_derived_table_exposes_partition_by`),
-/// except for `write-delimited` `fixed_width` previews whose single synthetic
-/// `line` column is not an upstream table column
-/// (`editing_fixed_width_sink_on_derived_table_keeps_column_text_editable`).
+/// no schema, except for `write-delimited` `fixed_width` previews whose single
+/// synthetic `line` column is not an upstream table column
+/// (`available_columns_falls_back_to_preview_except_fixed_width_line`).
 #[must_use]
 pub(super) fn available_columns(cx: &FormCx<'_>) -> Vec<String> {
     if !cx.begin.columns.is_empty() {
@@ -812,5 +811,115 @@ mod tests {
         assert!(is_temporal_storage("timestamp_ms"));
         assert!(!is_temporal_storage("BIGINT"));
         assert!(!is_temporal_storage("VARCHAR"));
+    }
+
+    #[test]
+    fn available_columns_falls_back_to_preview_except_fixed_width_line() {
+        use crate::data_grid::{GridColumn, GridPage};
+        use crate::design::Mode;
+        use crate::operation::{OperationDescription, StepRequest};
+        use crate::operation_ui::draft::DraftModel;
+        use crate::operation_ui::reads::DraftAnswer;
+        use crate::operation_ui::Start;
+
+        let desc = OperationDescription {
+            long_name: "write-delimited".to_string(),
+            title: String::new(),
+            sentence: String::new(),
+            aliases: Vec::new(),
+            summary: String::new(),
+            reads: Vec::new(),
+            parameters: Vec::new(),
+            needed_together: Vec::new(),
+        };
+        let quote = |name: &str| name.to_string();
+        let make_answer = |long_name: &str, args: Vec<(&str, &str)>, names: &[&str]| DraftAnswer {
+            request: StepRequest {
+                long_name: long_name.to_string(),
+                on: Some("orders".to_string()),
+                reads: Vec::new(),
+                args: args
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            },
+            name: "step".to_string(),
+            model: DraftModel {
+                model: String::new(),
+                notes: Vec::new(),
+                extensions: Vec::new(),
+                preview_sql: None,
+                outputs: Vec::new(),
+            },
+            page: GridPage {
+                window: 0..0,
+                columns: names
+                    .iter()
+                    .map(|name| GridColumn {
+                        name: (*name).to_string(),
+                        numeric: false,
+                        unit: None,
+                        storage: None,
+                    })
+                    .collect(),
+                rows: Vec::new(),
+            },
+            rows: 0,
+            rows_in: 0,
+            missing: Vec::new(),
+            unread: None,
+            join_profile: None,
+            join_subgrid: None,
+        };
+
+        let begin_cols = cols(&["id", "region"]);
+        let delimited_answer = make_answer("write-delimited", vec![], &["id", "region", "note"]);
+        let fixed_answer = make_answer("write-delimited", vec![("mode", "fixed_width")], &["line"]);
+
+        let begin_with_cols = Begin {
+            start: Start::Cell,
+            table: Some("orders"),
+            column: None,
+            columns: &begin_cols,
+            facts: &[],
+            description: &desc,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &quote,
+        };
+        let cx_begin = FormCx {
+            begin: &begin_with_cols,
+            answer: Some(&fixed_answer),
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        assert_eq!(available_columns(&cx_begin), cols(&["id", "region"]));
+
+        let begin_empty = Begin {
+            columns: &[],
+            ..begin_with_cols
+        };
+        let cx_delimited = FormCx {
+            begin: &begin_empty,
+            answer: Some(&delimited_answer),
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        assert_eq!(
+            available_columns(&cx_delimited),
+            cols(&["id", "region", "note"])
+        );
+
+        let cx_fixed = FormCx {
+            begin: &begin_empty,
+            answer: Some(&fixed_answer),
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        assert!(available_columns(&cx_fixed).is_empty());
     }
 }
