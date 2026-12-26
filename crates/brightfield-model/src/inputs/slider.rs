@@ -1,0 +1,427 @@
+//! Framework-free model for `input: slider` widgets on the page and in the
+//! controls rail.
+//!
+//! Covers every Mosaic `slider` option (`as`, `from`, `column`, `field`,
+//! `filterBy`, `label`, `min`, `max`, `step`, `value`, `select: point |
+//! interval`, `width`). When `min` or `max` is omitted and `from` + `column`
+//! are declared, the range is queried from DuckDB (honouring `filterBy`), with
+//! a default `step` of `(max - min) / 500`.
+
+use brightfield_engine::Session;
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::{Input, ParamNode, Spec, SpecValue};
+use brightfield_spec::vocab::InputKind;
+use brightfield_sql::ir::{Predicate, ScalarValue};
+
+use super::{
+    number_option, quote_ident, resolve_from_source, resolve_target, string_option, InputAction,
+    InputTarget,
+};
+
+/// How a slider publishes its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliderSelectMode {
+    /// Sets a declared scalar parameter (`Interaction::SetParam`).
+    Param,
+    /// Publishes an equality clause `field = value` into a selection.
+    Point,
+    /// Publishes an interval clause `field BETWEEN min AND value` into a selection.
+    Interval,
+}
+
+/// Framework-free state and query model for one `input: slider` widget.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageSliderModel {
+    /// Layout component path (e.g. `root/vconcat[0]/hconcat[0]`).
+    pub path: String,
+    /// Unique contributor path (`{path}/input[slider]`).
+    pub contributor: ComponentPath,
+    /// Target parameter or selection.
+    pub target: Option<InputTarget>,
+    /// Whether this slider writes a param, point clause, or interval clause.
+    pub mode: SliderSelectMode,
+    /// Display label beside the slider.
+    pub label: Option<String>,
+    /// Optional `from:` table for data-derived range.
+    pub from: Option<String>,
+    /// Optional `column:` in `from:` whose min/max sets the range.
+    pub column: Option<String>,
+    /// Database column used in emitted selection predicates (`field:` or `column:`).
+    pub field: Option<String>,
+    /// Optional `filterBy:` selection name for the range query.
+    pub filter_by: Option<String>,
+    /// Declared `min:` if literal in the spec.
+    pub declared_min: Option<f64>,
+    /// Declared `max:` if literal in the spec.
+    pub declared_max: Option<f64>,
+    /// Declared `step:` if literal in the spec.
+    pub declared_step: Option<f64>,
+    /// Declared initial `value:` if literal in the spec.
+    pub declared_value: Option<f64>,
+    /// Effective minimum bound.
+    pub min: f64,
+    /// Effective maximum bound.
+    pub max: f64,
+    /// Effective step (`None` = continuous).
+    pub step: Option<f64>,
+    /// Current slider value.
+    pub value: f64,
+    /// Optional explicit pixel width from `width:`.
+    pub width: Option<f64>,
+    /// Whether `refresh` has seeded the initial value once.
+    seeded: bool,
+}
+
+impl PageSliderModel {
+    /// Build a [`PageSliderModel`] from an [`Input`] AST node at `path`.
+    #[must_use]
+    pub fn from_input(spec: &Spec, path: &str, input: &Input) -> Option<Self> {
+        if input.kind != InputKind::Slider {
+            return None;
+        }
+        let contributor_str = format!("{path}/input[slider]");
+        let target = resolve_target(spec, input.as_param.as_ref(), contributor_str.clone());
+        let select_opt = string_option(input, "select");
+        let mode = match (&target, select_opt.as_deref()) {
+            (Some(InputTarget::Param(_)), _) => SliderSelectMode::Param,
+            (_, Some("interval" | "intervalX" | "intervalY" | "intervalXY")) => {
+                SliderSelectMode::Interval
+            }
+            (Some(InputTarget::Selection { .. }), _) => SliderSelectMode::Point,
+            (None, Some("point")) => SliderSelectMode::Point,
+            (None, _) => SliderSelectMode::Param,
+        };
+
+        let label = string_option(input, "label");
+        let from = resolve_from_source(input);
+        let column = string_option(input, "column");
+        let field = string_option(input, "field").or_else(|| column.clone());
+        let filter_by = input.filter_by.as_ref().map(|p| p.0.clone());
+        let declared_min = number_option(input, "min");
+        let declared_max = number_option(input, "max");
+        let declared_step = number_option(input, "step").filter(|s| *s > 0.0);
+        let declared_value = number_option(input, "value");
+        let width = number_option(input, "width").filter(|w| *w > 0.0);
+
+        let min = declared_min.unwrap_or(0.0);
+        let max = declared_max.unwrap_or(1.0);
+        let param_default = match &target {
+            Some(InputTarget::Param(name)) => match spec.params.get(name) {
+                Some(ParamNode::Value(SpecValue::Integer(i))) => Some(*i as f64),
+                Some(ParamNode::Value(SpecValue::Float(f))) if f.is_finite() => Some(*f),
+                _ => None,
+            },
+            _ => None,
+        };
+        let value = declared_value
+            .or(param_default)
+            .unwrap_or(match mode {
+                SliderSelectMode::Interval => max,
+                SliderSelectMode::Param | SliderSelectMode::Point => (min + max) / 2.0,
+            })
+            .clamp(min.min(max), min.max(max));
+
+        Some(Self {
+            path: path.to_string(),
+            contributor: ComponentPath(contributor_str),
+            target,
+            mode,
+            label,
+            from,
+            column,
+            field,
+            filter_by,
+            declared_min,
+            declared_max,
+            declared_step,
+            declared_value,
+            min,
+            max,
+            step: declared_step,
+            value,
+            width,
+            seeded: false,
+        })
+    }
+
+    /// Stable key matching `IntervalControl::key` so page sliders and rail
+    /// sliders share UI drag state.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.contributor.0
+    }
+
+    /// Whether this slider needs a DuckDB range query (either `min` or `max`
+    /// omitted with `from` + `column` present).
+    #[must_use]
+    pub fn derives_range(&self) -> bool {
+        (self.declared_min.is_none() || self.declared_max.is_none())
+            && self.from.is_some()
+            && self.column.is_some()
+    }
+
+    /// Query DuckDB for data-derived `min`/`max` (honouring `filterBy`), set
+    /// default step `(max - min) / 500` when derived without explicit `step:`,
+    /// and reconcile the initial value.
+    pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
+        let mut derived_from_data = false;
+        if self.derives_range() {
+            if let (Some(from), Some(col)) = (self.from.as_deref(), self.column.as_deref()) {
+                if let Some((lo, hi)) = session
+                    .column_min_max(from, col, self.filter_by.as_deref(), &self.contributor.0)
+                    .map_err(|e| e.to_string())?
+                {
+                    if self.declared_min.is_none() {
+                        self.min = lo;
+                        derived_from_data = true;
+                    }
+                    if self.declared_max.is_none() {
+                        self.max = hi;
+                        derived_from_data = true;
+                    }
+                }
+            }
+        }
+
+        if self.declared_step.is_none() && derived_from_data {
+            let span = self.max - self.min;
+            if span > 0.0 && span.is_finite() {
+                self.step = Some(span / 500.0);
+            }
+        }
+
+        if !self.seeded {
+            self.seeded = true;
+            let param_val = match &self.target {
+                Some(InputTarget::Param(name)) => match session.current_params().get(name) {
+                    Some(SpecValue::Integer(i)) => Some(*i as f64),
+                    Some(SpecValue::Float(f)) if f.is_finite() => Some(*f),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let raw = self
+                .declared_value
+                .or(param_val)
+                .unwrap_or(match self.mode {
+                    SliderSelectMode::Interval => self.max,
+                    SliderSelectMode::Param | SliderSelectMode::Point => {
+                        (self.min + self.max) / 2.0
+                    }
+                });
+            let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+            self.value = raw.clamp(lo, hi);
+        } else {
+            let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
+            self.value = self.value.clamp(lo, hi);
+        }
+
+        Ok(())
+    }
+
+    /// Display label: explicit `label:`, else parameter/selection name, else
+    /// column name.
+    #[must_use]
+    pub fn display_label(&self) -> &str {
+        if let Some(label) = self.label.as_deref() {
+            return label;
+        }
+        match &self.target {
+            Some(InputTarget::Param(name) | InputTarget::Selection { name, .. }) => name,
+            None => self.column.as_deref().unwrap_or(""),
+        }
+    }
+
+    /// Build the [`InputAction`] for setting the slider to `value`.
+    #[must_use]
+    pub fn action_for(&self, value: f64) -> Option<InputAction> {
+        match self.target.as_ref()? {
+            InputTarget::Param(name) => Some(InputAction::SetParam {
+                name: name.clone(),
+                value: SpecValue::Float(value),
+            }),
+            InputTarget::Selection { name, contributor } => {
+                let field = self.field.as_deref()?;
+                let quoted = quote_ident(field);
+                let predicate = match self.mode {
+                    SliderSelectMode::Interval => Predicate::Interval {
+                        column: quoted,
+                        lo: ScalarValue::Float(self.min),
+                        hi: ScalarValue::Float(value),
+                        meta: None,
+                    },
+                    SliderSelectMode::Point | SliderSelectMode::Param => Predicate::Point {
+                        column: quoted,
+                        values: vec![ScalarValue::Float(value)],
+                        meta: None,
+                    },
+                };
+                Some(InputAction::Select {
+                    name: name.clone(),
+                    contributor: contributor.clone(),
+                    predicate,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_engine::Engine;
+    use brightfield_spec::analysis::analyse_spec;
+    use brightfield_spec::layout::collect_input_nodes;
+    use brightfield_spec::{parse_spec, Format};
+
+    fn load(yaml: &str) -> (Spec, Session) {
+        let parsed = parse_spec(yaml, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("load")
+            .session;
+        (parsed.spec, session)
+    }
+
+    fn first_slider(spec: &Spec) -> PageSliderModel {
+        let (path, input) = collect_input_nodes(spec)
+            .into_iter()
+            .find(|(_, inp)| inp.kind == InputKind::Slider)
+            .expect("slider node");
+        PageSliderModel::from_input(spec, &path, input).expect("slider model")
+    }
+
+    #[test]
+    fn slider_derives_range_and_one_five_hundredth_step_from_data() {
+        let yaml = r#"
+params:
+  q: { select: single }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 510, y: 2 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    label: Max V
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: y
+"#;
+        let (spec, session) = load(yaml);
+        let mut slider = first_slider(&spec);
+        assert!(slider.derives_range());
+        slider.refresh(&session).expect("refresh");
+        assert_eq!(slider.min, 10.0);
+        assert_eq!(slider.max, 510.0);
+        assert_eq!(slider.step, Some(1.0));
+        assert_eq!(slider.value, 510.0);
+        assert_eq!(
+            slider.action_for(250.0),
+            Some(InputAction::Select {
+                name: "q".to_string(),
+                contributor: slider.contributor.clone(),
+                predicate: Predicate::Interval {
+                    column: "\"v\"".to_string(),
+                    lo: ScalarValue::Float(10.0),
+                    hi: ScalarValue::Float(250.0),
+                    meta: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn slider_select_point_emits_point_predicate_over_field_override() {
+        let yaml = r#"
+params:
+  q: { select: single }
+data:
+  t:
+    - { batch: 10, grp: 10, y: 1 }
+    - { batch: 30, grp: 30, y: 2 }
+vconcat:
+  - input: slider
+    select: point
+    as: $q
+    from: t
+    column: batch
+    field: grp
+    step: 10
+    value: 20
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: batch
+        y: y
+"#;
+        let (spec, session) = load(yaml);
+        let mut slider = first_slider(&spec);
+        slider.refresh(&session).expect("refresh");
+        assert_eq!(slider.mode, SliderSelectMode::Point);
+        assert_eq!(slider.min, 10.0);
+        assert_eq!(slider.max, 30.0);
+        assert_eq!(slider.step, Some(10.0));
+        assert_eq!(slider.value, 20.0);
+        assert_eq!(
+            slider.action_for(20.0),
+            Some(InputAction::Select {
+                name: "q".to_string(),
+                contributor: slider.contributor.clone(),
+                predicate: Predicate::Point {
+                    column: "\"grp\"".to_string(),
+                    values: vec![ScalarValue::Float(20.0)],
+                    meta: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn slider_range_honours_filter_by() {
+        let yaml = r#"
+params:
+  cat: { select: intersect }
+  q: { select: single }
+data:
+  t:
+    - { kind: a, v: 10 }
+    - { kind: a, v: 50 }
+    - { kind: b, v: 200 }
+vconcat:
+  - input: slider
+    select: interval
+    as: $q
+    from: t
+    column: v
+    filterBy: $cat
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: v
+        y: v
+"#;
+        let (spec, mut session) = load(yaml);
+        let mut slider = first_slider(&spec);
+        slider.refresh(&session).expect("unfiltered");
+        assert_eq!((slider.min, slider.max), (10.0, 200.0));
+
+        session.set_selection_state(
+            "cat",
+            ComponentPath("other".to_string()),
+            Predicate::Point {
+                column: "\"kind\"".to_string(),
+                values: vec![ScalarValue::Text("a".to_string())],
+                meta: None,
+            },
+        );
+        slider.refresh(&session).expect("filtered");
+        assert_eq!((slider.min, slider.max), (10.0, 50.0));
+    }
+}

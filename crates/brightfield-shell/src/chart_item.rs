@@ -794,6 +794,7 @@ impl ChartItem {
             doc.scale_switches.iter().any(|s| s.rect.contains(at))
                 || doc.normalise_switches.iter().any(|s| s.rect.contains(at))
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
+                || doc.page_inputs.contains_pointer(at)
         });
 
         // **A press on something drawn over the canvas is not the canvas's**,
@@ -2480,6 +2481,14 @@ impl Item<ChartDoc> for ChartItem {
             // The note under each keyed map, at the left of the row the
             // regions switch takes the right of.
             doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
+
+            // Spec-declared inputs (`menu`, `slider`, `search`, `table`) drawn
+            // at the rects layout placed them in on the page. Drawn before
+            // `drive_gestures` so pointer presses on a page input register as
+            // `on_chrome` and never start a plot brush underneath.
+            if crate::inputs::draw_page_inputs(doc, ui, rect, mode) {
+                cx.request_repaint();
+            }
 
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.

@@ -271,6 +271,7 @@ mod overlay_wiring;
 mod own_files_listed;
 mod own_files_protocol;
 mod package_stages_one_binary;
+mod page_inputs;
 mod palette_history;
 mod palette_words;
 mod paste_a_table;

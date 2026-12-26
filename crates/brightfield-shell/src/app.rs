@@ -822,6 +822,10 @@ pub struct ChartDoc {
     /// and a headless test drives it; see [`crate::interval_drag`] for why the
     /// handle position cannot live in [`Self::composed`].
     pub interval_drags: IntervalDrags,
+    /// Live models and drawn rects for spec-declared page inputs (`menu`,
+    /// `slider`, `search`, `table`). Cleared on document swaps and rebuilt
+    /// lazily on first draw.
+    pub page_inputs: crate::inputs::PageInputsState,
     /// Whether an input widget is being dragged on this frame — see
     /// [`Self::set_input_dragging`].
     input_dragging: bool,
@@ -1062,6 +1066,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1182,6 +1187,7 @@ impl ChartDoc {
             active_selections: Vec::new(),
             explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
+            page_inputs: crate::inputs::PageInputsState::default(),
             input_dragging: false,
             interaction_fault: None,
             shelf_refusal: None,
@@ -1243,6 +1249,7 @@ impl ChartDoc {
         self.explorer_filter.clear();
         // The handle positions described the replaced document's sliders.
         self.interval_drags.clear();
+        self.page_inputs.clear();
         self.input_dragging = false;
         // …and the fault described the replaced document's gesture. Left
         // standing it would put the outgoing spec's banner over the incoming
@@ -1585,6 +1592,7 @@ impl ChartDoc {
         }
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
+        self.page_inputs.clear();
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
@@ -1594,6 +1602,7 @@ impl ChartDoc {
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
         self.settle_shelf_keep();
         self.cancel_shelf_load();
+        self.page_inputs.clear();
         self.live.take()
     }
 

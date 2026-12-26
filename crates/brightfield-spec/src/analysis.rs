@@ -64,15 +64,10 @@ impl WidgetOutputType {
     /// One key separates the legal spec from the broken one, so one key is
     /// what the classification reads.
     ///
-    /// **Today this arm is a guard rather than a live path**, and the honest
-    /// version of that is worth writing down: `walk_component` tests `select`
-    /// *before* `input`, so a node carrying both parses as an interactor and
-    /// never reaches `Input` at all —
-    /// `input_carrying_select_parses_as_an_interactor` pins that. The guard
-    /// is here because the classification must not depend on which of two
-    /// discriminators the parser happens to check first: if that order ever
-    /// changes, this already answers correctly instead of newly mislabelling
-    /// every clause-publishing widget as a scalar.
+    /// `walk_component` tests `input` *before* `select`, so a slider carrying
+    /// `select:` parses as an `Input` (`input_carrying_select_parses_as_an_input`)
+    /// and reaches this classifier directly. Reading `select:` here is what
+    /// distinguishes a clause-publishing slider from a scalar slider.
     #[must_use]
     pub fn from_input(input: &Input) -> Self {
         if input.options.contains_key("select") {
@@ -133,12 +128,7 @@ impl ParamDeclaredType {
     /// rule — with `select:` read, the slider outputs a Selection and the
     /// rule passes it. Reading the widget's KIND instead classifies it
     /// ScalarNumeric, and the only way to keep it quiet is to delete the
-    /// second rule outright, which takes the genuine mismatch with it. The
-    /// second rule was deleted for exactly that reason, on the stated grounds
-    /// that it fired on the vendored `athlete-height.yaml`. It never did:
-    /// `walk_component` tests `select` before `input`, so that slider parses
-    /// as an interactor and `check_type_mismatches_in` — which visits only
-    /// `Component::Input` — never sees it.
+    /// second rule outright, which takes the genuine mismatch with it.
     pub fn is_incompatible_with(&self, widget: WidgetOutputType) -> bool {
         match (self, widget) {
             // A selection/clause-producing widget writing to a scalar param.
@@ -1223,9 +1213,10 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
 // Interval sliders
 // ---------------------------------------------------------------------------
 
-/// One spec-declared **interval slider**: a node carrying BOTH `input: slider`
-/// and an interval `select:`, whose single handle pushes an interval over
-/// `column:` into the selection named by `as:`.
+/// One spec-declared **selection slider**: an `input: slider` node carrying
+/// `select: interval` (or `intervalX`/`intervalY`/`intervalXY`/`point`), whose
+/// handle pushes a clause over `field:` (or `column:`) into the selection named
+/// by `as:`.
 ///
 /// This lives here rather than in the shell because two things need the same
 /// answer and must not derive it twice. The shell builds a widget from it; the
@@ -1246,33 +1237,31 @@ pub struct IntervalSlider {
     pub path: ComponentPath,
     /// The selection it contributes to (`as: $window` → `"window"`).
     pub selection: String,
-    /// The column the pushed interval is over (`column: elapsed`).
+    /// The column the pushed clause is over (`field:` if given, else `column:`).
     pub column: String,
+    /// The source table (`from:`) when the slider's range can be read from data.
+    pub from: Option<String>,
+    /// The column in `from:` whose min/max sets the range (`column:`).
+    pub source_column: Option<String>,
+    /// Optional `filterBy:` selection filtering the range query.
+    pub filter_by: Option<String>,
     /// The widget's `label:`, when it declared one.
     pub label: Option<String>,
-    /// The interval's FIXED end, from `min:` — a slider's value is one bound,
-    /// so the other has to come from the declared range.
-    pub min: f64,
-    /// The top of the handle's travel, from `max:`.
-    pub max: f64,
-    /// The widget's `step:` (`None` = continuous).
+    /// The interval's fixed lower bound (`min:`), or `None` when read from data.
+    pub min: Option<f64>,
+    /// The upper bound (`max:`), or `None` when read from data.
+    pub max: Option<f64>,
+    /// The widget's `step:` (`None` = continuous or 1/500th of data range).
     pub step: Option<f64>,
-    /// The handle's value as the spec declared it (`value:`, defaulting to
-    /// `max:` — the whole range admitted, which is what an untouched slider
-    /// should mean).
-    pub value: f64,
+    /// The handle's initial value as the spec declared it (`value:`).
+    pub value: Option<f64>,
+    /// `true` when `select: point` (equality clause), `false` for an interval clause.
+    pub is_point: bool,
 }
 
-/// Every interval slider the spec declares, and a warning for every node that
-/// asked for one and will not get one.
-///
-/// Everything is read off the spec and nothing is derived from data: a slider
-/// whose range came from a domain query would put a query failure on the
-/// compose path at the one moment a hand is already on the control. A range
-/// the spec did not declare is refused — and, since this function is the only
-/// place that refusal happens, refused **out loud**: the returned warnings name
-/// the node and the literals it lacks, so a dropped control never again looks
-/// like a control that was never asked for.
+/// Every selection slider the spec declares, and a warning for every node that
+/// asked for one and lacks both a literal range and a data source (`from:` +
+/// `column:`) to derive one from.
 pub fn build_interval_sliders(
     spec: &Spec,
     warnings: &mut Vec<ParseWarning>,
@@ -1284,7 +1273,7 @@ pub fn build_interval_sliders(
     out
 }
 
-/// Walk `component`, appending one slider per interval slider found.
+/// Walk `component`, appending one slider per selection slider found.
 ///
 /// The path scheme is [`crate::analysis::plot_node_path`]'s address space —
 /// each container contributes `/<container>[i]` per item — so the paths this
@@ -1297,16 +1286,7 @@ fn collect_interval_sliders(
     warnings: &mut Vec<ParseWarning>,
 ) {
     match component {
-        Component::Interactor(node) => {
-            // Only the interval kinds: a slider writes an interval, and a
-            // toggle/highlight node that happened to carry `input:` would mean
-            // something this control cannot express.
-            if !matches!(
-                node.kind,
-                InteractorKind::IntervalX | InteractorKind::IntervalY | InteractorKind::IntervalXY
-            ) {
-                return;
-            }
+        Component::Input(node) if node.kind == InputKind::Slider => {
             let literal = |key: &str| match node.options.get(key) {
                 Some(ValueOrParamRef::Value(v)) => Some(v),
                 _ => None,
@@ -1320,51 +1300,60 @@ fn collect_interval_sliders(
                 Some(SpecValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
-            if text("input").as_deref() != Some("slider") {
+            let Some(select_kind) = text("select") else {
                 return;
-            }
-            let widget_path = ComponentPath(format!("{path}/input[slider]"));
-            let selection = match node.options.get("as") {
-                Some(ValueOrParamRef::Param(p)) => Some(p.0.clone()),
-                _ => None,
             };
-            let (column, min, max) = (text("column"), number("min"), number("max"));
-            // One pass over the four literals, in the order they are read, so
-            // the warning itemises everything wrong rather than the first
-            // thing wrong — an author fixing `min:` only to be told about
-            // `max:` has been told half the truth twice.
+            let is_point = match select_kind.as_str() {
+                "interval" | "intervalX" | "intervalY" | "intervalXY" => false,
+                "point" => true,
+                _ => return,
+            };
+            let widget_path = ComponentPath(format!("{path}/input[slider]"));
+            let selection = node.as_param.as_ref().map(|p| p.0.clone());
+            let source_column = text("column");
+            let field = text("field").or_else(|| source_column.clone());
+            let min = number("min");
+            let max = number("max");
+            let has_data_range = node.from_source.is_some() && source_column.is_some();
+
             let mut missing: Vec<String> = Vec::new();
             if selection.is_none() {
                 missing.push("as".to_string());
             }
-            if column.is_none() {
+            if field.is_none() {
                 missing.push("column".to_string());
             }
-            if min.is_none() {
-                missing.push("min".to_string());
+            if !has_data_range {
+                if min.is_none() {
+                    missing.push("min".to_string());
+                }
+                if max.is_none() {
+                    missing.push("max".to_string());
+                }
             }
-            if max.is_none() {
-                missing.push("max".to_string());
-            }
-            let (Some(selection), Some(column), Some(min), Some(max)) =
-                (selection, column, min, max)
-            else {
+            if !missing.is_empty() {
                 warnings.push(ParseWarning::IntervalSliderIncomplete {
                     path: widget_path.0,
                     missing,
                 });
+                return;
+            }
+            let (Some(selection), Some(column)) = (selection, field) else {
                 return;
             };
             out.push(IntervalSlider {
                 path: widget_path,
                 selection,
                 column,
+                from: node.from_source.clone(),
+                source_column,
+                filter_by: node.filter_by.as_ref().map(|p| p.0.clone()),
                 label: text("label"),
                 min,
                 max,
                 step: number("step"),
-                // An untouched slider admits its whole declared range.
-                value: number("value").unwrap_or(max),
+                value: number("value"),
+                is_point,
             });
         }
         Component::Plot(node) => {
@@ -4033,14 +4022,9 @@ vconcat:
     #[test]
     fn a_slider_bound_to_a_selection_warns_only_without_select() {
         // Arm 1: WITH `select:` — the vendored athlete-height.yaml shape. The
-        // slider publishes an interval clause into the selection it names,
-        // which is upstream-legal, so no mismatch may be raised.
-        //
-        // Note WHY this arm is quiet, because it is not the rule doing it:
-        // `walk_component` tests `select` before `input`, so this parses as an
-        // interactor and the type checker never visits it. That is pinned
-        // separately in `input_carrying_select_parses_as_an_interactor` —
-        // asserted here so this arm cannot be read as evidence about the rule.
+        // slider parses as an `Input` and publishes an interval clause into the
+        // selection it names, which is upstream-legal, so no mismatch may be
+        // raised.
         let legal = r#"
 params:
   brush: { select: crossfilter }
@@ -4055,8 +4039,7 @@ from: t
             "a slider carrying `select:` publishes a clause — upstream-legal"
         );
 
-        // Arm 2: the SAME spec with `select:` dropped, which is also what
-        // turns it into an `Input` the checker walks. The slider now publishes
+        // Arm 2: the SAME spec with `select:` dropped. The slider now publishes
         // a bare number into a clause list — the genuine mismatch, and the one
         // the deleted rule used to catch.
         let bare = r#"
@@ -4087,17 +4070,11 @@ as: $count
         );
     }
 
-    /// **A node carrying both `input:` and `select:` is an interactor, not an
-    /// input** — `walk_component` tests `select` first.
-    ///
-    /// The reason the vendored `athlete-height.yaml` analyses clean, and the
-    /// reason it always did: its clause-publishing slider is never an `Input`,
-    /// so `check_type_mismatches_in` never classifies it and no rule over
-    /// widget output types can fire on it either way. Pinned because the
-    /// slider-to-selection rule was removed on the stated grounds that it fired
-    /// here, and this is what refutes that.
+    /// **A node carrying both `input:` and `select:` is an input, not an
+    /// interactor** — `walk_component` tests `input` first, giving a slider
+    /// carrying `select: interval` or `select: point` a place on the page.
     #[test]
-    fn input_carrying_select_parses_as_an_interactor() {
+    fn input_carrying_select_parses_as_an_input() {
         let src = r#"
 params:
   brush: { select: crossfilter }
@@ -4109,19 +4086,30 @@ from: t
 "#;
         let out = parse_spec(src, Format::Yaml).expect("parses");
         assert!(
-            matches!(out.spec.root, Some(Component::Interactor(_))),
-            "`select` wins the discriminator: {:?}",
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`input` wins the discriminator: {:?}",
+            out.spec.root
+        );
+
+        let point_src = r#"
+params:
+  brush: { select: single }
+input: slider
+select: point
+as: $brush
+column: batch
+from: t
+"#;
+        let out = parse_spec(point_src, Format::Yaml).expect("select: point parses");
+        assert!(
+            matches!(out.spec.root, Some(Component::Input(_))),
+            "`select: point` parses as an input: {:?}",
             out.spec.root
         );
     }
 
     /// `select:` reclassifies the widget itself, whatever its kind — the unit
     /// the rule above rests on.
-    ///
-    /// Built by hand rather than by parsing, because the parser cannot produce
-    /// this shape today (see `input_carrying_select_parses_as_an_interactor`).
-    /// The classification is asserted anyway: it is what stops the
-    /// discriminator's ordering from being load-bearing for correctness.
     #[test]
     fn select_makes_a_widget_publish_a_selection_whatever_its_kind() {
         let mut options = IndexMap::new();
@@ -4161,9 +4149,7 @@ from: t
     }
 
     /// The vendored, byte-for-byte unmodified upstream spec analyses clean of
-    /// `ParamTypeMismatch`. True before the slider-to-selection rule was
-    /// removed and true after — see
-    /// `input_carrying_select_parses_as_an_interactor` for why.
+    /// `ParamTypeMismatch`.
     #[test]
     fn vendored_athlete_height_raises_no_param_type_mismatch() {
         let source = include_str!("../vendor/mosaic-specs/yaml/athlete-height.yaml");

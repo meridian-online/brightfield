@@ -1,9 +1,12 @@
 //! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
 
-use brightfield_spec::ast::SpecValue;
+use brightfield_spec::ast::{table_named, SpecValue};
 use brightfield_spec::vocab::MarkKind;
-use brightfield_sql::emit::{collect_marks, emit_rows_query, rows_source, RowsAudience};
-use brightfield_sql::ir::SelectionPredicate;
+use brightfield_sql::emit::{
+    collect_marks, emit_rows_query, rows_source, selection_node, RowsAudience,
+};
+use brightfield_sql::ir::{Predicate, SelectionPredicate};
+use brightfield_sql::lower::compile_selection;
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
@@ -54,7 +57,8 @@ const UNMATCHED_TOP: usize = 5;
 fn spec_value_at(array: &dyn duckdb::arrow::array::Array, row: usize) -> Option<SpecValue> {
     use duckdb::arrow::array::{
         BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
-        LargeStringArray, StringArray, UInt16Array, UInt32Array, UInt8Array,
+        LargeStringArray, StringArray, StringViewArray, UInt16Array, UInt32Array, UInt64Array,
+        UInt8Array,
     };
     use duckdb::arrow::datatypes::DataType;
     let any = array.as_any();
@@ -64,6 +68,9 @@ fn spec_value_at(array: &dyn duckdb::arrow::array::Array, row: usize) -> Option<
             .map(|a| SpecValue::String(a.value(row).to_string())),
         DataType::LargeUtf8 => any
             .downcast_ref::<LargeStringArray>()
+            .map(|a| SpecValue::String(a.value(row).to_string())),
+        DataType::Utf8View => any
+            .downcast_ref::<StringViewArray>()
             .map(|a| SpecValue::String(a.value(row).to_string())),
         DataType::Boolean => any
             .downcast_ref::<BooleanArray>()
@@ -89,6 +96,10 @@ fn spec_value_at(array: &dyn duckdb::arrow::array::Array, row: usize) -> Option<
         DataType::UInt32 => any
             .downcast_ref::<UInt32Array>()
             .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::UInt64 => any
+            .downcast_ref::<UInt64Array>()
+            .and_then(|a| i64::try_from(a.value(row)).ok())
+            .map(SpecValue::Integer),
         DataType::Float32 => any
             .downcast_ref::<Float32Array>()
             .map(|a| SpecValue::Float(f64::from(a.value(row)))),
@@ -1181,25 +1192,89 @@ impl Session {
     /// Errors are per-call and never poison the session: a bad column, a
     /// vanished source, or a column type with no `SpecValue` mapping returns
     /// [`EngineError::DistinctFailed`] and the connection stays usable.
-    pub fn distinct_values(
+    /// Compile an input widget's `filterBy` selection into a SQL WHERE predicate
+    /// string, respecting crossfilter self-exclusion for `self_source`. Returns
+    /// `None` when no `filterBy` is set or the selection holds no active clauses.
+    #[must_use]
+    pub fn compiled_filter_sql(
+        &self,
+        filter_by: Option<&str>,
+        self_source: &str,
+    ) -> Option<String> {
+        let name = filter_by?;
+        let sel = selection_node(&self.spec, name)?;
+        let preds: Vec<(String, Predicate)> = self
+            .selection_state
+            .get(name)
+            .map(|contribs| {
+                contribs
+                    .iter()
+                    .map(|(path, pred)| (path.0.clone(), pred.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let compiled = compile_selection(&sel, self_source, &preds);
+        match compiled {
+            Predicate::True => None,
+            other => Some(other.to_string()),
+        }
+    }
+
+    /// Resolve a `from:` source reference (plain table name or `$param` pointing
+    /// to a table name) against the session's current parameter values.
+    #[must_use]
+    pub fn resolve_source_table<'a>(&'a self, from: &'a str) -> &'a str {
+        table_named(from, |name| self.current_params().get(name))
+    }
+
+    /// Read the distinct values of `column` in `source_name`, optionally
+    /// filtered by `filter_by` (sparing `self_source` under crossfilter) and
+    /// unnesting list columns when `unnest` is true.
+    pub fn distinct_values_filtered(
         &self,
         source_name: &str,
         column: &str,
+        filter_by: Option<&str>,
+        self_source: &str,
         cap: usize,
+        unnest: bool,
     ) -> Result<DistinctValues, EngineError> {
+        let resolved_source = self.resolve_source_table(source_name);
         let fail = |reason: String| EngineError::DistinctFailed {
-            source_name: source_name.to_string(),
+            source_name: resolved_source.to_string(),
             column: column.to_string(),
             reason,
         };
-        let src = escape_ident(source_name);
+        let src = escape_ident(resolved_source);
         let col = escape_ident(column);
-        // LIMIT cap+1: one row of headroom is exactly the truncation signal.
-        let sql = format!(
-            "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
-             WHERE \"{col}\" IS NOT NULL ORDER BY value LIMIT {}",
-            cap.saturating_add(1)
-        );
+        let filter_sql = self.compiled_filter_sql(filter_by, self_source);
+        let limit = cap.saturating_add(1);
+        let sql = if unnest {
+            match filter_sql {
+                Some(ref where_clause) => format!(
+                    "SELECT DISTINCT __bf_val AS value FROM \
+                     (SELECT unnest(\"{col}\") AS __bf_val FROM \"{src}\" WHERE ({where_clause})) \
+                     WHERE __bf_val IS NOT NULL ORDER BY value LIMIT {limit}"
+                ),
+                None => format!(
+                    "SELECT DISTINCT __bf_val AS value FROM \
+                     (SELECT unnest(\"{col}\") AS __bf_val FROM \"{src}\") \
+                     WHERE __bf_val IS NOT NULL ORDER BY value LIMIT {limit}"
+                ),
+            }
+        } else {
+            match filter_sql {
+                Some(ref where_clause) => format!(
+                    "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
+                     WHERE \"{col}\" IS NOT NULL AND ({where_clause}) \
+                     ORDER BY value LIMIT {limit}"
+                ),
+                None => format!(
+                    "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
+                     WHERE \"{col}\" IS NOT NULL ORDER BY value LIMIT {limit}"
+                ),
+            }
+        };
         let batches = self
             .query_arrow_raw(&sql)
             .map_err(|e| fail(e.to_string()))?;
@@ -1223,6 +1298,67 @@ impl Session {
             values.truncate(cap);
         }
         Ok(DistinctValues { values, truncated })
+    }
+
+    /// Read the numeric `(min, max)` of `column` in `source_name`, optionally
+    /// filtered by `filter_by` (sparing `self_source` under crossfilter).
+    /// Returns `Ok(None)` when the filtered column has no non-null values.
+    pub fn column_min_max(
+        &self,
+        source_name: &str,
+        column: &str,
+        filter_by: Option<&str>,
+        self_source: &str,
+    ) -> Result<Option<(f64, f64)>, EngineError> {
+        use duckdb::arrow::array::{Array, Float64Array};
+        let resolved_source = self.resolve_source_table(source_name);
+        let src = escape_ident(resolved_source);
+        let col = escape_ident(column);
+        let sql = match self.compiled_filter_sql(filter_by, self_source) {
+            Some(ref where_clause) => format!(
+                "SELECT CAST(MIN(\"{col}\") AS DOUBLE) AS lo, \
+                 CAST(MAX(\"{col}\") AS DOUBLE) AS hi \
+                 FROM \"{src}\" WHERE ({where_clause})"
+            ),
+            None => format!(
+                "SELECT CAST(MIN(\"{col}\") AS DOUBLE) AS lo, \
+                 CAST(MAX(\"{col}\") AS DOUBLE) AS hi \
+                 FROM \"{src}\""
+            ),
+        };
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| EngineError::DistinctFailed {
+                source_name: resolved_source.to_string(),
+                column: column.to_string(),
+                reason: e.to_string(),
+            })?;
+        for batch in &batches {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let lo_col = batch.column(0).as_any().downcast_ref::<Float64Array>();
+            let hi_col = batch.column(1).as_any().downcast_ref::<Float64Array>();
+            if let (Some(lo), Some(hi)) = (lo_col, hi_col) {
+                if !lo.is_null(0) && !hi.is_null(0) {
+                    let a = lo.value(0);
+                    let b = hi.value(0);
+                    if a.is_finite() && b.is_finite() {
+                        return Ok(Some((a, b)));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn distinct_values(
+        &self,
+        source_name: &str,
+        column: &str,
+        cap: usize,
+    ) -> Result<DistinctValues, EngineError> {
+        self.distinct_values_filtered(source_name, column, None, "", cap, false)
     }
 }
 
