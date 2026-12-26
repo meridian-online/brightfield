@@ -538,13 +538,13 @@ deviations:
       - facet-interval.yaml
     conformance_layers_suppressed: [3]
   - id: DEV-0022
-    surface: "nearest interactors — when a hovered row is published"
+    surface: "nearest interactors and table inputs — when a hovered row is published"
     mosaic_behaviour: |
-      Mosaic publishes the row nearest the pointer on each pointer move that changes it, so a sweep across a plot updates every linked view at every row it passes.
+      Mosaic publishes the row nearest the pointer (or the hovered table row) on each pointer move that changes it, so a sweep across a plot or table updates every linked view at every row it passes.
     brightfield_behaviour: |
-      `nearest`, `nearestX` and `nearestY` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot and the value a plain param is set to are Mosaic's.
+      `nearest`, `nearestX`, `nearestY` and `input: table` publish once the pointer is still, and only when the row has changed. The clause, the clearing on leaving the plot or table and the value a plain param is set to are Mosaic's.
     rationale: |
-      A pointer on its way across a chart is not a request to query every linked view. It is the rule the hover readout already keeps.
+      A pointer on its way across a chart or table is not a request to query every linked view. It is the rule the hover readout already keeps.
     affected_specs: []
     conformance_layers_suppressed: [4]
   - id: DEV-0023

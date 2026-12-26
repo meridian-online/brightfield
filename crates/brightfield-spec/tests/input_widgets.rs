@@ -66,8 +66,8 @@ options: [circle, square]
 }
 
 /// Specs using `input: menu`, `input: slider`, `input: search`, or
-/// `input: table` earn no `Unimplemented` warning because all four input kinds
-/// are drawn on the page.
+/// `input: table` earn no `Unimplemented` warning (pinned by
+/// `all_four_input_kinds_parse_without_unimplemented_warning`).
 #[test]
 fn all_four_input_kinds_parse_without_unimplemented_warning() {
     for (name, extra) in [

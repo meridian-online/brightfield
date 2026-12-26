@@ -59,12 +59,22 @@
   brightfield: none
   cause: scale-types
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $y is body_mass
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: parameter-columns
 - layer: 4
-  at: input 2 (menu), choose
-  mosaic: $x is flipper_length
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 2 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: parameter-columns
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: parameter-columns
+- layer: 4
+  at: input 2 (menu), choose, plot 2 mark 1 (dot)
+  mosaic: changed
+  brightfield: as it opened
+  cause: parameter-columns

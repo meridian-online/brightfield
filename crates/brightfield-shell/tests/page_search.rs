@@ -63,7 +63,7 @@ fn mark_rows(app: &mut MeridianApp, mark: usize) -> usize {
 
 /// Typing into an `input: search` box on the page publishes a `Match` clause
 /// (`contains`, case-insensitive), narrows a bound plot, and clearing restores
-/// all rows.
+/// the unfiltered rows.
 #[test]
 fn page_search_draws_types_narrows_plot_and_clears() {
     const SPEC: &str = r#"

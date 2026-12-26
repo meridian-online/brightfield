@@ -1389,6 +1389,7 @@ dependencies = [
  "arrow",
  "brightfield-conformance",
  "brightfield-engine",
+ "brightfield-model",
  "brightfield-render",
  "brightfield-shell",
  "brightfield-spec",

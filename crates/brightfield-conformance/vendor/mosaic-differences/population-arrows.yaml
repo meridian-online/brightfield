@@ -23,8 +23,3 @@
   mosaic: diverging -3.8 to 3.8
   brightfield: none
   cause: common-marks
-- layer: 4
-  at: input 1 (menu), choose
-  mosaic: $bend is false
-  brightfield: no control drawn
-  cause: inputs

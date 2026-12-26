@@ -29,7 +29,7 @@
   brightfield: none
   cause: channel-expressions
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $frame is [-3, 3]
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 2 (lineY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: channel-expressions

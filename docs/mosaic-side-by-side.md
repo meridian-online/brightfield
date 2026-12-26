@@ -42,7 +42,7 @@ The comparison is a crate of its own because it runs `brightfield-shell`, which 
 
 **Plots.** A mark written outside a plot is a plot of its own, as in Mosaic. A plot split by `fx` or `fy` is compared by the values its panels stand for.
 
-**Tables.** Brightfield's window draws no table widget, so each one is a difference.
+**Tables.** Brightfield draws `input: table` widgets on the page and compares their hover selection against Mosaic's captured action.
 
 Pixels, fonts, tick text and layout are not compared.
 

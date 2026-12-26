@@ -14,7 +14,7 @@
   brightfield: linear 0 to 5
   cause: grid-colours
 - layer: 4
-  at: input 1 (menu), choose
-  mosaic: $interp is none
-  brightfield: no control drawn
-  cause: inputs
+  at: input 1 (menu), choose, plot 1 mark 1 (raster)
+  mosaic: changed
+  brightfield: as it opened
+  cause: mark-options
