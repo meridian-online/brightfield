@@ -98,7 +98,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 202 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 205 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -265,6 +265,9 @@ Things the audit saw and left alone:
 | `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: one-pixel rule, hard shadow, the column list with its distribution strips. |
 | `shelf_fallback_settings_card_dark` | `shelf_fallback.rs::the_settings_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_settings_card_light` | `shelf_fallback.rs::the_settings_card_light_matches_its_baseline` | keep | The card turned to settings at its 320 width: a row of each state (auto ring, set dot) inside the card's frame, the foot wrapped to the wider card. |
+| `shelf_dots_sized_by_a_column` | `shelf_label_and_size.rs::dots_sized_by_a_third_column_baseline` | keep | The composed scatter plot (`date` against `temp_max`) with dots sized by `wind` on a square-root scale. |
+| `shelf_label_over_bars` | `shelf_label_and_size.rs::a_value_over_each_bar_baseline` | keep | The composed vertical bar chart of each weather's average `wind` with the rounded figure (`3.67`, `4.6`, `2.9`) standing clear above each bar, including the tallest. |
+| `shelf_label_over_bars_across` | `shelf_label_and_size.rs::a_value_past_each_bar_across_baseline` | keep | The composed horizontal bar chart of each weather's average `wind` with the rounded figure (`2.9`, `4.6`, `3.67`) standing past each bar's right end, including the longest. |
 | `shelf_settings_colour_domain_row_dark` | `shelf_settings_colour.rs::colours_domain_row_dark_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | The same in dark. |
 | `shelf_settings_colour_domain_row_light` | `shelf_settings_colour.rs::colours_domain_row_light_matches_its_baseline` | replace, kept: the row's drawn text and ink are not asserted yet | One row found by typing "dom": "auto · 0 to 10" muted, the auto word, chips and a ring. |
 | `shelf_settings_colour_scale_diverging_dark` | `shelf_settings_colour.rs::colours_scale_row_diverging_dark_matches_its_baseline` | replaced by assertions, PNG removed | The same in dark. |
