@@ -84,6 +84,28 @@ impl FormatKind {
             Self::Date => prefer.date_format.as_deref(),
         }
     }
+
+    /// Whether `specifier` parses as a format of this kind under the spec's own reader: a
+    /// non-empty number format whose type letter is one d3-format names, or a date format carrying
+    /// at least one directive.
+    #[must_use]
+    pub fn accepts(self, specifier: &str) -> bool {
+        use brightfield_spec::ast::SpecValue;
+        use brightfield_spec::layout::{read_tick_format, AxisFormat, TickFormatReading};
+        if specifier.is_empty() {
+            return false;
+        }
+        match (
+            self,
+            read_tick_format(&SpecValue::String(specifier.to_string())),
+        ) {
+            (Self::Number, TickFormatReading::Format(AxisFormat::Number(format))) => {
+                format.names_its_type()
+            }
+            (Self::Date, TickFormatReading::Format(AxisFormat::Date(_))) => true,
+            _ => false,
+        }
+    }
 }
 
 /// One row of the section's format drop-down.
@@ -121,6 +143,19 @@ pub fn offer_for(column: &ColumnFacts, prefer: &Prefer) -> Option<FormatOffer> {
         .as_ref()
         .map(|m| m.max.to_string())
         .or_else(|| column.max.clone());
+    let is_time_only = matches!(
+        crate::chart_kinds::type_base(&column.storage).as_str(),
+        "TIME" | "TIMETZ"
+    );
+    let temporal_max_us = (!is_time_only)
+        .then(|| {
+            column
+                .temporal
+                .as_ref()
+                .and_then(|t| t.distribution.as_ref())
+                .map(|d| d.max_us)
+        })
+        .flatten();
     let offered: &[(&str, &str)] = match kind {
         FormatKind::Number => &NUMBER_FORMATS,
         FormatKind::Date => &DATE_FORMATS,
@@ -131,10 +166,24 @@ pub fn offer_for(column: &ColumnFacts, prefer: &Prefer) -> Option<FormatOffer> {
         current: now.is_none(),
     }];
     for (spec, words) in offered {
-        choices.push(choice(kind, spec, words, example.as_deref(), now));
+        choices.push(choice(
+            kind,
+            spec,
+            words,
+            example.as_deref(),
+            temporal_max_us,
+            now,
+        ));
     }
     if let Some(own) = now.filter(|own| !offered.iter().any(|(spec, _)| spec == own)) {
-        choices.push(choice(kind, own, "your own", example.as_deref(), now));
+        choices.push(choice(
+            kind,
+            own,
+            "your own",
+            example.as_deref(),
+            temporal_max_us,
+            now,
+        ));
     }
     Some(FormatOffer {
         column: column.column.clone(),
@@ -148,9 +197,13 @@ fn choice(
     spec: &str,
     words: &str,
     example: Option<&str>,
+    temporal_max_us: Option<i64>,
     now: Option<&str>,
 ) -> FormatChoice {
-    let printed = example.and_then(|value| print(kind, spec, value));
+    let printed = match (kind, temporal_max_us) {
+        (FormatKind::Date, Some(us)) => DateFormat::parse(spec).ok().map(|f| f.format(us)),
+        _ => example.and_then(|value| print(kind, spec, value)),
+    };
     FormatChoice {
         format: Some(spec.to_string()),
         words: match printed {
@@ -171,11 +224,62 @@ pub fn print(kind: FormatKind, spec: &str, value: &str) -> Option<String> {
         }
         FormatKind::Date => {
             let format = DateFormat::parse(spec).ok()?;
-            // A timestamp prints through its day: the offered formats name no time of day.
-            let day = value.trim().get(..10)?;
-            Some(format.format(iso_date_micros(day)?))
+            Some(format.format(iso_instant_micros(value.trim())?))
         }
     }
+}
+
+/// Parse an ISO date (`YYYY-MM-DD`) or timestamp (`YYYY-MM-DD[ T]HH:MM[:SS[.ffffff]][Z]`) into
+/// epoch microseconds. Returns `None` for strings carrying an unparsed timezone offset or
+/// malformed time fields so timestamp formats fall back to the literal specifier instead of a
+/// fabricated `00:00` (`timestamp_preference_examples_keep_time_of_day`).
+fn iso_instant_micros(value: &str) -> Option<i64> {
+    if value.len() == 10 {
+        return iso_date_micros(value);
+    }
+    let day = iso_date_micros(value.get(..10)?)?;
+    let sep = value.as_bytes().get(10).copied()?;
+    if sep != b' ' && sep != b'T' {
+        return None;
+    }
+    let rest = value
+        .get(11..)?
+        .strip_suffix('Z')
+        .unwrap_or(value.get(11..)?);
+    let (hms, frac) = match rest.split_once('.') {
+        Some((hms, frac)) => (hms, Some(frac)),
+        None => (rest, None),
+    };
+    let mut parts = hms.split(':');
+    let hour: i64 = parts.next()?.parse().ok()?;
+    let minute: i64 = parts.next()?.parse().ok()?;
+    let second: i64 = match parts.next() {
+        Some(s) => s.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let micros: i64 = match frac {
+        None => 0,
+        Some(digits) => {
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let take = digits.len().min(6);
+            let mut scaled: i64 = digits[..take].parse().ok()?;
+            for _ in take..6 {
+                scaled *= 10;
+            }
+            scaled
+        }
+    };
+    let time_us = ((hour * 3600 + minute * 60 + second) * 1_000_000) + micros;
+    day.checked_add(time_us)
 }
 
 /// The window's handle on the format drop-down the Column section draws: the offer it declares
@@ -374,5 +478,80 @@ mod tests {
             print(FormatKind::Number, ",", "0.0000001").as_deref(),
             Some("1e-7")
         );
+    }
+
+    #[test]
+    fn format_kind_accepts_only_valid_specifiers_of_its_kind() {
+        for valid in [",", ",f", ",.2f", "~s", "%", "$,f", "$,.2f", "d"] {
+            assert!(
+                FormatKind::Number.accepts(valid),
+                "{valid} is a number format"
+            );
+            assert!(
+                !FormatKind::Date.accepts(valid),
+                "{valid} is not a date format"
+            );
+        }
+        assert!(
+            !FormatKind::Number.accepts(".2q"),
+            "unknown type letters are rejected"
+        );
+        assert!(!FormatKind::Number.accepts("~~"));
+        assert!(
+            !FormatKind::Number.accepts(""),
+            "empty specifier is rejected"
+        );
+        assert!(!FormatKind::Date.accepts(""), "empty specifier is rejected");
+        for valid in ["%Y-%m-%d", "%d %b %Y", "%b %Y", "%Y"] {
+            assert!(FormatKind::Date.accepts(valid), "{valid} is a date format");
+            assert!(
+                !FormatKind::Number.accepts(valid),
+                "{valid} is not a number format"
+            );
+        }
+    }
+
+    #[test]
+    fn timestamp_preference_examples_keep_time_of_day() {
+        let prefer = Prefer {
+            number_format: None,
+            date_format: Some("%H:%M".into()),
+        };
+        let offer = offer_for(&facts("TIMESTAMP", "2024-03-01 14:05:00"), &prefer).unwrap();
+        let own = offer.choices.last().unwrap();
+        assert_eq!(own.words, "14:05 · your own");
+        assert!(own.current);
+
+        // With an unparseable timezone suffix and no temporal max_us, falls back to the literal
+        // specifier rather than fabricating 00:00.
+        let tz_offer =
+            offer_for(&facts("TIMESTAMPTZ", "2024-03-01 14:05:00+02:00"), &prefer).unwrap();
+        assert_eq!(tz_offer.choices.last().unwrap().words, "%H:%M · your own");
+    }
+
+    #[test]
+    fn time_column_with_temporal_distribution_does_not_fabricate_1970_dates() {
+        let mut col = facts("TIME", "14:05:00");
+        col.temporal = Some(brightfield_engine::profile::TemporalQuantiles {
+            p5: "08:00:00".into(),
+            p25: "10:00:00".into(),
+            median: "12:00:00".into(),
+            p75: "13:00:00".into(),
+            p95: "14:05:00".into(),
+            distribution: Some(brightfield_engine::profile::TemporalDistribution {
+                min_us: 0,
+                max_us: 50_700_000_000, // 14:05:00 since midnight, not Unix epoch
+                bins: [0; brightfield_engine::profile::DISPLAY_BINS],
+            }),
+        });
+        let offer = offer_for(&col, &Prefer::default()).unwrap();
+        for choice in &offer.choices[1..] {
+            assert!(
+                !choice.words.contains("1970"),
+                "TIME column must not format midnight microseconds as 1970: {}",
+                choice.words
+            );
+        }
+        assert_eq!(offer.choices[1].words, "%Y-%m-%d · ISO date");
     }
 }
