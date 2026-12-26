@@ -1884,6 +1884,95 @@ fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file()
     }
 }
 
+/// Reopening a multi-table Protocol that is already in the model pane, when the preview run names
+/// a refused step file and the pane's own open then fails, raises only the Protocol open error
+/// banner: the old pane stays in place without a contradicting refused-access banner beside it.
+#[cfg(unix)]
+#[test]
+fn a_failed_model_reopen_over_the_same_protocol_does_not_raise_a_refused_banner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = input("unreadable-shop-reopen-fail");
+    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n").unwrap();
+    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&folder);
+    assert!(under_way, "the first open ran on a worker: {}", win.said());
+    win.until_opened();
+    let dir = win
+        .app
+        .model_pane()
+        .map(|pane| pane.protocol.dir.clone())
+        .unwrap_or_else(|| panic!("two tables open the model: {}", win.said()));
+    let load = std::fs::read_dir(dir.join("models"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("_load_"))
+        .min()
+        .expect("a load step's file");
+    let step = dir.join("models").join(&load);
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(step.clone());
+    if std::fs::read(&step).is_ok() {
+        return;
+    }
+
+    // Hold the reopen after the worker finishes `own_files::reopen` (which names the refused load
+    // step) and remove `model.ossie.yaml` before landing so `ModelPane::open` fails while the old
+    // pane for `dir` is still open.
+    win.app.hold_worker_opens(true);
+    let (under_way, _) = win.begin(&dir);
+    assert!(under_way, "the reopen ran on a worker: {}", win.said());
+    let began = std::time::Instant::now();
+    while !win.app.worker_open_read() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(120),
+            "the worker reopen did not finish reading in two minutes"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        win.frame();
+    }
+    std::fs::remove_file(dir.join("model.ossie.yaml")).expect("remove model.ossie.yaml");
+    win.app.hold_worker_opens(false);
+    win.until_opened();
+
+    assert_eq!(
+        win.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+        Some(dir),
+        "the existing model pane stays open after the failed reopen: {}",
+        win.said()
+    );
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not open that Protocol"),
+        "the failed reopen raises the Protocol open error banner: {}",
+        win.said()
+    );
+    assert!(
+        win.app.refused().is_empty(),
+        "a failed reopen must not record a refused step file: {:?}",
+        win.app.refused()
+    );
+    assert!(
+        !win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == brightfield_shell::window::REFUSED_TITLE),
+        "a failed reopen must not raise the refused-access banner beside the open error: {}",
+        win.said()
+    );
+}
+
 /// A Protocol made from a file whose source the system refuses still fails to open, but under a
 /// heading for a Protocol, with the refusal said in one sentence rather than the engine's output.
 #[cfg(unix)]

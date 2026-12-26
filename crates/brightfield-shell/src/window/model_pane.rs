@@ -1002,6 +1002,9 @@ impl MeridianApp {
         self.open_model_pane_with(ctx, protocol, runner, full_pass, true);
     }
 
+    /// Open the model pane over `protocol`, returning `true` when [`crate::model_pane::ModelPane::open`]
+    /// put the new pane in place and `false` when it failed and raised the error banner, leaving
+    /// the window's existing document and restriction state untouched.
     pub(super) fn open_model_pane_with(
         &mut self,
         ctx: &egui::Context,
@@ -1010,7 +1013,6 @@ impl MeridianApp {
         full_pass: bool,
         record_open: bool,
     ) -> bool {
-        self.restricted = None;
         let dir = protocol.dir.clone();
         match crate::model_pane::ModelPane::open(protocol, runner) {
             Ok(doc) => {
@@ -2043,5 +2045,141 @@ impl MeridianApp {
     #[must_use]
     pub fn model_pane_run(&self) -> Option<&brightfield_protocol::RunView> {
         self.model.as_ref().and_then(|m| m.last_run.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::window::REFUSED_TITLE;
+
+    const MINIMAL_MODEL: &str = "\
+version: 0.2.0.dev0
+name: shop
+datasets:
+- name: customers
+  source: customers.csv
+  fields:
+  - name: id
+    expression:
+      sql: id
+";
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "brightfield_model_pane_{label}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp protocol dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn empty_own_protocol(dir: &std::path::Path) -> crate::own_files::OwnProtocol {
+        crate::own_files::OwnProtocol {
+            dir: dir.to_path_buf(),
+            sources: Default::default(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn failed_model_pane_reopen_over_same_folder_does_not_raise_refused_step_banner() {
+        let temp = TempDir::new("reopen_refused_fail");
+        let dir = temp.path().to_path_buf();
+        let model_path = dir.join(crate::discovery::MODEL_FILE);
+        std::fs::write(&model_path, MINIMAL_MODEL).expect("write initial model");
+
+        let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+        let ctx = egui::Context::default();
+        let runner = crate::run::Runner::at("/nonexistent/arc");
+
+        assert!(
+            app.open_model_pane_with(&ctx, empty_own_protocol(&dir), runner.clone(), false, false),
+            "initial model pane open succeeds"
+        );
+        assert_eq!(
+            app.model_pane().map(|p| p.protocol.dir.clone()),
+            Some(dir.clone())
+        );
+
+        // Remove the model file on disk so the reopen fails inside `ModelPane::open` even though
+        // the old pane for the exact same folder is still open in the window.
+        std::fs::remove_file(&model_path).expect("remove model file");
+
+        let refused_step = dir.join("models/01_load_customers.sql");
+        app.land_model_pane(
+            &ctx,
+            &dir,
+            Ok(crate::own_files::Reopened {
+                protocol: empty_own_protocol(&dir),
+                refused: Some(refused_step),
+            }),
+            runner,
+            ProtocolOpenTelemetry::Internal,
+        );
+
+        assert_eq!(
+            app.model_pane().map(|p| p.protocol.dir.clone()),
+            Some(dir),
+            "failed reopen leaves the existing model pane in place"
+        );
+        assert!(
+            app.notifications()
+                .iter()
+                .any(|n| n.title == "Could not open that Protocol"),
+            "failed reopen raises the Protocol open error banner"
+        );
+        assert!(
+            app.refused().is_empty(),
+            "failed reopen must not record a refused step file: {:?}",
+            app.refused()
+        );
+        assert!(
+            !app.notifications().iter().any(|n| n.title == REFUSED_TITLE),
+            "failed reopen must not raise the refused-access banner beside the open error"
+        );
+    }
+
+    #[test]
+    fn failed_model_pane_open_preserves_existing_restricted_state() {
+        let temp = TempDir::new("open_fail_restricted");
+        let dir = temp.path();
+        let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+        let ctx = egui::Context::default();
+        let runner = crate::run::Runner::at("/nonexistent/arc");
+
+        let kept = crate::window::Restricted {
+            dir: dir.join("other"),
+            origin: "example.com".to_string(),
+            beyond: None,
+        };
+        app.restricted = Some(kept.clone());
+
+        assert!(
+            !app.open_model_pane_with(&ctx, empty_own_protocol(dir), runner, false, false),
+            "missing model.ossie.yaml fails ModelPane::open"
+        );
+        assert_eq!(
+            app.restricted,
+            Some(kept),
+            "a failed model-pane open must not clear the existing document's restriction state"
+        );
     }
 }
