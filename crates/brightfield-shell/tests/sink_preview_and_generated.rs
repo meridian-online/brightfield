@@ -75,6 +75,7 @@ fn parse_any_generated_accepts_copy_to_and_load_prefixed_sink_models() {
         "COPY orders TO 'exports/by_kind' (FORMAT parquet, PARTITION_BY (kind));\n",
         "LOAD httpfs;\nCOPY orders TO 's3://bucket/orders.parquet' (FORMAT parquet);\n",
         "SET VARIABLE stem = 'a';\nCOPY (\n  SELECT *\n  FROM orders\n) TO 'a.csv';\n",
+        "LOAD spatial;\nSET geometry_always_xy = true;\nCOPY (SELECT * FROM orders) TO 'exports/orders.geojson' (FORMAT gdal, DRIVER 'GeoJSON');\n",
     ] {
         let step = parse_any_generated(
             "export",
@@ -186,6 +187,48 @@ fn a_saved_export_previews_from_the_model_arc_writes_for_it() {
         op(&changed),
         PreviewOp::NotPreviewed(SINK_EDITED.to_string())
     );
+
+    // `write-map` opens with `LOAD spatial;` and `SET geometry_always_xy = true;`
+    // ahead of `COPY ... TO`; it must classify as a sink and preview through arc.
+    let map_args = serde_json::json!({ "path": "exports/sites.geojson", "geometry": "geom" });
+    let map_written = arc::spec::operation_model(&arc::spec::OperationRequest {
+        long_name: "write-map",
+        on: Some("sites"),
+        reads: &serde_json::Map::new(),
+        name: "export_map",
+        arguments: map_args.as_object().expect("an object"),
+        description: None,
+        stage: None,
+        group: None,
+        tags: &[],
+        secrets: &[],
+    })
+    .expect("arc writes write-map model")
+    .model;
+    assert!(is_sink_model(&map_written), "{map_written}");
+    let map_step = parse_generated("export_map", &map_written).expect("write-map reads back");
+    assert!(writes_file(&map_step));
+    let map_protocol = GeneratedProtocol {
+        data: "sites.csv".into(),
+        dir: "/nowhere".into(),
+        root_table: "sites".to_string(),
+        steps: vec![map_step],
+        load_extensions: Vec::new(),
+        extension_pins: ExtensionPins::new(),
+    };
+    let mut map_chain = preview_chain(&map_protocol, "export_map").expect("map step in chain");
+    assert_eq!(map_chain.len(), 1);
+    match map_chain.remove(0).1 {
+        PreviewOp::Sink {
+            destination,
+            output_kind,
+            ..
+        } => {
+            assert_eq!(destination, "exports/sites.geojson");
+            assert_eq!(output_kind, SinkOutputKind::File);
+        }
+        other => panic!("write-map previewed as {other:?}"),
+    }
 }
 
 #[test]

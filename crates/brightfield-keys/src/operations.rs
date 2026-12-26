@@ -123,6 +123,30 @@ fn table_operator(longname: &'static str, label: &'static str, help: &'static st
     )
 }
 
+/// An operation's entry without a keyboard chord (palette-, ribbon-, and
+/// menu-first), used for Publish file-writing operations once every safe
+/// single-key Grid binding is already taken.
+fn unbound_entry(
+    longname: &'static str,
+    label: &'static str,
+    needs: &'static [Requirement],
+    help: &'static str,
+) -> VerbEntry {
+    VerbEntry {
+        longname,
+        label,
+        needs,
+        tier: CommandTier::View,
+        binding_specs: Vec::new(),
+        scope_applicability: vec![Altitude::View],
+        drives: Drives::Navigation,
+        status: VerbStatus::Built,
+        reserved_reason: None,
+        help,
+        scores: None,
+    }
+}
+
 /// An operation's entry: its long name as the verb, what it needs to start,
 /// one key in the grid's context, its help line, and the scores that defend the key.
 fn entry(
@@ -1033,6 +1057,61 @@ fn read_html_table() -> VerbEntry {
     )
 }
 
+// ---- write-xlsx ----
+const WRITE_XLSX_BUILT: bool = false;
+fn write_xlsx() -> VerbEntry {
+    unbound_entry(
+        "write-xlsx",
+        "Write an Excel workbook",
+        NEEDS_TABLE,
+        "Write a table to one sheet of a new Excel workbook",
+    )
+}
+
+// ---- write-xml ----
+const WRITE_XML_BUILT: bool = false;
+fn write_xml() -> VerbEntry {
+    unbound_entry(
+        "write-xml",
+        "Write an XML file",
+        NEEDS_TABLE,
+        "Write a table to an XML file, one element for each row",
+    )
+}
+
+// ---- write-html-table ----
+const WRITE_HTML_TABLE_BUILT: bool = false;
+fn write_html_table() -> VerbEntry {
+    unbound_entry(
+        "write-html-table",
+        "Write an HTML table",
+        NEEDS_TABLE,
+        "Write a table as an HTML table, in a web page of its own or as a fragment",
+    )
+}
+
+// ---- write-feed ----
+const WRITE_FEED_BUILT: bool = false;
+fn write_feed() -> VerbEntry {
+    unbound_entry(
+        "write-feed",
+        "Write an RSS or Atom feed",
+        NEEDS_TABLE,
+        "Write a table as an RSS or Atom feed, one item for each row",
+    )
+}
+
+// ---- write-map ----
+const WRITE_MAP_BUILT: bool = false;
+fn write_map() -> VerbEntry {
+    unbound_entry(
+        "write-map",
+        "Write a map file",
+        NEEDS_TABLE,
+        "Write a table with a geometry column to a map file, such as GeoJSON, GeoPackage or Shapefile",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -1100,6 +1179,11 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_GOOGLE_SHEET_BUILT, read_google_sheet()),
         (READ_XML_BUILT, read_xml()),
         (READ_HTML_TABLE_BUILT, read_html_table()),
+        (WRITE_XLSX_BUILT, write_xlsx()),
+        (WRITE_XML_BUILT, write_xml()),
+        (WRITE_HTML_TABLE_BUILT, write_html_table()),
+        (WRITE_FEED_BUILT, write_feed()),
+        (WRITE_MAP_BUILT, write_map()),
     ]
 }
 
@@ -1122,6 +1206,9 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
         | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
             Some(Stage::Connect)
+        }
+        "write-xlsx" | "write-xml" | "write-html-table" | "write-feed" | "write-map" => {
+            Some(Stage::Publish)
         }
         "join-tables"
         | "append-rows"
@@ -1460,7 +1547,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_STATA_WRITE_BUILT,
             Stage::Publish,
-            protocol_operator(
+            table_operator(
                 "op-stata-write",
                 "Write a Stata file",
                 "Write a table to a Stata data file",
@@ -1469,7 +1556,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_GOOGLE_SHEETS_WRITE_BUILT,
             Stage::Publish,
-            protocol_operator(
+            table_operator(
                 "op-google-sheets-write",
                 "Write to Google Sheets",
                 "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
@@ -1682,6 +1769,11 @@ mod tests {
             "read-google-sheet",
             "read-xml",
             "read-html-table",
+            "write-xlsx",
+            "write-xml",
+            "write-html-table",
+            "write-feed",
+            "write-map",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();
@@ -1689,10 +1781,23 @@ mod tests {
         for (_, entry) in &entries {
             assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);
             assert!(is_operation_verb(entry.longname));
-            assert_eq!(entry.binding_specs.len(), 1, "{}", entry.longname);
-            let scores = entry.scores.as_ref().expect("a bound key has scores");
-            for score in [scores.frequency, scores.mnemonic, scores.convention] {
-                assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+            if operation_stage(entry.longname) == Some(Stage::Publish) {
+                assert!(
+                    entry.binding_specs.is_empty(),
+                    "Publish operation {} stays palette-first (unbound)",
+                    entry.longname
+                );
+                assert!(
+                    entry.scores.is_none(),
+                    "unbound operation {} carries no key scores",
+                    entry.longname
+                );
+            } else {
+                assert_eq!(entry.binding_specs.len(), 1, "{}", entry.longname);
+                let scores = entry.scores.as_ref().expect("a bound key has scores");
+                for score in [scores.frequency, scores.mnemonic, scores.convention] {
+                    assert!((1..=5).contains(&score), "{} score {score}", entry.longname);
+                }
             }
         }
         assert!(!is_operation_verb("filter-rows-at-cursor"));

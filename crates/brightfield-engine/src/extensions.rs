@@ -366,6 +366,8 @@ pub enum StatementKind {
     Load,
     /// `SET VARIABLE`.
     SetVariable,
+    /// `SET <option> = <value>` (such as `SET geometry_always_xy = true`).
+    SetOption,
     /// Any other statement, `COPY <table> FROM` among them.
     Other,
 }
@@ -386,6 +388,8 @@ pub fn statement_kinds(sql: &str) -> Vec<StatementKind> {
                 StatementKind::Load
             } else if is(0, "set") && is(1, "variable") {
                 StatementKind::SetVariable
+            } else if is(0, "set") {
+                StatementKind::SetOption
             } else {
                 copy_to(&span.words).map_or(StatementKind::Other, StatementKind::CopyTo)
             }
@@ -733,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_copy_out_is_read_with_where_it_writes() {
-        use StatementKind::{CopyTo, Load, Other, SetVariable};
+        use StatementKind::{CopyTo, Load, Other, SetOption, SetVariable};
         let to = |path: &str| CopyTo(Some(path.to_string()));
         for (sql, kinds) in [
             ("COPY orders TO 'out.csv' (HEADER);", vec![to("out.csv")]),
@@ -742,6 +746,11 @@ mod tests {
                 "-- COPY a TO 'no'\nLOAD httpfs;\nSET VARIABLE x = 1;\n\
                  COPY (SELECT a AS to, 'TO' FROM (SELECT 1 AS a)) TO 's3://b/k';",
                 vec![Load, SetVariable, to("s3://b/k")],
+            ),
+            (
+                "LOAD spatial;\nSET geometry_always_xy = true;\n\
+                 COPY (SELECT * FROM sites) TO 'exports/sites.geojson' (FORMAT gdal, DRIVER 'GeoJSON');",
+                vec![Load, SetOption, to("exports/sites.geojson")],
             ),
             ("COPY(SELECT 1)TO'az://c/k'", vec![to("az://c/k")]),
             ("COPY t TO (getvariable('p'))", vec![CopyTo(None)]),

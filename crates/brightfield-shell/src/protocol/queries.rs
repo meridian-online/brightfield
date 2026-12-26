@@ -612,9 +612,10 @@ impl ProtocolModel {
         self.edits.apply(step, recorded)
     }
 
-    /// Whether `step` is a file-writing sink step (a generated `COPY ... TO`
-    /// step, or a SQL step whose model writes a file or whose run contract
-    /// produced a file, directory, or remote output).
+    /// Whether `step` is a file-writing or publishing sink step (a generated
+    /// `COPY ... TO` step, a SQL step whose model writes a file or whose run
+    /// contract produced a file, directory, or remote output, or a publishing
+    /// operator in [`crate::preview_writes::is_publisher_op`]).
     #[must_use]
     pub fn is_sink_step(&self, step: &str) -> bool {
         if self.generated.as_ref().is_some_and(|g| {
@@ -622,6 +623,12 @@ impl ProtocolModel {
                 .iter()
                 .any(|s| s.name == step && crate::generated::writes_file(s))
         }) {
+            return true;
+        }
+        if matches!(
+            self.step_seam_kind(step),
+            Some(SeamKind::Op { name, .. }) if crate::preview_writes::is_publisher_op(&name)
+        ) {
             return true;
         }
         if !matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })) {
@@ -2201,5 +2208,154 @@ COPY orders TO 'exports/orders.csv' (HEADER);
         assert!(ran
             .sink_output_summary("build_and_export", None, None)
             .is_some());
+    }
+
+    #[test]
+    fn publisher_operators_report_post_run_sink_output_and_fetchers_do_not() {
+        use crate::protocol::SinkOutputTarget;
+
+        let contract_json = r#"{
+  "contract_version": "b5/1",
+  "run": {
+    "run_id": "run-pub-1",
+    "attempt_id": "run-pub-1",
+    "protocol": { "name": "pub_ops" },
+    "started_at": "2026-12-26T00:00:00Z",
+    "finished_at": "2026-12-26T00:00:01Z",
+    "outcome": "success"
+  },
+  "steps": [
+    {
+      "name": "fetch_raw",
+      "kind": "op",
+      "op_ref": { "name": "http_fetch", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "export_stata",
+      "kind": "op",
+      "op_ref": { "name": "stata_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "pack_bundle",
+      "kind": "op",
+      "op_ref": { "name": "archive_create", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    },
+    {
+      "name": "publish_sheet",
+      "kind": "op",
+      "op_ref": { "name": "google_sheets_write", "version_resolved": "1.0.0" },
+      "status": { "state": "success" }
+    }
+  ],
+  "assets": [
+    {
+      "id": "file:raw/data.csv",
+      "kind": "file",
+      "name": "raw/data.csv",
+      "path": "raw/data.csv",
+      "bytes": 120,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "fetch_raw",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/orders.dta",
+      "kind": "file",
+      "name": "exports/orders.dta",
+      "path": "exports/orders.dta",
+      "bytes": 512,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "export_stata",
+      "consumed_by": []
+    },
+    {
+      "id": "file:exports/bundle.zip",
+      "kind": "file",
+      "name": "exports/bundle.zip",
+      "path": "exports/bundle.zip",
+      "bytes": 256,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "pack_bundle",
+      "consumed_by": []
+    },
+    {
+      "id": "remote:https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "kind": "remote",
+      "name": "https://docs.google.com/spreadsheets/d/abc123/edit#Summary",
+      "path": null,
+      "bytes": null,
+      "row_count": null,
+      "content_hash": null,
+      "produced_by": "publish_sheet",
+      "consumed_by": []
+    }
+  ]
+}"#;
+        let inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        let dir = std::path::Path::new("/tmp/pub_ops");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+
+        // Fetch operators are not publishing sinks.
+        assert!(!model.is_sink_step("fetch_raw"));
+        assert_eq!(
+            model.sink_output_summary("fetch_raw", Some(dir), None),
+            None
+        );
+
+        // Publishing operators report their file or remote output summary after Run.
+        assert!(model.is_sink_step("export_stata"));
+        assert_eq!(
+            model
+                .sink_output_summary("export_stata", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/orders.dta".to_string(),
+                full_path: dir.join("exports/orders.dta"),
+                bytes: Some(512),
+            })
+        );
+
+        assert!(model.is_sink_step("pack_bundle"));
+        assert_eq!(
+            model
+                .sink_output_summary("pack_bundle", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::File {
+                destination: "exports/bundle.zip".to_string(),
+                full_path: dir.join("exports/bundle.zip"),
+                bytes: Some(256),
+            })
+        );
+
+        assert!(model.is_sink_step("publish_sheet"));
+        assert_eq!(
+            model
+                .sink_output_summary("publish_sheet", Some(dir), None)
+                .map(|s| s.target),
+            Some(SinkOutputTarget::Remote {
+                uri: "https://docs.google.com/spreadsheets/d/abc123/edit#Summary".to_string(),
+            })
+        );
+
+        // Preview runs never report post-Run output summaries.
+        let mut preview_inputs =
+            crate::protocol::load_contract_str(contract_json.as_bytes()).expect("contract loads");
+        preview_inputs.run_is_preview = true;
+        let preview = ProtocolModel::new(preview_inputs, Flow::Vertical);
+        assert_eq!(
+            preview.sink_output_summary("export_stata", Some(dir), None),
+            None
+        );
+        assert_eq!(
+            preview.sink_output_summary("publish_sheet", Some(dir), None),
+            None
+        );
     }
 }

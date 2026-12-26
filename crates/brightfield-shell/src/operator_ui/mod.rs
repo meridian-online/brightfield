@@ -13,6 +13,7 @@ pub mod convert_charset;
 pub mod encrypt_column;
 pub mod evtx_read;
 pub mod pdf_read;
+pub mod secret_env;
 pub mod statistics_read;
 
 use std::cell::RefCell;
