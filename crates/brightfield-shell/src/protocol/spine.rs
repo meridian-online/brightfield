@@ -2923,9 +2923,19 @@ steps:
                 !model_header_dimmed(&model),
                 "synthetic Model stage header must stay undimmed under {matching:?}"
             );
+            assert_eq!(
+                model.filter_matches.selector_issue, None,
+                "matching synthetic model query {matching:?} must not emit an unresolved warning"
+            );
         }
 
-        for non_matching in ["stage:shape", "op:splink", "+model", "unknown:foo"] {
+        for non_matching in [
+            "stage:shape",
+            "op:splink",
+            "+model",
+            "stage:model,stage:shape",
+            "unknown:foo",
+        ] {
             model.set_filter_query(non_matching.to_string());
             assert!(
                 model_row_dimmed(&model),
@@ -2936,6 +2946,32 @@ steps:
                 "synthetic Model stage header must dim under {non_matching:?}"
             );
         }
+
+        model.set_filter_query("model +no_such_table+".to_string());
+        assert!(!model_row_dimmed(&model));
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "partial union with missing term must still report unresolved"
+        );
+        model.set_filter_query("stage:model,stage:shape".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Unresolved { .. })
+            ),
+            "empty intersection with synthetic model must still report unresolved"
+        );
+        model.set_filter_query("unknown:foo".to_string());
+        assert!(
+            matches!(
+                model.filter_matches.selector_issue,
+                Some(brightfield_protocol::SelectorIssue::Invalid { .. })
+            ),
+            "syntax error must remain SelectorIssue::Invalid"
+        );
     }
 
     #[test]

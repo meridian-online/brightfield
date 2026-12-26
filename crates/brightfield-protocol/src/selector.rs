@@ -227,6 +227,11 @@ fn parse_clause(raw: &str) -> Result<SelectorClause, SelectorIssue> {
                 message: "Selector \"@\" needs a step or table name.".to_string(),
             });
         }
+        if after_at.starts_with('@') {
+            return Err(SelectorIssue::Invalid {
+                message: format!("Unexpected \"@\" in \"{raw}\"."),
+            });
+        }
         if after_at.starts_with('+')
             || after_at.ends_with('+')
             || leading_digits_plus(after_at).is_some()
@@ -444,6 +449,83 @@ pub fn matches_synthetic_step(raw_query: &str, step_name: &str, stage_label: &st
             })
         }),
     }
+}
+
+/// Reconcile a [`SelectorIssue`] produced against the graph alone when a
+/// Protocol also carries a synthetic Spine step (such as `model` on a
+/// multi-source Protocol).
+///
+/// Syntax errors ([`SelectorIssue::Invalid`]) are returned unchanged. An
+/// [`SelectorIssue::Unresolved`] term is cleared only when its enclosing union
+/// term in `raw_query` satisfies [`matches_synthetic_step`], keeping genuine
+/// missing terms (such as `+missing+` in `model +missing+`) and empty
+/// intersections (such as `stage:model,stage:shape`) reported
+/// (`reconcile_synthetic_step_issue_clears_matched_terms_and_keeps_errors`).
+#[must_use]
+pub fn reconcile_synthetic_step_issue(
+    raw_query: &str,
+    issue: Option<SelectorIssue>,
+    step_name: &str,
+    stage_label: &str,
+) -> Option<SelectorIssue> {
+    let issue = issue?;
+    let SelectorIssue::Unresolved { terms, message } = issue else {
+        return Some(issue);
+    };
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = parse_query(trimmed).ok()?;
+    let matched_union_clauses: BTreeSet<&str> = match parsed {
+        QueryExpr::Substring(_) => {
+            if matches_synthetic_step(trimmed, step_name, stage_label) {
+                return None;
+            }
+            BTreeSet::new()
+        }
+        QueryExpr::Selector(_) => trimmed
+            .split_whitespace()
+            .filter(|union_term| matches_synthetic_step(union_term, step_name, stage_label))
+            .flat_map(|union_term| std::iter::once(union_term).chain(union_term.split(',')))
+            .collect(),
+    };
+    let remaining: Vec<String> = terms
+        .iter()
+        .filter(|term| !matched_union_clauses.contains(term.as_str()))
+        .cloned()
+        .collect();
+    if remaining.is_empty() {
+        return None;
+    }
+    if remaining.len() == terms.len() {
+        return Some(SelectorIssue::Unresolved { terms, message });
+    }
+    let next_message = if remaining.len() == 1 {
+        let only = &remaining[0];
+        parse_query(only)
+            .ok()
+            .and_then(|expr| match expr {
+                QueryExpr::Selector(mut union_terms)
+                    if union_terms.len() == 1 && union_terms[0].len() == 1 =>
+                {
+                    Some(unresolved_clause_message(&union_terms[0].remove(0)))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("Nothing matches \"{only}\"."))
+    } else {
+        let joined = remaining
+            .iter()
+            .map(|t| format!("\"{t}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Unresolved selectors: {joined}.")
+    };
+    Some(SelectorIssue::Unresolved {
+        terms: remaining,
+        message: next_message,
+    })
 }
 
 /// ASCII case-insensitive wildcard matcher supporting `*` (0 or more chars).
@@ -761,9 +843,8 @@ fn add_matched_step(
     }
 }
 
-fn record_steps_for_nodes(
+fn record_producing_steps_for_nodes(
     eval_graph: &AssetGraph,
-    folded: &FoldedGraph,
     nodes: &BTreeSet<AssetId>,
     steps: &mut BTreeSet<StepId>,
 ) {
@@ -777,6 +858,15 @@ fn record_steps_for_nodes(
             steps.insert(s.to_string());
         }
     }
+}
+
+fn record_steps_for_traversed_nodes(
+    eval_graph: &AssetGraph,
+    folded: &FoldedGraph,
+    nodes: &BTreeSet<AssetId>,
+    steps: &mut BTreeSet<StepId>,
+) {
+    record_producing_steps_for_nodes(eval_graph, nodes, steps);
     for (step_id, seam) in &eval_graph.seams {
         let produced_any = eval_graph.nodes.iter().any(|(id, node)| {
             node.step.as_deref() == Some(step_id.as_str())
@@ -1023,8 +1113,19 @@ fn evaluate_clause(
         }
     }
 
-    if !matched.nodes.is_empty() {
-        record_steps_for_nodes(eval_graph, folded, &matched.nodes, &mut matched.steps);
+    // Only node-predicate atoms derive producing steps from `matched.nodes`
+    // before traversal; step-predicate atoms (`Op`, `Step`, `Tag`, `Status`)
+    // already hold the exact seams that matched the atom and must not pull in
+    // unrelated nodeless gates or sibling steps sharing an output node.
+    let is_step_predicate = matches!(
+        clause.atom,
+        SelectorAtom::Op(_)
+            | SelectorAtom::Step(_)
+            | SelectorAtom::Tag(_)
+            | SelectorAtom::Status { .. }
+    );
+    if !is_step_predicate && !matched.nodes.is_empty() {
+        record_producing_steps_for_nodes(eval_graph, &matched.nodes, &mut matched.steps);
     }
 
     if clause.has_traversal() && !seeds.is_empty() {
@@ -1042,7 +1143,7 @@ fn evaluate_clause(
             acc
         };
         matched.nodes = expanded;
-        record_steps_for_nodes(eval_graph, folded, &matched.nodes, &mut matched.steps);
+        record_steps_for_traversed_nodes(eval_graph, folded, &matched.nodes, &mut matched.steps);
     }
 
     matched
@@ -1128,6 +1229,7 @@ mod tests {
             "orders++",
             "@+orders",
             "@orders+",
+            "@@orders",
             "+@orders",
             "1+@orders",
             "+@orders+",
@@ -1178,5 +1280,55 @@ mod tests {
         assert!(!matches_synthetic_step("stage:shape", "model", "Model"));
         assert!(!matches_synthetic_step("op:splink", "model", "Model"));
         assert!(!matches_synthetic_step("unknown:foo", "model", "Model"));
+    }
+
+    #[test]
+    fn reconcile_synthetic_step_issue_clears_matched_terms_and_keeps_errors() {
+        // Exact single-term match clears unresolved issue.
+        let stage_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["stage:model".to_string()],
+            message: "No stage matches \"stage:model\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("stage:model", stage_issue, "model", "Model"),
+            None
+        );
+
+        // Partial union clears matched `model` term and keeps genuinely missing `+missing+`.
+        let union_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["model".to_string(), "+missing+".to_string()],
+            message: "Unresolved selectors: \"model\", \"+missing+\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("model +missing+", union_issue, "model", "Model"),
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["+missing+".to_string()],
+                message: "No step or table matches \"missing\".".to_string(),
+            })
+        );
+
+        // Empty intersection (`stage:model,stage:shape`) is NOT cleared.
+        let inter_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["stage:model".to_string()],
+            message: "No stage matches \"stage:model\".".to_string(),
+        });
+        assert!(matches!(
+            reconcile_synthetic_step_issue(
+                "stage:model,stage:shape",
+                inter_issue,
+                "model",
+                "Model"
+            ),
+            Some(SelectorIssue::Unresolved { .. })
+        ));
+
+        // Syntax errors pass through untouched.
+        let syntax_issue = Some(SelectorIssue::Invalid {
+            message: "Unknown selector \"unknown:\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("unknown:foo", syntax_issue.clone(), "model", "Model"),
+            syntax_issue
+        );
     }
 }

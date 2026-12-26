@@ -524,6 +524,11 @@ pub fn evaluate_filter(
         matched_nodeless_steps.insert(step_id.clone());
         let mut counted_visible: BTreeSet<AssetId> = BTreeSet::new();
         for target_id in nodeless_step_targets(eval_graph, folded, step_id) {
+            if let Some(ref set) = lineage_set {
+                if !set.contains(&target_id) {
+                    continue;
+                }
+            }
             let visible_id = folded.full_to_visible.get(&target_id).unwrap_or(&target_id);
             if folded.graph.nodes.contains_key(visible_id)
                 && counted_visible.insert(visible_id.clone())
@@ -2164,19 +2169,79 @@ steps:
             })
         );
 
-        // Valid nodeless intersections preserve the gate and shield target.
+        // Valid nodeless intersections preserve the gate and shield target:
+        // lineage traversal (`+edgar_gleif.parquet`) attaches its gate, and
+        // `stage:publish` matches `validate` directly.
         let gate_inter = evaluate_filter(
             &full,
             &resting,
             &signals,
             &FilterState {
-                query: "op:finetype_validate,edgar_gleif.parquet".to_string(),
+                query: "+edgar_gleif.parquet,op:finetype_validate".to_string(),
                 ..FilterState::default()
             },
         );
         assert_eq!(gate_inter.selector_issue, None);
         assert!(gate_inter.visible_matches.contains(&sink));
         assert!(gate_inter.matched_shield_targets.contains(&sink));
+
+        let gate_stage_inter = evaluate_filter(
+            &full,
+            &resting,
+            &signals,
+            &FilterState {
+                query: "op:finetype_validate,stage:publish".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(gate_stage_inter.selector_issue, None);
+        assert!(gate_stage_inter.visible_matches.contains(&sink));
+        assert!(gate_stage_inter.matched_shield_targets.contains(&sink));
+
+        // `op:parquet_export` must NOT pull unrelated nodeless gate `validate`
+        // into `selector_matched_steps` or `hidden_match_counts`, and
+        // `op:parquet_export,op:finetype_validate` must report an empty intersection.
+        let pq_export = evaluate_filter(
+            &full,
+            &resting,
+            &signals,
+            &FilterState {
+                query: "op:parquet_export".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(pq_export.selector_issue, None);
+        assert!(pq_export.visible_matches.contains(&sink));
+        assert!(
+            !pq_export
+                .selector_matched_steps
+                .as_ref()
+                .is_some_and(|s| s.contains("validate")),
+            "op:parquet_export must not pull nodeless gate validate into matched steps"
+        );
+        assert_eq!(
+            pq_export.hidden_match_counts.get(&sink).copied(),
+            None,
+            "op:parquet_export must not add a spurious hidden-match pill on sink"
+        );
+        let disjoint_ops = evaluate_filter(
+            &full,
+            &resting,
+            &signals,
+            &FilterState {
+                query: "op:parquet_export,op:finetype_validate".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(disjoint_ops.visible_matches.is_empty());
+        assert!(disjoint_ops.matched_shield_targets.is_empty());
+        assert_eq!(
+            disjoint_ops.selector_issue,
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["op:parquet_export,op:finetype_validate".to_string()],
+                message: "Nothing matches \"op:parquet_export,op:finetype_validate\".".to_string(),
+            })
+        );
 
         // Disjoint nodeless intersection reports unresolved cleanly.
         let gate_miss = evaluate_filter(
@@ -2389,7 +2454,8 @@ steps:
             one_item_warnings: &one_item_warnings,
         };
 
-        // Bare `step:append_target` highlights mutated `target` (not `src` or `sibling`)
+        // Bare `step:append_target` highlights mutated `target` (not `src` or `sibling`),
+        // records `append_target` in `matched_nodeless_edge_steps` (not `matched_edge_steps`),
         // and keeps `src -> target` edge full ink while dimming `src -> sibling`.
         let bare = evaluate_filter(
             &full,
@@ -2404,7 +2470,10 @@ steps:
         assert!(bare.visible_matches.contains(&target));
         assert!(!bare.visible_matches.contains(&src));
         assert!(!bare.visible_matches.contains(&sibling));
+        assert!(bare.matched_nodeless_edge_steps.contains("append_target"));
+        assert!(!bare.matched_edge_steps.contains("append_target"));
         assert!(!bare.is_edge_dimmed(&src, &target, &["append_target".to_string()], false));
+        assert!(bare.is_edge_dimmed(&src, &sibling, &["append_target".to_string()], false));
         assert!(bare.is_edge_dimmed(&src, &sibling, &["use_src".to_string()], false));
 
         // `append_target+` traverses downstream from `target` (`target`, `after_target`)
@@ -2440,5 +2509,125 @@ steps:
         assert!(up.visible_matches.contains(&src));
         assert!(!up.visible_matches.contains(&sibling));
         assert!(!up.visible_matches.contains(&after_target));
+
+        // When `src` lives in a collapsed Acquire stage band and `target` in an
+        // open Shape band, `topological_stage_bands` keeps `append_target` in
+        // `target`'s band so `acquire_tile -> target` retains `via = append_target`
+        // and stays full ink under `step:append_target`, while `warnings_only`
+        // does not light up the unrelated collapsed Acquire tile.
+        let mut cross_stage = full.clone();
+        cross_stage.seams.get_mut("make_src").unwrap().stage = Some("acquire".to_string());
+        cross_stage.seams.get_mut("use_src").unwrap().stage = Some("acquire".to_string());
+        let mut cross_fold_state = FoldState::default_for(&cross_stage, &input);
+        let init_folded = fold_graph(&cross_stage, &input, &cross_fold_state);
+        let acquire_band_id = init_folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        cross_fold_state.open_stages.remove(&acquire_band_id);
+        let cross_folded = fold_graph(&cross_stage, &input, &cross_fold_state);
+        assert!(
+            cross_folded
+                .graph
+                .edges
+                .iter()
+                .any(|e| e.from == acquire_band_id
+                    && e.to == target
+                    && e.via.as_deref() == Some("append_target")),
+            "collapsed Acquire -> open Shape edge must retain via=append_target: {:?}",
+            cross_folded.graph.edges
+        );
+        let cross_step = evaluate_filter(
+            &cross_stage,
+            &cross_folded,
+            &signals,
+            &FilterState {
+                query: "step:append_target".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(cross_step.visible_matches.contains(&target));
+        assert!(!cross_step.visible_matches.contains(&acquire_band_id));
+        assert!(!cross_step.is_edge_dimmed(
+            &acquire_band_id,
+            &target,
+            &["append_target".to_string()],
+            false
+        ));
+        let mut warn_append = BTreeSet::new();
+        warn_append.insert("append_target".to_string());
+        let warn_signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warn_append,
+            one_item_warnings: &one_item_warnings,
+        };
+        let cross_warn = evaluate_filter(
+            &cross_stage,
+            &cross_folded,
+            &warn_signals,
+            &FilterState {
+                warnings_only: true,
+                ..FilterState::default()
+            },
+        );
+        assert!(cross_warn.visible_matches.contains(&target));
+        assert!(
+            !cross_warn.visible_matches.contains(&acquire_band_id),
+            "warning on Shape mutation step must not light up collapsed Acquire tile"
+        );
+
+        // Multi-target nodeless mutation step under `lineage_anchor` focused on
+        // `target` must NOT highlight an out-of-lineage second mutated table `target_b`.
+        let mut two_target = full.clone();
+        let src_b = "asset.mut_demo.src_b".to_string();
+        let target_b = "asset.mut_demo.target_b".to_string();
+        two_target
+            .nodes
+            .insert(src_b.clone(), make_table(&src_b, "src_b", "make_src_b"));
+        two_target.nodes.insert(
+            target_b.clone(),
+            make_table(&target_b, "target_b", "make_target_b"),
+        );
+        two_target
+            .seams
+            .insert("make_src_b".to_string(), make_seam("make_src_b", 5));
+        two_target
+            .seams
+            .insert("make_target_b".to_string(), make_seam("make_target_b", 6));
+        two_target.edges.push(Edge {
+            from: src_b.clone(),
+            to: target_b.clone(),
+            via: Some("append_target".to_string()),
+            shield: false,
+        });
+        let two_folded = fold_graph(
+            &two_target,
+            &input,
+            &FoldState::default_for(&two_target, &input),
+        );
+        let lin_scoped = evaluate_filter(
+            &two_target,
+            &two_folded,
+            &signals,
+            &FilterState {
+                query: "step:append_target".to_string(),
+                lineage_anchor: Some(target.clone()),
+                lineage_dir: Some(LineageDirection::Both),
+                ..FilterState::default()
+            },
+        );
+        assert!(lin_scoped.visible_matches.contains(&target));
+        assert!(
+            !lin_scoped.visible_matches.contains(&target_b),
+            "out-of-lineage second target_b must stay dimmed under lineage_anchor on target"
+        );
+        assert!(
+            lin_scoped.is_edge_dimmed(&src_b, &target_b, &["append_target".to_string()], false),
+            "edge into out-of-lineage target_b must dim"
+        );
     }
 }
