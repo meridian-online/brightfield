@@ -1019,7 +1019,7 @@ pub fn outcome_word(outcome: Outcome) -> &'static str {
 /// through arc's reading ([`arc::spec::read_protocol`] and
 /// [`brightfield_protocol::build_graph_from_reading_unmarked`]), so a start
 /// that ships inside the binary, an in-memory one-step Protocol, and a
-/// manifest read off disk all derive their graph from arc's single SQL reader.
+/// manifest read off disk derive their graph from arc's SQL reader.
 fn inputs_from(
     manifest: &brightfield_protocol::Manifest,
     sources: &BTreeMap<StepId, Result<String, String>>,
