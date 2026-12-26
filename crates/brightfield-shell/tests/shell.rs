@@ -272,6 +272,7 @@ mod plot_frame;
 mod point_map_kind;
 mod predicate_readout;
 mod preferences;
+mod preview_connections;
 mod protocol_contract;
 mod protocol_filter_bar;
 mod protocol_panels;

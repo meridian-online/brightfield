@@ -875,9 +875,9 @@ pub(super) fn draw_unheld_pane(
         | UnheldGrid::Running
         | UnheldGrid::Unread(_)
         | UnheldGrid::UnsavedOperator => empty,
-        // The preview waits for the analyst's Run, which the pane offers: the window's own run
-        // of the folder as it stands, asking for the missing secrets first.
-        UnheldGrid::NeedsSecrets => empty.with_next(
+        // The preview waits for the explorer's Run, which the pane offers: the window's own run
+        // of the folder as it stands, asking for any missing secrets first.
+        UnheldGrid::NeedsSecrets | UnheldGrid::ReadsServer(_) => empty.with_next(
             brightfield_workbench::subject::Affordance::open("Run", RUN_IN_FULL_ACTION),
         ),
         UnheldGrid::Failed(_) => empty
@@ -922,6 +922,8 @@ pub(super) enum UnheldGrid {
     Failed(String),
     /// A step the node stands on reads a secret, so no preview runs it; Run does.
     NeedsSecrets,
+    /// A step the node stands on reaches a server database, so no preview runs it; Run does.
+    ReadsServer(String),
     /// The node is a table of a Protocol Brightfield did not make, and no run
     /// of that Protocol has made it.
     NotRun,
@@ -968,6 +970,7 @@ impl UnheldGrid {
         match self {
             Self::Running => crate::node_preview::running_preview(label),
             Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string(),
+            Self::ReadsServer(connection) => format!("Reads {connection}. Click Run."),
             Self::NoRows
             | Self::NotRun
             | Self::Untrusted
@@ -989,6 +992,9 @@ impl UnheldGrid {
             }
             Self::Failed(why) | Self::Unread(why) => why,
             Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW_BODY,
+            Self::ReadsServer(_) => {
+                "Previews never contact a database server. Run the Protocol to load these rows."
+            }
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,

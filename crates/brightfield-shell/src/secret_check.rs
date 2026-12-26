@@ -169,29 +169,55 @@ pub fn check_runnable(runner: &Runner, dir: &Path) -> Result<CheckReport, String
     }
 }
 
-/// **Whether a preview run of the Protocol in `dir` would run a step that reads a secret.**
-///
-/// A Protocol that declares no secret answers `false` without starting anything. Otherwise
-/// `arc secrets check --runnable --json` says which secrets the steps `arc run` would execute
-/// read; any at all, supplied or not, and the preview waits for the analyst's Run. A check that
-/// cannot answer answers `true`: a preview that may read a secret is not started.
+/// **Whether a full run of the Protocol in `dir` as it stands would run a step that reads a
+/// secret.** Used by callers that run `dir` directly without preview stripping (such as the model
+/// pane's [`crate::model_pane::ModelPane::run_whole`]).
 #[must_use]
-pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
+pub(crate) fn whole_run_needs_secrets(runner: &Runner, dir: &Path) -> bool {
     if !declares_secrets(dir) {
         return false;
     }
     check_runnable(runner, dir).map_or(true, |report| !report.secrets.is_empty())
 }
 
+/// **Whether a preview run of the Protocol in `dir` would run a step that reads a secret**, asked
+/// of the manifest that is left after leaving out server connections, server-reaching steps,
+/// database writes, and file writes.
+///
+/// A Protocol that declares no secret answers `false` without starting anything. When the
+/// remaining preview manifest declares no secrets (for example when the only secrets belonged to a
+/// server connection the preview leaves out), answers `false` without starting `arc`. Otherwise
+/// `arc secrets check --runnable --json` runs on what is left; any secret at all, supplied or not,
+/// defers the preview to the analyst's Run. A check that cannot answer answers `true` unless the
+/// preview itself would not run.
+#[must_use]
+pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
+    if !declares_secrets(dir) {
+        return false;
+    }
+    match crate::preview_writes::preview_manifest_needs_secrets(runner, dir) {
+        Some(needs) => needs,
+        None => check_runnable(runner, dir).map_or(true, |report| !report.secrets.is_empty()),
+    }
+}
+
 /// **Whether a sample of a node standing on `needs` would run a step that reads a secret**, read
-/// off the manifest alone: a step the node needs, by its name or a file it writes (every step
-/// when nothing is known of the node), that consumes a declared secret, or a hook, connection or
-/// notification, which every run reads. A sample runs in a fresh copy, so none
-/// of its steps is skipped as fresh.
+/// off the manifest left after leaving out server connections, server-reaching steps, database
+/// writes, and remote file writes: a step the node needs, by its name or a file it writes (every
+/// step when nothing is known of the node), that consumes a declared secret, or a hook, connection
+/// or notification, which every run reads. A sample runs in a fresh copy, so none of its steps is
+/// skipped as fresh.
 #[must_use]
 pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -> bool {
-    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+    let Ok(original) = arc::spec::Manifest::load(dir) else {
         return false;
+    };
+    let manifest = match crate::preview_writes::copy_manifest_yaml(dir) {
+        Ok(Some(yaml)) => match arc::spec::Manifest::from_yaml_str(&yaml) {
+            Ok(stripped) => stripped,
+            Err(_) => return true,
+        },
+        Ok(None) | Err(_) => original,
     };
     let Ok(declared) = arc::spec::required_secrets(&manifest) else {
         return true;

@@ -1520,7 +1520,7 @@ impl ModelPane {
         // The model window's run hands `arc` no secret, so a step that reads one waits for the
         // Protocol window's Run, which asks for it. Asked after the silver steps are written, so
         // it reads the steps this run would execute.
-        if crate::secret_check::preview_needs_secrets(&self.runner, &self.protocol.dir) {
+        if crate::secret_check::whole_run_needs_secrets(&self.runner, &self.protocol.dir) {
             return Err(MODEL_RUN_NEEDS_SECRETS.to_string());
         }
         // This run is the one the edit was owed, so it measures the joins afterwards as that run

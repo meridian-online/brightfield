@@ -1775,7 +1775,10 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
     let db = std::path::absolute(&db).unwrap_or(db);
     if let Some(map) = manifest.as_mapping_mut() {
         map.insert("db".into(), db.to_string_lossy().into_owned().into());
+        // Hooks belong to full runs, not to a loads-only reload preview.
+        map.remove("hooks");
     }
+    crate::preview_connections::without_servers(&mut manifest);
     let scratch =
         tempfile::tempdir().map_err(|e| format!("Could not create a temporary folder: {e}"))?;
     for file in &files {
