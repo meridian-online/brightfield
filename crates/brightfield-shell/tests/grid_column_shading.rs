@@ -11,8 +11,8 @@ use brightfield_shell::column_header::{
     column_header_frame, draw_column_band_with_role, CategoryBarKind, ColumnBandFacts, GridDensity,
 };
 use brightfield_shell::data_grid::{
-    is_known_sentinel, show_table_sized, CellInk, CellText, ColumnRoleWash, ColumnRoles,
-    ColumnTypeFamily, ColumnWidths, GridColumn, HeaderStyle, RowSource, SetWidths, TableOptions,
+    is_known_sentinel, show_table_sized, CellInk, CellText, ColumnKind, ColumnRoleWash,
+    ColumnRoles, ColumnWidths, GridColumn, HeaderStyle, RowSource, SetWidths, TableOptions,
 };
 use brightfield_shell::design::Mode;
 use brightfield_shell::grid_shading::resolve_column_wash_for_row;
@@ -126,9 +126,9 @@ fn cells_take_storage_type_ink_and_resting_wash_in_light_and_dark() {
             .column_shading_named("opened")
             .expect("opened column shading");
 
-        assert_eq!(num_col.family, ColumnTypeFamily::Numeric);
-        assert_eq!(text_col.family, ColumnTypeFamily::Text);
-        assert_eq!(temp_col.family, ColumnTypeFamily::Temporal);
+        assert_eq!(num_col.kind, Some(ColumnKind::Number));
+        assert_eq!(text_col.kind, Some(ColumnKind::Words));
+        assert_eq!(temp_col.kind, Some(ColumnKind::DateTime));
 
         assert_eq!(num_col.wash, Some(chrome::colour(shade.numeric_wash)));
         assert_eq!(text_col.wash, Some(chrome::colour(shade.text_wash)));
@@ -178,12 +178,7 @@ fn cells_take_storage_type_ink_and_resting_wash_in_light_and_dark() {
         let temp_row1 = drawn.cell_shading_at(1, 2).expect("row 1 opened cell");
         assert_eq!(
             num_row1.wash,
-            resolve_column_wash_for_row(
-                ColumnTypeFamily::Numeric,
-                ColumnRoleWash::None,
-                true,
-                mode
-            )
+            resolve_column_wash_for_row(Some(ColumnKind::Number), ColumnRoleWash::None, true, mode)
         );
         assert_ne!(
             num_cell.wash, num_row1.wash,

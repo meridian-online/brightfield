@@ -154,18 +154,20 @@ use crate::column_header::{
     band_content_width, column_header_frame, draw_column_band_with_role, format_value,
     ColumnBandDrawn, ColumnBandFacts, ColumnHeaderFrame, GridDensity,
 };
+use crate::column_mark::{kind_for_data_type, kind_for_facts, kind_for_storage};
 use crate::design::Mode;
 use crate::grid_foot::{foot_band, FOOT_BAND_HEIGHT};
 use crate::grid_shading::{
-    derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row, sentinel_pill_fill,
-    CellValidatorCache,
+    cell_ink_for_kind, derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row,
+    sentinel_pill_fill, CellValidatorCache,
 };
 pub use crate::grid_shading::{
     is_known_sentinel, resolve_cell_ink, resolve_column_wash, resolve_header_bar, CellShadingDrawn,
-    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn, ColumnTypeFamily,
+    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn,
 };
 use crate::pipeline::LiveDashboard;
 use crate::representation::{format_cell, Representation};
+pub use meridian_design::semantic::ColumnKind;
 
 // ---------------------------------------------------------------------------
 // Cell chrome — the table-scope typography and geometry.
@@ -264,6 +266,8 @@ pub enum CellInk {
     Text,
     /// Temporal storage column value (`column_shading.temporal_ink`).
     Temporal,
+    /// Place column value (`column_shading.place_ink`).
+    Place,
     /// Known literal sentinel token (`\N`, `NA`, `N/A`, `NULL`, `null`,
     /// `None`, `NaN`), rendered in `sentinel_ink` over a `sentinel_fill` pill.
     Sentinel,
@@ -347,6 +351,17 @@ impl CellText {
         Self {
             text: text.into(),
             ink: CellInk::Temporal,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Place column kind ink.
+    #[must_use]
+    pub fn place(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Place,
             exact: None,
             invalid: false,
         }
@@ -1451,22 +1466,18 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
         }
         let at = self.cursor_at();
         let col_shading = self.source.columns().get(cell.col_nr).map(|c| {
+            let facts = self.header.facts().and_then(|f| f.get(&c.name));
             let storage = c
                 .storage
                 .as_deref()
-                .or_else(|| {
-                    self.header
-                        .facts()
-                        .and_then(|f| f.get(&c.name))
-                        .map(|f| f.storage.as_str())
-                })
+                .or_else(|| facts.map(|f| f.storage.as_str()))
                 .map(str::to_owned);
-            let family = ColumnTypeFamily::from_storage(storage.as_deref());
+            let kind = facts.map_or_else(|| kind_for_storage(storage.as_deref()), kind_for_facts);
             let role = self
                 .column_roles
                 .and_then(|r| r.get(&c.name).copied())
                 .unwrap_or(ColumnRoleWash::None);
-            (c.name.clone(), storage, family, role)
+            (c.name.clone(), storage, kind, role)
         });
         let row_ground = self
             .drawn
@@ -1474,16 +1485,15 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             .get(&cell.row_nr)
             .copied()
             .unwrap_or(RowGround::Plain);
-        // Resting storage-type wash or active Source/Filtered/Preview role
-        // wash, painted over plain and striped rows (with a subtle striped
-        // tint on odd rows so zebra striping stays visible) while preserving
-        // row selection, hover, and cursor row highlights.
+        // Resting kind wash or active Source/Filtered/Preview role wash,
+        // painted over plain and striped rows (with a subtle striped tint on
+        // odd rows so zebra striping stays visible) while preserving row
+        // selection, hover, and cursor row highlights.
         let mut painted_wash = None;
-        if let Some((_, _, family, role)) = &col_shading {
+        if let Some((_, _, kind, role)) = &col_shading {
             if matches!(row_ground, RowGround::Plain | RowGround::Stripe) {
                 let striped = row_ground == RowGround::Stripe;
-                if let Some(wash) = resolve_column_wash_for_row(*family, *role, striped, self.mode)
-                {
+                if let Some(wash) = resolve_column_wash_for_row(*kind, *role, striped, self.mode) {
                     ui.painter().rect_filled(rect, 0.0, wash);
                     painted_wash = Some(wash);
                 }
@@ -1520,7 +1530,19 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 }
             }
         }
-        if let Some(value) = value {
+        if let Some(mut value) = value {
+            // Upgrade storage-level cell ink to the column's resolved semantic
+            // kind (for example Place for latitude/longitude/city or DateTime
+            // for a labelled date string), leaving NULL, sentinels, and
+            // secondary inks untouched.
+            if let Some((_, _, Some(kind), _)) = &col_shading {
+                if !matches!(
+                    value.ink,
+                    CellInk::Muted | CellInk::Sentinel | CellInk::Secondary
+                ) {
+                    value.ink = cell_ink_for_kind(Some(*kind));
+                }
+            }
             let (ink_colour, italic, sentinel_pill) = self.cell_content(ui, cell.col_nr, &value);
             if ui.clip_rect().intersect(rect).area() > 0.0 {
                 self.drawn.cell_shading.push(CellShadingDrawn {
@@ -1571,19 +1593,17 @@ impl MeridianTableDelegate<'_> {
             .column_roles
             .and_then(|r| r.get(&name).copied())
             .unwrap_or(ColumnRoleWash::None);
-        let storage_for_family = col_storage.as_deref().or_else(|| {
-            self.header
-                .facts()
-                .and_then(|f| f.get(&name))
-                .map(|f| f.storage.as_str())
-        });
-        let family = ColumnTypeFamily::from_storage(storage_for_family);
-        let header_wash = resolve_column_wash(family, role, self.mode);
-        let header_bar = resolve_header_bar(family, role, self.mode);
+        let col_facts = self.header.facts().and_then(|f| f.get(&name));
+        let storage_for_kind = col_storage
+            .as_deref()
+            .or_else(|| col_facts.map(|f| f.storage.as_str()));
+        let kind = col_facts.map_or_else(|| kind_for_storage(storage_for_kind), kind_for_facts);
+        let header_wash = resolve_column_wash(kind, role, self.mode);
+        let header_bar = resolve_header_bar(kind, role, self.mode);
         self.drawn.column_shading.push(ColumnShadingDrawn {
             column: cell.col_range.start,
             name: name.clone(),
-            family,
+            kind,
             role,
             wash: header_wash,
             header_bar,
@@ -1881,9 +1901,9 @@ pub(crate) fn tabulate(
             Look::of(field.data_type(), shown.get(field.name()))
         })
         .collect();
-    let families: Vec<ColumnTypeFamily> = kept
+    let kinds: Vec<Option<ColumnKind>> = kept
         .iter()
-        .map(|&at| ColumnTypeFamily::from_data_type(schema.field(at).data_type()))
+        .map(|&at| kind_for_data_type(schema.field(at).data_type()))
         .collect();
     // A unit is named only over cells printed by the representation: a column read as text
     // (a preview of the file as it was written) shows its cells as the file wrote them.
@@ -1919,10 +1939,10 @@ pub(crate) fn tabulate(
             let cells: Vec<CellText> = as_text
                 .iter()
                 .zip(&looks)
-                .zip(&families)
-                .map(|((col, look), family)| match col {
+                .zip(&kinds)
+                .map(|((col, look), kind)| match col {
                     Some(col) if col.is_null(row) => CellText::muted("NULL"),
-                    Some(col) => look.cell(col.value(row), *family),
+                    Some(col) => look.cell(col.value(row), *kind),
                     // A column whose type would not cast to text — display
                     // its absence honestly rather than guessing at bytes.
                     None => CellText::muted("?"),
@@ -1971,7 +1991,7 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn cell(&self, cast: &str, family: ColumnTypeFamily) -> CellText {
+    fn cell(&self, cast: &str, kind: Option<ColumnKind>) -> CellText {
         let mut cell = match self {
             Self::Fractional => number_cell(cast),
             Self::Number(rep) => represented_cell(cast, |v| {
@@ -1995,7 +2015,7 @@ impl<'a> Look<'a> {
         cell.ink = if is_known_sentinel(cast) {
             CellInk::Sentinel
         } else {
-            family.cell_ink()
+            cell_ink_for_kind(kind)
         };
         cell
     }
@@ -5456,7 +5476,7 @@ mod tests {
                 ..Representation::default()
             };
             Look::Number(&rep)
-                .cell(stored, ColumnTypeFamily::Numeric)
+                .cell(stored, Some(ColumnKind::Number))
                 .text
         };
         assert_eq!(printed(".1%", "0.011000000000000001"), "1.1%");

@@ -47,12 +47,14 @@ use brightfield_engine::{Bars, ColumnMoments};
 use brightfield_workbench::chrome;
 
 use crate::column_explorer::is_known_sentinel;
-use crate::design::Mode;
-use crate::grid_shading::{
-    resolve_column_wash, resolve_header_bar, ColumnRoleWash, ColumnTypeFamily,
+use crate::column_mark::{
+    top_share_remainder_fill, ColumnInks, ColumnMark, ColumnMarkDrawn, MarkPaint, MarkShape,
 };
+use crate::design::Mode;
+use crate::grid_shading::{resolve_column_wash, resolve_header_bar, ColumnRoleWash};
 use crate::one_step::ColumnFacts;
 use crate::text_ink;
+use meridian_design::semantic::ColumnKind;
 
 // ---------------------------------------------------------------------------
 // The two densities.
@@ -221,9 +223,9 @@ const RUG_ALPHA_FLOOR: f32 = 0.12;
 // ---------------------------------------------------------------------------
 
 /// The height of the top accent or active role bar painted along the top edge
-/// of each header band cell. Fits inside [`INSET_Y`] so it does not change the
-/// band's summed extent.
-const HEADER_BAR_HEIGHT: f32 = spacing::SPACE_1;
+/// of each header band cell (3 pt, matching the design guideline). Fits inside
+/// [`INSET_Y`] (4 pt) so it does not change the band's summed extent.
+const HEADER_BAR_HEIGHT: f32 = 3.0;
 
 /// Minimum share (1 in 20 = 5%) for a categorical column's leading value to
 /// render as a top-value proportion bar rather than a cardinality bar,
@@ -659,6 +661,8 @@ pub struct ColumnBandDrawn {
     pub name: String,
     /// The Tabler icon name of the FineType glyph painted before the column name.
     pub glyph: String,
+    /// The shared column mark painted for this header cell.
+    pub mark: ColumnMarkDrawn,
     /// The density this cell drew at.
     pub density: GridDensity,
     /// The catalogue title naming the column's type, at the compact density,
@@ -1035,14 +1039,16 @@ pub fn draw_column_band_with_role(
     role: ColumnRoleWash,
     frame: &ColumnHeaderFrame,
 ) -> ColumnBandDrawn {
-    let family = ColumnTypeFamily::from_storage(Some(&facts.storage));
-    if let Some(wash) = resolve_column_wash(family, role, frame.mode) {
+    let mark = ColumnMark::from_facts_with_label(facts, frame.name_of(facts));
+    let kind = mark.kind;
+    let inks = mark.inks(frame.mode);
+    if let Some(wash) = resolve_column_wash(kind, role, frame.mode) {
         painter.rect_filled(cell, 0.0, wash);
     } else {
         painter.rect_filled(cell, 0.0, frame.fill);
         painter.rect_filled(cell, 0.0, frame.tint(tint));
     }
-    let header_bar = resolve_header_bar(family, role, frame.mode).map(|colour| {
+    let header_bar = resolve_header_bar(kind, role, frame.mode).map(|colour| {
         let rect =
             egui::Rect::from_min_size(cell.left_top(), egui::vec2(cell.width(), HEADER_BAR_HEIGHT));
         painter.rect_filled(rect, 0.0, colour);
@@ -1060,27 +1066,18 @@ pub fn draw_column_band_with_role(
     let inner = cell.shrink2(egui::vec2(INSET_X, INSET_Y));
     let mut y = inner.top();
 
-    // 1. The glyph and the name.
-    let glyph = glyph_for(facts);
-    let icon_size = control::ICON_XS.min(inner.width().max(0.0));
-    let mut text_left = inner.left();
-    let mut glyph_rect = None;
-    if icon_size > 0.0 {
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(inner.left(), y + (NAME_ROW - icon_size) / 2.0),
-            egui::vec2(icon_size, icon_size),
-        );
-        glyph.paint(painter, rect, frame.glyph);
-        text_left = rect.right() + spacing::SPACE_3;
-        glyph_rect = Some(rect);
-    }
-    let name_rect = painter.text(
-        egui::pos2(text_left, y + NAME_ROW / 2.0),
-        egui::Align2::LEFT_CENTER,
-        frame.name_of(facts),
-        name_font(),
-        frame.name,
+    // 1. The glyph and the name, painted through the shared ColumnMark component.
+    let name_slot = egui::Rect::from_min_size(
+        egui::pos2(inner.left(), y),
+        egui::vec2(inner.width().max(0.0), NAME_ROW),
     );
+    let mark_drawn = mark.paint(
+        painter,
+        name_slot,
+        &MarkPaint::new(name_font(), control::ICON_XS, MarkShape::Inline, frame.mode),
+    );
+    let glyph_rect = mark_drawn.glyph_rect;
+    let name_rect = mark_drawn.name_rect;
     y += NAME_ROW;
 
     // 2. The validity band, with its count at the trailing end.
@@ -1189,23 +1186,23 @@ pub fn draw_column_band_with_role(
     let non_null = facts.rows.saturating_sub(facts.nulls);
     if frame.density.is_full() {
         if let Some(moments) = facts.moments.as_ref() {
-            bars = draw_bars(painter, plot, moments, frame);
+            bars = draw_bars(painter, plot, moments, chrome::colour(inks.bar));
         } else if let Some(dist) = facts
             .temporal
             .as_ref()
             .and_then(|t| t.distribution.as_ref())
             .filter(|_| non_null > 0)
         {
-            bars = draw_temporal_bars(painter, plot, &dist.bins, frame);
+            bars = draw_temporal_bars(painter, plot, &dist.bins, chrome::colour(inks.bar), frame);
         } else {
-            category_bars = draw_category_bars(painter, plot, facts, frame);
+            category_bars = draw_category_bars(painter, plot, facts, kind, frame);
         }
         painter.line_segment(
             [plot.left_bottom(), plot.right_bottom()],
             egui::Stroke::new(1.0, frame.rule),
         );
     } else if let Some(moments) = facts.moments.as_ref() {
-        let drawn = draw_rug_in(painter, plot, moments, frame);
+        let drawn = draw_rug_in_colour(painter, plot, moments, frame, inks.bar);
         rug = Some(drawn.rect);
         rug_alphas = drawn.alphas;
     } else if let Some(dist) = facts
@@ -1214,9 +1211,9 @@ pub fn draw_column_band_with_role(
         .and_then(|t| t.distribution.as_ref())
         .filter(|_| non_null > 0)
     {
-        bars = draw_temporal_bars(painter, plot, &dist.bins, frame);
+        bars = draw_temporal_bars(painter, plot, &dist.bins, chrome::colour(inks.bar), frame);
     } else {
-        category_bars = draw_category_bars(painter, plot, facts, frame);
+        category_bars = draw_category_bars(painter, plot, facts, kind, frame);
     }
     y += frame.plot_row();
 
@@ -1392,10 +1389,11 @@ pub fn draw_column_band_with_role(
     // density, the title row at the compact one, and the glyph where neither
     // was drawn. One of them and not their union, which would reach across the
     // name or the validity row between them.
-    let kind = type_rects
+    let kind_part = type_rects
         .map(|(leaf, storage)| leaf.union(storage))
         .or(title_rect)
         .or(glyph_rect);
+    let glyph_name = mark_drawn.glyph.to_string();
     ColumnBandDrawn {
         column,
         role,
@@ -1403,11 +1401,12 @@ pub fn draw_column_band_with_role(
         category_bars,
         parts: BandParts {
             name: name_rect,
-            kind,
+            kind: kind_part,
             missing: missing_row,
         },
         name: facts.column.clone(),
-        glyph: glyph.name().to_string(),
+        glyph: glyph_name,
+        mark: mark_drawn,
         density: frame.density,
         title,
         title_rect,
@@ -1458,6 +1457,7 @@ fn draw_category_bars(
     painter: &egui::Painter,
     plot: egui::Rect,
     facts: &ColumnFacts,
+    kind: Option<ColumnKind>,
     frame: &ColumnHeaderFrame,
 ) -> Vec<CategoryBarDrawn> {
     let non_null = facts.rows.saturating_sub(facts.nulls);
@@ -1470,6 +1470,8 @@ fn draw_category_bars(
         return Vec::new();
     }
     let shade = semantic(frame.mode.is_dark()).column_shading;
+    let inks = ColumnInks::of(kind, frame.mode);
+    let soft_fill = chrome::colour(top_share_remainder_fill(kind, frame.mode));
     let bar = egui::Rect::from_center_size(plot.center(), egui::vec2(plot.width(), RUG_HEIGHT));
     #[allow(clippy::cast_precision_loss)]
     let share = |n: u64, of: u64| -> f32 {
@@ -1497,7 +1499,7 @@ fn draw_category_bars(
         let fill = if constant_val.is_some_and(is_known_sentinel) {
             chrome::colour(shade.sentinel_fill)
         } else {
-            chrome::colour(shade.categorical_bar_fill)
+            soft_fill
         };
         painter.rect_filled(bar, 0.0, fill);
         return vec![CategoryBarDrawn {
@@ -1516,7 +1518,7 @@ fn draw_category_bars(
         let lead_fill = if is_known_sentinel(&top.value) {
             chrome::colour(shade.sentinel_fill)
         } else {
-            chrome::colour(shade.text_accent)
+            chrome::colour(inks.bar)
         };
         let lead_rect = part(0.0, lead);
         painter.rect_filled(lead_rect, 0.0, lead_fill);
@@ -1526,12 +1528,11 @@ fn draw_category_bars(
             kind: CategoryBarKind::TopValue,
         }];
         if kept > lead {
-            let rest_fill = chrome::colour(shade.categorical_bar_fill);
             let rest_rect = part(lead, kept);
-            painter.rect_filled(rest_rect, 0.0, rest_fill);
+            painter.rect_filled(rest_rect, 0.0, soft_fill);
             out.push(CategoryBarDrawn {
                 rect: rest_rect,
-                fill: rest_fill,
+                fill: soft_fill,
                 kind: CategoryBarKind::Remainder,
             });
         }
@@ -1542,30 +1543,28 @@ fn draw_category_bars(
         egui::Stroke::new(control::HAIRLINE, frame.separator),
     );
     let fill_share = share(facts.distinct.min(non_null), non_null).max(min_share);
-    let fill_colour = chrome::colour(shade.categorical_bar_fill);
     let fill_rect = part(0.0, fill_share);
-    painter.rect_filled(fill_rect, 0.0, fill_colour);
+    painter.rect_filled(fill_rect, 0.0, soft_fill);
     vec![CategoryBarDrawn {
         rect: fill_rect,
-        fill: fill_colour,
+        fill: soft_fill,
         kind: CategoryBarKind::Cardinality,
     }]
 }
 
-/// Paint a 24-bin temporal distribution in `plot` using the temporal column
-/// shading accent ink on a hairline baseline.
+/// Paint a 24-bin temporal distribution in `plot` using the column's bar ink
+/// on a hairline baseline.
 fn draw_temporal_bars(
     painter: &egui::Painter,
     plot: egui::Rect,
     bins: &[u64],
+    ink: egui::Color32,
     frame: &ColumnHeaderFrame,
 ) -> Vec<egui::Rect> {
     let peak = bins.iter().copied().max().unwrap_or(0);
     if peak == 0 || plot.width() <= 0.0 || bins.is_empty() {
         return Vec::new();
     }
-    let shade = semantic(frame.mode.is_dark()).column_shading;
-    let ink = chrome::colour(shade.temporal_accent);
     let band = egui::Rect::from_center_size(
         plot.center(),
         egui::vec2(plot.width(), plot.height().min(RUG_HEIGHT)),
@@ -1608,7 +1607,7 @@ fn draw_bars(
     painter: &egui::Painter,
     plot: egui::Rect,
     moments: &ColumnMoments,
-    frame: &ColumnHeaderFrame,
+    bar_colour: egui::Color32,
 ) -> Vec<egui::Rect> {
     let bars = moments.bars();
     #[allow(clippy::cast_precision_loss)]
@@ -1627,7 +1626,7 @@ fn draw_bars(
                     egui::pos2(left, plot.bottom() - height),
                     egui::pos2(left + (width - 0.5).max(0.5), plot.bottom()),
                 );
-                painter.rect_filled(rect, 0.0, frame.bar);
+                painter.rect_filled(rect, 0.0, bar_colour);
                 out.push(rect);
             }
         }
@@ -1643,7 +1642,7 @@ fn draw_bars(
                     egui::pos2(left + 0.5, plot.bottom() - height),
                     egui::pos2((left + width - 0.5).max(left + 0.5), plot.bottom()),
                 );
-                painter.rect_filled(rect, 0.0, frame.bar);
+                painter.rect_filled(rect, 0.0, bar_colour);
                 out.push(rect);
             }
         }
@@ -1682,11 +1681,23 @@ pub(crate) fn draw_rug_in(
     moments: &ColumnMoments,
     frame: &ColumnHeaderFrame,
 ) -> RugDrawn {
+    draw_rug_in_colour(painter, row, moments, frame, frame.mark)
+}
+
+/// Same as [`draw_rug_in`], painting the rug's columns in `base_colour`
+/// (the column kind's bar colour) at [`ColumnHeaderFrame::rug_alpha`].
+pub(crate) fn draw_rug_in_colour(
+    painter: &egui::Painter,
+    row: egui::Rect,
+    moments: &ColumnMoments,
+    frame: &ColumnHeaderFrame,
+    base_colour: Rgba,
+) -> RugDrawn {
     let rect = egui::Rect::from_min_size(
         egui::pos2(row.left(), row.top() + (row.height() - RUG_HEIGHT) / 2.0),
         egui::vec2(row.width(), RUG_HEIGHT),
     );
-    let alphas = draw_rug(painter, rect, moments, frame);
+    let alphas = draw_rug(painter, rect, moments, frame, base_colour);
     RugDrawn { rect, alphas }
 }
 
@@ -1699,6 +1710,7 @@ fn draw_rug(
     rug: egui::Rect,
     moments: &ColumnMoments,
     frame: &ColumnHeaderFrame,
+    base_colour: Rgba,
 ) -> Vec<f32> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let columns = (rug.width().floor().max(1.0)) as usize;
@@ -1716,10 +1728,16 @@ fn draw_rug(
         let alpha = frame.rug_alpha(share);
         #[allow(clippy::cast_precision_loss)]
         let left = k as f32 + rug.left();
+        let ink = chrome::colour(Rgba::new(
+            base_colour.r,
+            base_colour.g,
+            base_colour.b,
+            alpha,
+        ));
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(left, rug.top()), egui::vec2(1.0, rug.height())),
             0.0,
-            frame.rug_ink(share),
+            ink,
         );
         alphas.push(alpha);
     }
