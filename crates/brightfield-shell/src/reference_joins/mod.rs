@@ -3,8 +3,8 @@
 //! Brightfield ships an embedded offline seed of the compact discovery index
 //! (`assets/reference-index.json.gz`), refreshes it automatically when online
 //! using conditional `ETag` requests (controlled by the `reference_index_online`
-//! preference in Preferences), runs all column-to-dataset matching strictly on
-//! the explorer's machine with zero explorer values sent over the network, and
+//! preference in Preferences), runs column-to-dataset matching locally on the
+//! explorer's machine without sending explorer values over the network, and
 //! writes ordinary reproducible `arcform.yaml` steps when the explorer accepts
 //! a join.
 

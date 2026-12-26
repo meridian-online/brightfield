@@ -119,8 +119,9 @@ pub struct ReferenceSuggestion {
     pub has_geometry: bool,
 }
 
-// `overlap` is always a finite fraction in `[0.0, 1.0]` computed from integer
-// counts, never NaN, so `Eq` holds for every constructed `ReferenceSuggestion`.
+// `overlap` is a finite fraction in `[0.0, 1.0]` computed from integer counts
+// (`matched_distinct / sample_distinct` with `sample_distinct > 0`), so `Eq`
+// holds on constructed `ReferenceSuggestion` values.
 impl Eq for ReferenceSuggestion {}
 
 impl ReferenceSuggestion {
@@ -128,7 +129,7 @@ impl ReferenceSuggestion {
     ///
     /// Reserves unqualified percentages for [`MatchVerification::ExactLocal`]
     /// and prefixes Bloom/prefix filter estimates with `~` plus their filter
-    /// kind so approximate checks are never mistaken for exact counts.
+    /// kind (`model_inspector_column_inspector_and_open_card_render_all_five_facts_within_220pt_rail`).
     #[must_use]
     pub fn match_share_line(&self) -> String {
         let pct = (self.overlap * 100.0).round();
@@ -350,8 +351,8 @@ fn grade_candidate(
     }
 }
 
-/// Evaluate one column's sampled distinct non-null string values against every
-/// dataset key in `index`, returning sorted [`ReferenceSuggestion`]s.
+/// Evaluate one column's sampled distinct non-null string values against the
+/// dataset keys in `index`, returning sorted [`ReferenceSuggestion`]s.
 ///
 /// Runs strictly in memory (plus optional local-only DuckDB verification when
 /// a dataset is bundled or already verified in `arc`'s shared fetch cache).
@@ -626,7 +627,7 @@ fn sort_suggestions(suggestions: &mut [ReferenceSuggestion]) {
     });
 }
 
-/// Sample distinct non-null values for every candidate column of `table_name`
+/// Sample distinct non-null values for candidate columns of `table_name`
 /// from a local DuckDB database file using a strictly confined connection, then
 /// match each column against `index`.
 ///

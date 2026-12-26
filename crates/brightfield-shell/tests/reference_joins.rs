@@ -5,7 +5,7 @@
 //! 2. Confined DuckDB sampling never hits the network for remote-backed views.
 //! 3. Preferences `reference_index_online` defaults to online, refreshes with
 //!    `ETag` / `304 Not Modified`, persists to `preferences.json`, and sends
-//!    zero HTTP requests when switched to Offline only.
+//!    zero HTTP requests when switched to offline mode.
 //! 4. Accepting a hosted join from a local `127.0.0.1` server records pinned
 //!    `http_fetch@1` + SQL load + deterministic `LEFT JOIN` steps, runs via
 //!    `own_files::run_preview` without executing pending `COPY ... TO` exports,
@@ -16,10 +16,10 @@
 //! 5. Bundled Natural Earth countries accept and Undo offline for both alpha-2
 //!    and alpha-3 columns (fresh Protocol and pre-existing bundled steps).
 //! 6. Remote datasets >= 100 MB raise `Overlay::ReferenceJoinConfirm`, Cancel
-//!    writes nothing and downloads nothing, Confirm proceeds, and clearing the
-//!    fetch cache restores the confirmation prompt.
+//!    leaves the manifest unchanged and downloads zero bytes, Confirm proceeds,
+//!    and clearing the fetch cache restores the confirmation prompt.
 //! 7. Model inspector, Column inspector (`InspectorPane`), and open Column
-//!    Explorer cards at 220 pt width render all five required facts and emit
+//!    Explorer cards at 220 pt width render the five required facts and emit
 //!    Accept / Undo actions.
 
 use std::collections::BTreeMap;
@@ -579,7 +579,7 @@ fn confined_sampling_never_touches_network_for_remote_backed_views() {
 /// 3. Preferences `reference_index_online` defaults to online, refreshes from
 ///    a local HTTP server with `ETag` and `304 Not Modified`, persists to
 ///    `preferences.json` while preserving other keys, and sends zero HTTP
-///    requests when switched to Offline only.
+///    requests when switched to offline mode.
 #[test]
 fn preferences_online_switch_refreshes_with_etag_persists_and_honours_offline_only() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1145,8 +1145,9 @@ fn bundled_natural_earth_countries_accept_and_undo_offline_for_alpha2_and_alpha3
 }
 
 /// 6. Remote datasets >= 100 MB open `Overlay::ReferenceJoinConfirm`, Cancel
-///    writes nothing and issues zero HTTP requests, Confirm proceeds and caches
-///    the file, and clearing the fetch cache restores confirmation.
+///    leaves the manifest unchanged and issues zero HTTP requests, Confirm
+///    proceeds and caches the file, and clearing the fetch cache restores
+///    confirmation.
 #[test]
 fn large_remote_dataset_requires_100mb_confirmation_and_cache_clear_restores_prompt() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1286,7 +1287,7 @@ fn large_remote_dataset_requires_100mb_confirmation_and_cache_clear_restores_pro
 }
 
 /// 7. Model inspector (`Inspected::Table`), Column inspector (`InspectorPane`),
-///    and open Column Explorer cards at 220 pt minimum width render all five
+///    and open Column Explorer cards at 220 pt minimum width render the five
 ///    required facts (matched column + tidying, exact vs `~` match share,
 ///    columns gained, licence, download size) and emit Accept / Undo actions.
 #[test]

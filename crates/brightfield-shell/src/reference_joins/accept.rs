@@ -85,7 +85,7 @@ pub fn parse_reference_join_header(sql: &str) -> Option<ReferenceJoinHeader> {
 /// Whether `dir`'s manifest already records a reference join matching
 /// `(source_table, source_column, dataset_id, target_key_column)`.
 ///
-/// Checking all four fields lets an explorer join two different columns of the
+/// Checking the four fields lets an explorer join two different columns of the
 /// same table (such as `billing_postcode` and `shipping_postcode`) to the same
 /// reference dataset while marking an already-joined column as Already joined.
 #[must_use]
@@ -152,9 +152,9 @@ impl AcquisitionResult {
     }
 }
 
-/// Complete record of everything one reference-join acceptance wrote into a
-/// Protocol, enabling clean [`undo_reference_join`] (and automatic rollback on
-/// partial recording failure).
+/// Record of the steps, relationships, and Protocol-local files that one
+/// reference-join acceptance wrote into a Protocol, enabling
+/// [`undo_reference_join`] (and rollback on partial recording failure).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceJoinWritten {
     /// Protocol folder where the steps were written.
@@ -195,9 +195,9 @@ impl ReferenceJoinWritten {
 /// metadata) joining `source_table.source_column` to `target_table.target_key_column`.
 ///
 /// Deduplicates `target_table` on its normalised key using a deterministic
-/// tie-breaker ordering across the target key and every non-geometry enrichment
-/// column in schema order so reversing conflicting reference rows yields the
-/// exact same output.
+/// tie-breaker ordering across the target key and non-geometry enrichment
+/// columns in schema order so reversing conflicting reference rows yields the
+/// same output (`accept_hosted_join_preview_determinism_multi_column_versioning_rollback_and_undo`).
 #[must_use]
 pub fn build_reference_join_sql(
     join_step: &str,
@@ -357,7 +357,7 @@ pub fn accept_reference_join(
     Ok(written)
 }
 
-/// Undo every step, relationship, and Protocol-local data file recorded by
+/// Undo the steps, relationships, and Protocol-local data files recorded by
 /// [`accept_reference_join`], leaving `arc`'s shared fetch cache untouched.
 ///
 /// # Errors
