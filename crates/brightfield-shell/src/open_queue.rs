@@ -37,7 +37,7 @@ pub enum OpenRequest {
     AddJoined(Vec<PathBuf>, Vec<crate::own_files::AcceptedJoin>),
     /// Files explicitly chosen in the sources browser from a dropped or opened
     /// folder, added to the open Protocol with accepted joins and using
-    /// `name_as` to name an Untitled Protocol when all chosen files came from
+    /// `name_as` to name an Untitled Protocol when the chosen files come from
     /// that folder.
     AddFromFolder {
         paths: Vec<PathBuf>,
@@ -46,7 +46,7 @@ pub enum OpenRequest {
     },
     /// Files explicitly chosen in the sources browser from a dropped or opened
     /// folder, opened as a new Protocol with accepted joins and named after
-    /// `name_as` when all chosen files came from that folder.
+    /// `name_as` when the chosen files come from that folder.
     MakeFromSources {
         paths: Vec<PathBuf>,
         joins: Vec<crate::own_files::AcceptedJoin>,

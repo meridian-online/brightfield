@@ -662,8 +662,6 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// `model` with the join `join` in it as the analyst's: a join it has already, either way round,
-/// is marked as decided by the analyst, and any other is added.
 /// Apply `join` to `model` as decided by the analyst when both of its tables
 /// exist in `model.datasets`; ignores joins whose table was unticked or skipped.
 pub(crate) fn accept_join_if_present(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
@@ -674,6 +672,8 @@ pub(crate) fn accept_join_if_present(model: &Model, join: &AcceptedJoin) -> Resu
     accept_join(model, join)
 }
 
+/// `model` with the join `join` in it as the analyst's: a join it has already, either way round,
+/// is marked as decided by the analyst, and any other is added.
 fn accept_join(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
     let (from, from_column) = &join.left;
     let (to, to_column) = &join.right;

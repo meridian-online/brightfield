@@ -120,8 +120,9 @@ pub(crate) fn is_folder_discoverable_data(entry: &Entry) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
-/// The top-level data files of `folder` that a folder open picks up by default
-/// (every [`Kind::Data`] file at its top except `.json` files).
+/// The top-level data files of `folder` that a folder open picks up by default:
+/// [`Kind::Data`] files at its top excluding `.json` files
+/// (`folder_opens_sources_list_counts_non_json_data_files`).
 #[must_use]
 pub fn folder_discoverable_files(folder: &Path, fs: &dyn Listing) -> Vec<PathBuf> {
     fs.list(folder)
@@ -439,7 +440,7 @@ pub struct Browser {
     /// absolute path. While the list is inside it, files can be ticked and
     /// unticked and its suggested joins show alongside file previews.
     picked_folder: Option<PathBuf>,
-    /// All joins proposed for the folder `joins_for` names, before filtering to
+    /// The joins proposed for the folder `joins_for` names, before filtering to
     /// currently ticked files in folder-pick mode.
     all_joins: Vec<ProposedJoin>,
     /// The joins currently shown on the canvas for `joins_for`, each with
