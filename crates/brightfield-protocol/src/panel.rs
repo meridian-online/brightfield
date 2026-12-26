@@ -550,8 +550,7 @@ mod tests {
     }
 
     /// An asset whose run recorded a content hash carries it on
-    /// [`InspectorFacts`]; one whose run recorded none (or a blank string)
-    /// carries `None`.
+    /// [`InspectorFacts`]; one with a missing or blank hash carries `None`.
     #[test]
     fn inspector_carries_content_hash_when_recorded_and_omits_when_absent_or_blank() {
         let contract =
