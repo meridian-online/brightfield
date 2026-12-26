@@ -1794,8 +1794,9 @@ pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBu
         // tables the last run made, as it does past a refused step file
         // (`an_own_files_protocol_reading_a_secret_still_reopens`).
         Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
-        // So does one whose file-writing step cannot be left out of the preview.
-        Err(log) if log == crate::preview_writes::NOT_PREVIEWED => Ok(None),
+        // So does one whose file-writing step or database connection cannot be
+        // left out of the preview.
+        Err(log) if crate::preview_writes::is_not_previewed(&log) => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }
@@ -1865,7 +1866,16 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
     let db = std::path::absolute(&db).unwrap_or(db);
     if let Some(map) = manifest.as_mapping_mut() {
         map.insert("db".into(), db.to_string_lossy().into_owned().into());
+        // Own-files load steps read their sources via absolute paths in
+        // `sources::load_sql` rather than manifest hooks or connections;
+        // keeping relative local connections in `scratch` would fail to attach
+        // missing relative files
+        // (`reload_one_source_succeeds_beside_a_relative_local_sqlite_connection`).
+        map.remove("hooks");
+        map.remove("connections");
+        map.insert("engine".into(), "duckdb".into());
     }
+    crate::preview_connections::without_servers(&mut manifest);
     let scratch =
         tempfile::tempdir().map_err(|e| format!("Could not create a temporary folder: {e}"))?;
     for file in &files {

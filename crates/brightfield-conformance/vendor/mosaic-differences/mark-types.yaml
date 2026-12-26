@@ -61,27 +61,27 @@
 - layer: 3
   at: plot 8, mark 1 (contour), x cells
   mosaic: 0.12 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 8, mark 1 (contour), y cells
   mosaic: 0.2 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, mark 1 (heatmap), x cells
   mosaic: 0.12 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, mark 1 (heatmap), y cells
   mosaic: 0.2 wide
-  brightfield: 0.98 wide
+  brightfield: 0.99 wide
   cause: cell-size
 - layer: 3
   at: plot 9, color scale
   mosaic: linear 0.0000340484 to 0.00549089
-  brightfield: linear 0 to 0.170722
+  brightfield: linear 0 to 0.00143938
   cause: grid-colours
 - layer: 3
   at: plot 10, mark 1 (denseLine)

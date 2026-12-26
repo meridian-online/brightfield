@@ -918,14 +918,14 @@ fn op_step_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String
     brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
 }
 
-static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_DUCKLAKE_PUBLISH_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
+        op_name: "ducklake_publish",
+        op_ref: "ducklake_publish@1",
+        verb: "op-ducklake-publish",
         stage: brightfield_keys::ribbon::Stage::Publish,
-        icon: "download",
-        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
+        icon: "upload",
+        start: brightfield_shell::operator_ui::OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_op_defaults,
         field_widget: None,
@@ -957,7 +957,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (parquet_export, uv)
+    // Built production slots are present; unbuilt slots (ducklake_publish, uv)
     // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
@@ -975,12 +975,14 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "archive_extract",
             "convert_charset",
             "encrypt_column",
+            "parquet_export",
             "statistics_read",
             "pdf_read",
             "evtx_read",
         ]
     );
-    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("parquet_export").is_some());
+    assert!(operator_ui::by_op_name("ducklake_publish").is_none());
     assert!(operator_ui::by_op_name("uv").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
@@ -1057,7 +1059,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     );
     assert_eq!(prod.row(0).label, "Discover links on a web page");
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_UV_SLOT];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE_PUBLISH_SLOT, &TEST_UV_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1074,6 +1076,10 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         assert!(
             publish_rows.contains(&"op-parquet-export"),
             "parquet_export should sit under Publish: {publish_rows:?}"
+        );
+        assert!(
+            publish_rows.contains(&"op-ducklake-publish"),
+            "ducklake_publish should sit under Publish: {publish_rows:?}"
         );
         let connect_rows = rows_under_heading(&p, "Connect");
         assert!(
@@ -1102,9 +1108,11 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         );
         assert_eq!(pq_row.keystroke, None);
 
-        // Protocol palette lists Protocol-scoped operators (http_fetch) and excludes Table-scoped ones.
+        // Protocol palette lists Protocol-scoped operators (http_fetch, ducklake_publish)
+        // and excludes Table-scoped ones (parquet_export).
         let proto_verbs = protocol_palette_verbs();
         assert!(proto_verbs.contains(&"op-http-fetch"));
+        assert!(proto_verbs.contains(&"op-ducklake-publish"));
         assert!(!proto_verbs.contains(&"op-parquet-export"));
 
         // Searching "export" matches parquet_export at Tier 2 via snake_case splitting.
@@ -1188,7 +1196,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         .map(|u| u.op_name)
         .collect();
     assert_eq!(after, baseline);
-    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("parquet_export").is_some());
+    assert!(operator_ui::by_op_name("ducklake_publish").is_none());
     assert!(operator_ui::by_op_name("uv").is_none());
 }
 

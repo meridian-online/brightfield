@@ -200,6 +200,12 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             out.constants.insert(name.to_string(), json!(v));
         }
     }
+    if let Some(anchor) = map.frame_anchor() {
+        out.constants.insert(
+            "frameAnchor".to_string(),
+            Value::String(anchor.wire_name().to_string()),
+        );
+    }
 }
 
 /// A colour as `#rrggbb`, with its opacity when it is not solid.

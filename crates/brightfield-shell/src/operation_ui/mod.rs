@@ -106,6 +106,10 @@ pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
 pub mod window_column;
+pub mod write_columnar;
+pub mod write_delimited;
+pub mod write_file;
+pub mod write_json;
 
 pub use reads::DraftAnswer;
 
@@ -649,10 +653,10 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
     ("parse-address", unbuilt),
-    ("write-file", unbuilt),
-    ("write-delimited", unbuilt),
-    ("write-json", unbuilt),
-    ("write-columnar", unbuilt),
+    ("write-file", write_file::ui),
+    ("write-delimited", write_delimited::ui),
+    ("write-json", write_json::ui),
+    ("write-columnar", write_columnar::ui),
     ("read-yaml", read_yaml::ui),
     ("read-log", read_log::ui),
     ("read-ods", read_ods::ui),

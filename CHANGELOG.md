@@ -10,33 +10,160 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 Entries for the next release are files in [`changelog.d/`](changelog.d/README.md), gathered here when the release is prepared.
 
-## [0.1.11] - 2026-12-22
+## [0.1.12] - 2026-12-26
 
 ### Added
 
+- Outcome-first Protocol grouping and folding: the Spine groups steps under uniform collapsible stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, and custom stages), merges 1:1 `(Step, Asset)` rows, nests optional authored `group:` headers, and tucks mechanical ingest, key-cleaning, and publish-gate scaffolding into collapsible plumbing drawers beneath their outcome nodes with rolled-up warning and quarantine badges.
+- Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
+- Non-destructive Workflow Graph filtering and lineage focus: quick-chip filter header (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` dimmed lineage focus), hidden-match pills on collapsed tiles and drawers, and a compact Spine `Filter` strip when viewing a Protocol's Grid, Chart, or Step pane.
+- Press `f` over a Protocol's graph to bring the whole of it into view, and again to return to full size. A graph drawn small shows each node as its name, tinted by how its step ran, and a very small one shows its stages.
 - Clicking a step in the spine opens it on the canvas. A SQL step opens in an editor with a live preview of its rows, and `⌘S` keeps the edit; in a restricted Protocol it is read-only, with no preview. An operator step shows its values, and a check or measure step shows its result. `s` on the Protocol graph picks the step that makes the selected table and marks what it reads and writes.
-- `export-png` draws a Protocol's charts and dashboards, as well as its panels.
+- The Versions panel can now switch to the Protocol's own versions (`p` in the panel, the switch at its head, or `Protocol versions` in the palette) and step the Protocol back to an earlier version, restoring each step's recorded SQL and `model.ossie.yaml` together and rolling the folder back if reopening fails.
+- Step settings, in the Inspector's Step section and a step's menu in the spine, sets how often a step is tried, its time limit, when it is skipped and its description. The Step section shows which attempt the last run ended on and why a step was skipped.
+- A Protocol that declares parameters has a Run parameters section in the Inspector. A value typed there is used by its next runs and never written to the Protocol file, and the Run log names the value each run used.
+- A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
+- Six more kinds of file can be read into a table from a form: YAML files (`ctrl-y`), web-server access logs and syslog files (`ctrl-e`), OpenDocument spreadsheets (`ctrl-u`), Google Sheets (`ctrl-h`), the repeating records of an XML file (`ctrl-i`) and a table on a web page (`ctrl-f`). Each is also on the Connect tab, in the Protocol menu and in the palette. YAML, log, OpenDocument and XML files on your computer preview as you fill in the form. A Google Sheet and a web page's table are read when you press Run.
+- Four new steps in the palette and on the Connect tab: "Unpack an archive" (zip, tar and gzip), "Read a SAS, SPSS or Stata file", "Read the text of a PDF" and "Read a Windows event log". The three readers name their table after the file until you type a name of your own, and add `_2` when the Protocol already has a table of that name.
+- Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
+- The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
+- A step recorded with arc's new `write-file`, `write-delimited`, `write-json` or `write-columnar` operation previews the rows it will write. Only Run writes the file.
+- File-writing steps now display a post-Run output summary in the Inspector's Step section showing the written destination, byte size or directory file count, and a **Reveal in Finder** (local) or **Copy URI** (remote) button once fresh or up to date, alongside a clear preview banner before Run.
+- The Add sources sheet sorts a folder with the newest first (`s`), and typing a name after `/` finds it in the folder.
+- Copy the cell under the grid's cursor with ⌘C, its row with `,`, its column with `|`, or every row the grid shows with `*`. Each copies the stored values as tab-separated text, ready for a spreadsheet.
+- Paste a table with ⌘V. Brightfield shows the table on the clipboard, then saves it as a CSV file in the Protocol's folder and adds it as a source.
+- Mark rows in the grid as selected (`1`), flagged (`2`) or starred (`3`), or mark every row a filter shows (`4`). Marks are counted at the grid's foot, can be shown on their own (`5`), and are kept in the Protocol's folder, so they are there after a run and when the Protocol is opened again.
+- SQL typed in the palette completes names as you type: the Protocol's tables after `FROM` or `JOIN`, and the columns of the tables the statement reads everywhere else. `Enter` or `Tab` takes a name, `Esc` closes the list, and `Ctrl+Space` lists the names before a letter is typed.
+- SQL typed in the palette previews the CTE or subquery the cursor is in: the grid shows that part's rows and column statistics, and the line above the grid names it. The query the cursor is in is shaded and the name or expression under it is boxed. Cmd+Enter still keeps the whole statement.
+- The Model view marks a table's role as marginal when the evidence for it was thin, in the list, on the diagram and in the inspector, which also lists the score of each role.
+- Under the Model view's summary, a line says how much of the data the model was found from and where the column types came from.
+- A table combined from several files can be split back into them, with Split in the inspector or Shift+S. Its joins carry over to the separate tables, and Rediscover does not combine them again.
+- A chart file whose marks name `fx` or `fy` draws a grid of small charts, one for each value of the column, all on the same axes.
+- A chart file can pick rows by hover: `nearest`, `nearestX` and `nearestY` choose the row nearest a resting pointer, and let it go when the pointer leaves the plot.
+- A chart file can pick rows by dragging a rectangle over the marks with `region`. Drag the rectangle to move it, and click off it to clear.
+- `toggle`, `toggleColor` and `toggleZ` choose the clicked mark's own values. Hold Shift or Command to add another or take one away.
+- A plot answers every click, brush and hover its file declares, and not only the first.
+- A number on a chart's x or y can be drawn as its average, total, smallest, largest or count for each group, chosen on its own cell of the chart shelf, which names the one in use (`wind, average`). Bars start on the average; dots, lines and areas draw every row until you choose a summary. `y: { count: column }` in a chart file now counts the rows that hold a value.
+- The choice of average, total, smallest, largest or count on a chart's x or y is offered only for a column of numbers, even when a filter leaves the chart with no rows. A chart file's own count of a column of names still shows, and says why it does not change.
+- A text mark on a chart has a label cell on the chart shelf (`t`), and a dot has a size cell (`s`). Add a layer over bars and make it text, and each bar carries its value; put a number on a scatter's size, and it sizes the dots.
+- A text mark can print an average, total, smallest, largest or count for each group, such as `text: { avg: wind }`.
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
-- `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
 - Colour's scale on the chart shelf offers `quantile` and `log` beside linear, diverging and steps on dot charts and choropleths. Quantile cuts the rows into nine colours of about equal count, or as many as you type.
+- Add layer on the chart shelf offers the chart's own table, so a line can go over bars of the same data. It opens with `a` from the shelf as well as by a click, and the new layer starts on the first one's x and y. If the chart filters the table's rows, the new layer draws the same filtered rows.
+- Marks now support Mosaic's `filter:` option as a column name or `{ sql: ... }` expression, drawing only rows where the filter holds while keeping scales across every row.
+- Marks can now carry inline row arrays directly under their own `data:` key, and `text` marks support `frameAnchor` to position labels against the plot frame when `x` or `y` is absent.
+- A chart file can give its rows under `data:` beside a `select`, and name a file's format with `type`, so a CSV can have any file ending.
+- `export-png` draws a Protocol's charts and dashboards, as well as its panels.
+- `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
+- The Downloaded assets sheet shows how much space earlier versions of the example Protocols take, under Runtime artefacts, and Clear removes the ones you have not changed.
 
 ### Changed
 
-- A chart shelf's lists of columns, marks and settings open as a card on the cell you click, over the plot, rather than under the spine in the navigator rail.
-- The grid's compact header band names each column's type by its title on a row of its own.
+- The downloaded and Homebrew app is now `Brightfield Studio.app`, so it reads apart from the Mac App Store's `Brightfield.app` in Spotlight, Launchpad, the Dock and Open With when both are installed. The `brightfield` command, `brew install meridian-online/tap/brightfield` and your settings are unchanged. Homebrew replaces the old app when it upgrades. If you installed from the disk image, delete the old `Brightfield.app` after you drag the new one in, unless it came from the App Store. A Dock icon kept from the old app needs adding again.
+- The window's frame uses two tones: each region stands as a sheet on a darker ground with gaps between them instead of separator lines. The title band shows the Protocol's name as a quiet button that opens its Name and Location fields (`F2`), the ribbon drops from a stage's name, the console hides until opened from the status band's run status (`⌘J`), key hints move to hover and the Keys sheet (`?`), and at most one button on screen is filled at a time (`Run`, drawn filled only when a saved step is owed a run and no unkept filter or unsaved edits come ahead of it).
 - When a ribbon tab's commands do not fit, the rest move into a `More` menu with their full labels, rather than shrinking to icons or keycaps.
 - Banners, refusals and other notices are reworded in plain language that says what to do next.
+- In the Mac App Store edition, Run asks for access to a folder outside the Protocol's own that one of its steps writes a file to, before the run starts. A Protocol opened from elsewhere no longer fails part way through a run for want of that folder.
+- Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
+- Updated Protocol Graph keyboard shortcuts: `/` now focuses the Graph filter search in place of the retired node-jump overlay, `za` toggles stage, group, family, and CTE folds, `Enter` expands a focused folded tile or opens a node, and `Escape` unwinds filter search focus, active filters and lineage focus, and the Steps sheet in order.
+- The ribbon's Connect tab and the Protocol menu say Add sources, not Read a file, and `⇧A` opens the sheet from the grid of a Protocol with one table.
+- Dropping or opening a folder with two or more top-level data files (not counting `.json` files) now opens the Add sources list on that folder's own files first, whether or not any of them join, and loads only the ticked files. Every top-level data file starts ticked except `.json` files, which appear unticked so you can include them explicitly; folders with one readable data file skip the list, and both editions list the dropped folder itself rather than its parent so the Mac App Store edition no longer opens an empty Add sources sheet when it cannot list the parent folder.
+- The spine shows a source file's path from `~`, in the case the file has.
+- The grid's compact header band names each column's type by its title on a row of its own.
+- While SQL you type is incomplete or has an error, the grid fades the last rows that worked, so you can tell they are from the earlier statement. A statement that returns no rows now says so.
+- Typed SQL is answered sooner after each pause: Brightfield works out whether a statement is a filter itself, instead of starting a separate process each time.
+- The rows of a SQL statement typed in the palette follow the typing sooner: it is read once the text rests for 100 ms, down from 300 ms. DuckDB's reason for refusing a statement still waits for 300 ms, so it does not flicker while you type.
+- With the YAML editor focused, the Inspector offers **Save file** and, where there is a Protocol to save, **Save Protocol**. The palette lists the same two saves as **Save editor changes** (`save-spec`) and **Save** (`save-protocol`); `save-spec` used to save the Protocol there and now writes only the editor's file.
+- A chart shelf's lists of columns, marks and settings open as a card on the cell you click, over the plot, rather than under the spine in the navigator rail.
+- Each mark on a chart is a layer you edit by itself, including two marks a chart file draws over one table, such as an area with a line along its top. A column put on one no longer moves the other.
+- A click chooses the bar, dot or shape under the pointer. A click on empty space beside a bar now clears the choice, where it used to choose the bar's row.
+- In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
+- A label moved off its place with `dx` or `dy` has room inside the plot, so the figure over the tallest bar is no longer cut away. A chart that already has such labels is drawn slightly smaller to make that room.
 
 ### Fixed
 
-- `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
-- The status band's mark count leaves out dashboard tiles that are not drawn.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
-- Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
-- A whole-number axis over a narrow range no longer prints the same label on two ticks.
 - Quitting while background work is still running no longer crashes, and macOS no longer stops the next launch to ask about reopening windows after an unexpected quit.
 - While a macOS folder picker sheet is open, the controls behind it no longer take clicks.
+- Choosing Keep when macOS asks about making Brightfield the default app no longer shows "The file couldn't be opened" for each kind of file. The banner says which files kept their app and how to change that, and the question says beforehand to choose Use.
+- In the Mac App Store edition, a file added from Downloads is recorded and shown by its own path, not one inside Brightfield's sandbox container.
+- In the Mac App Store edition, a Location typed from `~`, such as `~/Work`, is in your own home folder rather than in the app's private folder. The panel that allows access to a folder opens on your home folder too.
+- In the Mac App Store edition, "Trust a folder above it" offers folders up to your home folder, and no longer the folders above it.
+- Closing Brightfield removes the temporary folder it wrote generated charts to. Before, each run left one behind.
+- Opening the first file in a session no longer waits while Brightfield cleans up stored column records for previously deleted files.
+- Preferences takes a folder that holds the current Protocols folder, so a subfolder chosen by mistake can be set back to its parent. The Protocols already inside it stay where they are.
+- `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
+- Previews no longer contact database servers or write to attached databases (including local SQLite and DuckDB files), and opening an unrun table backed by a database server now shows which database it reads and prompts you to click Run.
+- Adding a local data file to a Protocol that also declares a password-protected database connection now previews and loads the new file without asking for database credentials.
+- Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `parquet_export`, `datapackage_describe`, `ducklake_write`, `ducklake_publish` and `lake_descriptor` steps. Only Run writes or publishes their files.
+- Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps. Only Run writes their files.
+- A step that makes a table and writes a file no longer runs twice when you open the Protocol and then Run it. Before, a plain `CREATE TABLE` failed on the table already there, and an `INSERT INTO` added its rows again. Such a step now waits for Run unless it rebuilds its tables from scratch.
+- Two Brightfield processes opening the same gallery start for the first time no longer run it at once, where the second could delete the database the first was writing. The second waits, then opens on the first one's run. A Run and a preview of one Protocol folder in two processes take turns too.
+- Adding a source to an open Protocol no longer freezes the window while the data loads.
+- After pasting a table as the first source of a New Protocol, pressing `A` in the same window now opens Add source on the renamed Protocol folder with the pasted file listed, instead of an empty folder that no longer exists.
+- A CSV, TSV, Parquet, JSON or Excel file added from a folder named like `data [2024]` loads its own rows. Before, a folder beside it whose name fitted the brackets, such as `data 2`, could be read in its place without an error. A load step saved before this keeps the path it has.
+- Opening the step that loads a CSV, TSV, JSON or Excel file now shows the rows it loads. Before, it showed `Parser Error: CREATE TABLE AS requires a SELECT clause`. A step that loads from a SQLite or DuckDB file says why it has no preview.
+- A SQL step that only inserts rows into a table now shows on the Protocol canvas wherever Brightfield reads the step's SQL itself, with what it reads wired into the table it fills.
+- Clicking a step in the navigator rail of a Protocol with a Model now opens that step's pane, with `Model` one click away in the breadcrumb.
+- When a Protocol opened on the Model view is missing secrets, every Run button, shortcut and menu item is greyed with the same reason.
+- A step you have kept and not saved says `not recorded` on its row in the spine again, in place of its row count.
+- The Inspector's **DATA** run-state field now reflects local edits (`stale`) after editing a saved step in place, instead of continuing to show `fresh` from the prior run.
+- Protocol warning badges on Graph cards, Spine rows and collapsed tiles count each distinct warning once instead of double-counting warnings shared by a step and its output table.
+- A Protocol's `Warnings` filter keeps the table or statement a warning is about, with the step and any folded stage, group or drawer holding it, and no longer keeps the step's other tables. Its count matches.
+- A publish validation gate stays in its drawer even when its schema file sorts alphabetically before the data file it checks.
+- Typing in the Protocol Graph search no longer loses keyboard focus to graph shortcuts when a run finishes or the Protocol lays out again.
+- A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
+- Opening a chart spec on its own (with no Protocol behind it) now describes the chart and its data sources in the navigator and console instead of reporting that a Protocol declares no assets.
+- The notice that a folder opened as a Protocol gives the folder's name instead of its full path. With a long path, the notice covered the Join Profile's Quick Normalise buttons and took the clicks meant for them.
+- In the Join Profile, the key clean-up options such as `Trim spaces` stay in view once one is on. The fixes bar took its height from the columns above it, which squeezed the options to a sliver; the panel now grows to fit the bar.
+- The Join Profile offers a match in one click only where the other table's value begins the unmatched one, word for word, such as "Fiji" for "Fiji region" or "Solomon Is." for "Solomon Islands". Near spellings, such as "Togo" for "Tonga", now wait behind Choose. A value that has already matched is still suggested for other spellings of it.
+- Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
+- Join labels at the edge of the Model diagram are no longer cut off.
+- Rediscover no longer freezes the window while it samples the tables. The Model view stays usable, its status line says when the sample has been folded in, and changes you make in the meantime are kept.
+- After a run, the grid of a saved sort shows its rows in the sorted order, as its CSV and Excel exports already did. The grid of every table a run makes now follows the order the run stored its rows in.
+- Copying a binary (`BLOB`) column or cell from the grid now puts DuckDB's text representation on the clipboard instead of an empty value when the bytes are not valid UTF-8, while missing values still copy as empty.
+- A table opens on its rows when none of its columns can be charted. Before, opening one showed an error in place of the rows, so pressing "6 failed rows" could lead to nothing.
+- A SQL preview no longer gives a computed column the format of a source column with the same name: `SELECT share*100 AS share` reads `4500`, not `4500%`. A column taken as it is keeps its format under a new name.
+- While a typed filter previews, the grid bounds its scroll to the previewed rows and shows their count at the foot (`first 128 of ... rows`), and says when rows cannot be shown.
+- Text that does not parse yet, typed over a step's table, no longer makes the next preview load the data file again.
+- Typed SQL parses without triggering a first-use download of DuckDB's JSON extension, so it works offline.
+- `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
+- Text saved in the YAML editor while a new, unsaved chart is open is no longer lost. `⌘S` writes it into the Protocol, and until then the window stays marked unsaved and closing it keeps the text in Versions.
+- Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
+- With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
+- The status band's mark count leaves out dashboard tiles that are not drawn.
+- In a short window, a dashboard's tiles keep their column names whole instead of cutting them in half. A tile too short for its name leaves it out.
+- A chart keeps its place, axes and legend when a selection leaves it no rows. It used to disappear from the page until the selection changed.
+- A whole-number axis over a narrow range no longer prints the same label on two ticks.
+- A bar over several rows that share a category ends at their total, as Mosaic draws it, where it stopped at the largest row. Rows below zero stack downwards, `sort` and `limit` rank and keep whole categories, and a table too large to draw row by row is added up rather than sampled.
+- Raster, heatmap, contour, and density marks now bin numeric axes within the plot's explicit `xDomain` and `yDomain` and exclude out-of-domain rows rather than spreading over the full table extent.
+- A raster, heatmap or contour over a date or time column is drawn, on a time axis.
+- A regression line with a named colour, such as `stroke: steelblue`, is drawn. It was left out with an error about a missing column.
+- A chart with more points than can be drawn at once now opens when its colour runs along a linear, logarithmic or stepped scale, or when it shares the plot with a hexbin coloured by count. Each point has the colour it would have with every row drawn.
+- A chart whose file sets its own colours for a column of names, as the Palmer Penguins and Online Retail II examples do, no longer shows a warning on the chart shelf's colour cell. The chart was already drawn in those colours.
+- On the chart shelf, colour's scale row now warns when a chart file asks for a `log` or `quantile` colour scale on a mark that does not draw one, such as a hexbin or a cell, and says the chart draws linear.
+- Editing a colour setting that came from `plotDefaults:` now saves cleanly, and changing one mark's encoding no longer drops a colour scale still used by another mark in the plot.
+- A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
+- Adding a layer from the chart's own table when the chart reads that table through a `$param` now marks the table as "on this chart" in the Add layer sheet and carries over the mark's `filter`, `filterBy`, `fx`, and `fy` onto the new layer.
+- Adding a layer from another table to a chart that already has a brush no longer turns the brush onto the new layer's columns.
+- A vertical brush on a layered chart whose y column shares a name with an earlier layer's x column now draws its committed band along the y axis instead of the x axis.
+- A brush now filters on a plot whose first mark has no columns of its own, such as a frame drawn around a scatter plot. It uses the columns of the marks that have them.
+- Brushing a chart over a `TIMESTAMPTZ` axis now filters using UTC bounds instead of shifting by the machine's local time zone.
+- A brush or click whose selection the chart file does not list under `params` now filters the other charts, as it does in Mosaic, and no longer raises a note saying it is not declared.
+- A colour legend filters by its plot's colour column when the plot's first mark is a frame or another mark in one written colour.
+- A chart that reads its table through a parameter, as `data: { from: $data }`, draws that table, and draws the other one when the parameter changes.
+- Charts and panels inside a Protocol that read their table through a parameter (`from: $data`) now supply the declared table and every table an input can switch to, and pass the chart check.
+- A chart file's `where` and `select` on a data file are followed, so a chart draws only the rows and columns its author asked for.
+- A chart file's `delimiter` and `sample_size` on a CSV are followed.
+- A chart file that sets a loading option Brightfield does not use now says so in the window.
+- A chart file that asks for DuckDB's map functions with `extensions: spatial` can use them in its data.
+- A table is drawn as a map only when FineType labels a longitude and a latitude column, or two columns are named as them. Two ordinary measures whose values happened to fit degrees, such as a rating from 0 to 1 beside a duration of 60 to 180 minutes, used to draw one.
 - A point map moved to an area with no points keeps its frame over the country outlines.
+- Clicking a country on a choropleth whose table comes from a `$param` now selects its rows, the unmatched-rows note appears below the map, and a failed keyed map no longer reports a missing model relationship when one is recorded.
+- In the Epoch AI example, the title over the bars of models published says that each bar covers five years, not one.
+- The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
+- The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
 
 ## [0.1.10] - 2026-12-20
 

@@ -316,9 +316,30 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
         Component::Plot(p) => {
             // A param a plot attribute names (`xTicks: $n`, `xDomain: [$lo, $hi]`)
             // is read by the plot, so it is not dead. The path is not a mark's,
-            // so the engine's mark-only dispatch leaves it alone.
+            // so the engine's mark-only dispatch leaves it alone — except for
+            // `xDomain` / `yDomain` / `xyDomain`, which bound grid marks' SQL
+            // queries and therefore also subscribe any grid mark in this plot.
             for (key, value) in &p.attributes {
                 collect_spec_value_subscribers(value, &format!("{path}/plot/{key}"), graph);
+                if matches!(key.as_str(), "xDomain" | "yDomain" | "xyDomain") {
+                    for (i, item) in p.items.iter().enumerate() {
+                        if let Component::Mark(m) = item {
+                            if matches!(
+                                m.kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                            ) {
+                                let mark_path =
+                                    format!("{path}/plot[{i}]/mark[{}]", m.kind.wire_name());
+                                collect_spec_value_subscribers(value, &mark_path, graph);
+                            }
+                        }
+                    }
+                }
             }
             for (i, item) in p.items.iter().enumerate() {
                 collect_subscribers(item, &format!("{path}/plot[{i}]"), graph);
@@ -386,6 +407,10 @@ fn collect_mark_subscribers(mark: &Mark, path: &str, graph: &mut SubscriberGraph
         }
         if let Some(filter) = extras.get("filter") {
             collect_spec_value_subscribers(filter, &mark_path, graph);
+        }
+    } else if let Some(crate::ast::MarkData::Inline(rows)) = &mark.data {
+        for row in rows {
+            collect_spec_value_subscribers(row, &mark_path, graph);
         }
     }
 
@@ -935,9 +960,9 @@ struct InlineSubscriber {
 /// # Soundness
 ///
 /// The check fires only when the subscriber's source schema is fully known —
-/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the first row's
-/// keys (matching the `VALUES … AS t(cols)` view the SQL layer builds). File,
-/// query, and remote sources have no statically-knowable schema, so a
+/// i.e. an **inline** (`data: [{…}]`) source, whose columns are the union of
+/// its rows' keys (matching the `VALUES … AS t(cols)` view the SQL layer
+/// builds). File, query, and remote sources have no statically-knowable schema, so a
 /// cross-filter onto them is left to the runtime binder as an honest fallback
 /// (never a false positive here).
 ///
@@ -1107,10 +1132,12 @@ fn collect_inline_filter_by_marks(
 /// The columns an inline-rows data source exposes, or `None` when the named
 /// source is not inline (schema not statically knowable) or is malformed.
 ///
-/// Mirrors the SQL layer's inline-view construction exactly: object rows take
-/// the FIRST row's keys (insertion order); array rows synthesise `c0, c1, …`.
-/// A scalar first row is malformed (the SQL layer errors on it) and yields
-/// `None` here — no schema to check against.
+/// Mirrors the SQL layer's inline-view construction (`inline_rows_table`):
+/// object rows take the union of keys across their rows in first-seen insertion
+/// order (`inline_crossfilter_validation_unions_keys_across_heterogeneous_rows`);
+/// array rows synthesise `c0, c1, …`. Mixed row shapes, zero-column rows, or
+/// scalar rows are malformed (the SQL layer errors on them) and yield `None`
+/// here — no schema to check against.
 fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let ds = spec.data.get(source)?;
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {
@@ -1121,8 +1148,33 @@ fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
         return None;
     }
     match rows.first()? {
-        SpecValue::Object(first) => Some(first.keys().cloned().collect()),
-        SpecValue::Array(first) => Some((0..first.len()).map(|i| format!("c{i}")).collect()),
+        SpecValue::Object(_) => {
+            let mut cols: Vec<String> = Vec::new();
+            for row in rows {
+                let SpecValue::Object(obj) = row else {
+                    return None;
+                };
+                for k in obj.keys() {
+                    if !cols.iter().any(|existing| existing == k) {
+                        cols.push(k.clone());
+                    }
+                }
+            }
+            (!cols.is_empty()).then_some(cols)
+        }
+        SpecValue::Array(first) => {
+            let width = first.len();
+            if width == 0 {
+                return None;
+            }
+            if !rows
+                .iter()
+                .all(|r| matches!(r, SpecValue::Array(a) if a.len() == width))
+            {
+                return None;
+            }
+            Some((0..width).map(|i| format!("c{i}")).collect())
+        }
         _ => None,
     }
 }
@@ -5761,6 +5813,84 @@ plot:
                     if interactor == "region" && channel == "x"
             )),
             "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn grid_mark_subscribes_to_plot_domain_param_and_inline_rows_subscribe_to_param() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+params:
+  ends: [0, 100]
+  caption: Hello
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+  - mark: text
+    data: [{ label: $caption }]
+    text: label
+    frameAnchor: top-left
+xDomain: $ends
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let graph = build_subscriber_graph(&spec);
+        let ends_subs: Vec<&str> = graph
+            .get("ends")
+            .expect("ends subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(
+            ends_subs.contains(&"root/plot[0]/mark[raster]"),
+            "raster mark must subscribe to plot xDomain param: {ends_subs:?}"
+        );
+        let caption_subs: Vec<&str> = graph
+            .get("caption")
+            .expect("caption subscribers")
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(
+            caption_subs.contains(&"root/plot[1]/mark[text]"),
+            "inline text mark must subscribe to param inside data rows: {caption_subs:?}"
+        );
+    }
+
+    #[test]
+    fn inline_crossfilter_validation_unions_keys_across_heterogeneous_rows() {
+        let yaml = r#"
+data:
+  pts:
+    - { a: 1, b: 2 }
+    - { a: 3, c: 4 }
+params:
+  sel: { select: crossfilter }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: pts }
+        x: a
+        y: c
+      - select: intervalY
+        as: $sel
+  - plot:
+      - mark: dot
+        data: { from: pts, filterBy: $sel }
+        x: a
+        y: b
+"#;
+        let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        assert!(
+            validate_crossfilter_columns(&spec).is_ok(),
+            "column `c` present only on row 2 must be recognised in inline source schema"
         );
     }
 }

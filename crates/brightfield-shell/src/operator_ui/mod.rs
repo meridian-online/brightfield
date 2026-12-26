@@ -18,6 +18,7 @@ pub mod http_fetch;
 pub mod opendal_fetch;
 pub mod opendal_list;
 pub mod opendal_put;
+pub mod parquet_export;
 pub mod pdf_read;
 pub mod statistics_read;
 pub mod web_creds;
@@ -264,6 +265,7 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("archive_extract", archive_extract::slot),
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
+    ("parquet_export", parquet_export::slot),
     ("statistics_read", statistics_read::slot),
     ("pdf_read", pdf_read::slot),
     ("evtx_read", evtx_read::slot),
@@ -495,26 +497,21 @@ mod tests {
         BTreeMap::new()
     }
 
-    fn export_name(draft: &OperatorDraft) -> String {
-        let table = draft
-            .with
-            .get("input")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("table");
-        slug_step_name(&format!("export_{table}"))
+    fn publish_name(draft: &OperatorDraft) -> String {
+        slug_step_name(&draft.op_name)
     }
 
-    static PARQUET_SLOT: OperatorUi = OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
+    static DUCKLAKE_SLOT: OperatorUi = OperatorUi {
+        op_name: "ducklake_publish",
+        op_ref: "ducklake_publish@1",
+        verb: "op-ducklake-publish",
         stage: Stage::Publish,
-        icon: "download",
-        start: OperatorStart::Table { role: "input" },
+        icon: "upload",
+        start: OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_defaults,
         field_widget: None,
-        name_rule: export_name,
+        name_rule: publish_name,
         follow: None,
     };
 
@@ -533,6 +530,7 @@ mod tests {
                 "archive_extract",
                 "convert_charset",
                 "encrypt_column",
+                "parquet_export",
                 "statistics_read",
                 "pdf_read",
                 "evtx_read",
@@ -551,34 +549,42 @@ mod tests {
             by_verb("op-encrypt-column").map(|u| u.op_name),
             Some("encrypt_column")
         );
-        assert!(by_verb("op-parquet-export").is_none());
-        assert!(by_op_name("parquet_export").is_none());
+        assert_eq!(
+            by_verb("op-parquet-export").map(|u| u.op_name),
+            Some("parquet_export")
+        );
+        assert_eq!(
+            by_op_name("parquet_export").map(|u| u.verb),
+            Some("op-parquet-export")
+        );
+        assert!(by_verb("op-ducklake-publish").is_none());
+        assert!(by_op_name("ducklake_publish").is_none());
     }
 
     #[test]
     fn with_test_slots_exposes_slot_and_restores_on_exit() {
         let baseline_len = built().len();
-        static SLOTS: [&OperatorUi; 1] = [&PARQUET_SLOT];
+        static SLOTS: [&OperatorUi; 1] = [&DUCKLAKE_SLOT];
         with_test_slots(&SLOTS, || {
             assert_eq!(built().len(), baseline_len + 1);
             assert_eq!(
-                by_verb("op-parquet-export").map(|u| u.op_name),
-                Some("parquet_export")
+                by_verb("op-ducklake-publish").map(|u| u.op_name),
+                Some("ducklake_publish")
             );
             assert_eq!(
-                by_op_name("parquet_export").map(|u| u.verb),
-                Some("op-parquet-export")
+                by_op_name("ducklake_publish").map(|u| u.verb),
+                Some("op-ducklake-publish")
             );
             assert_eq!(
-                by_op_name("parquet_export@1").map(|u| u.verb),
-                Some("op-parquet-export")
+                by_op_name("ducklake_publish@1").map(|u| u.verb),
+                Some("op-ducklake-publish")
             );
             assert_eq!(title("parquet_export"), "Export to Parquet");
             assert_eq!(title("parquet_export@1"), "Export to Parquet");
             assert_eq!(title("ducklake_write"), "Ducklake write");
         });
         assert_eq!(built().len(), baseline_len);
-        assert!(by_verb("op-parquet-export").is_none());
+        assert!(by_verb("op-ducklake-publish").is_none());
     }
 
     #[test]

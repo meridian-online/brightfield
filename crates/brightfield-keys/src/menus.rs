@@ -432,4 +432,30 @@ mod tests {
         assert_eq!(item_title("open", true), "Open…");
         assert_eq!(item_title("run-protocol", false), "Run");
     }
+
+    #[test]
+    fn data_menu_lists_publish_sink_operations_and_parquet_export() {
+        let data = menu_bar()
+            .into_iter()
+            .find(|m| m.title == "Data")
+            .expect("Data menu");
+        for longname in [
+            "write-file",
+            "write-delimited",
+            "write-json",
+            "write-columnar",
+            "op-parquet-export",
+        ] {
+            assert!(
+                data.items.iter().any(|item| matches!(
+                    item,
+                    MenuItem::Command {
+                        longname: name,
+                        asks: true
+                    } if *name == longname
+                )),
+                "Data menu must list {longname} with asks: true"
+            );
+        }
+    }
 }
