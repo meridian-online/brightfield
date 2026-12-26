@@ -138,11 +138,12 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ui,
             draft,
             cx,
-            "op-write-feed-item-title",
-            "op-write-feed-item-title-text",
-            "item_title",
-            None,
-            "Column name",
+            FeedColumnField {
+                id_prefix: "op-write-feed-item-title",
+                key: "item_title",
+                none_label: None,
+                hint: "Column name",
+            },
         ) {
             event = FormEvent::Changed;
         }
@@ -161,11 +162,12 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ui,
             draft,
             cx,
-            "op-write-feed-item-link",
-            "op-write-feed-item-link-text",
-            "item_link",
-            Some("None"),
-            "Column name (optional)",
+            FeedColumnField {
+                id_prefix: "op-write-feed-item-link",
+                key: "item_link",
+                none_label: Some("None"),
+                hint: "Column name (optional)",
+            },
         ) {
             event = FormEvent::Changed;
         }
@@ -176,11 +178,12 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ui,
             draft,
             cx,
-            "op-write-feed-item-description",
-            "op-write-feed-item-description-text",
-            "item_description",
-            Some("None"),
-            "Column name (optional)",
+            FeedColumnField {
+                id_prefix: "op-write-feed-item-description",
+                key: "item_description",
+                none_label: Some("None"),
+                hint: "Column name (optional)",
+            },
         ) {
             event = FormEvent::Changed;
         }
@@ -199,14 +202,15 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ui,
             draft,
             cx,
-            "op-write-feed-item-date",
-            "op-write-feed-item-date-text",
-            "item_date",
-            if atom { None } else { Some("None") },
-            if atom {
-                "Timestamp or date column"
-            } else {
-                "Column name (optional)"
+            FeedColumnField {
+                id_prefix: "op-write-feed-item-date",
+                key: "item_date",
+                none_label: if atom { None } else { Some("None") },
+                hint: if atom {
+                    "Timestamp or date column"
+                } else {
+                    "Column name (optional)"
+                },
             },
         ) {
             event = FormEvent::Changed;
@@ -218,11 +222,12 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ui,
             draft,
             cx,
-            "op-write-feed-item-id",
-            "op-write-feed-item-id-text",
-            "item_id",
-            Some("None"),
-            "Column name (optional)",
+            FeedColumnField {
+                id_prefix: "op-write-feed-item-id",
+                key: "item_id",
+                none_label: Some("None"),
+                hint: "Column name (optional)",
+            },
         ) {
             event = FormEvent::Changed;
         }
@@ -230,38 +235,51 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     event
 }
 
+/// Descriptor for one item-column field in `write-feed`.
+struct FeedColumnField<'a> {
+    id_prefix: &'a str,
+    key: &'static str,
+    none_label: Option<&'a str>,
+    hint: &'a str,
+}
+
 /// Draw a column selector when `cx.begin.columns` is populated, or fall back to
 /// a plain text input when no upstream table schema is loaded yet (for example
 /// editing a saved feed step on an unrun derived table, where `write-feed`'s
 /// preview emits a synthetic `line` column rather than upstream columns).
-#[allow(clippy::too_many_arguments)]
 fn draw_column_field(
     ui: &mut egui::Ui,
     draft: &mut Draft,
     cx: &FormCx<'_>,
-    select_id: &str,
-    text_id: &str,
-    key: &'static str,
-    none_label: Option<&str>,
-    hint: &str,
+    spec: FeedColumnField<'_>,
 ) -> bool {
     if cx.begin.columns.is_empty() {
-        if let Some(typed) = text_field(ui, draft, key, text_id, hint) {
-            draft.set(key, typed);
+        let text_id = format!("{}-text", spec.id_prefix);
+        if let Some(typed) = text_field(ui, draft, spec.key, &text_id, spec.hint) {
+            draft.set(spec.key, typed);
             return true;
         }
         return false;
     }
     let mut columns = cx.begin.columns.to_vec();
-    if let Some(current) = draft.value(key).map(str::trim).filter(|v| !v.is_empty()) {
+    if let Some(current) = draft
+        .value(spec.key)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
         if !columns.iter().any(|c| c.eq_ignore_ascii_case(current)) {
             columns.push(current.to_string());
         }
     }
-    if let Some(picked) =
-        column_single_select(ui, cx, select_id, &columns, draft.value(key), none_label)
-    {
-        draft.set(key, picked.unwrap_or_default());
+    if let Some(picked) = column_single_select(
+        ui,
+        cx,
+        spec.id_prefix,
+        &columns,
+        draft.value(spec.key),
+        spec.none_label,
+    ) {
+        draft.set(spec.key, picked.unwrap_or_default());
         return true;
     }
     false
@@ -390,5 +408,171 @@ mod tests {
         })
         .expect("arc accepts rss write-feed request");
         assert!(rss.model.contains("<rss version=\"2.0\">"));
+    }
+
+    fn collect_drawn_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(list) => {
+                for s in list {
+                    collect_drawn_text(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn empty_schema_renders_text_fields_without_line_and_populated_schema_preserves_unknown_column()
+    {
+        use crate::data_grid::{GridColumn, GridPage};
+        use crate::design::Mode;
+        use crate::operation::StepRequest;
+        use crate::operation_ui::draft::DraftModel;
+        use crate::operation_ui::reads::DraftAnswer;
+
+        let desc = crate::operation_ui::form::empty_description("write-feed");
+        let quote = |s: &str| s.to_string();
+        let transforms = crate::operation_ui::transforms();
+
+        // Synthetic preview page carrying only `line` (as write-feed previews do).
+        let line_answer = DraftAnswer {
+            request: StepRequest {
+                long_name: "write-feed".to_string(),
+                on: Some("posts".to_string()),
+                reads: Vec::new(),
+                args: Vec::new(),
+            },
+            name: "posts_feed".to_string(),
+            model: DraftModel {
+                model: String::new(),
+                notes: Vec::new(),
+                extensions: Vec::new(),
+                preview_sql: None,
+                outputs: Vec::new(),
+            },
+            page: GridPage {
+                window: 0..0,
+                columns: vec![GridColumn {
+                    name: "line".to_string(),
+                    numeric: false,
+                    unit: None,
+                    storage: None,
+                }],
+                rows: Vec::new(),
+            },
+            rows: 0,
+            rows_in: 0,
+            missing: Vec::new(),
+            unread: None,
+            join_profile: None,
+            join_subgrid: None,
+        };
+
+        let begin_empty = Begin {
+            start: Start::DestinationModal {
+                default_ext: "xml",
+                allow_directory: false,
+                allow_remote: true,
+            },
+            table: Some("posts"),
+            column: None,
+            columns: &[],
+            facts: &[],
+            description: &desc,
+            taken: &[],
+            model: None,
+            transforms,
+            quote: &quote,
+        };
+        let cx_empty = FormCx {
+            begin: &begin_empty,
+            answer: Some(&line_answer),
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        let mut draft = Draft::empty("write-feed");
+        draft.on = Some("posts".to_string());
+        draft.set("item_title", "headline".to_string());
+        draft.set("item_date", "published_at".to_string());
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 1400.0));
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_empty);
+                });
+            },
+        );
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_drawn_text(&clipped.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|t| t == "headline"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "published_at"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == "line"),
+            "synthetic preview column `line` must not appear in write-feed pickers: {texts:?}"
+        );
+
+        // Typing into the empty-schema fallback text field edits `item_title`.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("op-write-feed-item-title-text")));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Text("_v2".to_string())],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_empty);
+                });
+            },
+        );
+        assert!(
+            draft.value("item_title").is_some_and(|v| v.contains("_v2")),
+            "fallback text input must update item_title: {:?}",
+            draft.value("item_title")
+        );
+
+        // Populated schema preserves an unknown saved column in `column_single_select`.
+        let cols = vec!["id".to_string(), "title".to_string()];
+        let begin_cols = Begin {
+            columns: &cols,
+            ..begin_empty
+        };
+        let cx_cols = FormCx {
+            begin: &begin_cols,
+            answer: None,
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        draft.set("item_title", "legacy_headline".to_string());
+        let out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_cols);
+                });
+            },
+        );
+        let mut texts2 = Vec::new();
+        for clipped in &out2.shapes {
+            collect_drawn_text(&clipped.shape, &mut texts2);
+        }
+        assert!(
+            texts2.iter().any(|t| t == "legacy_headline"),
+            "unknown saved column must stay visible in selector: {texts2:?}"
+        );
     }
 }

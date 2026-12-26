@@ -340,4 +340,200 @@ mod tests {
         assert!(built.model.contains("DRIVER 'OpenFileGDB'"));
         assert!(built.model.contains("GEOMETRY_TYPE 'POINT'"));
     }
+
+    fn collect_drawn_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(list) => {
+                for s in list {
+                    collect_drawn_text(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn geometry_picker_handles_empty_schema_preview_fallback_and_unknown_column() {
+        use crate::data_grid::{GridColumn, GridPage};
+        use crate::design::Mode;
+        use crate::operation::StepRequest;
+        use crate::operation_ui::draft::DraftModel;
+        use crate::operation_ui::reads::DraftAnswer;
+
+        let desc = crate::operation_ui::form::empty_description("write-map");
+        let quote = |s: &str| s.to_string();
+        let transforms = crate::operation_ui::transforms();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 1200.0));
+
+        let begin_empty = Begin {
+            start: Start::DestinationModal {
+                default_ext: "geojson",
+                allow_directory: false,
+                allow_remote: false,
+            },
+            table: Some("sites"),
+            column: None,
+            columns: &[],
+            facts: &[],
+            description: &desc,
+            taken: &[],
+            model: None,
+            transforms,
+            quote: &quote,
+        };
+
+        // 1. Empty schema and no preview answer -> GEOMETRY_FIELD renders and edits `geometry`.
+        let cx_none = FormCx {
+            begin: &begin_empty,
+            answer: None,
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        let mut draft = Draft::empty("write-map");
+        draft.on = Some("sites".to_string());
+        draft.set("path", "exports/sites.geojson".to_string());
+        draft.set("geometry", "saved_geom".to_string());
+
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_none);
+                });
+            },
+        );
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_drawn_text(&clipped.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|t| t == "saved_geom"), "{texts:?}");
+
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new(GEOMETRY_FIELD)));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Text("_2".to_string())],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_none);
+                });
+            },
+        );
+        assert!(
+            draft.value("geometry").is_some_and(|v| v.contains("_2")),
+            "GEOMETRY_FIELD must edit geometry: {:?}",
+            draft.value("geometry")
+        );
+
+        // 2. Empty `begin.columns` with preview answer populates `column_single_select`.
+        let preview_answer = DraftAnswer {
+            request: StepRequest {
+                long_name: "write-map".to_string(),
+                on: Some("sites".to_string()),
+                reads: Vec::new(),
+                args: Vec::new(),
+            },
+            name: "sites_map".to_string(),
+            model: DraftModel {
+                model: String::new(),
+                notes: Vec::new(),
+                extensions: Vec::new(),
+                preview_sql: None,
+                outputs: Vec::new(),
+            },
+            page: GridPage {
+                window: 0..0,
+                columns: vec![
+                    GridColumn {
+                        name: "id".to_string(),
+                        numeric: false,
+                        unit: None,
+                        storage: None,
+                    },
+                    GridColumn {
+                        name: "shape".to_string(),
+                        numeric: false,
+                        unit: None,
+                        storage: None,
+                    },
+                ],
+                rows: Vec::new(),
+            },
+            rows: 0,
+            rows_in: 0,
+            missing: Vec::new(),
+            unread: None,
+            join_profile: None,
+            join_subgrid: None,
+        };
+        let cx_preview = FormCx {
+            begin: &begin_empty,
+            answer: Some(&preview_answer),
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        draft.set("geometry", "shape".to_string());
+        let out_preview = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_preview);
+                });
+            },
+        );
+        let mut texts_preview = Vec::new();
+        for clipped in &out_preview.shapes {
+            collect_drawn_text(&clipped.shape, &mut texts_preview);
+        }
+        assert!(
+            texts_preview.iter().any(|t| t == "shape"),
+            "preview columns must populate geometry picker: {texts_preview:?}"
+        );
+
+        // 3. Populated schema preserves an unknown saved geometry column.
+        let cols = vec!["id".to_string(), "geom".to_string()];
+        let begin_cols = Begin {
+            columns: &cols,
+            ..begin_empty
+        };
+        let cx_cols = FormCx {
+            begin: &begin_cols,
+            answer: None,
+            other_tables: &[],
+            protocol_dir: None,
+            mode: Mode::Light,
+        };
+        draft.set("geometry", "legacy_shape".to_string());
+        let out_unknown = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    form(&mut draft, ui, &cx_cols);
+                });
+            },
+        );
+        let mut texts_unknown = Vec::new();
+        for clipped in &out_unknown.shapes {
+            collect_drawn_text(&clipped.shape, &mut texts_unknown);
+        }
+        assert!(
+            texts_unknown.iter().any(|t| t == "legacy_shape"),
+            "unknown saved geometry column must stay visible: {texts_unknown:?}"
+        );
+    }
 }
