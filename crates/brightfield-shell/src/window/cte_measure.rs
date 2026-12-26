@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use brightfield_engine::ProtocolDbGate;
 use brightfield_protocol::cte_measure::{measure_ctes_in_db, CteMeasurement};
 use brightfield_protocol::graph::{AssetId, StepId};
+use brightfield_protocol::sql_assets::{extract_statement_assets, StatementAssets};
 
 use super::MeridianApp;
 
@@ -26,6 +27,7 @@ struct CteMeasureKey {
     wal_stamp: Option<(SystemTime, u64)>,
     protocol_dir: Option<PathBuf>,
     expanded_sql: BTreeMap<StepId, String>,
+    reader_file_stamps: BTreeMap<PathBuf, Option<(SystemTime, u64)>>,
 }
 
 enum CteMeasureReply {
@@ -72,6 +74,41 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     let mut wal = db_path.as_os_str().to_os_string();
     wal.push(".wal");
     PathBuf::from(wal)
+}
+
+/// Collect `(path, mtime, len)` stamps for local files read by `read_*` calls
+/// inside `expanded_sql`, resolved against `protocol_dir` so editing a read
+/// file without modifying the DuckDB file invalidates [`CteMeasureKey`]
+/// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`).
+fn reader_file_stamps(
+    expanded_sql: &BTreeMap<StepId, String>,
+    protocol_dir: Option<&Path>,
+) -> BTreeMap<PathBuf, Option<(SystemTime, u64)>> {
+    let mut stamps = BTreeMap::new();
+    for sql in expanded_sql.values() {
+        for stmt in extract_statement_assets(sql) {
+            let StatementAssets::Parsed { consumed_files, .. } = stmt else {
+                continue;
+            };
+            for raw in consumed_files {
+                if raw.contains("://") {
+                    continue;
+                }
+                let raw_path = Path::new(&raw);
+                let resolved = if raw_path.is_absolute() {
+                    raw_path.to_path_buf()
+                } else if let Some(dir) = protocol_dir {
+                    dir.join(raw_path)
+                } else {
+                    raw_path.to_path_buf()
+                };
+                stamps
+                    .entry(resolved.clone())
+                    .or_insert_with(|| file_stamp(&resolved));
+            }
+        }
+    }
+    stamps
 }
 
 impl MeridianApp {
@@ -130,6 +167,7 @@ impl MeridianApp {
             return;
         };
 
+        let reader_file_stamps = reader_file_stamps(&expanded_sql, protocol_dir.as_deref());
         let key = CteMeasureKey {
             protocol: self.protocol.doc.model.protocol.clone(),
             db_stamp: file_stamp(&db_path),
@@ -137,6 +175,7 @@ impl MeridianApp {
             db_path: db_path.clone(),
             protocol_dir: protocol_dir.clone(),
             expanded_sql,
+            reader_file_stamps,
         };
 
         // Drain any finished worker first.

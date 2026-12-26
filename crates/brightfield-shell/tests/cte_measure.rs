@@ -328,3 +328,161 @@ fn untrusted_protocol_never_opens_duckdb_for_cte_measurement() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn enclosing_stage_fold_and_unfold_preserves_cte_measurements() {
+    let dir = scratch_dir("stage_fold");
+    let manifest_path = write_cte_protocol(&dir);
+    populate_db(&dir, 100);
+
+    let mut win = Live::open(&manifest_path);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+
+    let filtered_id = cte_id("cte_shell_demo", "regional_summary", "filtered");
+    let before = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&filtered_id)
+        .cloned()
+        .expect("filtered CTE measured before stage fold");
+
+    // Collapse the enclosing Shape stage band, then re-expand it while
+    // `summary` remains in `fold_state.cte_expanded`.
+    let stage_id = win
+        .app
+        .protocol_model()
+        .folded
+        .bands
+        .first()
+        .expect("at least one stage band")
+        .id
+        .clone();
+    win.app.protocol_model_mut().toggle_stage_fold(&stage_id);
+    win.frame();
+    assert!(
+        !win.app
+            .protocol_model()
+            .displayed_graph()
+            .nodes
+            .contains_key(&filtered_id),
+        "CTE node is hidden while its enclosing stage is folded"
+    );
+
+    win.app.protocol_model_mut().toggle_stage_fold(&stage_id);
+    win.settle_cte_measurements();
+    assert!(
+        win.app
+            .protocol_model()
+            .displayed_graph()
+            .nodes
+            .contains_key(&filtered_id),
+        "CTE node reappears when enclosing stage unfolds"
+    );
+    let after = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&filtered_id)
+        .cloned()
+        .expect("CTE measurements must survive enclosing stage fold/unfold");
+    assert_eq!(after, before);
+
+    win.app.protocol_model_mut().select_id(filtered_id);
+    let shapes = win.frame();
+    let texts = drawn_texts(&shapes);
+    assert!(
+        texts.iter().any(|t| t == "ESTIMATED ROWS"),
+        "Inspector still displays ESTIMATED ROWS after stage unfold: {texts:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn modifying_local_file_read_by_cte_invalidates_measurement_cache() {
+    let dir = scratch_dir("reader_file");
+    let models = dir.join("models");
+    let build = dir.join("build");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&build).unwrap();
+
+    let manifest = r#"name: cte_file_demo
+engine: duckdb
+steps:
+  - name: load_file
+    sql: models/load_file.sql
+"#;
+    let sql = r#"CREATE OR REPLACE TABLE out_items AS
+WITH raw_items AS (
+  SELECT id, label FROM read_parquet('build/items.parquet')
+)
+SELECT * FROM raw_items;"#;
+    let manifest_path = dir.join("arcform.yaml");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    std::fs::write(models.join("load_file.sql"), sql).unwrap();
+
+    // Create the Protocol's DuckDB file once and never touch it again.
+    let db_path = arc::spec::protocol_db_path(&dir).expect("protocol db path");
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE sentinel (x INTEGER);")
+            .unwrap();
+    }
+
+    let write_parquet = |rows: usize| {
+        let pq = build.join("items.parquet");
+        let escaped = pq.to_string_lossy().replace('\'', "''");
+        let mem = Connection::open_in_memory().unwrap();
+        mem.execute_batch(&format!(
+            "COPY (SELECT i AS id, 'item_' || i AS label FROM range({rows}) t(i)) TO '{escaped}' (FORMAT PARQUET);"
+        ))
+        .unwrap();
+    };
+    write_parquet(15);
+
+    let mut win = Live::open(&manifest_path);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("load_file");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+
+    let raw_id = cte_id("cte_file_demo", "out_items", "raw_items");
+    let est_15 = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&raw_id)
+        .and_then(|m| m.estimated_rows)
+        .expect("initial parquet estimate measured");
+    assert_eq!(est_15, 15);
+
+    // Rewrite only the referenced Parquet file (with different byte length),
+    // leaving the DuckDB database untouched.
+    write_parquet(400);
+    win.settle_cte_measurements();
+
+    let est_400 = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&raw_id)
+        .and_then(|m| m.estimated_rows)
+        .expect("updated parquet estimate measured");
+    assert_eq!(
+        est_400, 400,
+        "modifying a local file read by an expanded CTE must invalidate the cache"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

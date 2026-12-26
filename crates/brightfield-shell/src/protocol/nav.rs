@@ -166,11 +166,15 @@ impl ProtocolModel {
             source_steps: &self.source_steps,
         };
         self.folded = fold_graph(&self.graph_full, &input, &self.fold_state);
-        if self.fold_state.cte_expanded.is_empty() {
-            self.cte_measurements.clear();
-        } else {
+        // Retain against the CTE working graph rather than the folded visible
+        // graph so measurements survive enclosing stage/group/family/drawer
+        // folds while still clearing immediately when a step's CTEs collapse
+        // (`enclosing_stage_fold_and_unfold_preserves_cte_measurements`).
+        if let Some(working) = self.folded.cte_working_graph() {
             self.cte_measurements
-                .retain(|id, _| self.folded.graph.nodes.contains_key(id));
+                .retain(|id, _| working.nodes.contains_key(id));
+        } else {
+            self.cte_measurements.clear();
         }
 
         let project = |id: &AssetId| -> Option<AssetId> {
