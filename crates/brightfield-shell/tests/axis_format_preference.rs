@@ -1106,7 +1106,7 @@ fn second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unava
     assert_eq!(win.app.shelf_active_layer(), 1);
 
     // Open layer 1's x list: the columns listed prove `active_layer_profiles()` fell back to the
-    // held table's columns (e.g. `population`, which `other_table` never had).
+    // held table's columns (e.g. `population`, which `other_table` does not have).
     win.run(vec![
         key_event(egui::Key::E),
         egui::Event::Text("e".to_string()),
