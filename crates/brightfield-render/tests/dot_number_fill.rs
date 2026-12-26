@@ -28,7 +28,8 @@ use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::layout::ChartLayout;
 use brightfield_render::mark::{
-    configured_renderer, default_renderers_at, DotRenderer, MarkRenderer,
+    configured_renderer, default_renderers_at, DotRenderer, HexbinRenderer, MarkRenderer,
+    RasterRenderer,
 };
 use brightfield_render::scale::{infer_scales, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{build_multi_mark_scene, ChartData};
@@ -485,6 +486,174 @@ fn the_seams_carry_a_scheme_to_each_dot_kind() {
             stops,
             SequentialScheme::Blues.stops(),
             "{kind:?}: default_renderers_at's dot is not at the scheme"
+        );
+    }
+}
+
+fn sequential_ramp(scales: &ScaleSet) -> (f64, f64, &[[f32; 4]]) {
+    match scales.get(Channel::Fill) {
+        Some(Scale::Sequential {
+            domain_min,
+            domain_max,
+            stops,
+        }) => (*domain_min, *domain_max, stops.as_slice()),
+        other => panic!("expected Sequential fill scale, got {other:?}"),
+    }
+}
+
+/// **Hexbin parity with a dot's number fill.** For counts or column values
+/// starting well above zero (`[40, 65, 90]`), a hexbin builds the exact same
+/// `Sequential` fill scale (`[40, 90]`) and encodes the exact same colour per
+/// row as a dot over those values, across every scheme — both for a count fill
+/// (`__bf_count`) and for an aggregate column fill (`v`).
+#[test]
+fn hexbin_ramps_from_the_lowest_drawn_value_matching_dot_fill() {
+    let values = [40.0, 65.0, 90.0];
+    let opt_values: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+
+    for scheme in SCHEMES {
+        let dot_batch = number_batch(&opt_values);
+        let dot_cm = column_channels(Some("v"));
+        let dot_renderer = DotRenderer {
+            scheme,
+            ..DotRenderer::default()
+        };
+        let mut dot_scales = infer_scales(&dot_batch, &dot_cm, X_RANGE, Y_RANGE);
+        dot_renderer.augment_scales(&mut dot_scales, &dot_batch, &dot_cm, X_RANGE, Y_RANGE);
+        let mut dot_scene = Scene::new();
+        dot_renderer.render(&mut dot_scene, &dot_batch, &dot_cm, &dot_scales, None);
+        let dot_colours = dot_scene.encoding().draw_data.to_vec();
+        let dot_fill = sequential_ramp(&dot_scales);
+        assert_eq!(
+            (dot_fill.0, dot_fill.1),
+            (40.0, 90.0),
+            "dot fill spans [40, 90]"
+        );
+
+        for fill_col in ["__bf_count", "v"] {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("x", DataType::Float64, false),
+                Field::new("y", DataType::Float64, false),
+                Field::new(fill_col, DataType::Float64, false),
+                Field::new("__bf_hex_dx", DataType::Float64, false),
+                Field::new("__bf_hex_dy", DataType::Float64, false),
+            ]));
+            let hex_batch = RecordBatch::try_new(
+                schema,
+                vec![
+                    Arc::new(Float64Array::from(vec![0.0, 10.0, 20.0])),
+                    Arc::new(Float64Array::from(vec![0.0, 10.0, 20.0])),
+                    Arc::new(Float64Array::from(values.to_vec())),
+                    Arc::new(Float64Array::from(vec![2.0; 3])),
+                    Arc::new(Float64Array::from(vec![2.0; 3])),
+                ],
+            )
+            .expect("hexbin batch");
+            let mut hex_cm = ChannelMap::new();
+            hex_cm.insert(Channel::X, "x".to_string());
+            hex_cm.insert(Channel::Y, "y".to_string());
+            hex_cm.insert(Channel::Fill, fill_col.to_string());
+
+            let hex_renderer = HexbinRenderer { scheme };
+            let mut hex_scales = infer_scales(&hex_batch, &hex_cm, X_RANGE, Y_RANGE);
+            hex_renderer.augment_scales(&mut hex_scales, &hex_batch, &hex_cm, X_RANGE, Y_RANGE);
+
+            let name = scheme.wire_name();
+            assert_eq!(
+                sequential_ramp(&hex_scales),
+                dot_fill,
+                "{name} ({fill_col}): hexbin fill scale must match dot's [40, 90] ramp"
+            );
+
+            let mut hex_scene = Scene::new();
+            hex_renderer.render(&mut hex_scene, &hex_batch, &hex_cm, &hex_scales, None);
+            let hex_colours = hex_scene.encoding().draw_data.to_vec();
+            assert_eq!(
+                hex_colours, dot_colours,
+                "{name} ({fill_col}): hexbin cell colours must match dot's row-for-row"
+            );
+        }
+    }
+}
+
+/// **Raster parity with a dot's number fill.** For bin counts starting well
+/// above zero (`[40, 65, 90]`), a raster builds the exact same `Sequential`
+/// fill scale (`[40, 90]`) and encodes the exact same colour per cell as a dot
+/// over those values, across every scheme — including when an un-drawn
+/// zero-count row sits in the batch.
+#[test]
+fn raster_ramps_from_the_lowest_drawn_value_matching_dot_fill() {
+    let values = [40.0, 65.0, 90.0];
+    let opt_values: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+
+    for scheme in SCHEMES {
+        let dot_batch = number_batch(&opt_values);
+        let dot_cm = column_channels(Some("v"));
+        let dot_renderer = DotRenderer {
+            scheme,
+            ..DotRenderer::default()
+        };
+        let mut dot_scales = infer_scales(&dot_batch, &dot_cm, X_RANGE, Y_RANGE);
+        dot_renderer.augment_scales(&mut dot_scales, &dot_batch, &dot_cm, X_RANGE, Y_RANGE);
+        let mut dot_scene = Scene::new();
+        dot_renderer.render(&mut dot_scene, &dot_batch, &dot_cm, &dot_scales, None);
+        let dot_colours = dot_scene.encoding().draw_data.to_vec();
+        let dot_fill = sequential_ramp(&dot_scales);
+        assert_eq!(
+            (dot_fill.0, dot_fill.1),
+            (40.0, 90.0),
+            "dot fill spans [40, 90]"
+        );
+
+        // Include a zero-count bin that `RasterRenderer::render` skips so we
+        // also pin that the ramp starts at the lowest *drawn* value (40).
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("__bf_count", DataType::Float64, false),
+        ]));
+        let raster_batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0, 3.0])),
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0, 3.0])),
+                Arc::new(Float64Array::from(vec![40.0, 65.0, 90.0, 0.0])),
+            ],
+        )
+        .expect("raster batch");
+        let mut raster_cm = ChannelMap::new();
+        raster_cm.insert(Channel::X, "x".to_string());
+        raster_cm.insert(Channel::Y, "y".to_string());
+
+        let raster_renderer = RasterRenderer { scheme };
+        let mut raster_scales = infer_scales(&raster_batch, &raster_cm, X_RANGE, Y_RANGE);
+        raster_renderer.augment_scales(
+            &mut raster_scales,
+            &raster_batch,
+            &raster_cm,
+            X_RANGE,
+            Y_RANGE,
+        );
+
+        let name = scheme.wire_name();
+        assert_eq!(
+            sequential_ramp(&raster_scales),
+            dot_fill,
+            "{name}: raster fill scale must match dot's [40, 90] ramp"
+        );
+
+        let mut raster_scene = Scene::new();
+        raster_renderer.render(
+            &mut raster_scene,
+            &raster_batch,
+            &raster_cm,
+            &raster_scales,
+            None,
+        );
+        let raster_colours = raster_scene.encoding().draw_data.to_vec();
+        assert_eq!(
+            raster_colours, dot_colours,
+            "{name}: raster cell colours must match dot's row-for-row"
         );
     }
 }

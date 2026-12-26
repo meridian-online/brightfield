@@ -4616,14 +4616,14 @@ mod tests {
         for (kind, at_rest) in [
             (DataType::Float64, (10.0, 20.0)),
             (DataType::Int32, (10.0, 20.0)),
-            (DataType::Float32, (0.0, 50.0)),
-            (DataType::Int8, (0.0, 50.0)),
-            (DataType::UInt8, (0.0, 50.0)),
-            (DataType::UInt64, (0.0, 50.0)),
+            (DataType::Float32, (1.0, 50.0)),
+            (DataType::Int8, (1.0, 50.0)),
+            (DataType::UInt8, (1.0, 50.0)),
+            (DataType::UInt64, (1.0, 50.0)),
         ] {
             let rows = column("v", vec![10.0, 15.0, 20.0], &kind);
             let sampled = column("v", vec![15.0], &kind);
-            for (view, min, max) in [(None, at_rest.0, at_rest.1), (Some(&view), 0.0, 50.0)] {
+            for (view, min, max) in [(None, at_rest.0, at_rest.1), (Some(&view), 1.0, 50.0)] {
                 let layers = |dots| {
                     [
                         layer(&counts, &no_columns, &raster, view),
