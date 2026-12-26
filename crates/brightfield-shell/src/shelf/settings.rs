@@ -1845,24 +1845,27 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
     }
 }
 
+/// Whether `mark` reads colour from data (a non-literal `fill` binding, or a
+/// transform-filled mark whose spec omits `fill:`), rather than painting a
+/// literal-ink backdrop or ghost layer.
+pub(crate) fn mark_reads_colour_data(mark: &Mark) -> bool {
+    binding(mark, "fill") != Binding::Unset
+        || (matches!(
+            mark.kind,
+            MarkKind::Hexbin | MarkKind::Raster | MarkKind::Heatmap
+        ) && !mark.options.contains_key("fill"))
+}
+
 /// The marks on `plot` whose colour reads data (excluding literal-ink backdrop
 /// or ghost layers), optionally restricted to the marks `drawn` rendered.
 ///
-/// Transform-filled marks (`hexbin`, `raster`, `heatmap`) build a ramp even
-/// when the spec omits an explicit `fill:` key, so they count whenever `fill`
-/// is not a literal colour. Falls back to `drawn` (or all marks of `plot`) when
-/// no mark carries a data fill, as in unit fixtures that omit `fill:` on the
-/// spec and pass the mark kind explicitly.
+/// Falls back to `drawn` (or all marks of `plot`) when no mark carries a data
+/// fill, as in unit fixtures that omit `fill:` on the spec and pass the mark
+/// kind explicitly.
 pub(crate) fn coloured_marks_of(plot: &PlotNode, drawn: Option<&[MarkKind]>) -> Vec<MarkKind> {
     let coloured: Vec<MarkKind> = marks_of(plot)
         .into_iter()
-        .filter(|mark| {
-            binding(mark, "fill") != Binding::Unset
-                || (matches!(
-                    mark.kind,
-                    MarkKind::Hexbin | MarkKind::Raster | MarkKind::Heatmap
-                ) && !mark.options.contains_key("fill"))
-        })
+        .filter(|mark| mark_reads_colour_data(mark))
         .map(|mark| mark.kind)
         .filter(|kind| drawn.is_none_or(|marks| marks.contains(kind)))
         .collect();

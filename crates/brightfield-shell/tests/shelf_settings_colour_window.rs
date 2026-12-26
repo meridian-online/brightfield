@@ -2141,16 +2141,24 @@ fn colour_scale_row_in_the_window_offers_only_what_the_hero_mark_draws() {
     cell.type_letter(egui::Key::L, "l");
     assert_eq!(cell.row(SCALE_ROW).value, "linear");
 
-    // Cell hero with hand-written ignored `colorScale: diverging` + `colorScheme: blues`:
-    // warns on scale, keeps scheme sequential, and Backspace on scheme resets to viridis
-    // rather than writing Brightfield's diverging colorRange.
+    // Cell hero with hand-written ignored `colorScale: diverging` and no
+    // `colorScheme`: changing scheme records `viridis -> blues` (not `blue-red`)
+    // in the move note, and Backspace resets to `viridis` without writing
+    // Brightfield's diverging colorRange.
     let mut cell_div = reopen_with("scale-cell-div", &|_data| {
-        drawn_cell("colorScale: diverging\ncolorScheme: blues\n")
+        drawn_cell("colorScale: diverging\n")
     });
     assert!(cell_div.row(SCALE_ROW).warns());
     assert_eq!(cell_div.row(SCALE_ROW).drawn_instead, Some("linear"));
-    assert_eq!(cell_div.row(SCHEME_ROW).value, "blues");
+    assert_eq!(cell_div.row(SCHEME_ROW).value, "viridis");
     cell_div.move_to_row(SCHEME_ROW);
+    cell_div.type_letter(egui::Key::L, "l");
+    assert_eq!(cell_div.row(SCHEME_ROW).value, "blues");
+    assert_eq!(
+        cell_div.note().as_deref(),
+        Some("colour scheme: viridis \u{2192} blues"),
+        "move note records sequential viridis, not diverging blue-red"
+    );
     cell_div.press(egui::Key::Backspace);
     assert_eq!(cell_div.row(SCHEME_ROW).value, "viridis");
     cell_div.save();

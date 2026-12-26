@@ -2581,10 +2581,17 @@ impl ChartDoc {
             .and_then(|node| {
                 let channels = ShelfChannels::of_plot(node)?;
                 let (x, y) = self.rule_formats(plot, node, &channels);
-                let settings =
-                    crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
-                        .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
-                        .with_rule_formats(x.as_deref(), y.as_deref());
+                let marks = crate::shelf::coloured_marks_of(node, None);
+                let settings = crate::shelf::ChannelSettings::of_plot_marked(
+                    spec,
+                    node,
+                    &path.0,
+                    &channels,
+                    &brightfield_render::scale::ScaleSet::new(),
+                    &marks,
+                )
+                .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
+                .with_rule_formats(x.as_deref(), y.as_deref());
                 settings
                     .rows(channel)
                     .iter()

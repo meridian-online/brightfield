@@ -187,7 +187,7 @@ pub use settings::{
     SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TICKS_ROW, TIME_SCALE,
     TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
 };
-pub(crate) use settings::{coloured_marks_of, mark_option_is_the_files};
+pub(crate) use settings::{coloured_marks_of, mark_option_is_the_files, mark_reads_colour_data};
 
 /// What a channel with no column reads.
 pub const ADD_A_COLUMN: &str = "add a column";
