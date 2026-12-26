@@ -321,8 +321,9 @@ impl Item<ProtocolDoc> for CanvasPane {
         doc.last_flow_dots_drawn = flow_dots_drawn;
         // Gate repaint scheduling on edge eligibility (`has_animated_edges`)
         // rather than `flow_dots_drawn > 0` so a single-edge or scrolled graph
-        // never permanently stalls when its dot briefly passes through the
-        // `alpha <= 0.01` fade-out dead zone at an edge endpoint.
+        // keeps repainting when its dot passes through the `alpha <= 0.01`
+        // fade-out dead zone at an edge endpoint
+        // (`single_edge_protocol_keeps_repainting_across_dot_fade_dead_zone`).
         doc.last_motion_requested_repaint =
             motion_running && (doc.ambient_field || has_animated_edges);
         // A stage's shape has no node of its own to select, so a click on it
