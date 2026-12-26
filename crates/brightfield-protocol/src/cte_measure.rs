@@ -73,7 +73,8 @@ impl CteMeasurement {
 }
 
 /// Format an `EXPLAIN` row estimate with thousands separators and an explicit
-/// estimate marker so it can never be mistaken for an exact materialised count.
+/// estimate marker (`~N rows (est.)`), keeping it distinct from an exact
+/// materialised count (`formatting_labels_distinguish_estimates_and_singular_plural`).
 #[must_use]
 pub fn format_estimated_rows(rows: u64) -> String {
     let grouped = group_digits(rows);
@@ -122,12 +123,13 @@ fn quote_duckdb_string(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Build deterministic `WITH`-prefix probe queries for every parsed top-level
-/// CTE declared by relation-producing statements in `sql_by_step`.
+/// Build deterministic `WITH`-prefix probe queries for parsed top-level CTEs
+/// declared by relation-producing statements in `sql_by_step`.
 ///
-/// Uses the exact same [`extract_statement_assets`] statement/CTE slices as
-/// [`crate::explode_ctes`], so every [`CteProbe::node_id`] matches its canvas
-/// node id. Malformed (`CteBody::Opaque`) CTEs are skipped.
+/// Uses [`extract_statement_assets`] statement/CTE slices like
+/// [`crate::explode_ctes`] so each [`CteProbe::node_id`] matches its canvas
+/// node id (`cte_probes_preserve_declaration_order_and_never_inject_materialized`).
+/// Malformed (`CteBody::Opaque`) CTEs are skipped.
 #[must_use]
 pub fn cte_probes(protocol: &str, sql_by_step: &BTreeMap<StepId, String>) -> Vec<CteProbe> {
     let mut probes = Vec::new();
@@ -247,8 +249,8 @@ fn explain_probe_estimated_rows(conn: &Connection, query: &str) -> Option<u64> {
     physical.or(logical_opt).or(fallback)
 }
 
-/// Measure every resolvable CTE in `sql_by_step` against an already-open
-/// DuckDB `conn` using read-only `DESCRIBE` and `EXPLAIN (FORMAT JSON)`.
+/// Measure resolvable CTEs in `sql_by_step` against an already-open DuckDB
+/// `conn` using read-only `DESCRIBE` and `EXPLAIN (FORMAT JSON)`.
 ///
 /// CTEs whose upstream relations or files are absent fail to bind and are
 /// omitted from the returned map rather than returning empty or fabricated
@@ -278,7 +280,7 @@ pub fn measure_ctes_on_connection(
 
 /// Open `db_path` in strictly read-only mode, optionally set DuckDB's
 /// `file_search_path` to `protocol_dir` so relative file readers inside CTEs
-/// bind against the Protocol folder, and measure every resolvable CTE in
+/// bind against the Protocol folder, and measure resolvable CTEs in
 /// `sql_by_step`.
 ///
 /// # Errors

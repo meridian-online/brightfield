@@ -256,7 +256,8 @@ pub struct GraphMarks<'a> {
     pub row_counts: Option<&'a BTreeMap<AssetId, u64>>,
     /// Optional read-only DuckDB CTE measurements (`DESCRIBE` schema and
     /// `EXPLAIN` estimated row counts) keyed by CTE node id. Kept separate from
-    /// [`Self::row_counts`] so an estimate never reads as an exact count.
+    /// [`Self::row_counts`] so estimates stay distinct from exact counts
+    /// (`cte_card_draws_estimated_row_count_and_schema_chip_on_separate_rows`).
     pub cte_measurements: Option<&'a BTreeMap<AssetId, CteMeasurement>>,
     /// Optional amber warning badge labels keyed by asset id.
     pub warning_badges: Option<&'a BTreeMap<AssetId, String>>,

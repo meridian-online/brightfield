@@ -4,7 +4,7 @@
 //! Only runs when the open Protocol is trusted (neither restricted nor
 //! untrusted), has at least one SQL step with expanded CTEs, and has a DuckDB
 //! file on disk. Coordinates with concurrent `arc run` writes through
-//! [`ProtocolDbGate`] so a read-only attach never races a writer.
+//! [`ProtocolDbGate`] so read-only attaches serialise with writers.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use brightfield_protocol::graph::{AssetId, StepId};
 
 use super::MeridianApp;
 
-/// Every input that can change a CTE's `DESCRIBE` schema or `EXPLAIN` estimate.
+/// Inputs that affect a CTE's `DESCRIBE` schema or `EXPLAIN` estimate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CteMeasureKey {
     protocol: String,

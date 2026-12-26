@@ -18,11 +18,10 @@
 //!
 //! **Framework-free by contract:** no UI framework, no vello — pure data + geometry,
 //! so `brightfield-render` can draw the result and the whole pipeline is
-//! unit-testable without pixels. (The graph/layout path never opens a database;
-//! [`cte_measure`] is the one explicit opt-in read-only DuckDB probe for CTE
-//! `DESCRIBE` schemas and `EXPLAIN` row estimates.) Everything on the
-//! graph/layout path is `BTreeMap`/`BTreeSet`/`Vec` — **no `HashMap` anywhere**
-//! — so the same input always yields the same coordinates.
+//! unit-testable without pixels. (The graph/layout path does not open a
+//! database; [`cte_measure`] is the opt-in read-only DuckDB probe for CTE
+//! `DESCRIBE` schemas and `EXPLAIN` row estimates.) The graph/layout path uses
+//! `BTreeMap`/`BTreeSet`/`Vec` (no `HashMap`) so coordinates stay deterministic.
 //!
 //! **Dependency chain:** `brightfield-sql` (statement parse) -> this crate ->
 //! `brightfield-render` (asset_scene) -> `brightfield-shell` (the Protocol
