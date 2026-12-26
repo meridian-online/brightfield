@@ -141,7 +141,6 @@ pub fn temporal_range(
         // A bound no literal spells is compared as the profile measured it.
         _ => format!("epoch_us({q}) >= {lo_us} AND epoch_us({q}) {upper} {hi_us}"),
     };
-    #[allow(clippy::cast_precision_loss)]
     RangeFilter {
         lo: lo_us as f64,
         hi: hi_us as f64,

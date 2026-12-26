@@ -480,9 +480,7 @@ hconcat:
 fn notice_band_top(live: &Live, plot: usize) -> f32 {
     let tile = live.app.composed_plot_rects()[plot];
     let layout = &live.doc().composed.plots[plot].layout;
-    #[allow(clippy::cast_possible_truncation)]
-    let top = tile.top() + (layout.height - brightfield_render::sample_notice::NOTICE_BAND) as f32;
-    top
+    tile.top() + (layout.height - brightfield_render::sample_notice::NOTICE_BAND) as f32
 }
 
 #[test]

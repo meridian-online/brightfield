@@ -755,7 +755,6 @@ pub(super) fn draw_model_pane(
     }
     // The file view's pause, on the frame clock: a read that changed the model draws again at
     // once, and a pause still running draws again when it is out.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // seconds since start
     let now_ms = (ui.input(|i| i.time) * 1000.0) as u64;
     if doc.tick_file_edit(now_ms).is_some() {
         ui.ctx().request_repaint();

@@ -700,7 +700,6 @@ fn a_colour_scale_chosen_over_the_plot_defaults_saves_and_holds() {
 
 #[test]
 fn a_ramp_after_the_plot_defaults_own_range_went_names_its_scheme() {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let byte = |v: f32| (v * 255.0).round() as u8;
     let pair: Vec<String> = own_diverging_range()
         .iter()

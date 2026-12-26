@@ -895,10 +895,7 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
 }
 
 fn zoom_percent(scale: f32) -> u32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        (scale.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round() as u32
-    }
+    (scale.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round() as u32
 }
 
 fn draw_report_header(
@@ -1287,16 +1284,12 @@ fn record_control(
 fn page_shadow(dark: bool) -> egui::epaint::Shadow {
     match Elevation::Overlay.shadow(dark) {
         None => egui::epaint::Shadow::NONE,
-        Some(s) =>
-        {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            egui::epaint::Shadow {
-                offset: [s.x as i8, s.y as i8],
-                blur: s.blur as u8,
-                spread: 0,
-                color: chrome::colour(s.colour),
-            }
-        }
+        Some(s) => egui::epaint::Shadow {
+            offset: [s.x as i8, s.y as i8],
+            blur: s.blur as u8,
+            spread: 0,
+            color: chrome::colour(s.colour),
+        },
     }
 }
 
@@ -1325,7 +1318,6 @@ fn draw_page_stack(
                     continue;
                 }
                 let page_w = (A4_WIDTH_PT * scale).max(MIN_PAGE_WIDTH_PT);
-                #[allow(clippy::cast_precision_loss)]
                 let page_h = page_w * (px_h as f32 / px_w as f32);
                 let size = egui::vec2(page_w, page_h);
                 let row_w = avail_w.max(page_w + 2.0 * t.space[5]);

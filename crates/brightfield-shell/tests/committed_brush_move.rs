@@ -171,12 +171,10 @@ fn committed_window_rect(app: &MeridianApp, plot: usize) -> egui::Rect {
     let cr = handle
         .committed_rect
         .unwrap_or_else(|| panic!("plot {plot} holds no committed selection to move"));
-    #[allow(clippy::cast_possible_truncation)]
     let (ox, oy) = (
         drawn.left() - handle.rect.x as f32,
         drawn.top() - handle.rect.y as f32,
     );
-    #[allow(clippy::cast_possible_truncation)]
     egui::Rect::from_min_size(
         egui::pos2(ox + cr.x as f32, oy + cr.y as f32),
         egui::vec2(cr.width as f32, cr.height as f32),

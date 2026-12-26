@@ -111,7 +111,6 @@ pub enum ScrollAxis {
 pub fn scroll_delta_for_step(axis: ScrollAxis, step: usize) -> egui::Vec2 {
     match axis {
         ScrollAxis::GridVertical => {
-            #[allow(clippy::cast_precision_loss)]
             let mag = 160.0 + ((step * 17) % 31) as f32 * 5.0 + (step / 31) as f32 * 3.0;
             egui::vec2(0.0, -mag)
         }
@@ -124,7 +123,6 @@ pub fn scroll_delta_for_step(axis: ScrollAxis, step: usize) -> egui::Vec2 {
             } else {
                 (1.0_f32, half_period - 1 - (phase - half_period))
             };
-            #[allow(clippy::cast_precision_loss)]
             let mag = 70.0 + (slot as f32) * 5.0 + (cycle as f32) * 2.0;
             egui::vec2(dir * mag, 0.0)
         }
@@ -137,7 +135,6 @@ pub fn scroll_delta_for_step(axis: ScrollAxis, step: usize) -> egui::Vec2 {
             } else {
                 (1.0_f32, half_period - 1 - (phase - half_period))
             };
-            #[allow(clippy::cast_precision_loss)]
             let mag = 22.0 + (slot as f32) * 3.0 + (cycle as f32) * 0.5;
             egui::vec2(0.0, dir * mag)
         }
@@ -508,7 +505,6 @@ fn measure_grid_horizontal_scroll(
                         .iter()
                         .find(|(_, rect, clip)| clip.intersect(*rect).width() > 1.0)
                     {
-                        #[allow(clippy::cast_possible_truncation)]
                         let left_tenths = (rect.left() * 10.0).round() as i32;
                         distinct_positions.insert((*col_idx, left_tenths));
                     }
@@ -602,7 +598,6 @@ fn measure_column_list_scroll(
             if drawn.content_height > drawn.list_rect.height() + 1.0 {
                 overflowed_frames += 1;
             }
-            #[allow(clippy::cast_possible_truncation)]
             let scroll_tenths = (drawn.scroll * 10.0).round() as i32;
             distinct_positions.insert(scroll_tenths);
         },

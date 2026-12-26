@@ -154,7 +154,6 @@ fn lines_at(app: &mut MeridianApp, x: f64, y: f64) -> Vec<String> {
     let scales = &app.chart_doc().composed.plots[0].scales;
     let sx = scales.get(Channel::X).expect("an x scale");
     let sy = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     let at = egui::pos2(
         rect.min.x + sx.map_f64(x) as f32,
         rect.min.y + sy.map_f64(y) as f32,
@@ -309,7 +308,6 @@ fn at_plot_data(app: &MeridianApp, plot: usize, x: f64, y: f64) -> egui::Pos2 {
     let scales = &app.chart_doc().composed.plots[plot].scales;
     let sx = scales.get(Channel::X).expect("an x scale");
     let sy = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     egui::pos2(
         rect.min.x + sx.map_f64(x) as f32,
         rect.min.y + sy.map_f64(y) as f32,

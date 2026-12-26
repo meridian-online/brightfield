@@ -15,7 +15,6 @@ use brightfield_workbench::persist::{GridSort, SortField};
 /// type when `invalid` of its values fail it; `None` for no rows.
 fn valid_share(column: &ColumnProfile, invalid: u64) -> Option<f64> {
     let rows = column.non_null + column.nulls;
-    #[allow(clippy::cast_precision_loss)]
     (rows > 0).then(|| column.non_null.saturating_sub(invalid) as f64 / rows as f64)
 }
 

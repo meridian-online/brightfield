@@ -2088,12 +2088,7 @@ fn format_check_end(v: f64) -> String {
 
 /// Format an RGBA colour as `#rrggbb` when a written colour string is absent.
 fn rgba_hex(c: [f32; 4]) -> String {
-    let ch = |v: f32| -> u8 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        }
-    };
+    let ch = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 

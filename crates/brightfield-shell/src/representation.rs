@@ -612,7 +612,6 @@ pub fn format_bin_range(
 /// `,.0f`), and grouping thousands (`1,234`) otherwise.
 #[must_use]
 pub fn format_count(axis: Option<&NumberFormat>, count: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
     let value = count as f64;
     if let Some(format) = axis.filter(|f| {
         if !f.has_precision() {
@@ -687,14 +686,11 @@ fn bin_edge_rest(comma: &str, low: f64, high: f64, step: f64, nonlinear_bin: boo
         } else {
             exp_step
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let places = (exp_max - exp_step).clamp(0.0, 12.0) as usize;
         return format!(".{places}e");
     }
     let d = if nonlinear_bin {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let d = (-exp_step).clamp(0.0, 6.0) as usize;
-        d
+        (-exp_step).clamp(0.0, 6.0) as usize
     } else {
         decimals_for_step(step)
     };
@@ -792,7 +788,6 @@ pub fn format_on_axis(
 
 /// The decimals `value` needs to print at least two significant digits, and at least one.
 // The clamp keeps the float within `1..=12` before the cast.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn significant_decimals(value: f64) -> usize {
     if value == 0.0 || !value.is_finite() {
         return 1;

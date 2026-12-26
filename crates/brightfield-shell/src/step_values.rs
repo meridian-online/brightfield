@@ -135,9 +135,7 @@ pub fn mark_at(value: f64, lower: f64, upper: f64, scale: Scale) -> f32 {
         Scale::Log if lower > 0.0 => (value.ln() - lower.ln()) / (upper.ln() - lower.ln()),
         Scale::Log => (value - lower) / (upper - lower),
     };
-    #[allow(clippy::cast_possible_truncation)]
-    let clamped = ratio.clamp(0.0, 1.0) as f32;
-    clamped
+    ratio.clamp(0.0, 1.0) as f32
 }
 
 /// Decide how `value` is drawn from its schema shape and worked data bound.
@@ -150,7 +148,6 @@ pub fn drawn_as(value: &StepValue) -> Drawn {
         return Drawn::Choices;
     }
     if let Some(range) = value.range {
-        #[allow(clippy::cast_precision_loss)]
         let bound_upper = value
             .bound
             .as_ref()
@@ -685,7 +682,6 @@ fn format_limit(v: f64) -> String {
         return v.to_string();
     }
     if v.fract() == 0.0 && v.abs() < 1e15 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let whole = v.abs() as u64;
         if v < 0.0 && whole > 0 {
             format!("-{}", thousands(whole))

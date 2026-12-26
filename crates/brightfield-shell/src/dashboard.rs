@@ -3335,7 +3335,6 @@ mod tests {
         let inset = brightfield_workbench::chrome::pane_content_inset();
         let gap = brightfield_workbench::behavior::TILE_GAP;
         let derived = (2.0 * HERO_SHARE * inset + gap) / (1.0 - HERO_SHARE);
-        #[allow(clippy::cast_precision_loss)]
         let declared = HERO_GUTTER as f32;
         assert!(
             (derived - declared).abs() < 0.5,

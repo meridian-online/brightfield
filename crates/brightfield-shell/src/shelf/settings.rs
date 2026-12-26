@@ -396,7 +396,6 @@ pub fn pivot_text(n: f64) -> String {
         return "0".to_string();
     }
     let places = (3.0 - n.abs().log10().floor()).clamp(0.0, 10.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let fixed = format!("{n:.*}", places as usize);
     let trimmed = if fixed.contains('.') {
         fixed.trim_end_matches('0').trim_end_matches('.')
@@ -1819,7 +1818,6 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
     match mark.options.get(key) {
         None | Some(ValueOrParamRef::Value(SpecValue::Null)) => MarkNumber::Unset,
         Some(ValueOrParamRef::Param(param)) => MarkNumber::TheFiles(format!("${}", param.0)),
-        #[allow(clippy::cast_precision_loss)]
         Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => MarkNumber::Number(*n as f64),
         Some(ValueOrParamRef::Value(SpecValue::Float(n))) => MarkNumber::Number(*n),
         Some(ValueOrParamRef::Value(SpecValue::String(word))) => word

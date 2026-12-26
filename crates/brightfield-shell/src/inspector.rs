@@ -707,9 +707,7 @@ pub fn bar_line(column: &ColumnFacts, bars: &ColumnBars, index: usize) -> Option
             }
             let count = *bins.get(index)?;
             let moments = column.moments.as_ref()?;
-            #[allow(clippy::cast_precision_loss)]
             let width = moments.span() / bins.len() as f64;
-            #[allow(clippy::cast_precision_loss)]
             let low = moments.min + width * index as f64;
             let high = if index + 1 == bins.len() {
                 moments.max

@@ -1043,7 +1043,6 @@ fn rightmost_mark(win: &Window) -> egui::Pos2 {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
@@ -1119,7 +1118,6 @@ fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
     let scales = &win.app.chart_doc().composed.plots[0].scales;
     let x = scales.get(Channel::X).expect("an x scale");
     let y = scales.get(Channel::Y).expect("a y scale");
-    #[allow(clippy::cast_possible_truncation)]
     sample_marks()
         .into_iter()
         .map(|(lon, lat)| {
