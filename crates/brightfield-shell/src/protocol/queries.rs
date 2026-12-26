@@ -1784,11 +1784,14 @@ impl ProtocolModel {
         self.previous_measures.get(step).copied().flatten()
     }
 
-    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`.
+    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`,
+    /// keeping the Steps sheet's `status` column aligned with the Spine and
+    /// Inspector (`mark_steps_edited_and_open_for_reload_keep_steps_sheet_and_through_arc_edits_in_sync`).
     pub fn mark_steps_edited(&mut self, steps: &[String]) {
         for step in steps {
             self.edits.mark_edited(step.clone(), &self.graph_full);
         }
+        super::run_state::overtake_up_to_date(self.sheet.rows_mut(), &self.edits);
     }
 
     /// The adopted run's id, when a run record is loaded on this Protocol.
