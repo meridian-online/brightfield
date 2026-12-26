@@ -40,7 +40,7 @@ use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
     build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
 };
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
@@ -334,13 +334,23 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     })
 }
 
+/// Whether `mark` is a decorative backdrop or literal annotation (countries
+/// map backdrop, `hexgrid` mesh, or inline-row mark carried on `data: [...]`)
+/// that keeps returning rows even when every source-backed data mark on the
+/// same plot has been emptied by a selection or navigation viewport.
+fn is_frame_backdrop(mark: &Mark) -> bool {
+    super::is_countries_backdrop(mark)
+        || mark.kind == MarkKind::Hexgrid
+        || matches!(mark.data, Some(MarkData::Inline(_)))
+}
+
 /// For each mark, what it draws without its selection, where that selection is
 /// what left its plot's data marks with no rows. `None` where the plot has
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
-/// as emptied.
+/// backdrops, `hexgrid`, and inline-row annotation marks carry no filtered
+/// table rows, so none of them keeps a plot from counting as emptied.
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -360,9 +370,7 @@ pub(super) fn rows_without_selection(
         let answered: Vec<(usize, &Vec<RecordBatch>)> = group
             .mark_indices
             .iter()
-            .filter(|&&mi| {
-                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
-            })
+            .filter(|&&mi| !is_frame_backdrop(marks[mi]))
             .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
             .collect();
         if !answered
@@ -824,29 +832,45 @@ pub(super) fn compose_from_results(
             let has_non_backdrop = group
                 .mark_indices
                 .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
-            let non_backdrop_drawn = drawn
-                .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
+                .any(|&mi| !is_frame_backdrop(marks[mi]));
+            let non_backdrop_drawn = drawn.iter().any(|&mi| !is_frame_backdrop(marks[mi]));
             if chart_data.is_empty() || (has_non_backdrop && !non_backdrop_drawn) {
                 // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
-                // carries no entry for any of its marks) and the plot itself has
-                // a navigated extent in force. A countries backdrop (`geo` over
-                // the bundled countries source) still returns polygons when every
-                // data mark returns zero rows, so a map whose non-backdrop marks
-                // all came back empty takes this same path while keeping the
-                // drawn backdrop underneath. That second condition is what makes
-                // this the empty-under-NAVIGATION case rather than an ordinary
-                // empty result: an unnavigated plot with no marks to draw keeps
-                // today's behaviour (dropped below), because there is no "held
-                // frame" for it to stay honest about.
+                // carries no entry for any of its marks) — keeps its frame when
+                // either a navigated extent is in force or a grid mark in the
+                // plot declared explicit numeric `xDomain`/`yDomain` ends that
+                // left zero rows (`standalone_raster_emptied_by_written_domain_keeps_frame_and_scales`).
+                // A countries backdrop (`geo` over the bundled countries source)
+                // still returns polygons when the data marks return zero rows,
+                // so a map whose non-backdrop marks came back empty takes this
+                // same path while keeping the drawn backdrop underneath. An
+                // unnavigated plot with no explicit grid domain and no marks to
+                // draw keeps today's behaviour (dropped below), because there
+                // is no held frame for it to stay honest about.
                 let no_faults = !group
                     .mark_indices
                     .iter()
                     .any(|mi| mark_faults.iter().any(|f| f.mark == *mi));
+                let grid_has_written_domains = plot_node.is_some_and(|node| {
+                    let domains = read_domains_in(node, &spec.params);
+                    (domains.x.ends().is_some() || domains.y.ends().is_some())
+                        && group.mark_indices.iter().any(|&mi| {
+                            matches!(
+                                marks[mi].kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                            )
+                        })
+                });
                 if let (true, Some(session)) = (
-                    plot_extent.is_some() && no_faults && any_real_batch,
+                    ((plot_extent.is_some() && any_real_batch)
+                        || (plot_extent.is_none() && grid_has_written_domains))
+                        && no_faults,
                     session,
                 ) {
                     // Fetch each missing mark's real column types first, with no
@@ -910,7 +934,7 @@ pub(super) fn compose_from_results(
                                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                                 });
                             }
-                            navigated_empty = true;
+                            navigated_empty = plot_extent.is_some();
                         } else {
                             synthetic_batches.clear();
                         }

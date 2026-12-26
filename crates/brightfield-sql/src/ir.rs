@@ -550,6 +550,17 @@ pub enum QueryPlan {
         columns: Vec<String>,
     },
 
+    /// Inline row literals carried directly on a mark (`data: [{ ... }]`).
+    /// Renders `SELECT * FROM (VALUES (...), ...) AS _i("col1", ...)`, so a
+    /// mark carrying its own literal rows (such as annotation labels) executes
+    /// through the same batch and channel pipeline as a named table.
+    InlineRows {
+        /// Unquoted column names, in table order.
+        columns: Vec<String>,
+        /// Pre-formatted SQL literal expressions for each row, matching `columns`.
+        rows: Vec<Vec<String>>,
+    },
+
     /// `WHERE` clause with a predicate tree.
     Filter {
         input: Box<QueryPlan>,

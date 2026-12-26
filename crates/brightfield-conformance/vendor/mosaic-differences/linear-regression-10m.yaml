@@ -6,12 +6,12 @@
 - layer: 3
   at: plot 1, mark 1 (raster), x cells
   mosaic: 0.165517 wide
-  brightfield: 0.23983 wide
+  brightfield: 0.24 wide
   cause: cell-size
 - layer: 3
   at: plot 1, mark 1 (raster), y cells
   mosaic: 2.72727 wide
-  brightfield: 2.35 wide
+  brightfield: 2.4 wide
   cause: cell-size
 - layer: 3
   at: plot 1, mark 1 (raster), total
@@ -21,5 +21,5 @@
 - layer: 3
   at: plot 1, color scale
   mosaic: symlog 0 to 42
-  brightfield: linear 0 to 50
+  brightfield: linear 0 to 54
   cause: grid-colours

@@ -784,8 +784,16 @@ impl Session {
     pub(crate) fn read_source_facts(&mut self) {
         let mut facts = SourceFacts {
             geometry_keys: self.source_facts.geometry_keys.clone(),
+            nav_domains: self.compute_nav_domains(),
             ..SourceFacts::default()
         };
+        for (name, val) in &self.param_state {
+            if let Some(bounds) = Self::domain_bounds_from_value(val) {
+                facts.domain_params.insert(name.clone(), Some(bounds));
+            } else if self.spec.params.contains_key(name) {
+                facts.domain_params.insert(name.clone(), None);
+            }
+        }
         for mark in collect_marks(&self.spec) {
             let Some(MarkData::From { source, .. }) = &mark.data else {
                 continue;

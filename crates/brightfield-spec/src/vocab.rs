@@ -577,10 +577,11 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
-/// - `text`: `dx`, `dy`, `fontSize` — read by
+/// - `text`: `dx`, `dy`, `fontSize`, `frameAnchor` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::dx`, `ChannelMap::dy` and `ChannelMap::font_size`, and drawn
-///   by `brightfield_render::mark::TextRenderer`.
+///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
+///   `ChannelMap::frame_anchor`, and drawn by
+///   `brightfield_render::mark::TextRenderer`.
 /// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into
 ///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
@@ -601,7 +602,7 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["strokeWidth", "tip"]),
-    ("text", &["dx", "dy", "fontSize"]),
+    ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
     ("barX", &["inset"]),
     ("barY", &["inset"]),
     ("rect", &["inset"]),
@@ -1094,7 +1095,7 @@ mod tests {
         assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
         assert!(!mark_option_is_consumed_by("line", "channels"));
-        for key in ["dx", "dy", "fontSize"] {
+        for key in ["dx", "dy", "fontSize", "frameAnchor"] {
             assert!(mark_option_is_consumed_by("text", key));
             assert!(!mark_option_is_consumed_by("dot", key));
         }
