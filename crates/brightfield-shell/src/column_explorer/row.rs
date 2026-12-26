@@ -4,8 +4,13 @@
 use brightfield_engine::profile::{TemporalDistribution, DISPLAY_BINS};
 use brightfield_engine::{ColumnMoments, Distribution, TopValue};
 use brightfield_workbench::chrome;
+use meridian_design::semantic::ColumnKind;
 use meridian_design::{control, spacing};
 
+use crate::column_mark::{
+    top_share_remainder_fill, ColumnInks, ColumnMarkDrawn, MarkPaint, MarkShape,
+};
+use crate::design::Mode;
 use crate::receipt::fitted_temporal_bounds;
 use crate::text_ink;
 
@@ -60,6 +65,8 @@ pub enum VisualKind {
 pub struct RowDrawn {
     /// The column's name.
     pub column: String,
+    /// The shared column mark drawn at the row's leading edge.
+    pub mark: ColumnMarkDrawn,
     /// The row's widget id, which takes the keyboard's focus.
     pub id: egui::Id,
     /// The whole row.
@@ -100,14 +107,6 @@ pub struct RowDrawn {
     pub filtered: bool,
 }
 
-/// Which of three hue families a column's fills take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Family {
-    Numeric,
-    Temporal,
-    Text,
-}
-
 /// What a column's profile lets the explorer draw of it.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Shape<'p> {
@@ -118,7 +117,7 @@ pub(super) enum Shape<'p> {
     /// Every row is null.
     AllNull,
     /// Every non-null row holds one value.
-    Constant { family: Family },
+    Constant,
     /// A numeric column's moments and counted shape.
     Numeric(&'p ColumnMoments),
     /// A temporal column's binned span.
@@ -157,20 +156,13 @@ pub(super) fn shape_of<'p>(column: &ExplorerColumn<'p>) -> Shape<'p> {
     if p.non_null == 0 {
         return Shape::AllNull;
     }
-    let family = if p.moments.is_some() {
-        Family::Numeric
-    } else if p.temporal.is_some() {
-        Family::Temporal
-    } else {
-        Family::Text
-    };
     let one_value = p.distinct == 1
         || p.moments
             .as_ref()
             .is_some_and(|m| m.distinct == 1 || m.span() == 0.0)
         || (p.temporal.is_some() && p.min.is_some() && p.min == p.max);
     if one_value {
-        return Shape::Constant { family };
+        return Shape::Constant;
     }
     if let Some(moments) = &p.moments {
         return Shape::Numeric(moments);
@@ -533,7 +525,7 @@ fn said(column: &ExplorerColumn<'_>, shape: Shape<'_>) -> Said {
         Shape::NoRows => plain(VisualKind::Words, "no rows".to_owned()),
         Shape::AllNull => plain(VisualKind::Words, "all null".to_owned()),
         Shape::Storage => plain(VisualKind::Words, column.storage.clone()),
-        Shape::Constant { .. } => Said {
+        Shape::Constant => Said {
             visual: VisualKind::Constant,
             summary: "1 const".to_owned(),
             kept: None,
@@ -682,24 +674,28 @@ fn draw_row(
         egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
     );
 
-    column
-        .glyph
-        .paint(&painter, s.glyph, paint(palette.secondary));
-    let name_galley = text_ink::fit(
-        &painter,
-        &column.heading,
-        name_font(),
-        s.name.width(),
-        paint(palette.primary),
+    let lead_slot = egui::Rect::from_min_max(
+        egui::pos2(s.glyph.left(), rect.top()),
+        egui::pos2(s.name.right().max(s.glyph.left()), rect.bottom()),
     );
-    let name_cut = name_galley.elided;
-    painter.galley(
-        egui::pos2(
-            s.name.left(),
-            s.name.center().y - name_galley.size().y / 2.0,
+    let full_name_w = painter
+        .layout_no_wrap(
+            column.heading.clone(),
+            name_font(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+    let name_cut = full_name_w > s.name.width();
+    let mark_drawn = column.mark.paint(
+        &painter,
+        lead_slot,
+        &MarkPaint::new(
+            name_font(),
+            control::ICON_SM,
+            MarkShape::Inline,
+            palette.mode,
         ),
-        name_galley,
-        paint(palette.primary),
     );
 
     let mut example_cut = false;
@@ -821,6 +817,7 @@ fn draw_row(
 
     Some(RowDrawn {
         column: column.name().to_owned(),
+        mark: mark_drawn,
         id,
         rect,
         glyph_rect: s.glyph,
@@ -842,30 +839,10 @@ fn draw_row(
     })
 }
 
-/// The fill a column of `family` takes.
-pub(super) const fn family_fill(
-    palette: &Palette,
-    family: Family,
-) -> meridian_design::colour::Rgba {
-    match family {
-        Family::Numeric => palette.numeric_fill,
-        Family::Temporal => palette.temporal_fill,
-        Family::Text => palette.categorical_fill,
-    }
-}
-
-/// The ink a closed row's histogram bars take: the family's stroke, the ink
-/// the card's outline uses, since bars one to three pixels wide in the soft
-/// fill meant for a card's wide bars all but vanish on the rail's ground.
-pub(super) const fn histogram_ink(
-    palette: &Palette,
-    family: Family,
-) -> meridian_design::colour::Rgba {
-    match family {
-        Family::Numeric => palette.numeric_stroke,
-        Family::Temporal => palette.temporal_stroke,
-        Family::Text => palette.categorical_fill,
-    }
+/// The ink a closed row's histogram bars take for `kind` in `mode`: the kind's
+/// stroke/bar ink so 1 to 3 px bars clear 3:1 on the rail's ground.
+pub(super) fn histogram_ink(kind: Option<ColumnKind>, mode: Mode) -> meridian_design::colour::Rgba {
+    ColumnInks::bar_stroke(kind, mode)
 }
 
 /// Paint a closed row's picture into `slot` and say how many marks it drew.
@@ -878,6 +855,9 @@ fn draw_visual(
 ) -> usize {
     let bar = egui::Rect::from_center_size(slot.center(), egui::vec2(slot.width(), BAR_HEIGHT));
     let p = column.profile;
+    let kind = column.mark.kind;
+    let inks = column.mark.inks(palette.mode);
+    let soft_fill = top_share_remainder_fill(kind, palette.mode);
     #[allow(clippy::cast_precision_loss)]
     let share = |n: u64, of: u64| -> f32 {
         if of == 0 {
@@ -894,8 +874,13 @@ fn draw_visual(
     };
     match shape {
         Shape::NoRows | Shape::AllNull | Shape::Storage | Shape::TemporalUnbinned => 0,
-        Shape::Constant { family } => {
-            painter.rect_filled(bar, 0.0, paint(family_fill(palette, family)));
+        Shape::Constant => {
+            let fill = if p.moments.is_some() || p.temporal.is_some() {
+                inks.bar
+            } else {
+                soft_fill
+            };
+            painter.rect_filled(bar, 0.0, paint(fill));
             1
         }
         Shape::Numeric(moments) => {
@@ -904,7 +889,7 @@ fn draw_visual(
                 painter,
                 plot,
                 &display_bins(moments),
-                histogram_ink(palette, Family::Numeric),
+                histogram_ink(kind, palette.mode),
                 palette,
             );
             if moments.min < 0.0 && moments.max > 0.0 {
@@ -923,7 +908,7 @@ fn draw_visual(
                 painter,
                 plot,
                 &distribution.bins,
-                histogram_ink(palette, Family::Temporal),
+                histogram_ink(kind, palette.mode),
                 palette,
             )
         }
@@ -934,11 +919,11 @@ fn draw_visual(
             let lead_fill = if is_known_sentinel(&top.value) {
                 palette.sentinel_fill
             } else {
-                palette.lead_fill
+                inks.bar
             };
             painter.rect_filled(part(0.0, lead), 0.0, paint(lead_fill));
             if kept > lead {
-                painter.rect_filled(part(lead, kept), 0.0, paint(palette.categorical_fill));
+                painter.rect_filled(part(lead, kept), 0.0, paint(soft_fill));
                 2
             } else {
                 1
@@ -950,7 +935,7 @@ fn draw_visual(
                 egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
             );
             let fill = share(p.distinct, p.non_null).max(1.0 / bar.width().max(1.0));
-            painter.rect_filled(part(0.0, fill), 0.0, paint(palette.categorical_fill));
+            painter.rect_filled(part(0.0, fill), 0.0, paint(soft_fill));
             1
         }
     }

@@ -38,6 +38,8 @@ use meridian_design::colour::Rgba;
 use meridian_design::{control, radius, semantic, spacing, typography};
 
 use crate::column_header::ColumnBandFacts;
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, MarkPaint, MarkShape};
+use crate::dashboard::coordinate_pair;
 use crate::design::Mode;
 use crate::explorer_filter::{ExplorerFilterState, RangeFilter};
 use crate::filter_profiles::FilterProfileStatus;
@@ -168,7 +170,10 @@ pub struct ExplorerColumn<'a> {
     /// The name the grid's header draws for it: the name, and its unit where
     /// its representation names one.
     pub heading: String,
-    /// Its type glyph.
+    /// Its resolved shared column mark (table name, display heading, colour
+    /// kind, and FineType glyph).
+    pub mark: ColumnMark,
+    /// Its type glyph (same as `mark.glyph`).
     pub glyph: Glyph,
     /// Its DuckDB storage type.
     pub storage: String,
@@ -233,6 +238,7 @@ pub fn explorer_columns<'a>(
     facts: &ColumnBandFacts,
     catalogue: Option<&SchemaCatalogue>,
 ) -> Vec<ExplorerColumn<'a>> {
+    let pair = coordinate_pair(profiles);
     profiles
         .iter()
         .enumerate()
@@ -250,14 +256,19 @@ pub fn explorer_columns<'a>(
                 let title = catalogue?.title(label.as_deref()?)?;
                 Some(title.to_owned())
             });
+            let heading = fact.map_or_else(
+                || profile.name.clone(),
+                crate::one_step::ColumnFacts::header_name,
+            );
+            let coord = pair.is_some_and(|(lon, lat, _)| lon == i || lat == i);
+            let mark = ColumnMark::from_profile(profile, fact, catalogue, coord, heading.clone());
+            let glyph = mark.glyph;
             ExplorerColumn {
                 profile,
                 source_index: i + 1,
-                heading: fact.map_or_else(
-                    || profile.name.clone(),
-                    crate::one_step::ColumnFacts::header_name,
-                ),
-                glyph: crate::type_glyph::glyph_for_column(profile, fact, catalogue),
+                heading,
+                mark,
+                glyph,
                 storage: profile.type_name.clone(),
                 label,
                 leaf,
@@ -438,6 +449,8 @@ pub struct FilterBarDrawn {
     pub rect: egui::Rect,
     /// What it said was held, or that the filtered rows are being read.
     pub said: String,
+    /// Column marks painted inside the filter bar for active filtered columns.
+    pub column_marks: Vec<ColumnMarkDrawn>,
     /// The `Keep as filter` control.
     pub keep: egui::Rect,
     /// Whether `Keep as filter` takes a click.
@@ -493,8 +506,12 @@ pub struct ColumnExplorerDrawn {
 /// the contrast test reads the pairs the painting uses.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
+    /// Theme mode for resolving [`ColumnInks`] per column kind.
+    pub mode: Mode,
     /// The rail's ground.
     pub ground: Rgba,
+    /// Neutral card header ground for columns with no colour kind.
+    pub neutral_header: Rgba,
     /// Names, values and the active word of a control.
     pub primary: Rgba,
     /// Labels, summaries and the resting words of a control. The quietest
@@ -509,19 +526,9 @@ pub(crate) struct Palette {
     pub control_on: Rgba,
     /// The outline of a switch that is on.
     pub control_border: Rgba,
-    pub numeric_fill: Rgba,
-    pub numeric_stroke: Rgba,
-    pub temporal_fill: Rgba,
-    pub temporal_stroke: Rgba,
-    pub categorical_fill: Rgba,
-    /// The leading value's share of a proportion bar.
-    pub lead_fill: Rgba,
     pub sentinel_ink: Rgba,
     pub sentinel_fill: Rgba,
     pub other_hatch: Rgba,
-    pub numeric_wash: Rgba,
-    pub text_wash: Rgba,
-    pub temporal_wash: Rgba,
     /// The wash of a brushed range and of a chosen value's row.
     pub filter_wash: Rgba,
     /// The edge of a brushed range and the mark beside a chosen value.
@@ -535,25 +542,18 @@ impl Palette {
         let sem = semantic(dark);
         let shade = sem.column_shading;
         Self {
+            mode,
             ground: sem.surfaces.raised,
+            neutral_header: sem.rows.header_background,
             primary: sem.text.primary,
             secondary: sem.text.secondary,
             hairline: sem.rows.row_border,
             hover: sem.rows.hover_background,
             control_on: sem.rows.hover_background,
             control_border: sem.borders.control,
-            numeric_fill: shade.numeric_bar_fill,
-            numeric_stroke: shade.numeric_bar_stroke,
-            temporal_fill: shade.temporal_bar_fill,
-            temporal_stroke: shade.temporal_accent,
-            categorical_fill: shade.categorical_bar_fill,
-            lead_fill: shade.text_accent,
             sentinel_ink: shade.sentinel_ink,
             sentinel_fill: shade.sentinel_fill,
             other_hatch: shade.other_hatch,
-            numeric_wash: shade.numeric_wash,
-            text_wash: shade.text_wash,
-            temporal_wash: shade.temporal_wash,
             filter_wash: shade.source_wash,
             filter_bar: shade.source_bar,
         }
@@ -651,7 +651,7 @@ pub fn draw_column_explorer(
             egui::pos2(header.left() + INSET_X, header.bottom() - FILTER_BAR_HEIGHT),
             egui::vec2(header.width() - 2.0 * INSET_X, control::HEIGHT_SM),
         );
-        draw_filter_bar(ui, bar, &input.filter, &palette, &mut drawn);
+        draw_filter_bar(ui, bar, input, &palette, &mut drawn);
     }
     if reset {
         state.scroll = 0.0;
@@ -951,13 +951,14 @@ fn bar_button(
 fn draw_filter_bar(
     ui: &mut egui::Ui,
     bar: egui::Rect,
-    filter: &ExplorerFilter<'_>,
+    input: &ExplorerInput<'_, '_>,
     palette: &Palette,
     drawn: &mut ColumnExplorerDrawn,
 ) {
     if bar.width() <= 0.0 || bar.height() <= 0.0 {
         return;
     }
+    let filter = &input.filter;
     let measure = |ui: &egui::Ui, text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), figure_font(), egui::Color32::PLACEHOLDER)
@@ -990,21 +991,95 @@ fn draw_filter_bar(
             bar.bottom(),
         ),
     );
+    let mut column_marks = Vec::new();
     if words.width() > 1.0 {
         let painter = ui.painter().with_clip_rect(words.intersect(ui.clip_rect()));
-        let galley = text_ink::fit(
-            &painter,
-            &said,
-            figure_font(),
-            words.width(),
-            paint(palette.secondary),
-        );
-        let cut = galley.elided;
-        painter.galley(
-            egui::pos2(words.left(), words.center().y - galley.size().y / 2.0),
-            galley,
-            paint(palette.secondary),
-        );
+        let filtered_cols: Vec<&str> = if filter.status == FilterProfileStatus::Loading {
+            Vec::new()
+        } else {
+            filter
+                .state
+                .map(ExplorerFilterState::columns)
+                .unwrap_or_default()
+        };
+        let resolved: Vec<&ColumnMark> = filtered_cols
+            .iter()
+            .filter_map(|name| {
+                input
+                    .columns
+                    .iter()
+                    .find(|c| c.name() == *name)
+                    .map(|c| &c.mark)
+            })
+            .collect();
+        let cut = if !resolved.is_empty() && resolved.len() == filtered_cols.len() {
+            let prefix = text_ink::fit(
+                &painter,
+                "Filtered by ",
+                figure_font(),
+                words.width(),
+                paint(palette.secondary),
+            );
+            let mut x = words.left();
+            let mut clipped = prefix.elided;
+            if prefix.size().x > 0.0 {
+                painter.galley(
+                    egui::pos2(x, words.center().y - prefix.size().y / 2.0),
+                    prefix.clone(),
+                    paint(palette.secondary),
+                );
+                x += prefix.size().x;
+            }
+            let paint_params = MarkPaint::new(
+                figure_font(),
+                control::ICON_XS,
+                MarkShape::Chip,
+                palette.mode,
+            );
+            for (idx, mark) in resolved.iter().enumerate() {
+                if idx > 0 {
+                    x += spacing::SPACE_1;
+                }
+                let room = (words.right() - x).max(0.0);
+                if room <= control::ICON_XS {
+                    clipped = true;
+                    break;
+                }
+                let bare = mark.with_label(mark.column.clone());
+                let nat_w = bare.natural_width(
+                    &painter,
+                    &paint_params.font,
+                    paint_params.icon_size,
+                    paint_params.shape,
+                );
+                if nat_w > room {
+                    clipped = true;
+                }
+                let slot = egui::Rect::from_min_max(
+                    egui::pos2(x, words.top()),
+                    egui::pos2(words.right(), words.bottom()),
+                );
+                let chip = bare.paint(&painter, slot, &paint_params);
+                x = chip.rect.right();
+                column_marks.push(chip);
+            }
+            clipped
+        } else {
+            let galley = text_ink::fit(
+                &painter,
+                &said,
+                figure_font(),
+                words.width(),
+                paint(palette.secondary),
+            );
+            let cut = galley.elided;
+            painter.galley(
+                egui::pos2(words.left(), words.center().y - galley.size().y / 2.0),
+                galley,
+                paint(palette.secondary),
+            );
+            cut
+        };
         // Words cut short are whole on hover, as a row's name is.
         let hit = words.intersect(ui.clip_rect());
         if cut && hit.width() > 0.0 && hit.height() > 0.0 {
@@ -1043,6 +1118,7 @@ fn draw_filter_bar(
     drawn.filter_bar = Some(FilterBarDrawn {
         rect: bar,
         said,
+        column_marks,
         keep,
         keep_enabled: filter.keep_refusal.is_none(),
         clear,
@@ -1181,11 +1257,14 @@ mod tests {
     }
 
     fn column(profile: &ColumnProfile, index: usize) -> ExplorerColumn<'_> {
+        let mark = ColumnMark::from_profile(profile, None, None, false, profile.name.clone());
+        let glyph = mark.glyph;
         ExplorerColumn {
             profile,
             source_index: index + 1,
             heading: profile.name.clone(),
-            glyph: crate::type_glyph::glyph_for(&profile.semantic, &profile.type_name, None, false),
+            mark,
+            glyph,
             storage: profile.type_name.clone(),
             label: None,
             leaf: None,
@@ -2301,16 +2380,46 @@ mod tests {
 
     #[test]
     fn every_text_clears_four_and_a_half_to_one_over_the_fills_it_sits_on() {
+        use crate::column_mark::{category_label_bar_fill, ColumnInks};
+        use meridian_design::semantic::ColumnKind;
         use meridian_design::validate::contrast;
         for mode in [Mode::Light, Mode::Dark] {
             let p = Palette::of(mode);
             let grounds = [
                 ("ground", p.ground),
                 ("hover", p.hover),
-                ("numeric wash", p.numeric_wash),
-                ("text wash", p.text_wash),
-                ("temporal wash", p.temporal_wash),
-                ("categorical bar", p.categorical_fill),
+                (
+                    "numeric wash",
+                    ColumnInks::of(Some(ColumnKind::Number), mode)
+                        .wash
+                        .expect("wash"),
+                ),
+                (
+                    "text wash",
+                    ColumnInks::of(Some(ColumnKind::Words), mode)
+                        .wash
+                        .expect("wash"),
+                ),
+                (
+                    "temporal wash",
+                    ColumnInks::of(Some(ColumnKind::DateTime), mode)
+                        .wash
+                        .expect("wash"),
+                ),
+                (
+                    "place wash",
+                    ColumnInks::of(Some(ColumnKind::Place), mode)
+                        .wash
+                        .expect("wash"),
+                ),
+                (
+                    "categorical bar",
+                    category_label_bar_fill(Some(ColumnKind::Words), mode),
+                ),
+                (
+                    "place categorical bar",
+                    category_label_bar_fill(Some(ColumnKind::Place), mode),
+                ),
                 ("sentinel fill", p.sentinel_fill),
                 ("other hatch", p.other_hatch),
                 ("filter wash", p.filter_wash),
@@ -2336,16 +2445,17 @@ mod tests {
     /// row's, in both modes.
     #[test]
     fn a_closed_rows_histogram_clears_three_to_one_at_rest_and_selected() {
+        use meridian_design::semantic::ColumnKind;
         use meridian_design::validate::contrast;
         for mode in [Mode::Light, Mode::Dark] {
             let p = Palette::of(mode);
-            for family in [row::Family::Numeric, row::Family::Temporal] {
-                let ink = row::histogram_ink(&p, family);
+            for kind in ColumnKind::ALL {
+                let ink = row::histogram_ink(Some(kind), mode);
                 for (ground_name, ground) in [("ground", p.ground), ("selected", p.hover)] {
                     let ratio = contrast(ink, ground);
                     assert!(
                         ratio >= 3.0,
-                        "{mode:?}: {family:?} bars on {ground_name} are {ratio:.2}:1"
+                        "{mode:?}: {kind:?} bars on {ground_name} are {ratio:.2}:1"
                     );
                 }
             }

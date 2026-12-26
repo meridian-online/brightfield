@@ -267,13 +267,35 @@ impl ColumnInks {
         }
     }
 
-    /// Stroke colour for numeric/place step-histogram outlines.
+    /// Stroke and narrow-bar ink for 1 to 3 px histogram bars and step-histogram
+    /// outlines. Mirrors `column_shading.numeric_bar_stroke` (a notch deeper
+    /// than the fill in Light mode where needed so narrow bars clear 3:1 on both
+    /// `surfaces.raised` and `rows.hover_background`).
     #[must_use]
-    pub const fn bar_stroke(kind: Option<ColumnKind>, mode: Mode) -> Rgba {
-        let sem = semantic(mode.is_dark());
+    pub fn bar_stroke(kind: Option<ColumnKind>, mode: Mode) -> Rgba {
+        let dark = mode.is_dark();
+        let sem = semantic(dark);
         match kind {
             Some(ColumnKind::Number) => sem.column_shading.numeric_bar_stroke,
-            Some(other) => sem.column_shading.kind(other).bar,
+            Some(ColumnKind::DateTime) => sem.column_shading.temporal_accent,
+            Some(ColumnKind::Words) => {
+                if dark {
+                    sem.column_shading.text_accent
+                } else {
+                    sem.column_shading
+                        .text_accent
+                        .flattened_over(0.75, sem.column_shading.text_ink)
+                }
+            }
+            Some(ColumnKind::Place) => {
+                if dark {
+                    sem.column_shading.place_accent
+                } else {
+                    sem.column_shading
+                        .place_accent
+                        .flattened_over(0.75, sem.column_shading.place_ink)
+                }
+            }
             None => sem.text.secondary,
         }
     }
