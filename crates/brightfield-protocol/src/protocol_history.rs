@@ -549,9 +549,9 @@ impl StagedStepBack {
     /// Every file that could not be restored, joined into one sentence.
     pub fn rollback(self) -> Result<(), String> {
         let mut errors = Vec::new();
-        // Restore every step SQL file the replaced version held (covers both
-        // files modified/dropped by staging and silver/failed files rewritten
-        // or removed by `write_silver` during a failed multi-table reopen).
+        // Restore the step SQL files the replaced version held (including
+        // silver/failed files rewritten or removed during a failed multi-table
+        // reopen; `rollback_restores_overwritten_and_cleans_extra_silver_sql_files`).
         for (rel, old) in &self.replaced_state.sql {
             let path = join_inside_path(&self.dir, rel);
             if let Err(e) = write_whole(&path, old) {
