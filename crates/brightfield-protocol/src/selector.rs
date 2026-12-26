@@ -409,6 +409,27 @@ fn parse_atom(rest: &str) -> Result<SelectorAtom, SelectorIssue> {
     Ok(SelectorAtom::Name(rest.to_ascii_lowercase()))
 }
 
+fn clauses_match_synthetic_step(
+    clauses: &[SelectorClause],
+    step_lower: &str,
+    stage_lower: &str,
+) -> bool {
+    clauses.iter().all(|clause| {
+        if clause.has_traversal() {
+            return false;
+        }
+        match &clause.atom {
+            SelectorAtom::Name(pat) | SelectorAtom::Step(pat) => glob_match(pat, step_lower),
+            SelectorAtom::Stage(pat) => glob_match(pat, stage_lower),
+            SelectorAtom::Op(_)
+            | SelectorAtom::Group(_)
+            | SelectorAtom::Tag(_)
+            | SelectorAtom::Kind(_)
+            | SelectorAtom::Status { .. } => false,
+        }
+    })
+}
+
 /// Match a synthetic Spine step row (such as the synthetic `model` step on a
 /// multi-source Protocol) against `raw_query`, using the same parser and
 /// matching rules as [`parse_query`].
@@ -430,24 +451,9 @@ pub fn matches_synthetic_step(raw_query: &str, step_name: &str, stage_label: &st
     match parse_query(trimmed) {
         Err(_) => false,
         Ok(QueryExpr::Substring(q)) => step_lower.contains(&q) || stage_lower.contains(&q),
-        Ok(QueryExpr::Selector(union_terms)) => union_terms.iter().any(|clauses| {
-            clauses.iter().all(|clause| {
-                if clause.has_traversal() {
-                    return false;
-                }
-                match &clause.atom {
-                    SelectorAtom::Name(pat) | SelectorAtom::Step(pat) => {
-                        glob_match(pat, &step_lower)
-                    }
-                    SelectorAtom::Stage(pat) => glob_match(pat, &stage_lower),
-                    SelectorAtom::Op(_)
-                    | SelectorAtom::Group(_)
-                    | SelectorAtom::Tag(_)
-                    | SelectorAtom::Kind(_)
-                    | SelectorAtom::Status { .. } => false,
-                }
-            })
-        }),
+        Ok(QueryExpr::Selector(union_terms)) => union_terms
+            .iter()
+            .any(|clauses| clauses_match_synthetic_step(clauses, &step_lower, &stage_lower)),
     }
 }
 
@@ -457,8 +463,9 @@ pub fn matches_synthetic_step(raw_query: &str, step_name: &str, stage_label: &st
 ///
 /// Syntax errors ([`SelectorIssue::Invalid`]) are returned unchanged. An
 /// [`SelectorIssue::Unresolved`] term is cleared only when its enclosing union
-/// term in `raw_query` satisfies [`matches_synthetic_step`], keeping genuine
-/// missing terms (such as `+missing+` in `model +missing+`) and empty
+/// term in `raw_query` satisfies the same structured matching rules as
+/// [`matches_synthetic_step`], keeping genuine missing terms (such as
+/// `+missing+` in `model +missing+` or bare `mod` in `mod orders`) and empty
 /// intersections (such as `stage:model,stage:shape`) reported
 /// (`reconcile_synthetic_step_issue_clears_matched_terms_and_keeps_errors`).
 #[must_use]
@@ -476,19 +483,35 @@ pub fn reconcile_synthetic_step_issue(
     if trimmed.is_empty() {
         return None;
     }
+    let step_lower = step_name.to_ascii_lowercase();
+    let stage_lower = stage_label.to_ascii_lowercase();
     let parsed = parse_query(trimmed).ok()?;
-    let matched_union_clauses: BTreeSet<&str> = match parsed {
-        QueryExpr::Substring(_) => {
-            if matches_synthetic_step(trimmed, step_name, stage_label) {
+    let matched_union_clauses: BTreeSet<String> = match parsed {
+        QueryExpr::Substring(q) => {
+            if step_lower.contains(&q) || stage_lower.contains(&q) {
                 return None;
             }
             BTreeSet::new()
         }
-        QueryExpr::Selector(_) => trimmed
-            .split_whitespace()
-            .filter(|union_term| matches_synthetic_step(union_term, step_name, stage_label))
-            .flat_map(|union_term| std::iter::once(union_term).chain(union_term.split(',')))
-            .collect(),
+        QueryExpr::Selector(union_terms) => {
+            let mut matched = BTreeSet::new();
+            for clauses in &union_terms {
+                if clauses_match_synthetic_step(clauses, &step_lower, &stage_lower) {
+                    if clauses.len() > 1 {
+                        let joined = clauses
+                            .iter()
+                            .map(|c| c.raw.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        matched.insert(joined);
+                    }
+                    for clause in clauses {
+                        matched.insert(clause.raw.clone());
+                    }
+                }
+            }
+            matched
+        }
     };
     let remaining: Vec<String> = terms
         .iter()
@@ -503,17 +526,13 @@ pub fn reconcile_synthetic_step_issue(
     }
     let next_message = if remaining.len() == 1 {
         let only = &remaining[0];
-        parse_query(only)
-            .ok()
-            .and_then(|expr| match expr {
-                QueryExpr::Selector(mut union_terms)
-                    if union_terms.len() == 1 && union_terms[0].len() == 1 =>
-                {
-                    Some(unresolved_clause_message(&union_terms[0].remove(0)))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| format!("Nothing matches \"{only}\"."))
+        if !only.contains(',') && !only.chars().any(char::is_whitespace) {
+            parse_clause(only)
+                .map(|clause| unresolved_clause_message(&clause))
+                .unwrap_or_else(|_| format!("Nothing matches \"{only}\"."))
+        } else {
+            format!("Nothing matches \"{only}\".")
+        }
     } else {
         let joined = remaining
             .iter()
@@ -1304,6 +1323,61 @@ mod tests {
             Some(SelectorIssue::Unresolved {
                 terms: vec!["+missing+".to_string()],
                 message: "No step or table matches \"missing\".".to_string(),
+            })
+        );
+
+        // Partial union with a bare unresolved token (`missing` in `model missing`)
+        // formats with `unresolved_clause_message`, not `Nothing matches`.
+        let bare_union_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["model".to_string(), "missing".to_string()],
+            message: "Unresolved selectors: \"model\", \"missing\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("model missing", bare_union_issue, "model", "Model"),
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["missing".to_string()],
+                message: "No step or table matches \"missing\".".to_string(),
+            })
+        );
+
+        // A bare substring token inside a union (`mod` in `mod orders`) does
+        // NOT match `model` under selector-mode exact/glob matching and keeps
+        // its unresolved warning, while `model orders` and `mod* orders` clear it.
+        let sub_union_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["mod".to_string()],
+            message: "No step or table matches \"mod\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("mod orders", sub_union_issue.clone(), "model", "Model"),
+            sub_union_issue
+        );
+        let exact_union_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["model".to_string()],
+            message: "No step or table matches \"model\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("model orders", exact_union_issue, "model", "Model"),
+            None
+        );
+        let glob_union_issue = Some(SelectorIssue::Unresolved {
+            terms: vec!["mod*".to_string()],
+            message: "No step or table matches \"mod*\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("mod* orders", glob_union_issue, "model", "Model"),
+            None
+        );
+
+        // Empty intersection (`a,b`) keeps `Nothing matches` formatting when left alone.
+        let empty_inter_union = Some(SelectorIssue::Unresolved {
+            terms: vec!["model".to_string(), "a,b".to_string()],
+            message: "Unresolved selectors: \"model\", \"a,b\".".to_string(),
+        });
+        assert_eq!(
+            reconcile_synthetic_step_issue("model a,b", empty_inter_union, "model", "Model"),
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["a,b".to_string()],
+                message: "Nothing matches \"a,b\".".to_string(),
             })
         );
 
