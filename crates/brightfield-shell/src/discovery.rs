@@ -165,6 +165,13 @@ pub trait Discovery {
 pub struct Cancel(Arc<AtomicBool>);
 
 impl Cancel {
+    /// Share an external stop flag (such as [`crate::own_files::OpenCancel`]'s
+    /// teardown flag) as a discovery cancellation token.
+    #[must_use]
+    pub(crate) fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+
     /// Whether the pass has been asked to stop.
     #[must_use]
     pub fn requested(&self) -> bool {
@@ -763,6 +770,31 @@ const STOPPED: &str = "the pass stopped without answering";
 /// The reason the pass failed, or the model on disk could not be read.
 pub fn sample_pass(discovery: &dyn Discovery, protocol: &OwnProtocol) -> Result<Model, String> {
     let sample = discovery.discover(protocol, Pass::Sample)?;
+    let held = on_disk(protocol)?.unwrap_or_else(|| sample.clone());
+    Ok(merge_discovery(&held, &sample))
+}
+
+/// [`sample_pass`], stopping early and killing any `dovetail` child when
+/// `cancel` is requested.
+///
+/// # Errors
+///
+/// As [`sample_pass`], or [`crate::own_files::OPEN_CANCELLED`] when `cancel`
+/// is requested.
+pub(crate) fn sample_pass_unless_cancelled(
+    discovery: &dyn Discovery,
+    protocol: &OwnProtocol,
+    cancel: &Cancel,
+) -> Result<Model, String> {
+    if cancel.requested() {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
+    let sample = match discovery.discover_until(protocol, Pass::Sample, cancel) {
+        Ok(_) if cancel.requested() => return Err(crate::own_files::OPEN_CANCELLED.to_string()),
+        Ok(model) => model,
+        Err(_) if cancel.requested() => return Err(crate::own_files::OPEN_CANCELLED.to_string()),
+        Err(e) => return Err(e),
+    };
     let held = on_disk(protocol)?.unwrap_or_else(|| sample.clone());
     Ok(merge_discovery(&held, &sample))
 }

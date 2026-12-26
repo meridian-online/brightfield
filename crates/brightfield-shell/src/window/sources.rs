@@ -102,15 +102,20 @@ struct AddJob<'a> {
 fn add_and_open(
     mut protocol: crate::own_files::OwnProtocol,
     job: AddJob<'_>,
+    cancel: Option<&crate::own_files::OpenCancel>,
 ) -> Result<AddedProtocol, String> {
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     let discoverer = crate::discovery::Dovetail::new(&job.runner);
-    let added = crate::own_files::add_sources_named_with(
+    let added = crate::own_files::add_sources_named_with_cancel(
         &mut protocol,
         job.paths,
         job.joins,
         job.name_as,
         &job.runner,
         &discoverer,
+        cancel,
     );
     if job.written && added.is_err() {
         for name in job.paths.iter().filter_map(|path| path.file_name()) {
@@ -119,6 +124,9 @@ fn add_and_open(
     }
     let added = added?;
     let _ = job.now_in.set(protocol.dir.clone());
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     let canvas = if protocol.sources.tables.len() > 1 {
         crate::model_pane::ModelPane::open(protocol.clone(), job.runner)
             .map(|pane| AddedCanvas::Model(Box::new(pane)))
@@ -707,7 +715,7 @@ impl MeridianApp {
         let dir = asked.was.clone();
         let now_in = std::sync::Arc::new(std::sync::OnceLock::new());
         let renamed_to = std::sync::Arc::clone(&now_in);
-        let read = move || {
+        let read = move |cancel: Option<&crate::own_files::OpenCancel>| {
             let added = add_and_open(
                 protocol,
                 AddJob {
@@ -719,11 +727,12 @@ impl MeridianApp {
                     now_in: &renamed_to,
                     written,
                 },
+                cancel,
             );
             AddedRead { asked, added }
         };
         if !self.opens_on_a_worker {
-            let read = read();
+            let read = read(None);
             self.land_added(ctx, read);
             return true;
         }
@@ -733,7 +742,7 @@ impl MeridianApp {
         if self.begin_opening(
             ctx,
             &chosen,
-            Box::new(move || OpenRead::Added(Box::new(read()))),
+            Box::new(move |cancel| OpenRead::Added(Box::new(read(Some(cancel))))),
             true,
             ProtocolOpenTelemetry::Internal,
             AfterOpen::Nothing,

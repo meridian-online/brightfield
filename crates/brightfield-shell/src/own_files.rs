@@ -14,6 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use brightfield_engine::sources::{self, Reader, SourceSet, SourceTable};
 use brightfield_engine::{ColumnProfile, Engine, LoadOptions, ProfileOutcome, SourceProfile};
@@ -46,6 +48,126 @@ const SILVER_STEP: &str = "silver_";
 const FAILED_STEP: &str = "failed_";
 const SILVER_FILE: &str = "02_silver_";
 const FAILED_FILE: &str = "02_failed_";
+
+/// Message returned by a cancelled `open-protocol` worker stage during window
+/// teardown; never shown to an analyst because the window is already dropping.
+pub(crate) const OPEN_CANCELLED: &str = "Opening this Protocol was cancelled.";
+
+/// Cancellation token shared between [`crate::window::MeridianApp::drop`] and
+/// an `open-protocol` worker thread.
+///
+/// Signalling it stops the worker between stages, kills and reaps any
+/// in-flight `arc` preview child, and interrupts any active DuckDB query so
+/// the worker leaves DuckDB promptly and can be joined before process exit.
+#[derive(Clone, Default)]
+pub(crate) struct OpenCancel {
+    cancelled: Arc<AtomicBool>,
+    interrupt: Arc<Mutex<Option<Arc<duckdb::InterruptHandle>>>>,
+    reload: Arc<Mutex<Option<crate::protocol_panels::ReloadCancel>>>,
+}
+
+impl OpenCancel {
+    /// Request cancellation and interrupt any DuckDB query or panel reload
+    /// currently attached.
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.interrupt_active();
+    }
+
+    /// Re-signal any currently attached DuckDB interrupt handle or panel reload
+    /// token. Calling this periodically while joining a cancelled worker covers
+    /// DuckDB clearing its interrupted flag at the start of each new statement.
+    pub(crate) fn interrupt_active(&self) {
+        if let Some(handle) = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            handle.interrupt();
+        }
+        if let Some(reload) = self
+            .reload
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            reload.cancel();
+        }
+    }
+
+    /// Whether teardown cancellation has been requested.
+    #[must_use]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Underlying stop flag for subprocess helpers that do not touch DuckDB.
+    #[must_use]
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
+    /// Shared handle to the underlying stop flag for sibling cancellation
+    /// tokens such as [`crate::discovery::Cancel`].
+    #[must_use]
+    pub(crate) fn shared_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
+    /// Register `handle` to be interrupted if cancellation is requested while
+    /// the returned guard lives. If already cancelled, interrupts immediately.
+    pub(crate) fn attach(&self, handle: Arc<duckdb::InterruptHandle>) -> ClearOpenInterrupt<'_> {
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&handle));
+        if self.is_cancelled() {
+            handle.interrupt();
+        }
+        ClearOpenInterrupt(self)
+    }
+
+    /// Register a panel-reload cancellation token so teardown cancellation
+    /// propagates to [`crate::protocol_panels::load_in`].
+    pub(crate) fn attach_reload(
+        &self,
+        reload: crate::protocol_panels::ReloadCancel,
+    ) -> ClearOpenReload<'_> {
+        *self.reload.lock().unwrap_or_else(PoisonError::into_inner) = Some(reload.clone());
+        if self.is_cancelled() {
+            reload.cancel();
+        }
+        ClearOpenReload(self)
+    }
+
+    fn clear(&self) {
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn clear_reload(&self) {
+        *self.reload.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+pub(crate) struct ClearOpenInterrupt<'a>(&'a OpenCancel);
+
+impl Drop for ClearOpenInterrupt<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+pub(crate) struct ClearOpenReload<'a>(&'a OpenCancel);
+
+impl Drop for ClearOpenReload<'_> {
+    fn drop(&mut self) {
+        self.0.clear_reload();
+    }
+}
 
 /// An analyst's own files written as a Protocol.
 #[derive(Debug, Clone)]
@@ -369,6 +491,23 @@ pub(crate) fn add_sources_named_with(
     runner: &Runner,
     discovery: &dyn crate::discovery::Discovery,
 ) -> Result<Added, String> {
+    add_sources_named_with_cancel(p, paths, joins, name_as, runner, discovery, None)
+}
+
+/// [`add_sources_named_with`], stopping early and restoring `FilesBefore` when
+/// `cancel` is signalled on window teardown.
+pub(crate) fn add_sources_named_with_cancel(
+    p: &mut OwnProtocol,
+    paths: &[PathBuf],
+    joins: &[AcceptedJoin],
+    name_as: Option<&Path>,
+    runner: &Runner,
+    discovery: &dyn crate::discovery::Discovery,
+    cancel: Option<&OpenCancel>,
+) -> Result<Added, String> {
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     let first = paths.first().ok_or("Nothing was given to add.")?;
     // In the managed edition a source no grant covers is refused before anything is read; the
     // window asks for its folder before it gets here.
@@ -461,14 +600,28 @@ pub(crate) fn add_sources_named_with(
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
         write_sources(&next.dir, &next.sources)?;
 
-        run_loads(&next, runner)?;
-        profile(&mut next)?;
+        run_loads_cancellable(&next, runner, cancel)?;
+        profile_with_cancel(&mut next, &LoadOptions::packaged(), cancel)?;
+        if cancel.is_some_and(OpenCancel::is_cancelled) {
+            return Err(OPEN_CANCELLED.to_string());
+        }
         write_packages(&next)?;
         let stand_in = crate::discovery::StandIn;
         let model = if next.sources.tables.len() > 1 {
             // When dovetail's sample pass fails, the tables are still added, each unclear with no
             // joins but those accepted, as an open of several tables does.
-            let mut model = crate::discovery::sample_pass(discovery, &next).or_else(|e| {
+            let sample = match cancel {
+                Some(c) => crate::discovery::sample_pass_unless_cancelled(
+                    discovery,
+                    &next,
+                    &crate::discovery::Cancel::from_flag(c.shared_flag()),
+                ),
+                None => crate::discovery::sample_pass(discovery, &next),
+            };
+            if cancel.is_some_and(OpenCancel::is_cancelled) {
+                return Err(OPEN_CANCELLED.to_string());
+            }
+            let mut model = sample.or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables are added unclear: {e}");
                 crate::discovery::sample_pass(&stand_in, &next)
             })?;
@@ -480,9 +633,12 @@ pub(crate) fn add_sources_named_with(
         } else {
             crate::discovery::sample_pass(&stand_in, &next)?
         };
+        if cancel.is_some_and(OpenCancel::is_cancelled) {
+            return Err(OPEN_CANCELLED.to_string());
+        }
         write_silver(&next, &model)?;
         drop_unmade_silver(&next, &model)?;
-        run_loads(&next, runner)
+        run_loads_cancellable(&next, runner, cancel)
     })();
     if let Err(e) = added {
         before.restore();
@@ -947,6 +1103,16 @@ pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
     run_preview(&p.dir, runner)
 }
 
+/// [`run_loads`], aborting early and killing any in-flight `arc` child when
+/// `cancel` is signalled.
+pub(crate) fn run_loads_cancellable(
+    p: &OwnProtocol,
+    runner: &Runner,
+    cancel: Option<&OpenCancel>,
+) -> Result<(), String> {
+    run_preview_cancellable(&p.dir, runner, cancel)
+}
+
 /// Run the Protocol in `dir` with `runner` and wait for it, as [`run_loads`] does: a preview, and
 /// marked as one.
 ///
@@ -954,18 +1120,46 @@ pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
 ///
 /// What `arc` printed, when the run did not succeed.
 pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
+    run_preview_cancellable(dir, runner, None)
+}
+
+fn run_preview_cancellable(
+    dir: &Path,
+    runner: &Runner,
+    cancel: Option<&OpenCancel>,
+) -> Result<(), String> {
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     // A preview never runs a step that reads a secret: the analyst's Run does, asking for any it
     // is missing first.
-    if crate::secret_check::preview_needs_secrets(runner, dir) {
+    let needs_secrets = match cancel {
+        Some(cancel) => {
+            crate::secret_check::preview_needs_secrets_unless_cancelled(runner, dir, cancel.flag())
+                .ok_or_else(|| OPEN_CANCELLED.to_string())?
+        }
+        None => crate::secret_check::preview_needs_secrets(runner, dir),
+    };
+    if needs_secrets {
         return Err(crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string());
+    }
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
     }
     let db = arc::spec::protocol_db_path(dir).unwrap_or_else(|_| dir.to_path_buf());
     let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
     let _writing = database_lock(&db);
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     // Brightfield runs it to make the tables it previews, so it is marked as a preview: the door
     // says the Protocol has not been run until the analyst runs it. A file a step writes is left
     // to that run too (`opening_an_own_files_protocol_writes_no_export`).
-    let finished: Finished = crate::preview_writes::run(dir, runner);
+    let finished: Finished = match cancel {
+        Some(cancel) => crate::preview_writes::run_unless_cancelled(dir, runner, cancel.flag())
+            .ok_or_else(|| OPEN_CANCELLED.to_string())?,
+        None => crate::preview_writes::run(dir, runner),
+    };
     if finished.succeeded {
         Ok(())
     } else {
@@ -1213,25 +1407,43 @@ pub fn profile(p: &mut OwnProtocol) -> Result<(), String> {
 ///
 /// As [`profile`].
 pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), String> {
+    profile_with_cancel(p, options, None)
+}
+
+/// [`profile_with`], stopping before DuckDB work or interrupting an active
+/// DuckDB query when `cancel` is signalled.
+pub(crate) fn profile_with_cancel(
+    p: &mut OwnProtocol,
+    options: &LoadOptions,
+    cancel: Option<&OpenCancel>,
+) -> Result<(), String> {
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     let snapshots = p.dir.join(PROFILE_DIR);
     std::fs::create_dir_all(&snapshots).map_err(|e| format!("{}: {e}", snapshots.display()))?;
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
     let conn = duckdb::Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let interrupt = cancel.map(|c| c.attach(conn.interrupt_handle()));
     conn.execute_batch(&format!(
         "ATTACH {} AS __run (READ_ONLY)",
         literal(&db.to_string_lossy())
     ))
     .map_err(|e| format!("{}: {e}", db.display()))?;
     let mut spec = String::from("data:\n");
-    let copied = (|| -> duckdb::Result<()> {
+    let copied = (|| -> Result<(), String> {
         for table in &p.sources.tables {
+            if cancel.is_some_and(OpenCancel::is_cancelled) {
+                return Err(OPEN_CANCELLED.to_string());
+            }
             let file = snapshots.join(format!("{}.parquet", table.name));
             conn.execute_batch(&format!(
                 "COPY (SELECT * EXCLUDE ({}) FROM __run.main.{}) TO {} (FORMAT parquet)",
                 LINEAGE.join(", "),
                 quoted(&format!("raw_{}", table.name)),
                 literal(&file.to_string_lossy())
-            ))?;
+            ))
+            .map_err(|e| format!("Could not copy the loaded tables to profile them: {e}"))?;
             let _ = writeln!(
                 spec,
                 "  {}:\n    file: {}",
@@ -1242,7 +1454,12 @@ pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), St
         Ok(())
     })();
     let _ = conn.execute_batch("DETACH __run");
-    copied.map_err(|e| format!("Could not copy the loaded tables to profile them: {e}"))?;
+    drop(interrupt);
+    drop(conn);
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
+    copied?;
 
     let parsed = parse_spec(&spec, Format::Yaml)
         .map_err(|e| format!("Could not profile the loaded tables: {e}"))?;
@@ -1251,7 +1468,25 @@ pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), St
     let load = Engine::new()
         .load_spec_with(parsed.spec, analysis, None, options)
         .map_err(|e| format!("Could not profile the loaded tables: {e}"))?;
-    p.profiles = load.session.profile_sources();
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
+    let _interrupt = cancel.map(|c| c.attach(load.session.interrupt_handle()));
+    let mut profiles = Vec::with_capacity(p.sources.tables.len());
+    for table in &p.sources.tables {
+        if cancel.is_some_and(OpenCancel::is_cancelled) {
+            return Err(OPEN_CANCELLED.to_string());
+        }
+        let outcome = load.session.profile_source(&table.name);
+        if cancel.is_some_and(OpenCancel::is_cancelled) {
+            return Err(OPEN_CANCELLED.to_string());
+        }
+        profiles.push(SourceProfile {
+            name: table.name.clone(),
+            outcome,
+        });
+    }
+    p.profiles = profiles;
     Ok(())
 }
 
@@ -1754,14 +1989,35 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
 /// The reason when the folder holds no record of its tables, its source file is missing, the run
 /// fails for another reason, or the raw table cannot be profiled.
 pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+    reopen_one_source_inner(dir, runner, None)
+}
+
+/// [`reopen_one_source`], stopping early when `cancel` is signalled on window
+/// teardown so the worker leaves DuckDB promptly.
+pub(crate) fn reopen_one_source_cancellable(
+    dir: &Path,
+    runner: &Runner,
+    cancel: &OpenCancel,
+) -> Result<Reopened, String> {
+    reopen_one_source_inner(dir, runner, Some(cancel))
+}
+
+fn reopen_one_source_inner(
+    dir: &Path,
+    runner: &Runner,
+    cancel: Option<&OpenCancel>,
+) -> Result<Reopened, String> {
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
     sources_present(&p.dir, &p.sources)?;
-    let refused = run_preview_for_open(&p.dir, runner)?;
-    profile(&mut p)?;
+    let refused = run_preview_for_open_cancellable(&p.dir, runner, cancel)?;
+    profile_with_cancel(&mut p, &LoadOptions::packaged(), cancel)?;
     Ok(Reopened {
         protocol: p,
         refused,
@@ -1788,8 +2044,17 @@ pub struct Reopened {
 ///
 /// What `arc` printed, when the run failed for any other reason, a refused source among them.
 pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBuf>, String> {
-    match run_preview(dir, runner) {
+    run_preview_for_open_cancellable(dir, runner, None)
+}
+
+fn run_preview_for_open_cancellable(
+    dir: &Path,
+    runner: &Runner,
+    cancel: Option<&OpenCancel>,
+) -> Result<Option<PathBuf>, String> {
+    match run_preview_cancellable(dir, runner, cancel) {
         Ok(()) => Ok(None),
+        Err(log) if log == OPEN_CANCELLED => Err(log),
         // A step that reads a secret waits for the analyst's Run; the open goes on over the
         // tables the last run made, as it does past a refused step file
         // (`an_own_files_protocol_reading_a_secret_still_reopens`).
@@ -2051,7 +2316,16 @@ pub fn listed() -> Vec<PathBuf> {
 /// source file it names is missing, a step cannot be written, the run fails for another reason,
 /// or the raw tables cannot be profiled.
 pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
-    reopen_inner(dir, runner, false)
+    reopen_inner(dir, runner, false, None)
+}
+
+/// [`reopen`], stopping early when `cancel` is signalled on window teardown.
+pub(crate) fn reopen_cancellable(
+    dir: &Path,
+    runner: &Runner,
+    cancel: &OpenCancel,
+) -> Result<Reopened, String> {
+    reopen_inner(dir, runner, false, Some(cancel))
 }
 
 /// Like [`reopen`], but runs the preview before dropping unmade silver tables
@@ -2061,11 +2335,22 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
 ///
 /// As [`reopen`].
 pub fn reopen_preserving_tables(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
-    reopen_inner(dir, runner, true)
+    reopen_inner(dir, runner, true, None)
 }
 
-fn reopen_inner(dir: &Path, runner: &Runner, drop_after_preview: bool) -> Result<Reopened, String> {
+fn reopen_inner(
+    dir: &Path,
+    runner: &Runner,
+    drop_after_preview: bool,
+    cancel: Option<&OpenCancel>,
+) -> Result<Reopened, String> {
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     let _reopening = reopen_lock(dir);
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     let sources = read_sources(dir)?;
     sources_present(dir, &sources)?;
     let model_path = dir.join(MODEL_FILE);
@@ -2082,11 +2367,14 @@ fn reopen_inner(dir: &Path, runner: &Runner, drop_after_preview: bool) -> Result
     if !drop_after_preview {
         drop_unmade_silver(&p, &model)?;
     }
-    let refused = run_preview_for_open(&p.dir, runner)?;
+    let refused = run_preview_for_open_cancellable(&p.dir, runner, cancel)?;
+    if cancel.is_some_and(OpenCancel::is_cancelled) {
+        return Err(OPEN_CANCELLED.to_string());
+    }
     if drop_after_preview {
         drop_unmade_silver(&p, &model)?;
     }
-    profile(&mut p)?;
+    profile_with_cancel(&mut p, &LoadOptions::packaged(), cancel)?;
     Ok(Reopened {
         protocol: p,
         refused,
@@ -3034,5 +3322,289 @@ mod tests {
             ),
             Some(PathBuf::from("/var/folders/x/pasted/pasted.csv"))
         );
+    }
+
+    #[test]
+    fn profile_with_cancel_skips_duckdb_when_already_cancelled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut p = OwnProtocol {
+            dir: dir.path().to_path_buf(),
+            sources: SourceSet {
+                tables: Vec::new(),
+                skipped: Vec::new(),
+            },
+            profiles: Vec::new(),
+        };
+        let cancel = OpenCancel::default();
+        cancel.cancel();
+
+        let err = profile_with_cancel(&mut p, &LoadOptions::default(), Some(&cancel))
+            .expect_err("cancelled profile must return early");
+        assert_eq!(err, OPEN_CANCELLED);
+        assert!(
+            !dir.path().join(PROFILE_DIR).exists(),
+            "cancelled profile must not create .profile snapshots or open DuckDB"
+        );
+    }
+
+    #[test]
+    fn open_cancel_interrupts_an_in_flight_duckdb_query() {
+        // Test both cancelling after the query starts and cancelling right
+        // before `query_row` begins (where DuckDB clears its interrupted flag
+        // at statement entry and relies on periodic `interrupt_active`).
+        for cancel_before_query in [false, true] {
+            let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+            let cancel = OpenCancel::default();
+            let started = Arc::new(AtomicBool::new(false));
+            let go = Arc::new(AtomicBool::new(!cancel_before_query));
+            let started_worker = Arc::clone(&started);
+            let go_worker = Arc::clone(&go);
+            let worker_cancel = cancel.clone();
+
+            let worker = std::thread::spawn(move || {
+                let _guard = worker_cancel.attach(conn.interrupt_handle());
+                started_worker.store(true, Ordering::Release);
+                while !go_worker.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                conn.query_row(
+                    "SELECT count(*) FROM range(10000000) a, range(10000000) b",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+            });
+
+            let wait_start = std::time::Instant::now();
+            while !started.load(Ordering::Acquire) {
+                assert!(
+                    wait_start.elapsed() < std::time::Duration::from_secs(5),
+                    "worker never attached interrupt handle"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if !cancel_before_query {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+
+            let cancelled_at = std::time::Instant::now();
+            cancel.cancel();
+            go.store(true, Ordering::Release);
+            while !worker.is_finished() {
+                assert!(
+                    cancelled_at.elapsed() < std::time::Duration::from_secs(5),
+                    "interrupted DuckDB query took too long to stop (cancel_before_query={cancel_before_query})"
+                );
+                cancel.interrupt_active();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let result = worker.join().expect("worker joined without panicking");
+            assert!(
+                result.is_err(),
+                "expected DuckDB query to be interrupted (cancel_before_query={cancel_before_query}), got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_with_cancel_stops_between_tables_in_a_multi_table_protocol() {
+        use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
+
+        struct CancellingTypeSource {
+            cancel: OpenCancel,
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl std::fmt::Debug for CancellingTypeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("CancellingTypeSource")
+            }
+        }
+
+        impl TypeSource for CancellingTypeSource {
+            fn name(&self) -> &'static str {
+                "test-cancel"
+            }
+
+            fn typing_expr(&self, _column: &str, _duckdb_type: &str) -> Result<String, String> {
+                Ok("CAST(NULL AS VARCHAR)".to_string())
+            }
+
+            fn read_and_check(
+                &self,
+                _conn: &duckdb::Connection,
+                view: &str,
+                _column: &str,
+                _cell: &dyn duckdb::arrow::array::Array,
+                _row: usize,
+            ) -> brightfield_engine::SemanticType {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(view.to_string());
+                if view == "first" {
+                    self.cancel.cancel();
+                }
+                brightfield_engine::SemanticType::Unlabelled
+            }
+        }
+
+        struct CancellingOpenSource {
+            cancel: OpenCancel,
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl OpenTypeSource for CancellingOpenSource {
+            fn open(&self, _conn: &duckdb::Connection) -> Result<Box<dyn TypeSource>, String> {
+                Ok(Box::new(CancellingTypeSource {
+                    cancel: self.cancel.clone(),
+                    seen: Arc::clone(&self.seen),
+                }))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("arcform.yaml"), "name: multi\nsteps: []\n").unwrap();
+        let db = arc::spec::protocol_db_path(dir.path()).unwrap();
+        if let Some(folder) = db.parent() {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        {
+            let conn = duckdb::Connection::open(&db).unwrap();
+            let lineage = LINEAGE
+                .iter()
+                .map(|c| format!("NULL AS {c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            conn.execute_batch(&format!(
+                "CREATE TABLE raw_first AS SELECT i AS id, {lineage} FROM range(2) t(i);
+                 CREATE TABLE raw_second AS SELECT i AS id, {lineage} FROM range(2) t(i);"
+            ))
+            .unwrap();
+        }
+        let table = |name: &str| SourceTable {
+            name: name.to_string(),
+            file: dir.path().join(format!("{name}.csv")),
+            part: None,
+            schema: None,
+            reader: Reader::Csv,
+        };
+        let mut p = OwnProtocol {
+            dir: dir.path().to_path_buf(),
+            sources: SourceSet {
+                tables: vec![table("first"), table("second")],
+                skipped: Vec::new(),
+            },
+            profiles: Vec::new(),
+        };
+        let cancel = OpenCancel::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let options = LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(Arc::new(CancellingOpenSource {
+                cancel: cancel.clone(),
+                seen: Arc::clone(&seen),
+            }))),
+            ..LoadOptions::default()
+        };
+
+        let result = profile_with_cancel(&mut p, &options, Some(&cancel));
+        assert_eq!(
+            result.as_ref().map_err(String::as_str),
+            Err(OPEN_CANCELLED),
+            "cancelled multi-table profile must return OPEN_CANCELLED, got {result:?}"
+        );
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            seen.iter().any(|name| name == "first"),
+            "first table must have entered profile_source before cancellation; seen={seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|name| name == "second"),
+            "second table must not be profiled after cancellation; seen={seen:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_add_sources_kills_slow_arc_and_restores_manifest() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv_a = dir.path().join("a.csv");
+        let csv_b = dir.path().join("b.csv");
+        std::fs::write(&csv_a, "id\n1\n2\n").unwrap();
+        std::fs::write(&csv_b, "id\n3\n4\n").unwrap();
+        let proto_dir = dir.path().join("proto");
+        let mut p = create_in(&proto_dir, &csv_a).expect("create protocol");
+        let manifest_before = std::fs::read_to_string(p.dir.join("arcform.yaml")).unwrap();
+
+        let gate = tempfile::tempdir().expect("gate tempdir");
+        let pid_file = gate.path().join("pid");
+        let started = gate.path().join("started");
+        let script = gate.path().join("slow-arc");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\ntouch '{}'\nexec sleep 60\n",
+                pid_file.display(),
+                started.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancel = OpenCancel::default();
+        let worker_cancel = cancel.clone();
+        let proto_path = p.dir.clone();
+        let runner = Runner::at(&script);
+        let worker = std::thread::spawn(move || {
+            add_sources_named_with_cancel(
+                &mut p,
+                &[csv_b],
+                &[],
+                None,
+                &runner,
+                &crate::discovery::StandIn,
+                Some(&worker_cancel),
+            )
+        });
+
+        let wait_start = std::time::Instant::now();
+        while !started.is_file() {
+            assert!(
+                wait_start.elapsed() < std::time::Duration::from_secs(10),
+                "slow-arc never started during add_sources"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let cancelled_at = std::time::Instant::now();
+        cancel.cancel();
+        let result = worker.join().expect("add_sources worker joined");
+        assert!(
+            cancelled_at.elapsed() < std::time::Duration::from_secs(5),
+            "cancelled add_sources took too long to stop: {:?}",
+            cancelled_at.elapsed()
+        );
+        assert_eq!(
+            result.as_ref().map_err(String::as_str),
+            Err(OPEN_CANCELLED),
+            "expected OPEN_CANCELLED, got {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(proto_path.join("arcform.yaml")).unwrap(),
+            manifest_before,
+            "cancelled add_sources must restore arcform.yaml via FilesBefore"
+        );
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("pid file written")
+            .trim()
+            .parse()
+            .expect("numeric pid");
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!still_alive, "slow-arc child {pid} survived cancellation");
     }
 }
