@@ -5336,19 +5336,25 @@ mod tests {
     }
 
     /// **A plot placed smaller than its margins paints no band.** The parse
-    /// refuses a spec that declares such a plot, but the window can still
-    /// place one smaller than it declared, and then the data area is inverted.
-    /// No kind may panic there, and none may turn its locked axis into a band
-    /// across the margins — the axis-locked rectangle has no data area to span.
+    /// refuses a spec that declares such a plot, and [`ChartLayout`] collapses
+    /// a tile smaller than its margins to zero width and height inside the tile
+    /// rather than inverting it. No kind may panic there, and none may turn its
+    /// locked axis into a band across the margins — the axis-locked rectangle
+    /// has no data area to span. `within` also stays panic-free if handed an
+    /// inverted `(lo, hi)` directly.
     #[test]
     fn an_inverted_data_area_paints_nothing_and_does_not_panic() {
+        assert_eq!(within(-10.0, 60.0, 40.0, 30.0), (30.0, 30.0));
         for kind in ALL_BRUSH_KINDS {
             let mut plot = plot(ScaleSet::new(), kind);
             // Default margins are 40 + 20 across and 20 + 30 down.
             plot.rect = Rect::new(0.0, 0.0, 50.0, 40.0);
             plot.layout = ChartLayout::new(50.0, 40.0);
             let area = plot.data_area();
-            assert!(area.width < 0.0 && area.height < 0.0, "inverted: {area:?}");
+            assert!(
+                area.width == 0.0 && area.height == 0.0,
+                "collapsed: {area:?}"
+            );
             let painted = drag_rect(
                 &plot,
                 sweep(
@@ -5358,7 +5364,7 @@ mod tests {
             );
             assert!(
                 painted.width == 0.0 && painted.height == 0.0,
-                "{kind:?}: an inverted data area {area:?} painted {painted:?}"
+                "{kind:?}: a collapsed data area {area:?} painted {painted:?}"
             );
         }
     }

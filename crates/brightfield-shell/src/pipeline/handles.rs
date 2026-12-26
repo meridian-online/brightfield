@@ -301,10 +301,10 @@ impl PlotHandle {
     /// on this plot paints inside.
     ///
     /// The parse refuses a spec whose declared size cannot hold its margins
-    /// (`brightfield_spec::layout::plot_frame_fault`), but the window can
-    /// place a plot smaller than it declared, and this returns what the layout
-    /// holds either way — so a caller clamping into it takes `min` and `max`
-    /// rather than `f64::clamp`, which panics on an inverted range.
+    /// (`brightfield_spec::layout::plot_frame_fault`), and [`ChartLayout`]
+    /// collapses a tile placed smaller than its margins to zero width or
+    /// height inside the tile rather than inverting it. Callers clamping into
+    /// it still use `min`/`max` defensively rather than `f64::clamp`.
     #[must_use]
     pub fn data_area(&self) -> Rect {
         Rect::new(
