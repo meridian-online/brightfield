@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
 use serde_yaml::Value;
@@ -77,7 +78,21 @@ const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 /// [`NOT_PREVIEWED`].
 #[must_use]
 pub fn run(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, false)
+    run_in(dir, runner, false, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
+}
+
+/// [`run`], returning `None` if `cancelled` is raised before or while the
+/// preview runs (killing and reaping any in-flight `arc` subprocess).
+pub(crate) fn run_unless_cancelled(
+    dir: &Path,
+    runner: &Runner,
+    cancelled: &AtomicBool,
+) -> Option<Finished> {
+    run_in(dir, runner, false, Some(cancelled))
 }
 
 /// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
@@ -85,13 +100,28 @@ pub fn run(dir: &Path, runner: &Runner) -> Finished {
 /// that would land outside the copy is left out, and so is any lake.
 #[must_use]
 pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, true)
+    run_in(dir, runner, true, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
 }
 
-fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+fn run_in(
+    dir: &Path,
+    runner: &Runner,
+    a_copy: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Finished> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     // A refused run ends at once, unrun, saying why, whoever has the turn.
     if crate::trust::refuses_run(dir) {
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     // Held from before arc's record is read, which cannot be done while another
     // process runs the Protocol
@@ -99,38 +129,59 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // put right below, so a run in another Brightfield process neither meets
     // that write nor reads the record before it
     // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
-    let lock = crate::run_lock::wait(dir);
+    let lock = match cancelled {
+        Some(flag) => crate::run_lock::wait_unless_cancelled(dir, flag)?,
+        None => crate::run_lock::wait(dir),
+    };
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
             // The run takes its own turn, and would wait for this one.
             drop(lock);
-            let finished = Run::begin(runner, dir, || {}).wait();
+            let finished = match cancelled {
+                Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag)?,
+                None => Run::begin(runner, dir, || {}).wait(),
+            };
             crate::run::mark_preview(dir, &finished);
-            return finished;
+            return Some(finished);
         }
-        Err(err) => return held(dir, err.message(), err.writes_a_file()),
+        Err(err) => return Some(held(dir, err.message(), err.writes_a_file())),
     };
     let before = match crate::own_files::step_records(&without.db) {
         Ok(before) => before,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
     if crate::trust::refuses_run(dir) {
         drop(lock);
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
-    crate::protocol_panels::wait_for_db_reads(dir);
+    if let Some(flag) = cancelled {
+        if !crate::protocol_panels::wait_for_db_reads_unless_cancelled(dir, flag) {
+            return None;
+        }
+    } else {
+        crate::protocol_panels::wait_for_db_reads(dir);
+    }
     let _hold = crate::run::hold_for(dir);
     let _values = crate::run_params::lend(dir, stand_in.folder());
-    let mut finished = Run::finish_under(&lock, runner, stand_in.folder());
+    let mut finished = match cancelled {
+        Some(flag) => Run::run_to_end_unless_cancelled(runner, stand_in.folder(), false, flag)?,
+        None => Run::finish_under(&lock, runner, stand_in.folder()),
+    };
     if let Err(e) = stand_in.bring_back(dir) {
         eprintln!(
             "could not keep what a preview made in {}: {e}",
@@ -152,7 +203,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         finished.log = format!("Brightfield could not finish the preview: {e}");
     }
     drop(lock);
-    finished
+    Some(finished)
 }
 
 /// The steps the run `finished` has a record of and did not skip; `None` when it

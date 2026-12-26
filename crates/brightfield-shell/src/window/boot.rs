@@ -1279,9 +1279,30 @@ impl Boot {
         runner: &crate::run::Runner,
         mode: Mode,
     ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_inner(paths, runner, mode, None)
+    }
+
+    pub(super) fn make_protocol_of_cancellable(
+        paths: &[PathBuf],
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_inner(paths, runner, mode, Some(cancel))
+    }
+
+    fn make_protocol_of_inner(
+        paths: &[PathBuf],
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<MadeRead, String> {
         Ok(
-            match crate::data_file::open_all_in_mode(paths, runner, mode)? {
+            match crate::data_file::open_all_in_mode_cancellable(paths, runner, mode, cancel)? {
                 crate::data_file::Opened::OneTable(opened, protocol) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
                     let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
                     MadeRead::OneTable(
                         Box::new(Self::of_one_source(opened, protocol, None, mode)?),
@@ -1307,9 +1328,36 @@ impl Boot {
         runner: &crate::run::Runner,
         mode: Mode,
     ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_selected_inner(paths, joins, name_as, runner, mode, None)
+    }
+
+    pub(super) fn make_protocol_of_selected_cancellable(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<MadeRead, String> {
+        Self::make_protocol_of_selected_inner(paths, joins, name_as, runner, mode, Some(cancel))
+    }
+
+    fn make_protocol_of_selected_inner(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
+    ) -> Result<MadeRead, String> {
         Ok(
-            match crate::data_file::open_selected_in_mode(paths, joins, name_as, runner, mode)? {
+            match crate::data_file::open_selected_in_mode_cancellable(
+                paths, joins, name_as, runner, mode, cancel,
+            )? {
                 crate::data_file::Opened::OneTable(opened, protocol) => {
+                    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+                    }
                     let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
                     MadeRead::OneTable(
                         Box::new(Self::of_one_source(opened, protocol, None, mode)?),
@@ -1337,6 +1385,33 @@ impl Boot {
         let _reopening = crate::own_files::reopen_lock(dir);
         let reopened = crate::own_files::reopen_one_source(dir, runner)?;
         let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;
+        Self::of_one_source(opened, reopened.protocol, reopened.refused, mode)
+    }
+
+    /// [`Self::reopen_one_source`], stopping between stages and cancelling any
+    /// in-flight `arc` preview or DuckDB profile query when `cancel` is
+    /// signalled on window teardown.
+    pub(super) fn reopen_one_source_cancellable(
+        dir: &std::path::Path,
+        runner: &crate::run::Runner,
+        mode: Mode,
+        cancel: &crate::own_files::OpenCancel,
+    ) -> Result<OneSourceRead, String> {
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let _reopening = crate::own_files::reopen_lock(dir);
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let reopened = crate::own_files::reopen_one_source_cancellable(dir, runner, cancel)?;
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
+        let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;
+        if cancel.is_cancelled() {
+            return Err(crate::own_files::OPEN_CANCELLED.to_string());
+        }
         Self::of_one_source(opened, reopened.protocol, reopened.refused, mode)
     }
 

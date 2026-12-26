@@ -1449,12 +1449,29 @@ pub(crate) fn open_all_in_mode(
     runner: &crate::run::Runner,
     mode: Mode,
 ) -> Result<Opened, String> {
-    open_all_with_type_source(
+    open_all_in_mode_cancellable(paths, runner, mode, None)
+}
+
+/// [`open_all_in_mode`], stopping early when `cancel` is signalled on window
+/// teardown.
+pub(crate) fn open_all_in_mode_cancellable(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    mode: Mode,
+    cancel: Option<&crate::own_files::OpenCancel>,
+) -> Result<Opened, String> {
+    open_all_inner(
         paths,
         runner,
         &crate::discovery::Dovetail::new(runner),
-        LoadOptions::packaged().type_source,
-        mode,
+        OpenAllOptions {
+            joins: &[],
+            name_as: None,
+            allow_json: false,
+            type_source: LoadOptions::packaged().type_source,
+            mode,
+            cancel,
+        },
     )
 }
 
@@ -1493,28 +1510,32 @@ fn open_all_with(
     )
 }
 
-/// Options shared by [`open_all_with_type_source`] and [`open_selected_in_mode`].
+/// Options shared by [`open_all_with_type_source`] and
+/// [`open_selected_in_mode_cancellable`].
 struct OpenAllOptions<'a> {
     joins: &'a [crate::own_files::AcceptedJoin],
     name_as: Option<&'a Path>,
     allow_json: bool,
     type_source: Option<TypeSourceSpec>,
     mode: Mode,
+    cancel: Option<&'a crate::own_files::OpenCancel>,
 }
 
 /// Open files explicitly selected in the sources browser as one new Protocol,
 /// accepting `.json`/`.ndjson` files, writing `joins` as decided by the analyst
-/// and naming the Protocol after `name_as` when given.
+/// and naming the Protocol after `name_as` when given, stopping early when
+/// `cancel` is signalled on window teardown.
 ///
 /// # Errors
 ///
 /// As [`open_all`].
-pub(crate) fn open_selected_in_mode(
+pub(crate) fn open_selected_in_mode_cancellable(
     paths: &[PathBuf],
     joins: &[crate::own_files::AcceptedJoin],
     name_as: Option<&Path>,
     runner: &crate::run::Runner,
     mode: Mode,
+    cancel: Option<&crate::own_files::OpenCancel>,
 ) -> Result<Opened, String> {
     open_all_inner(
         paths,
@@ -1526,6 +1547,7 @@ pub(crate) fn open_selected_in_mode(
             allow_json: true,
             type_source: LoadOptions::packaged().type_source,
             mode,
+            cancel,
         },
     )
 }
@@ -1549,6 +1571,7 @@ fn open_all_with_type_source(
             allow_json: false,
             type_source,
             mode,
+            cancel: None,
         },
     )
 }
@@ -1565,7 +1588,11 @@ fn open_all_inner(
         allow_json,
         type_source,
         mode,
+        cancel,
     } = options;
+    if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+        return Err(crate::own_files::OPEN_CANCELLED.to_string());
+    }
     // A path refused among several is passed over with its reason, as a folder passes over a file
     // it cannot read, and the rest open; only a gesture none of whose paths is accepted fails.
     let mut accepted = Vec::new();
@@ -1604,12 +1631,15 @@ fn open_all_inner(
     // rule reads its sources, so an open that fails after this takes it away again rather than
     // leave a Protocol half made (`a_failed_open_leaves_no_protocol_behind`).
     let made = (|| -> Result<Option<OpenedFile>, String> {
-        own::run_loads(&protocol, runner)?;
+        own::run_loads_cancellable(&protocol, runner, cancel)?;
         let profile_options = LoadOptions {
             type_source: type_source.clone(),
             ..LoadOptions::default()
         };
-        own::profile_with(&mut protocol, &profile_options)?;
+        own::profile_with_cancel(&mut protocol, &profile_options, cancel)?;
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         own::write_packages(&protocol)?;
         // A single table has nothing to relate, so dovetail is not asked about it. When
         // dovetail's sample pass fails, the open still shows the tables, each unclear with no
@@ -1629,6 +1659,9 @@ fn open_all_inner(
             // The stand-in is the discoverer here, so its failure is the open's, not one to retry.
             crate::discovery::sample_pass(&stand_in, &protocol)?
         };
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         // A single table has nothing to relate, so no model is written for it, and its folder is
         // not one the door lists as an own-files Protocol.
         if one_part.is_none() {
@@ -1640,7 +1673,10 @@ fn open_all_inner(
         if one_part.is_some() {
             own::add_countries_for_a_map(&protocol, runner);
         }
-        own::run_loads(&protocol, runner)?;
+        own::run_loads_cancellable(&protocol, runner, cancel)?;
+        if cancel.is_some_and(own::OpenCancel::is_cancelled) {
+            return Err(own::OPEN_CANCELLED.to_string());
+        }
         one_part
             .as_ref()
             .map(|_| open_one_table_with(&protocol, type_source.clone(), mode))
