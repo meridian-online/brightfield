@@ -688,10 +688,7 @@ fn page_of_table(
         }
         _ => crate::unordered_window_sql(&rows_sql, 0, limit),
     };
-    let mut statement = conn.prepare(&sql).map_err(refused)?;
-    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
-    let schema = arrow.get_schema();
-    let mut batches: Vec<RecordBatch> = arrow.collect();
+    let (schema, mut batches) = crate::query_arrow_batches(conn, &sql).map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }
@@ -3290,12 +3287,11 @@ pub(crate) fn warm_page_of(
             missing.push((column, u64::try_from(nulls).unwrap_or(0)));
         }
     }
-    let mut statement = conn
-        .prepare(&format!("SELECT * FROM {} LIMIT {limit}", quote(table)))
-        .map_err(refused)?;
-    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
-    let schema = arrow.get_schema();
-    let mut batches: Vec<RecordBatch> = arrow.collect();
+    let (schema, mut batches) = crate::query_arrow_batches(
+        conn,
+        &format!("SELECT * FROM {} LIMIT {limit}", quote(table)),
+    )
+    .map_err(refused)?;
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }

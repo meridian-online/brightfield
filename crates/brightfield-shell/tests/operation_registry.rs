@@ -333,7 +333,9 @@ fn each_built_operation_is_filed_under_its_stage() {
             "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
             | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
             | "read-html-table" => Stage::Connect,
-            "write-xlsx" | "write-xml" | "write-html-table" => Stage::Publish,
+            "write-xlsx" | "write-xml" | "write-html-table" | "write-feed" | "write-map" => {
+                Stage::Publish
+            }
             "join-tables"
             | "append-rows"
             | "join-positional"

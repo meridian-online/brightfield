@@ -105,7 +105,9 @@ pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
 pub mod window_column;
+pub mod write_feed;
 pub mod write_html_table;
+pub mod write_map;
 pub mod write_xlsx;
 pub mod write_xml;
 
@@ -664,8 +666,8 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("write-xlsx", write_xlsx::ui),
     ("write-xml", write_xml::ui),
     ("write-html-table", write_html_table::ui),
-    ("write-feed", unbuilt),
-    ("write-map", unbuilt),
+    ("write-feed", write_feed::ui),
+    ("write-map", write_map::ui),
 ];
 
 /// The slot of an operation arc holds and the window has no form for yet: no

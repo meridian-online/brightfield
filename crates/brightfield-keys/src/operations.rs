@@ -1091,7 +1091,7 @@ fn write_html_table() -> VerbEntry {
 }
 
 // ---- write-feed ----
-const WRITE_FEED_BUILT: bool = false;
+const WRITE_FEED_BUILT: bool = true;
 fn write_feed() -> VerbEntry {
     unbound_entry(
         "write-feed",
@@ -1102,7 +1102,7 @@ fn write_feed() -> VerbEntry {
 }
 
 // ---- write-map ----
-const WRITE_MAP_BUILT: bool = false;
+const WRITE_MAP_BUILT: bool = true;
 fn write_map() -> VerbEntry {
     unbound_entry(
         "write-map",

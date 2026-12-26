@@ -1899,7 +1899,15 @@ pub(crate) fn tabulate(
                     Look::Number(rep) => rep.grid_unit(),
                     _ => None,
                 },
-                storage: duckdb_type_name(f.data_type()),
+                storage: if f
+                    .metadata()
+                    .get("ARROW:extension:name")
+                    .is_some_and(|ext| ext.starts_with("geoarrow."))
+                {
+                    Some("GEOMETRY".to_owned())
+                } else {
+                    duckdb_type_name(f.data_type())
+                },
             }
         })
         .collect();
