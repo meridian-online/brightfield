@@ -2979,7 +2979,7 @@ impl MeridianApp {
                 self.inspector_drawn = inspector_sections;
             }
             if let Some(edit) = &inspector_answer.param_edit {
-                self.apply_param_edit(edit);
+                self.apply_param_edit(&ctx, edit);
             }
             if let Some(section) = inspector_answer.toggled {
                 self.toggle_inspector_section(section);
