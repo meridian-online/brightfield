@@ -614,28 +614,47 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
         .max_height(ui.available_height() * PLACES_MAX_SHARE)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let closable = places.len() > 1;
-            for (index, place) in places.iter().enumerate() {
-                let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
-                    .current(place.current)
-                    .dirty(place.dirty)
-                    .closable(closable);
-                let drawn = meridian_egui::vertical_tab(ui, tab);
-                if place.current && moved {
-                    drawn.response.scroll_to_me(None);
+            let mut draw_rows = |ui: &mut egui::Ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let closable = places.len() > 1;
+                for (index, place) in places.iter().enumerate() {
+                    let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
+                        .current(place.current)
+                        .dirty(place.dirty)
+                        .closable(closable);
+                    let drawn = meridian_egui::vertical_tab(ui, tab);
+                    if place.current && moved {
+                        drawn.response.scroll_to_me(None);
+                    }
+                    places_drawn.push(PlaceDrawn {
+                        rect: drawn.response.rect,
+                        label: format!("{} \u{b7} {}", place.node, place.activity),
+                        current: place.current,
+                        dirty: place.dirty,
+                    });
+                    if drawn.close_clicked {
+                        place_ask = Some(PlaceAsk::Close(index));
+                    } else if drawn.clicked {
+                        place_ask = Some(PlaceAsk::Go(index));
+                    }
                 }
-                places_drawn.push(PlaceDrawn {
-                    rect: drawn.response.rect,
-                    label: format!("{} \u{b7} {}", place.node, place.activity),
-                    current: place.current,
-                    dirty: place.dirty,
-                });
-                if drawn.close_clicked {
-                    place_ask = Some(PlaceAsk::Close(index));
-                } else if drawn.clicked {
-                    place_ask = Some(PlaceAsk::Go(index));
-                }
+            };
+            if meridian_egui::motion_settings(ui.ctx()).is_candidate() {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(
+                        meridian_egui::motion::CANDIDATE_LIST_INSET as i8,
+                        0,
+                    ))
+                    .show(ui, |ui| {
+                        meridian_egui::row_highlight_scope(
+                            ui,
+                            "open_places",
+                            meridian_egui::motion::CANDIDATE_RADIUS_ROW_INSET,
+                            draw_rows,
+                        );
+                    });
+            } else {
+                draw_rows(ui);
             }
         });
     ui.add_space(spacing::SPACE_2);

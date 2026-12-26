@@ -41,7 +41,8 @@
 //! version and commit, and `--help` prints usage; both answer on stdout and
 //! exit 0 *before* any window, layout read or file boot happens.
 //!
-//! Usage: `brightfield-shell [FILE] [--theme system|light|dark] [--shot-out PATH]
+//! Usage: `brightfield-shell [FILE] [--theme system|light|dark]
+//!         [--preset candidate|current] [--reduced-motion] [--shot-out PATH]
 //!         [--shot-after N] [--exit-after-first-frame] [--force-sample N]
 //!         [--flow vertical|horizontal] [--help] [--version]`
 //!
@@ -74,6 +75,12 @@ struct Args {
     /// Optional `--theme` override for this launch; `None` reads the persisted
     /// Appearance preference (which defaults to [`Appearance::System`]).
     appearance: Option<Appearance>,
+    /// Surface and motion preset for the live preview window (defaults to
+    /// [`meridian_egui::PreviewPreset::Candidate`] on this preview branch).
+    motion_preset: meridian_egui::PreviewPreset,
+    /// Optional reduced-motion override (`--reduced-motion` forces `Some(true)`;
+    /// `None` follows the host OS Reduce Motion preference).
+    reduced_motion_override: Option<bool>,
     shot_out: PathBuf,
     flow: Flow,
     /// `Some(n)`: capture the window automatically after `n` frames, write it
@@ -150,6 +157,10 @@ Arguments:
 Options:
   --theme <system|light|dark>     Appearance override for this launch
                                   (default: saved preference, or system).
+  --preset <candidate|current>    Surface and motion preset for this launch
+                                  (default: candidate).
+  --reduced-motion                Force reduced-motion snap transitions for this
+                                  launch (default: follow system Reduce Motion).
   --flow <vertical|horizontal>    Pane flow for the opening view
                                   (default: vertical).
   --shot-out <PATH>               Where F12 and --shot-after write the PNG
@@ -236,6 +247,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     }
     let mut spec: Option<String> = None;
     let mut appearance: Option<Appearance> = None;
+    let mut motion_preset = meridian_egui::PreviewPreset::Candidate;
+    let mut reduced_motion_override: Option<bool> = None;
     let mut shot_out = PathBuf::from("render-proof/live-screenshot.png");
     let mut flow = Flow::Vertical;
     let mut shot_after: Option<u32> = None;
@@ -251,6 +264,18 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
                 if let Some(v) = it.next() {
                     appearance = Appearance::parse(&v).or(Some(Appearance::Light));
                 }
+            }
+            "--preset" => {
+                if let Some(v) = it.next() {
+                    motion_preset = if v.trim().eq_ignore_ascii_case("current") {
+                        meridian_egui::PreviewPreset::Current
+                    } else {
+                        meridian_egui::PreviewPreset::Candidate
+                    };
+                }
+            }
+            "--reduced-motion" => {
+                reduced_motion_override = Some(true);
             }
             "--shot-out" => {
                 if let Some(v) = it.next() {
@@ -298,6 +323,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     Ok(Invocation::Run(Args {
         spec,
         appearance,
+        motion_preset,
+        reduced_motion_override,
         shot_out,
         flow,
         shot_after,
@@ -1651,6 +1678,8 @@ fn main() -> Result<(), String> {
     let appearance = args
         .appearance
         .unwrap_or_else(brightfield_shell::appearance::load);
+    let motion_preset = args.motion_preset;
+    let reduced_motion_override = args.reduced_motion_override;
     let initial_system_mode = brightfield_shell::appearance::system_mode();
     let initial_mode = appearance.resolve(initial_system_mode);
 
@@ -1856,6 +1885,8 @@ fn main() -> Result<(), String> {
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
+                .with_motion_preset(motion_preset)
+                .with_reduced_motion_override(reduced_motion_override)
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()

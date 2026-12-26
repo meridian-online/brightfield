@@ -144,6 +144,18 @@ fn ui_font() -> egui::FontId {
     egui::FontId::proportional(typography::UI_SIZE)
 }
 
+/// Monospace UI font for numeric status counts in the candidate surface preset
+/// so rolling digits keep stable tabular width without shifting adjacent items.
+fn status_entry_font(ui: &egui::Ui, entry: &StatusEntry) -> egui::FontId {
+    if meridian_egui::motion_settings(ui.ctx()).is_candidate()
+        && matches!(entry.id, "status-count" | "chart-selected-rows")
+    {
+        egui::FontId::monospace(typography::UI_SIZE)
+    } else {
+        ui_font()
+    }
+}
+
 /// A small proportional face, for chrome that names something beside the UI
 /// text rather than as part of it — [`rail_stub`]'s own label.
 fn label_font() -> egui::FontId {
@@ -2523,7 +2535,11 @@ fn leading_widths(ui: &egui::Ui, leading: &[&StatusEntry], room: f32) -> Vec<Opt
         .iter()
         .map(|entry| {
             ui.painter()
-                .layout_no_wrap(entry.text.clone(), ui_font(), egui::Color32::PLACEHOLDER)
+                .layout_no_wrap(
+                    entry.text.clone(),
+                    status_entry_font(ui, entry),
+                    egui::Color32::PLACEHOLDER,
+                )
                 .size()
                 .x
         })
@@ -2649,7 +2665,7 @@ fn draw_status_entry(
         return draw_status_control(ui, entry, control, mode, out);
     }
     let text = egui::RichText::new(&entry.text)
-        .font(ui_font())
+        .font(status_entry_font(ui, entry))
         .color(tone_colour(entry.tone, mode));
     let label = match limit {
         // Cut short with an ellipsis; the whole line is the label's hover text.

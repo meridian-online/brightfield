@@ -755,14 +755,31 @@ impl BenchFrameHost {
         before_draw: impl FnOnce(&mut MeridianApp),
         events: Vec<egui::Event>,
     ) -> Result<std::time::Duration, String> {
+        self.render_frame_sampled(before_draw, events, None)
+            .map(|sample| sample.duration)
+    }
+
+    fn render_frame_sampled(
+        &mut self,
+        before_draw: impl FnOnce(&mut MeridianApp),
+        events: Vec<egui::Event>,
+        time_s: Option<f64>,
+    ) -> Result<BenchFrameSample, String> {
         let started = std::time::Instant::now();
         before_draw(&mut self.app);
 
-        let out = self
-            .ctx
-            .run_ui(frame_input(self.screen, self.scale, events, None), |ui| {
-                self.app.draw(ui)
-            });
+        let mut input = frame_input(self.screen, self.scale, events, None);
+        if let Some(t) = time_s {
+            input.time = Some(t);
+        }
+        let out = self.ctx.run_ui(input, |ui| self.app.draw(ui));
+        let wants_immediate_repaint = wants_another_frame(&out);
+        let repaint_delay = out
+            .viewport_output
+            .values()
+            .map(|v| v.repaint_delay)
+            .min()
+            .unwrap_or(std::time::Duration::MAX);
         {
             let mut r = self.egui_renderer.write();
             for (id, delta) in &out.textures_delta.set {
@@ -819,7 +836,11 @@ impl BenchFrameHost {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| format!("GPU wait failed: {e:?}"))?;
-        Ok(started.elapsed())
+        Ok(BenchFrameSample {
+            duration: started.elapsed(),
+            wants_immediate_repaint,
+            repaint_delay,
+        })
     }
 }
 
@@ -962,6 +983,53 @@ pub fn bench_frames(
         times.push(host.render_frame(|app| on_frame(app, i))?);
     }
     Ok(times)
+}
+
+/// Per-frame GPU timing and egui repaint request captured by
+/// [`bench_frames_with_clock`].
+#[derive(Debug, Clone, Copy)]
+pub struct BenchFrameSample {
+    /// End-to-end GPU-completed frame duration.
+    pub duration: std::time::Duration,
+    /// Whether any viewport asked for an immediate next-frame repaint
+    /// (`repaint_delay.is_zero()`).
+    pub wants_immediate_repaint: bool,
+    /// Shortest repaint delay requested by any viewport (`Duration::MAX` when
+    /// completely idle).
+    pub repaint_delay: std::time::Duration,
+}
+
+/// Render `frames` real headless wgpu frames with explicit per-frame clock
+/// times, inputs, and repaint-request inspection.
+///
+/// # Errors
+/// Returns a message if no GPU adapter/device is available or GPU polling fails.
+pub fn bench_frames_with_clock(
+    config: BenchFrameConfig,
+    prepare: impl FnOnce(&mut MeridianApp),
+    mut time_for_frame: impl FnMut(usize) -> Option<f64>,
+    mut before_draw: impl FnMut(&mut MeridianApp, usize),
+    mut events_for_frame: impl FnMut(&mut MeridianApp, usize) -> Vec<egui::Event>,
+    mut observe_frame: impl FnMut(&MeridianApp, usize, &BenchFrameSample),
+) -> Result<Vec<BenchFrameSample>, String> {
+    let BenchFrameConfig {
+        boot,
+        mode,
+        scale,
+        size,
+        frames,
+    } = config;
+    let mut host = BenchFrameHost::new_at(boot, mode, scale, size, false)?;
+    prepare(&mut host.app);
+    let mut samples = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let time_s = time_for_frame(i);
+        let events = events_for_frame(&mut host.app, i);
+        let sample = host.render_frame_sampled(|app| before_draw(app, i), events, time_s)?;
+        observe_frame(&host.app, i, &sample);
+        samples.push(sample);
+    }
+    Ok(samples)
 }
 
 /// Per-frame durations and post-loop ink readback returned by

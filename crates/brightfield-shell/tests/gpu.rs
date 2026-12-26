@@ -51,6 +51,7 @@ mod legend_baseline;
 mod legend_below_baseline;
 mod legend_short_chart;
 mod log_binned_histogram;
+mod motion_preset_preview;
 mod navigation_extent;
 mod navigator_spine;
 mod normalised_stack_highlight;

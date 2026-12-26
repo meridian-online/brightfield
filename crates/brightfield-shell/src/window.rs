@@ -409,6 +409,17 @@ pub struct MeridianApp {
     sent_viewport_theme: Option<egui::SystemTheme>,
     /// Whether changing Appearance in Preferences persists to `preferences.json`.
     persist_appearance: bool,
+    /// Active surface and motion preset propagated to `meridian-egui` each frame.
+    motion_preset: meridian_egui::PreviewPreset,
+    /// Optional reduced-motion override for preview launches and tests (`None`
+    /// reads the host OS Reduce Motion preference via [`crate::appearance::reduce_motion`]).
+    reduced_motion_override: Option<bool>,
+    /// Monotonic epoch bumped on document swaps so rolling status-band counts
+    /// snap to a newly opened table rather than rolling from the prior document.
+    status_count_epoch: u64,
+    /// Last count line handed to the status band (carrying the rolling display
+    /// count while animating in the candidate preset).
+    last_status_count_displayed: Option<String>,
     fonts_installed: bool,
     /// The last title this window sent the OS in a `ViewportCommand::Title`, so `draw` re-titles
     /// the OS window whenever [`Self::title`] moves away from it. `None` before the first send.
@@ -1741,6 +1752,10 @@ impl MeridianApp {
             applied_mode: None,
             sent_viewport_theme: None,
             persist_appearance: false,
+            motion_preset: meridian_egui::PreviewPreset::Current,
+            reduced_motion_override: None,
+            status_count_epoch: 0,
+            last_status_count_displayed: None,
             fonts_installed: false,
             sent_title: None,
             closing: false,
@@ -2176,6 +2191,8 @@ impl MeridianApp {
         self.charts.cell_picked = None;
         self.charts.shelf.active_layer = 0;
         self.charts.shelf.layer_strip = None;
+        self.status_count_epoch = self.status_count_epoch.wrapping_add(1);
+        self.last_status_count_displayed = None;
         self.say_load_diagnostics();
     }
 
@@ -2529,6 +2546,8 @@ impl MeridianApp {
         self.join_workbench
             .reset_for_document_change(clear_report_cache);
         self.charts.doc.ephemeral_grid_condition = None;
+        self.status_count_epoch = self.status_count_epoch.wrapping_add(1);
+        self.last_status_count_displayed = None;
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
@@ -2641,6 +2660,48 @@ impl MeridianApp {
             self.system_override_dirty = false;
         }
         self
+    }
+
+    /// Select the surface and motion preset applied to `meridian-egui` controls.
+    #[must_use]
+    pub fn with_motion_preset(mut self, preset: meridian_egui::PreviewPreset) -> Self {
+        self.motion_preset = preset;
+        self
+    }
+
+    /// Update the active surface and motion preset at runtime.
+    pub fn set_motion_preset(&mut self, preset: meridian_egui::PreviewPreset) {
+        self.motion_preset = preset;
+    }
+
+    /// The active surface and motion preset.
+    #[must_use]
+    pub const fn motion_preset(&self) -> meridian_egui::PreviewPreset {
+        self.motion_preset
+    }
+
+    /// Override reduced motion for preview launches and deterministic tests.
+    /// Passing `None` defers to [`crate::appearance::reduce_motion`].
+    #[must_use]
+    pub fn with_reduced_motion_override(mut self, reduced: Option<bool>) -> Self {
+        self.reduced_motion_override = reduced;
+        self
+    }
+
+    /// Update the reduced-motion override at runtime.
+    pub fn set_reduced_motion_override(&mut self, reduced: Option<bool>) {
+        self.reduced_motion_override = reduced;
+    }
+
+    /// Resolve the active [`meridian_egui::MotionSettings`] for this frame.
+    #[must_use]
+    pub fn effective_motion_settings(&self) -> meridian_egui::MotionSettings {
+        meridian_egui::MotionSettings {
+            preset: self.motion_preset,
+            reduced_motion: self
+                .reduced_motion_override
+                .unwrap_or_else(crate::appearance::reduce_motion),
+        }
     }
 
     /// Seed the host OS appearance sampled before the window opened, used when
@@ -2775,6 +2836,7 @@ impl MeridianApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(desired_viewport_theme));
             self.sent_viewport_theme = Some(desired_viewport_theme);
         }
+        meridian_egui::set_motion_settings(&ctx, self.effective_motion_settings());
     }
 
     /// Whether this window's title carries [`UNSAVED_MARK`]: the chart document
