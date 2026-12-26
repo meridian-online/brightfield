@@ -558,3 +558,257 @@ vconcat:
         "emptied raster plot must keep its Y scale beside an inline text mark"
     );
 }
+
+/// Panning a raster with written `xDomain`/`yDomain` past its declared domain
+/// includes rows in the navigated extent, resetting restores the declared
+/// domain, and navigating a plot that also has an inline text mark never
+/// reports a declined-navigation warning.
+#[test]
+fn panning_written_domain_raster_past_bounds_includes_outer_rows_and_inline_text_does_not_decline()
+{
+    use arrow::array::Float64Array;
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::{AxisExtent, NavigationExtent};
+    use brightfield_shell::pipeline::LiveDashboard;
+
+    let yaml = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 80.0, py: 80.0 }
+    - { px: 130.0, py: 50.0 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+  - mark: text
+    data: [{ label: Pickups }]
+    text: label
+    frameAnchor: top-left
+width: 300
+height: 300
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+
+    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
+    dash.set_sample(None);
+    let initial = dash.present().expect("initial present");
+    let count_raster = |dash: &mut LiveDashboard| -> f64 {
+        dash.coordinator()
+            .chart_rows(0)
+            .expect("raster rows")
+            .iter()
+            .map(|b| {
+                let cs = b
+                    .column_by_name("__bf_count")
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                (0..b.num_rows()).map(|i| cs.value(i)).sum::<f64>()
+            })
+            .sum()
+    };
+    assert_eq!(
+        count_raster(&mut dash),
+        2.0,
+        "initially only rows in [0, 100]"
+    );
+
+    // Pan x to [50, 150]: row at 20 drops out, row at 130 enters (still 2 rows,
+    // including the one past xDomain=100).
+    let plot_path = brightfield_spec::analysis::ComponentPath(initial.plots[0].path.clone());
+    let _panned = dash
+        .apply(Interaction::Navigate {
+            plot: plot_path.clone(),
+            extent: NavigationExtent {
+                x: Some(AxisExtent {
+                    column: "px".to_string(),
+                    min: 50.0,
+                    max: 150.0,
+                }),
+                y: None,
+            },
+        })
+        .expect("pan presents");
+    assert_eq!(
+        count_raster(&mut dash),
+        2.0,
+        "panned [50, 150] counts 80 and 130"
+    );
+    let xs: Vec<f64> = dash
+        .coordinator()
+        .chart_rows(0)
+        .expect("raster rows")
+        .iter()
+        .flat_map(|b| {
+            let col = b
+                .column_by_name("px")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            (0..b.num_rows()).map(|i| col.value(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        xs.iter().any(|&x| x > 100.0),
+        "panned raster must contain bin centre > 100: {xs:?}"
+    );
+    let declined = dash.declined_navigation(&plot_path.0);
+    assert!(
+        declined.is_empty(),
+        "inline text mark must not trigger declined_navigation: {declined:?}"
+    );
+
+    // Reset navigation: written [0, 100] is restored.
+    dash.apply(Interaction::Navigate {
+        plot: plot_path,
+        extent: NavigationExtent::default(),
+    })
+    .expect("reset presents");
+    let reset_xs: Vec<f64> = dash
+        .coordinator()
+        .chart_rows(0)
+        .expect("raster rows")
+        .iter()
+        .flat_map(|b| {
+            let col = b
+                .column_by_name("px")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            (0..b.num_rows()).map(|i| col.value(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        reset_xs.iter().all(|&x| (0.0..=100.0).contains(&x)),
+        "reset restores written xDomain [0, 100]: {reset_xs:?}"
+    );
+}
+
+/// Live `SetParam` updating a param-held `xDomain: $ends` re-queries the raster
+/// with the new bounds and updates its bin centres and counts.
+#[test]
+fn set_param_on_raster_domain_requeries_with_new_bounds() {
+    use arrow::array::Float64Array;
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_shell::pipeline::LiveDashboard;
+    use brightfield_spec::ast::SpecValue;
+
+    let yaml = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 130.0, py: 50.0 }
+    - { px: 140.0, py: 60.0 }
+params:
+  ends: [0, 100]
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+width: 300
+height: 300
+xDomain: $ends
+yDomain: [0, 100]
+"#;
+
+    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
+    dash.set_sample(None);
+    let _ = dash.present().expect("initial present");
+    let count_raster = |dash: &mut LiveDashboard| -> f64 {
+        dash.coordinator()
+            .chart_rows(0)
+            .expect("raster rows")
+            .iter()
+            .map(|b| {
+                let cs = b
+                    .column_by_name("__bf_count")
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                (0..b.num_rows()).map(|i| cs.value(i)).sum::<f64>()
+            })
+            .sum()
+    };
+    assert_eq!(count_raster(&mut dash), 1.0, "only px=20 lies in [0, 100]");
+
+    dash.apply(Interaction::SetParam {
+        name: "ends".to_string(),
+        value: SpecValue::Array(vec![SpecValue::Float(100.0), SpecValue::Float(200.0)]),
+    })
+    .expect("set param presents");
+    assert_eq!(
+        count_raster(&mut dash),
+        2.0,
+        "after SetParam to [100, 200], px=130 and px=140 are counted"
+    );
+}
+
+/// A standalone raster whose rows all lie outside its declared `xDomain`/`yDomain`
+/// still composes cleanly, keeps its X/Y scales, and does not claim to be empty
+/// from navigation.
+#[test]
+fn standalone_raster_emptied_by_written_domain_keeps_frame_and_scales() {
+    use brightfield_shell::pipeline::LiveDashboard;
+
+    let yaml = r#"
+data:
+  pts:
+    - { px: 500.0, py: 500.0 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+width: 300
+height: 300
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+
+    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
+    dash.set_sample(None);
+    let composed = dash
+        .present()
+        .expect("empty written-domain raster composes");
+    assert_eq!(composed.plots.len(), 1);
+    assert!(
+        !composed.plots[0].navigated_empty,
+        "unnavigated empty written-domain raster must not set navigated_empty"
+    );
+    assert_eq!(
+        composed.plots[0]
+            .scales
+            .get(Channel::X)
+            .and_then(|s| s.domain_min()),
+        Some(0.0)
+    );
+    assert_eq!(
+        composed.plots[0]
+            .scales
+            .get(Channel::X)
+            .and_then(|s| s.domain_max()),
+        Some(100.0)
+    );
+    assert_eq!(
+        composed.plots[0]
+            .scales
+            .get(Channel::Y)
+            .and_then(|s| s.domain_min()),
+        Some(0.0)
+    );
+    assert_eq!(
+        composed.plots[0]
+            .scales
+            .get(Channel::Y)
+            .and_then(|s| s.domain_max()),
+        Some(100.0)
+    );
+}

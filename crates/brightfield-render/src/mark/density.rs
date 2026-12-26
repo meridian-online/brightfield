@@ -280,11 +280,26 @@ impl KdeGrid {
 /// would have early-returned: a missing/non-numeric column, fewer than two
 /// distinct centres on either axis, a non-positive pitch or bandwidth, or an
 /// all-zero smoothed field.
+/// Reconstruct the smoothed 2D KDE grid without declared cell-step hints.
+#[cfg(test)]
 pub(crate) fn build_kde_grid(
     batch: &RecordBatch,
     x_col: &str,
     y_col: &str,
     bandwidth: Option<f64>,
+) -> Option<KdeGrid> {
+    build_kde_grid_with_steps(batch, x_col, y_col, bandwidth, (None, None))
+}
+
+/// Reconstruct the smoothed 2D KDE grid from a density-lowered batch, using
+/// known SQL bin pitches `(dx, dy)` when the plot fixed numeric domains on
+/// either axis instead of inferring spacing solely from occupied centres.
+pub(crate) fn build_kde_grid_with_steps(
+    batch: &RecordBatch,
+    x_col: &str,
+    y_col: &str,
+    bandwidth: Option<f64>,
+    cell_steps: (Option<f64>, Option<f64>),
 ) -> Option<KdeGrid> {
     let x_vals = column_as_f64(batch, x_col)?;
     let y_vals = column_as_f64(batch, y_col)?;
@@ -319,8 +334,14 @@ pub(crate) fn build_kde_grid(
     // adjacency) and gives contour true gap geometry. Before this fix the grid
     // held only the occupied centres, so a sparse axis read as densely packed
     // (the deliberate density-family re-baseline).
-    let dx = bin_step(&x_occ)?;
-    let dy = bin_step(&y_occ)?;
+    let dx = cell_steps
+        .0
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .or_else(|| bin_step(&x_occ))?;
+    let dy = cell_steps
+        .1
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .or_else(|| bin_step(&y_occ))?;
     if dx <= 0.0 || dy <= 0.0 {
         return None;
     }
@@ -423,7 +444,12 @@ impl MarkRenderer for Density2DRenderer {
             None => return,
         };
 
-        let grid = match build_kde_grid(batch, x_col, y_col, None) {
+        let cell_steps = if scales.navigated() {
+            (None, None)
+        } else {
+            channel_map.grid_cell_size()
+        };
+        let grid = match build_kde_grid_with_steps(batch, x_col, y_col, None, cell_steps) {
             Some(g) => g,
             None => return,
         };

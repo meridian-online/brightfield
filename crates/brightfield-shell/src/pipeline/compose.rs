@@ -803,22 +803,40 @@ pub(super) fn compose_from_results(
             if chart_data.is_empty() || (has_non_backdrop && !non_backdrop_drawn) {
                 // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
-                // carries no entry for any of its marks) and the plot itself has
-                // a navigated extent in force. A countries backdrop (`geo` over
-                // the bundled countries source) still returns polygons when every
+                // carries no entry for any of its marks) — keeps its frame when
+                // either a navigated extent is in force OR a grid mark in the
+                // plot declared explicit numeric `xDomain`/`yDomain` ends that
+                // excluded all rows. A countries backdrop (`geo` over the
+                // bundled countries source) still returns polygons when every
                 // data mark returns zero rows, so a map whose non-backdrop marks
                 // all came back empty takes this same path while keeping the
-                // drawn backdrop underneath. That second condition is what makes
-                // this the empty-under-NAVIGATION case rather than an ordinary
-                // empty result: an unnavigated plot with no marks to draw keeps
-                // today's behaviour (dropped below), because there is no "held
-                // frame" for it to stay honest about.
+                // drawn backdrop underneath. An unnavigated plot with no
+                // explicit grid domain and no marks to draw keeps today's
+                // behaviour (dropped below), because there is no held frame for
+                // it to stay honest about.
                 let no_faults = !group
                     .mark_indices
                     .iter()
                     .any(|mi| mark_faults.iter().any(|f| f.mark == *mi));
+                let grid_has_written_domains = plot_node.is_some_and(|node| {
+                    let domains = read_domains_in(node, &spec.params);
+                    (domains.x.ends().is_some() || domains.y.ends().is_some())
+                        && group.mark_indices.iter().any(|&mi| {
+                            matches!(
+                                marks[mi].kind,
+                                MarkKind::Density
+                                    | MarkKind::DensityX
+                                    | MarkKind::DensityY
+                                    | MarkKind::Raster
+                                    | MarkKind::Heatmap
+                                    | MarkKind::Contour
+                            )
+                        })
+                });
                 if let (true, Some(session)) = (
-                    plot_extent.is_some() && no_faults && any_real_batch,
+                    ((plot_extent.is_some() && any_real_batch)
+                        || (plot_extent.is_none() && grid_has_written_domains))
+                        && no_faults,
                     session,
                 ) {
                     // Fetch each missing mark's real column types first, with no
@@ -882,7 +900,7 @@ pub(super) fn compose_from_results(
                                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                                 });
                             }
-                            navigated_empty = true;
+                            navigated_empty = plot_extent.is_some();
                         } else {
                             synthetic_batches.clear();
                         }

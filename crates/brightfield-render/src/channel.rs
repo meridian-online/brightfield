@@ -10,9 +10,9 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
-    resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets, PlotAxis, PlotScales,
-    ScaleType, StackOffset,
+    plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
+    resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
+    PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -227,6 +227,8 @@ pub struct ChannelMap {
     ordered_bands: Vec<Channel>,
     bar_stack: Option<BarStack>,
     facets: MarkFacets,
+    grid_bins: Option<i64>,
+    grid_cell_size: (Option<f64>, Option<f64>),
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -656,6 +658,21 @@ impl ChannelMap {
     #[must_use]
     pub fn facets(&self) -> &MarkFacets {
         &self.facets
+    }
+
+    /// Bin count used by a density-family lowerer (`raster`, `heatmap`,
+    /// `contour`, `density*`), when resolved from a spec mark.
+    #[must_use]
+    pub fn grid_bins(&self) -> Option<i64> {
+        self.grid_bins
+    }
+
+    /// Known data-unit cell pitch `(dx, dy)` for a density-family mark whose
+    /// enclosing plot fixed numeric `xDomain` / `yDomain` ends. `None` on axes
+    /// without fixed ends so renderers fall back to occupied-centre spacing.
+    #[must_use]
+    pub fn grid_cell_size(&self) -> (Option<f64>, Option<f64>) {
+        self.grid_cell_size
     }
 
     /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
@@ -1322,6 +1339,46 @@ impl ChannelMap {
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),
         );
+        if matches!(
+            mark.kind,
+            MarkKind::Density
+                | MarkKind::DensityX
+                | MarkKind::DensityY
+                | MarkKind::Raster
+                | MarkKind::Heatmap
+                | MarkKind::Contour
+        ) {
+            let bin_opt = |key: &str| {
+                mark.options
+                    .get(key)
+                    .and_then(|o| resolve_option_value(o, params))
+                    .and_then(spec_number)
+                    .map(|f| f as i64)
+                    .filter(|&n| n > 0)
+            };
+            let bins = if mark.kind == MarkKind::Contour {
+                bin_opt("bins").unwrap_or(100)
+            } else {
+                bin_opt("thresholds")
+                    .or_else(|| bin_opt("bins"))
+                    .unwrap_or(100)
+            };
+            cm.grid_bins = Some(bins);
+            if let Some(plot) = plot {
+                let domains = read_domains_in(plot, params);
+                let pitch = |reading: &brightfield_spec::layout::DomainReading,
+                             scale: ScaleType| {
+                    reading
+                        .ends()
+                        .filter(|&(lo, _)| !(scale == ScaleType::Log && lo <= 0.0))
+                        .map(|(lo, hi)| (hi - lo) / bins as f64)
+                };
+                cm.grid_cell_size = (
+                    pitch(&domains.x, cm.scale_types.x),
+                    pitch(&domains.y, cm.scale_types.y),
+                );
+            }
+        }
         if let Some(plot) = plot {
             if matches!(
                 mark.kind,

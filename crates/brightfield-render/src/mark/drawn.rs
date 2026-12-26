@@ -99,6 +99,31 @@ pub fn row_points(
         },
         None => None,
     };
+    // Frame-anchored text marks (including those with literal x/y or unbound
+    // axes) place each row through `placed_labels`, so nearest-pick measures
+    // to each drawn label's centre rather than the plot midpoint or `None`.
+    if channel_map.frame_anchor().is_some() && channel_map.get(Channel::Text).is_some() {
+        let mut points = vec![None; batch.num_rows()];
+        if let Some(placed) = placed_labels(batch, channel_map, scales) {
+            let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+            for item in placed {
+                if filter_mask.as_ref().is_some_and(|m| !m[item.row]) {
+                    continue;
+                }
+                let width = measure_width(&item.text, size);
+                let cx = match item.anchor {
+                    TextAnchor::Start => item.x + width / 2.0,
+                    TextAnchor::Middle => item.x,
+                    TextAnchor::End => item.x - width / 2.0,
+                };
+                let cy = item.baseline - f64::from(size) / 2.0;
+                if cx.is_finite() && cy.is_finite() {
+                    points[item.row] = Some(Point::new(cx, cy));
+                }
+            }
+        }
+        return points;
+    }
     let axis = |channel: Channel| {
         let scale = scales.get(channel)?;
         Some((scale, Place::of(batch, channel_map.get(channel)?, scale)))
@@ -760,5 +785,36 @@ mod tests {
         assert_eq!(points[0], Some(Point::new(lo, 235.0)));
         assert_eq!(points[1], None);
         assert_eq!(points[2].expect("placed").y, 235.0);
+    }
+
+    #[test]
+    fn frame_anchored_text_row_points_use_placed_label_positions() {
+        use brightfield_spec::layout::FrameAnchor;
+
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("label", words(&["Pickups", "Dropoffs"]), false),
+            (
+                "keep",
+                Arc::new(arrow::array::BooleanArray::from(vec![true, false])) as ArrayRef,
+                false,
+            ),
+        ])
+        .expect("two columns");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::Text, "label".to_string());
+        map.set_filter_column("keep".to_string());
+        map.set_frame_anchor(FrameAnchor::TopLeft);
+        map.set_dx(10.0);
+        map.set_dy(12.0);
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((20.0, 320.0, 15.0, 215.0));
+
+        let points = row_points(&batch, &map, &scales);
+        assert_eq!(points.len(), 2);
+        let p0 = points[0].expect("row 0 placed");
+        let expected_cx = 30.0 + measure_width("Pickups", TEXT_MARK_SIZE) / 2.0;
+        assert!((p0.x - expected_cx).abs() < 1e-6);
+        assert!(p0.y > 27.0);
+        assert_eq!(points[1], None, "filtered-out row returns None");
     }
 }

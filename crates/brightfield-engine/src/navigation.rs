@@ -121,6 +121,28 @@ impl Session {
         } else {
             self.nav_extents.insert(plot.to_string(), extent);
         }
+        let mark_count = self.mark_index_map.len();
+        for index in 0..mark_count {
+            if self.mark_plot_path(index).as_deref() != Some(plot) {
+                continue;
+            }
+            let Some(active) = self.nav_extents.get(plot) else {
+                self.source_facts.nav_domains.remove(&index);
+                continue;
+            };
+            let (x_col, y_col) = self.positional_column_names(index);
+            let axis_bounds = |a: Option<&AxisExtent>, col: Option<&String>| {
+                a.filter(|a| col.is_some_and(|c| *c == a.column))
+                    .and_then(|a| brightfield_sql::lower::DomainBounds::new(a.min, a.max))
+            };
+            let nx = axis_bounds(active.x.as_ref(), x_col.as_ref());
+            let ny = axis_bounds(active.y.as_ref(), y_col.as_ref());
+            if nx.is_some() || ny.is_some() {
+                self.source_facts.nav_domains.insert(index, (nx, ny));
+            } else {
+                self.source_facts.nav_domains.remove(&index);
+            }
+        }
     }
 
     /// Hold `plot` at `extent` and re-query the marks that plot draws.
@@ -199,6 +221,13 @@ impl Session {
             .and_then(|plot| self.nav_extents.get(&plot))?;
         let (mut x_col, mut y_col) = self.positional_column_names(index);
         if let Some(mark) = brightfield_sql::emit::collect_marks(&self.spec).get(index) {
+            // Literal marks (`data: [...]` or `hexgrid`) carry no filtered
+            // table rows, so navigation passes never touch or decline them.
+            if matches!(mark.data, Some(brightfield_spec::ast::MarkData::Inline(_)))
+                || mark.kind == brightfield_spec::vocab::MarkKind::Hexgrid
+            {
+                return None;
+            }
             if brightfield_spec::analysis::stacked_bar(mark).is_some() {
                 match mark.kind.band_aggregate_axes() {
                     Some(("x", _)) => x_col = None,

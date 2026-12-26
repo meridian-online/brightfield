@@ -47,16 +47,27 @@ pub(super) struct PlacedLabel {
 /// Resolve every drawable label in `batch` to its plot-local pixel position,
 /// baseline y, and horizontal text anchor.
 ///
-/// An axis bound to a column reads its position from that column's scale; an
-/// unbound axis falls back to `frameAnchor` over the plot's inner frame (from
-/// [`ScaleSet::plot_frame`], or the positional scales' ranges when assembled by
-/// hand). When `x` is anchored to the frame, the horizontal alignment follows
-/// Observable Plot's defaults (`left` → start, `right` → end, otherwise middle).
+/// An axis bound to a column or numeric literal reads its position from that
+/// axis's scale; an unbound axis falls back to `frameAnchor` over the plot's
+/// inner frame (from [`ScaleSet::plot_frame`], or the positional scales' ranges
+/// when assembled by hand). When `x` is anchored to the frame, the horizontal
+/// alignment follows Observable Plot's defaults (`left` → start, `right` → end,
+/// otherwise middle).
 pub(super) fn placed_labels(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<PlacedLabel>> {
+    enum AxisSource<'a> {
+        Column {
+            scale: &'a crate::scale::Scale,
+            nums: Option<Vec<Option<f64>>>,
+            keys: Option<Vec<Option<String>>>,
+        },
+        Literal(f64),
+        Frame(f64),
+    }
+
     let text_col = channel_map.get(Channel::Text)?;
     let labels = printed(batch, text_col)?;
     let dx = channel_map.dx().unwrap_or(0.0);
@@ -74,48 +85,45 @@ pub(super) fn placed_labels(
         ))
     });
 
-    let x_bound = match channel_map.get(Channel::X) {
-        Some(col) => {
-            let scale = scales.get(Channel::X)?;
-            Some((
+    let (x_source, text_anchor) = if let Some(col) = channel_map.get(Channel::X) {
+        let scale = scales.get(Channel::X)?;
+        (
+            AxisSource::Column {
                 scale,
-                column_as_f64(batch, col),
-                position_keys(batch, col, scale),
-            ))
-        }
-        None => None,
-    };
-    let y_bound = match channel_map.get(Channel::Y) {
-        Some(col) => {
-            let scale = scales.get(Channel::Y)?;
-            Some((
-                scale,
-                column_as_f64(batch, col),
-                position_keys(batch, col, scale),
-            ))
-        }
-        None => None,
-    };
-
-    let (anchor_x, text_anchor) = if x_bound.is_some() {
-        (None, TextAnchor::Middle)
+                nums: column_as_f64(batch, col),
+                keys: position_keys(batch, col, scale),
+            },
+            TextAnchor::Middle,
+        )
+    } else if let Some(lit) = channel_map.literal(Channel::X) {
+        let scale = scales.get(Channel::X)?;
+        (AxisSource::Literal(scale.map_f64(lit)), TextAnchor::Middle)
     } else {
         let (anchor, (left, right, _, _)) = (frame_anchor?, frame?);
         match anchor {
             FrameAnchor::Left | FrameAnchor::TopLeft | FrameAnchor::BottomLeft => {
-                (Some(left), TextAnchor::Start)
+                (AxisSource::Frame(left), TextAnchor::Start)
             }
             FrameAnchor::Right | FrameAnchor::TopRight | FrameAnchor::BottomRight => {
-                (Some(right), TextAnchor::End)
+                (AxisSource::Frame(right), TextAnchor::End)
             }
-            FrameAnchor::Middle | FrameAnchor::Top | FrameAnchor::Bottom => {
-                (Some(f64::midpoint(left, right)), TextAnchor::Middle)
-            }
+            FrameAnchor::Middle | FrameAnchor::Top | FrameAnchor::Bottom => (
+                AxisSource::Frame(f64::midpoint(left, right)),
+                TextAnchor::Middle,
+            ),
         }
     };
 
-    let anchor_y = if y_bound.is_some() {
-        None
+    let y_source = if let Some(col) = channel_map.get(Channel::Y) {
+        let scale = scales.get(Channel::Y)?;
+        AxisSource::Column {
+            scale,
+            nums: column_as_f64(batch, col),
+            keys: position_keys(batch, col, scale),
+        }
+    } else if let Some(lit) = channel_map.literal(Channel::Y) {
+        let scale = scales.get(Channel::Y)?;
+        AxisSource::Literal(scale.map_f64(lit))
     } else {
         let (anchor, (_, _, top, bottom)) = (frame_anchor?, frame?);
         let baseline = match anchor {
@@ -129,16 +137,16 @@ pub(super) fn placed_labels(
                 f64::midpoint(top, bottom) + f64::from(size) * (RISE - FALL) / 2.0
             }
         };
-        Some(baseline)
+        AxisSource::Frame(baseline)
     };
 
     let mut out = Vec::with_capacity(batch.num_rows());
-    for row in 0..batch.num_rows() {
-        let Some(text) = labels.get(row).and_then(|o| o.as_deref()) else {
+    for (row, text) in labels.into_iter().enumerate() {
+        let Some(text) = text else {
             continue;
         };
-        let px = match &x_bound {
-            Some((scale, nums, keys)) => match resolve_position(
+        let px = match &x_source {
+            AxisSource::Column { scale, nums, keys } => match resolve_position(
                 scale,
                 nums.as_ref().and_then(|v| v[row]),
                 keys.as_ref().and_then(|v| v[row].as_deref()),
@@ -146,10 +154,10 @@ pub(super) fn placed_labels(
                 Some(p) => p,
                 None => continue,
             },
-            None => anchor_x?,
+            AxisSource::Literal(p) | AxisSource::Frame(p) => *p,
         };
-        let py = match &y_bound {
-            Some((scale, nums, keys)) => match resolve_position(
+        let py = match &y_source {
+            AxisSource::Column { scale, nums, keys } => match resolve_position(
                 scale,
                 nums.as_ref().and_then(|v| v[row]),
                 keys.as_ref().and_then(|v| v[row].as_deref()),
@@ -157,11 +165,14 @@ pub(super) fn placed_labels(
                 Some(p) => p,
                 None => continue,
             },
-            None => anchor_y?,
+            AxisSource::Literal(p) | AxisSource::Frame(p) => *p,
         };
+        if !(px.is_finite() && py.is_finite()) {
+            continue;
+        }
         out.push(PlacedLabel {
             row,
-            text: text.to_string(),
+            text,
             x: px + dx,
             baseline: py + dy,
             anchor: text_anchor,
@@ -221,14 +232,18 @@ impl MarkRenderer for TextRenderer {
         let dy = channel_map.dy().unwrap_or(0.0);
         let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
         let mut reach = Insets::default();
-        if channel_map.get(Channel::Y).is_some() {
+        let has_y =
+            channel_map.get(Channel::Y).is_some() || channel_map.literal(Channel::Y).is_some();
+        let has_x =
+            channel_map.get(Channel::X).is_some() || channel_map.literal(Channel::X).is_some();
+        if has_y {
             if dy < 0.0 {
                 reach.top = (f64::from(size).mul_add(RISE, -dy)).min(REACH_MOST);
             } else if dy > 0.0 {
                 reach.bottom = (f64::from(size).mul_add(FALL, dy)).min(REACH_MOST);
             }
         }
-        if channel_map.get(Channel::X).is_some() && dx != 0.0 {
+        if has_x && dx != 0.0 {
             let widest = channel_map
                 .get(Channel::Text)
                 .and_then(|column| printed(batch, column))
@@ -694,6 +709,47 @@ mod tests {
         assert!(
             (placed[0].baseline - placed[1].baseline).abs() > 1.0,
             "y positions come from the sport band scale"
+        );
+    }
+
+    #[test]
+    fn frame_anchor_yields_to_numeric_literal_on_that_axis() {
+        use crate::{Scale, ScaleSet};
+        use brightfield_spec::layout::FrameAnchor;
+
+        let schema = Arc::new(Schema::new(vec![Field::new("t", DataType::Utf8, false)]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(vec!["Threshold"]))])
+                .unwrap();
+
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Text, "t".to_string());
+        cm.insert_literal(Channel::X, 20.0);
+        cm.set_frame_anchor(FrameAnchor::Top);
+
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.set_plot_frame((0.0, 200.0, 10.0, 110.0));
+
+        let placed = super::placed_labels(&batch, &cm, &scales).expect("placed");
+        assert_eq!(placed.len(), 1);
+        assert!(
+            (placed[0].x - 40.0).abs() < 1e-6,
+            "numeric literal x=20 must map via x scale (40 px), not frameAnchor centre (100 px): got {}",
+            placed[0].x
+        );
+        assert!(
+            (placed[0].baseline - (10.0 + f64::from(super::TEXT_MARK_SIZE) * super::RISE)).abs()
+                < 1e-6,
+            "unbound y still comes from frameAnchor: top"
         );
     }
 }

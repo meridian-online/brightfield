@@ -77,6 +77,31 @@ pub struct LowerCtx<'a> {
     pub zoned: &'a std::collections::BTreeSet<(String, String)>,
 }
 
+/// A finite numeric domain `[lo, hi]` carried in [`SourceFacts`] for runtime
+/// parameterized or navigated grid bounds. Compares by `f64::to_bits` so
+/// [`SourceFacts`] keeps `Eq`.
+#[derive(Debug, Clone, Copy)]
+pub struct DomainBounds {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+impl DomainBounds {
+    /// Construct bounds when both ends are finite and `lo < hi`.
+    #[must_use]
+    pub fn new(lo: f64, hi: f64) -> Option<Self> {
+        (lo.is_finite() && hi.is_finite() && lo < hi).then_some(Self { lo, hi })
+    }
+}
+
+impl PartialEq for DomainBounds {
+    fn eq(&self, other: &Self) -> bool {
+        self.lo.to_bits() == other.lo.to_bits() && self.hi.to_bits() == other.hi.to_bits()
+    }
+}
+
+impl Eq for DomainBounds {}
+
 /// What a spec's tables hold that its text does not say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceFacts {
@@ -91,6 +116,17 @@ pub struct SourceFacts {
     /// The table each parameter a mark reads from (`from: $param`) names now.
     /// One missing from here has the value the file gives it.
     pub tables: std::collections::BTreeMap<String, String>,
+    /// Active settled navigation extents per mark index `(x, y)`. On a grid
+    /// axis that declared explicit numeric ends (`xDomain`/`yDomain`), a
+    /// navigated extent replaces those ends so panning past them includes newly
+    /// visible rows; clearing navigation restores the written ends.
+    pub nav_domains:
+        std::collections::BTreeMap<usize, (Option<DomainBounds>, Option<DomainBounds>)>,
+    /// Runtime numeric `[lo, hi]` overrides for parameters referenced by plot
+    /// `xDomain` / `yDomain` / `xyDomain` attributes (`None` clears a boot-time
+    /// default when a live `SetParam` sets a non-domain value), keeping direct
+    /// queries and pre-aggregation cube derivation in sync with `SetParam`.
+    pub domain_params: std::collections::BTreeMap<String, Option<DomainBounds>>,
 }
 
 impl SourceFacts {
@@ -812,15 +848,23 @@ impl MarkLower for DensityLowerer {
         let x_col = opt_string(&mark.options, "x");
         let y_col = opt_string(&mark.options, "y");
 
+        let usable_domain =
+            |axis: GridAxis,
+             scale: ScaleType,
+             reading: &brightfield_spec::layout::DomainReading| {
+                (axis == GridAxis::Number)
+                    .then(|| reading.ends())
+                    .flatten()
+                    .filter(|&(lo, _)| !(scale == ScaleType::Log && lo <= 0.0))
+            };
+
         match self.kind {
             DensityLowerKind::OneDX => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
                     kind: "densityX (missing x)".to_string(),
                 })?;
                 let x_axis = GridAxis::of(ctx, &source, x);
-                let x_domain = (x_axis == GridAxis::Number)
-                    .then(|| ctx.domains.x.ends())
-                    .flatten();
+                let x_domain = usable_domain(x_axis, ctx.scales.x, &ctx.domains.x);
                 Ok(build_density_1d(&source, x, x_axis, x_domain, bin_count))
             }
             DensityLowerKind::OneDY => {
@@ -828,9 +872,7 @@ impl MarkLower for DensityLowerer {
                     kind: "densityY (missing y)".to_string(),
                 })?;
                 let y_axis = GridAxis::of(ctx, &source, y);
-                let y_domain = (y_axis == GridAxis::Number)
-                    .then(|| ctx.domains.y.ends())
-                    .flatten();
+                let y_domain = usable_domain(y_axis, ctx.scales.y, &ctx.domains.y);
                 Ok(build_density_1d(&source, y, y_axis, y_domain, bin_count))
             }
             DensityLowerKind::TwoD => {
@@ -842,12 +884,8 @@ impl MarkLower for DensityLowerer {
                 })?;
                 let x_axis = GridAxis::of(ctx, &source, x);
                 let y_axis = GridAxis::of(ctx, &source, y);
-                let x_domain = (x_axis == GridAxis::Number)
-                    .then(|| ctx.domains.x.ends())
-                    .flatten();
-                let y_domain = (y_axis == GridAxis::Number)
-                    .then(|| ctx.domains.y.ends())
-                    .flatten();
+                let x_domain = usable_domain(x_axis, ctx.scales.x, &ctx.domains.x);
+                let y_domain = usable_domain(y_axis, ctx.scales.y, &ctx.domains.y);
                 Ok(build_density_2d(
                     &source,
                     (x, x_axis, x_domain),
@@ -4313,6 +4351,26 @@ mod tests {
                 "\"latency\" >= CAST(0.5 AS DOUBLE) AND \"latency\" <= CAST(10000.0 AS DOUBLE)"
             ),
             "numeric y axis still keeps to yDomain: {timed_sql}"
+        );
+
+        // Log scale refuses non-positive lower bounds (matching `log_ends_refused`)
+        // while keeping valid positive log bounds.
+        let log_refused = brightfield_spec::parse_spec(
+            "plot:\n  - mark: raster\n    data: { from: trips }\n    x: px\n    y: py\nxScale: log\nxDomain: [0, 100]\nyScale: log\nyDomain: [0.5, 100]\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let log_sql = crate::emit::emit_query(&log_refused, 0, None, None)
+            .expect("emits log raster")
+            .sql;
+        assert!(
+            log_sql.contains("(SELECT min(\"px\") FROM \"trips\")"),
+            "log xDomain starting at 0 must fall back to table min/max: {log_sql}"
+        );
+        assert!(
+            log_sql.contains("\"py\" >= CAST(0.5 AS DOUBLE) AND \"py\" <= CAST(100.0 AS DOUBLE)"),
+            "positive log yDomain must still apply: {log_sql}"
         );
     }
 }

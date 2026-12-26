@@ -29,9 +29,9 @@ use crate::mark::{HighlightState, MarkRenderer};
 use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
-    apply_colour_override, apply_colour_pin, apply_pinned_domains, infer_scales_in,
-    infer_scales_multi_in, order_categories, written_ends_apply, ColourOverride, PinnedDomains,
-    Scale, ScaleSet, ViewExtent,
+    apply_colour_override, apply_colour_pin, apply_pinned_domains, as_scale_type, infer_scales_in,
+    infer_scales_multi_in, log_ends_refused, order_categories, written_ends_apply, ColourOverride,
+    PinnedDomain, PinnedDomains, Scale, ScaleSet, ViewExtent,
 };
 use crate::title::ResolvedTitles;
 
@@ -233,6 +233,14 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.y_range(),
         ink,
     );
+    // Record the un-inset plot frame so `frameAnchor` labels stay aligned with
+    // the plot frame rather than shifting inward with scale insets.
+    scales.set_plot_frame((
+        data.layout.plot_x_start(),
+        data.layout.plot_x_end(),
+        data.layout.plot_y_start(),
+        data.layout.plot_y_end(),
+    ));
 
     // Let the mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis). A mark
@@ -292,9 +300,14 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     // A projected plot's graticule, as `draw_multi_mark_scene` draws it.
     let graticule = crate::mark::PlotGraticule::of(&scales);
 
-    // Marks, clipped to the plot area so geometry can't spill onto axes/margins.
-    let plot_clip = plot_area_rect(&data.layout);
-    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
+    // Marks, clipped to the plot area (or the full chart rect for frame-anchored
+    // annotations that intentionally offset into the plot's margins).
+    let mark_clip = if data.channel_map.frame_anchor().is_some() {
+        Rect::new(0.0, 0.0, data.layout.width, data.layout.height)
+    } else {
+        plot_area_rect(&data.layout)
+    };
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &mark_clip);
     if let Some(graticule) = &graticule {
         graticule.stroke(&mut scene, ink.grid);
     }
@@ -933,8 +946,57 @@ pub fn resolve_pinned_scales_and_rows_past(
     );
     let active_pins = pins_yielding_to_navigation(pins, entries[0]);
     apply_pinned_domains(&mut scales, &active_pins);
+    seed_written_empty_scales(&mut scales, entries, &active_pins);
     let rows_past = count_for_scales(entries, counts_rows, pins, &scales);
     (scales, rows_past)
+}
+
+/// When an empty batch (e.g. a raster whose rows all fell outside explicit
+/// `xDomain` / `yDomain`) inferred no positional scale on an axis that has
+/// written numeric ends, seed the positional scale from those ends so the plot
+/// keeps its axes and frame.
+fn seed_written_empty_scales(
+    scales: &mut ScaleSet,
+    entries: &[&ChartData<'_>],
+    pins: &PinnedDomains,
+) {
+    let Some(first) = entries.first() else {
+        return;
+    };
+    if !axis_keys_apply(scales) {
+        return;
+    }
+    let layout = &first.layout;
+    for (channel, written, pin, range) in [
+        (Channel::X, pins.x_written, &pins.x, layout.x_range()),
+        (Channel::Y, pins.y_written, &pins.y, layout.y_range()),
+    ] {
+        if !written || scales.get(channel).is_some() {
+            continue;
+        }
+        let Some(PinnedDomain::Linear(lo, hi)) = pin else {
+            continue;
+        };
+        let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
+            continue;
+        };
+        let scale_type = entry.channel_map.scale_type_for(channel);
+        if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
+            continue;
+        }
+        scales.insert(
+            channel,
+            as_scale_type(
+                Scale::Linear {
+                    domain_min: *lo,
+                    domain_max: *hi,
+                    range_start: range.0,
+                    range_end: range.1,
+                },
+                scale_type,
+            ),
+        );
+    }
 }
 
 fn count_for_scales(
@@ -983,6 +1045,7 @@ pub fn draw_plot_with_counting(
                 &domains_yielding_to_navigation(opts.domains, entries[0]),
             );
             apply_pinned_domains(&mut scales, &active_pins);
+            seed_written_empty_scales(&mut scales, entries, &active_pins);
             let rows_past = count_for_scales(entries, counts_rows, opts.pins, &scales);
             (scales, rows_past)
         }
@@ -1600,6 +1663,14 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         entries.iter().map(|d| (d.batch, d.channel_map)).collect();
 
     let mut scales = infer_scales_multi_in(&pairs, layout.x_range(), layout.y_range(), ink);
+    // Record the un-inset plot frame so `frameAnchor` labels stay aligned with
+    // the plot frame rather than shifting inward with scale insets.
+    scales.set_plot_frame((
+        layout.plot_x_start(),
+        layout.plot_x_end(),
+        layout.plot_y_start(),
+        layout.plot_y_end(),
+    ));
 
     // Let each mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis).
@@ -1926,26 +1997,49 @@ fn draw_multi_mark_scene(
         .then(|| crate::mark::PlotGraticule::of(scales))
         .flatten();
 
-    // Render each mark layer, clipped to the plot area.
+    // Render each mark layer. Ordinary marks (and any graticule) share a plot-
+    // area clip; frame-anchored annotations (e.g. `frameAnchor: right, dx: 25`)
+    // switch to the outer chart rect so outward offsets into declared margins
+    // stay visible. An undrawable layer pushes no clip and emits no geometry.
     let plot_clip = plot_area_rect(layout);
-    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &plot_clip);
+    let chart_clip = Rect::new(0.0, 0.0, layout.width, layout.height);
+    let mut active_clip: Option<bool> = None;
+    let mut set_clip = |scene: &mut Scene, use_chart_clip: bool| {
+        if active_clip != Some(use_chart_clip) {
+            if active_clip.is_some() {
+                scene.pop_layer();
+            }
+            let rect = if use_chart_clip {
+                &chart_clip
+            } else {
+                &plot_clip
+            };
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, rect);
+            active_clip = Some(use_chart_clip);
+        }
+    };
     if let Some(graticule) = &graticule {
+        set_clip(&mut scene, false);
         graticule.stroke(&mut scene, ink.grid);
     }
     let mut blank = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
-        let before = scene.encoding().draw_tags.len();
-        render_entry(&mut scene, entry, scales);
         // A layer the plot's projection leaves undrawable is named by the
         // parser's `MarkCannotProject`, with the reason that is true; it is not
-        // a layer that tried and drew nothing.
-        if scene.encoding().draw_tags.len() == before
-            && !entry.channel_map.mark_projection().is_undrawable()
-        {
+        // a layer that tried and drew nothing, and must emit no geometry.
+        if entry.channel_map.mark_projection().is_undrawable() {
+            continue;
+        }
+        set_clip(&mut scene, entry.channel_map.frame_anchor().is_some());
+        let before = scene.encoding().draw_tags.len();
+        render_entry(&mut scene, entry, scales);
+        if scene.encoding().draw_tags.len() == before {
             blank.push(i);
         }
     }
-    scene.pop_layer();
+    if active_clip.is_some() {
+        scene.pop_layer();
+    }
 
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
@@ -5069,5 +5163,77 @@ mod tests {
                 vec![(Channel::Fill, Unrestorable::QuantileCuts)]
             );
         }
+    }
+
+    /// `frameAnchor` positions against the un-inset plot frame regardless of
+    /// scale insets, and draws into declared plot margins without getting
+    /// clipped at `plot_clip`.
+    #[test]
+    fn frame_anchor_uses_un_inset_plot_frame_and_escapes_plot_clip() {
+        use crate::layout::{Insets, Margins};
+        use crate::mark::TextRenderer;
+        use brightfield_spec::layout::FrameAnchor;
+
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("sport", DataType::Utf8, false),
+                Field::new("n", DataType::Utf8, false),
+            ])),
+            vec![
+                Arc::new(StringArray::from(vec!["rowing"])),
+                Arc::new(StringArray::from(vec!["42"])),
+            ],
+        )
+        .unwrap();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Y, "sport".to_string());
+        cm.insert(Channel::Text, "n".to_string());
+        cm.set_frame_anchor(FrameAnchor::Right);
+        cm.set_dx(25.0);
+
+        let mut layout = ChartLayout::new(300.0, 200.0);
+        layout.margins = Margins {
+            top: 20.0,
+            right: 40.0,
+            bottom: 20.0,
+            left: 60.0,
+        };
+        layout.insets = Insets {
+            top: 12.0,
+            right: 18.0,
+            bottom: 12.0,
+            left: 14.0,
+        };
+        let renderer = TextRenderer;
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let (scene, scales) = build_chart_scene(&entry, ChartInk::default());
+        assert_eq!(
+            scales.plot_frame(),
+            Some((
+                layout.plot_x_start(),
+                layout.plot_x_end(),
+                layout.plot_y_start(),
+                layout.plot_y_end(),
+            )),
+            "plot_frame must record un-inset frame edges, not inset scale ranges"
+        );
+        // The single clip layer pushed for the frame-anchored text mark covers
+        // the full chart rect (0..300) rather than clipping at plot_x_end (260).
+        let enc = scene.encoding();
+        assert!(
+            enc.path_data
+                .iter()
+                .any(|&v| (f32::from_bits(v) - 300.0).abs() < 1e-3),
+            "frame-anchored text clip must extend to full chart width 300.0"
+        );
     }
 }
