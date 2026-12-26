@@ -403,6 +403,7 @@ impl LiveDashboard {
     /// hidden from the grid — see [`crate::flat_cast::raw_columns_declared`].
     fn raw_hidden(mut dash: Self) -> Self {
         dash.tell_session_of_rows();
+        dash.seed_initial_menu_selections();
         dash
     }
 
@@ -418,7 +419,6 @@ impl LiveDashboard {
             .set_stored_row_order(from_run);
         let raw = crate::flat_cast::raw_columns_declared(&self.spec);
         self.coordinator.session_mut().set_hidden_columns(raw);
-        self.seed_initial_menu_selections();
     }
 
     /// Publish initial clauses for any `input: menu` that declares an explicit
@@ -1288,6 +1288,7 @@ impl LiveDashboard {
         self.plot_placements = None;
         self.unmatched.clear();
         self.tell_session_of_rows();
+        self.seed_initial_menu_selections();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);

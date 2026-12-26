@@ -64,8 +64,9 @@ pub use frame::{
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
     collect_plot_nodes, placed_concat_titles, placed_concat_titles_with, placed_input_nodes,
-    placed_inputs, placed_legend_nodes, placed_legends, placed_legends_with, placed_plots,
-    placed_plots_with, BelowLegend, PlacedConcatTitle, PlacedInput, PlacedLegend, PlacedPlot,
+    placed_inputs, placed_inputs_with, placed_legend_nodes, placed_legends, placed_legends_with,
+    placed_plots, placed_plots_with, BelowLegend, PlacedConcatTitle, PlacedInput, PlacedLegend,
+    PlacedPlot,
 };
 pub use projection::{
     resolve_geometry_column, resolve_projection, ResolvedProjection, DEFAULT_GEOMETRY_COLUMN,
@@ -125,6 +126,8 @@ pub const DEFAULT_PLOT_HEIGHT: f64 = 400.0;
 pub const DEFAULT_INPUT_WIDTH: f64 = 200.0;
 /// Default input widget height (pixels).
 pub const DEFAULT_INPUT_HEIGHT: f64 = 32.0;
+/// Default width per unstated table column when `width:` is a partial map (pixels).
+pub const DEFAULT_TABLE_COLUMN_WIDTH: f64 = 100.0;
 /// Default table input width when neither `width` nor `maxWidth` is declared (pixels).
 pub const DEFAULT_TABLE_WIDTH: f64 = 560.0;
 /// Default table input height when `height` is not declared (pixels).
@@ -486,18 +489,40 @@ fn input_widget_width(input: &Input) -> f64 {
             } else if let Some(ValueOrParamRef::Value(SpecValue::Object(cols))) =
                 input.options.get("width")
             {
-                let sum: f64 = cols
-                    .values()
-                    .filter_map(|v| match v {
-                        SpecValue::Integer(n) if *n > 0 => Some(*n as f64),
-                        SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(*f),
-                        _ => None,
-                    })
-                    .sum();
-                if sum > 0.0 {
-                    sum.max(DEFAULT_INPUT_WIDTH)
+                let width_for = |name: &str| match cols.get(name) {
+                    Some(SpecValue::Integer(n)) if *n > 0 => Some(*n as f64),
+                    Some(SpecValue::Float(f)) if f.is_finite() && *f > 0.0 => Some(*f),
+                    _ => None,
+                };
+                if let Some(ValueOrParamRef::Value(SpecValue::Array(declared_cols))) =
+                    input.options.get("columns")
+                {
+                    let names: Vec<&str> = declared_cols
+                        .iter()
+                        .filter_map(|v| match v {
+                            SpecValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        let sum: f64 = names
+                            .iter()
+                            .map(|name| width_for(name).unwrap_or(DEFAULT_TABLE_COLUMN_WIDTH))
+                            .sum();
+                        sum.max(DEFAULT_INPUT_WIDTH)
+                    } else {
+                        DEFAULT_TABLE_WIDTH
+                    }
                 } else {
-                    DEFAULT_TABLE_WIDTH
+                    let sum: f64 = cols
+                        .values()
+                        .filter_map(|v| match v {
+                            SpecValue::Integer(n) if *n > 0 => Some(*n as f64),
+                            SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(*f),
+                            _ => None,
+                        })
+                        .sum();
+                    sum.max(DEFAULT_TABLE_WIDTH)
                 }
             } else {
                 max_w.unwrap_or(DEFAULT_TABLE_WIDTH)

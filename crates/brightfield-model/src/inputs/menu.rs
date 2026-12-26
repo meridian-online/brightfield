@@ -165,7 +165,11 @@ impl PageMenuModel {
 
     /// Refresh data-derived options from DuckDB (honouring `filterBy` and
     /// `listMatch` unnesting) and reconcile the current selection.
-    pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
+    ///
+    /// Returns `Ok(Some(InputAction::ClearSelect { .. }))` when `filterBy`
+    /// narrowed out a previously chosen non-All value and the menu fell back
+    /// to All, so callers can retract the stale clause from the session.
+    pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
         let prev_selected = if self.seeded {
             self.options.get(self.selected).cloned()
         } else {
@@ -174,7 +178,7 @@ impl PageMenuModel {
 
         if self.derived {
             let (Some(from), Some(col)) = (self.from.as_deref(), self.column.as_deref()) else {
-                return Ok(());
+                return Ok(None);
             };
             let dv = session
                 .distinct_values_filtered(
@@ -200,6 +204,7 @@ impl PageMenuModel {
             self.options = next;
         }
 
+        let mut cleared_action = None;
         if !self.seeded {
             self.seeded = true;
             let initial = self.declared_value.clone().or_else(|| match &self.target {
@@ -227,12 +232,19 @@ impl PageMenuModel {
             {
                 self.selected = idx;
             } else {
-                // Fall back to index 0 when `filterBy` narrows out the prior choice.
+                // Fall back to index 0 when `filterBy` narrows out the prior choice,
+                // and return ClearSelect so the session drops the stale clause.
                 self.selected = 0;
+                if let Some(InputTarget::Selection { name, contributor }) = &self.target {
+                    cleared_action = Some(InputAction::ClearSelect {
+                        name: name.clone(),
+                        contributor: contributor.clone(),
+                    });
+                }
             }
         }
 
-        Ok(())
+        Ok(cleared_action)
     }
 
     /// Re-sync the displayed selection from the live session (e.g. after a
@@ -762,9 +774,35 @@ vconcat:
         session.set_selection_state(&name, contributor, predicate);
 
         // Refresh player menu: narrowed to Dream's players only.
-        player.refresh(&session).expect("player filtered refresh");
+        assert_eq!(
+            player.refresh(&session).expect("player filtered refresh"),
+            None
+        );
         let labels: Vec<&str> = player.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, vec!["All", "Rhyne"]);
+
+        // Choose Rhyne, then switch team to Aces -> Rhyne disappears from player
+        // menu and refresh emits ClearSelect so the stale clause is retracted.
+        let _ = player
+            .choose_value(&SpecValue::String("Rhyne".to_string()))
+            .expect("choose Rhyne");
+        let Some(InputAction::Select {
+            name,
+            contributor,
+            predicate,
+        }) = team.choose_value(&SpecValue::String("Aces".to_string()))
+        else {
+            panic!("expected Select");
+        };
+        session.set_selection_state(&name, contributor, predicate);
+        assert_eq!(
+            player.refresh(&session).expect("stale choice cleared"),
+            Some(InputAction::ClearSelect {
+                name: "f".to_string(),
+                contributor: player.contributor.clone(),
+            })
+        );
+        assert_eq!(player.selected, 0);
     }
 
     #[test]

@@ -66,7 +66,6 @@ vconcat:
             y: height
             fill: sport
             stroke: black
-            strokeWidth: 2
             r: 7
         width: 540
         height: 260

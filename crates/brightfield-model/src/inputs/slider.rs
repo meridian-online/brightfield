@@ -114,13 +114,15 @@ impl PageSliderModel {
             },
             _ => None,
         };
-        let value = declared_value
-            .or(param_default)
-            .unwrap_or(match mode {
-                SliderSelectMode::Interval => max,
-                SliderSelectMode::Param | SliderSelectMode::Point => (min + max) / 2.0,
-            })
-            .clamp(min.min(max), min.max(max));
+        let value = match &target {
+            Some(InputTarget::Param(_)) => param_default.or(declared_value),
+            _ => declared_value.or(param_default),
+        }
+        .unwrap_or(match mode {
+            SliderSelectMode::Interval => max,
+            SliderSelectMode::Param | SliderSelectMode::Point => (min + max) / 2.0,
+        })
+        .clamp(min.min(max), min.max(max));
 
         Some(Self {
             path: path.to_string(),
@@ -201,15 +203,14 @@ impl PageSliderModel {
                 },
                 _ => None,
             };
-            let raw = self
-                .declared_value
-                .or(param_val)
-                .unwrap_or(match self.mode {
-                    SliderSelectMode::Interval => self.max,
-                    SliderSelectMode::Param | SliderSelectMode::Point => {
-                        (self.min + self.max) / 2.0
-                    }
-                });
+            let raw = match &self.target {
+                Some(InputTarget::Param(_)) => param_val.or(self.declared_value),
+                _ => self.declared_value.or(param_val),
+            }
+            .unwrap_or(match self.mode {
+                SliderSelectMode::Interval => self.max,
+                SliderSelectMode::Param | SliderSelectMode::Point => (self.min + self.max) / 2.0,
+            });
             let (lo, hi) = (self.min.min(self.max), self.min.max(self.max));
             self.value = raw.clamp(lo, hi);
         } else {
@@ -424,5 +425,35 @@ vconcat:
         );
         slider.refresh(&session).expect("filtered");
         assert_eq!((slider.min, slider.max), (10.0, 50.0));
+    }
+
+    #[test]
+    fn param_slider_with_static_value_prefers_live_session_param() {
+        let yaml = r#"
+params:
+  threshold: 5
+data:
+  t:
+    - { x: 1, y: 1 }
+vconcat:
+  - input: slider
+    as: $threshold
+    min: 0
+    max: 10
+    value: 5
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: x
+        y: y
+"#;
+        let (spec, mut session) = load(yaml);
+        session.propagate_param("threshold", SpecValue::Float(8.0));
+        let mut slider = first_slider(&spec);
+        slider.refresh(&session).expect("refresh");
+        assert_eq!(
+            slider.value, 8.0,
+            "live session param must take precedence over static YAML value:"
+        );
     }
 }

@@ -35,6 +35,8 @@ pub(crate) struct TableOutcome {
     pub wants_more: bool,
     /// Row index currently under the pointer inside the table body, if any.
     pub hovered_row: Option<usize>,
+    /// Horizontal scroll offset read back from the body `ScrollArea`.
+    pub scroll_x: f32,
 }
 
 /// Draw `model` inside `rect` clipped to `clip`.
@@ -43,6 +45,7 @@ pub(crate) fn draw_table(
     rect: egui::Rect,
     clip: egui::Rect,
     model: &PageTableModel,
+    scroll_x: f32,
     mode: Mode,
 ) -> TableOutcome {
     let sem = semantic(mode.is_dark());
@@ -60,6 +63,7 @@ pub(crate) fn draw_table(
     let mut sort_click = None;
     let mut wants_more = false;
     let mut hovered_row = None;
+    let mut next_scroll_x = scroll_x;
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
     let reset_mod = ui.ctx().input(|i| i.modifiers.command || i.modifiers.ctrl);
 
@@ -87,6 +91,7 @@ pub(crate) fn draw_table(
 
         let header_rect =
             egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TABLE_ROW_HEIGHT));
+        let header_clip = header_rect.intersect(visible_clip);
         ui.painter().rect_filled(header_rect, 0.0, header_bg);
         ui.painter().line_segment(
             [
@@ -96,15 +101,27 @@ pub(crate) fn draw_table(
             egui::Stroke::new(1.0, border_colour),
         );
 
-        // Header row.
-        let mut hx = rect.left();
+        // Scrollable body below header. Read the body ScrollArea's horizontal
+        // offset so the sticky header row stays horizontally locked to the body
+        // columns on wide tables.
+        let body_top = rect.top() + TABLE_ROW_HEIGHT;
+        let body_height = (rect.bottom() - body_top).max(TABLE_ROW_HEIGHT);
+        let body_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), body_top),
+            egui::vec2(rect.width(), body_height),
+        );
+        let body_clip = body_rect.intersect(visible_clip);
+
+        // Header row, shifted by the body's horizontal scroll offset and clipped
+        // to the visible header strip.
+        let mut hx = rect.left() - scroll_x;
         for (col, &w) in model.columns.iter().zip(&widths) {
             let cell_rect = egui::Rect::from_min_size(
                 egui::pos2(hx, rect.top()),
                 egui::vec2(w, TABLE_ROW_HEIGHT),
             );
             hx += w;
-            let cell_vis = cell_rect.intersect(visible_clip);
+            let cell_vis = cell_rect.intersect(header_clip);
             if cell_vis.width() < 2.0 || cell_vis.height() < 2.0 {
                 continue;
             }
@@ -131,15 +148,6 @@ pub(crate) fn draw_table(
                 sort_click = Some((col.name.clone(), reset_mod));
             }
         }
-
-        // Scrollable body below header.
-        let body_top = rect.top() + TABLE_ROW_HEIGHT;
-        let body_height = (rect.bottom() - body_top).max(TABLE_ROW_HEIGHT);
-        let body_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), body_top),
-            egui::vec2(rect.width(), body_height),
-        );
-        let body_clip = body_rect.intersect(visible_clip);
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
             ui.set_clip_rect(body_clip);
@@ -195,6 +203,7 @@ pub(crate) fn draw_table(
                     }
                 });
 
+            next_scroll_x = output.state.offset.x;
             // Trigger next batch when scrolled within two rows of the loaded end.
             let content_h = output.content_size.y;
             let bottom_seen = output.state.offset.y + body_height;
@@ -212,6 +221,7 @@ pub(crate) fn draw_table(
         sort_click,
         wants_more,
         hovered_row,
+        scroll_x: next_scroll_x,
     }
 }
 

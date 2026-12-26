@@ -40,6 +40,8 @@ pub struct PageInputsState {
     pub table_rects: IndexMap<String, table::TableDrawnRects>,
     /// Last frame's hovered row per table (for pointer-stillness gating).
     table_hover_seen: IndexMap<String, Option<usize>>,
+    /// Horizontal scroll offset per table so sticky headers stay locked to body columns.
+    table_scroll_x: IndexMap<String, f32>,
     /// Screen-space rects drawn this frame for hit-testing (`(contributor_key, rect)`).
     /// Cleared at the start of `draw_page_inputs`.
     pub rects: Vec<(String, egui::Rect)>,
@@ -61,6 +63,7 @@ impl PageInputsState {
         self.tables.clear();
         self.table_rects.clear();
         self.table_hover_seen.clear();
+        self.table_scroll_x.clear();
         self.rects.clear();
         self.built = false;
         self.last_generation = None;
@@ -91,6 +94,7 @@ impl PageInputsState {
 /// against the live session whenever the document loads or selections change.
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     let mut state = std::mem::take(&mut doc.page_inputs);
+    let mut stale_clears: Vec<InputAction> = Vec::new();
     if let Some(live) = doc.live_dashboard() {
         let generation = live.generation();
         let needs_build = !state.built;
@@ -132,7 +136,9 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             let session = live.session();
             for model in state.menus.values_mut() {
                 if needs_build || model.filter_by.is_some() {
-                    let _ = model.refresh(session);
+                    if let Ok(Some(clear)) = model.refresh(session) {
+                        stale_clears.push(clear);
+                    }
                 }
                 model.sync_from_session(session);
             }
@@ -157,6 +163,14 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
         }
     }
     doc.page_inputs = state;
+    if !stale_clears.is_empty() {
+        for clear in stale_clears {
+            doc.apply_input_action(clear);
+        }
+        // Re-sync after retracting stale clauses so downstream filterBy inputs
+        // observe the updated generation immediately.
+        sync_page_inputs(doc);
+    }
 }
 
 /// Draw the placed page inputs over `page_rect`, returning `true` when an
@@ -218,11 +232,8 @@ pub(crate) fn draw_page_inputs(
 
         if let Some(model) = doc.page_inputs.sliders.get_mut(&item.path) {
             let key = model.key().to_string();
-            let is_selection = matches!(
-                model.target,
-                Some(brightfield_model::inputs::InputTarget::Selection { .. })
-            );
-            let current = if is_selection {
+            let in_intervals = intervals.iter().any(|c| c.key() == key);
+            let current = if in_intervals {
                 doc.interval_drags.shown(&key, model.value)
             } else {
                 if let Some(brightfield_model::inputs::InputTarget::Param(ref name)) = model.target
@@ -247,7 +258,7 @@ pub(crate) fn draw_page_inputs(
             }
             if let Some(new_val) = outcome.changed {
                 model.value = new_val;
-                if is_selection {
+                if in_intervals {
                     slider_drags.push((key, new_val));
                 } else if let Some(action) = model.action_for(new_val) {
                     actions.push(action);
@@ -277,7 +288,19 @@ pub(crate) fn draw_page_inputs(
 
         if let Some(model) = doc.page_inputs.tables.get_mut(&item.path) {
             let key = model.contributor.0.clone();
-            let outcome = table::draw_table(ui, screen_rect, clip, model, mode);
+            let prev_scroll_x = doc
+                .page_inputs
+                .table_scroll_x
+                .get(&item.path)
+                .copied()
+                .unwrap_or(0.0);
+            let outcome = table::draw_table(ui, screen_rect, clip, model, prev_scroll_x, mode);
+            if (outcome.scroll_x - prev_scroll_x).abs() > 0.5 {
+                repaint = true;
+            }
+            doc.page_inputs
+                .table_scroll_x
+                .insert(item.path.clone(), outcome.scroll_x);
             if let Some(hit_rect) = outcome.drawn.rect {
                 if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
                     doc.page_inputs.rects.push((key, hit_rect));

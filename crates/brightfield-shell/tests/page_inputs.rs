@@ -439,3 +439,173 @@ vconcat:
         "select: point slider at value 2 keeps exactly 1 row"
     );
 }
+
+/// Regression: a scalar-param slider declaring static `value:` in YAML keeps
+/// its updated value in `Composed::params` rather than snapping back to the
+/// static boot value on re-compose.
+#[test]
+fn param_slider_with_static_value_keeps_updated_param_value() {
+    const SPEC: &str = r#"
+params:
+  threshold: 5
+data:
+  t:
+    - { x: 1, y: 1 }
+    - { x: 10, y: 10 }
+vconcat:
+  - input: slider
+    as: $threshold
+    min: 0
+    max: 10
+    value: 5
+    label: Threshold
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: x
+        y: y
+    width: 400
+    height: 200
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    assert!(app.chart_doc_mut().set_param("threshold", 8.0));
+    frame(&mut app, &ctx, Vec::new());
+    let param = app
+        .chart_doc()
+        .composed
+        .params
+        .iter()
+        .find(|p| p.name == "threshold")
+        .expect("param control");
+    assert_eq!(
+        param.value, 8.0,
+        "Composed::params must reflect the live param value, not static value:"
+    );
+}
+
+/// Regression: an initial menu `value:` registers in `active_selections` so
+/// `selection_active()` reports it and `clear_selection()` retracts it.
+#[test]
+fn menu_initial_value_is_clearable_via_clear_selection() {
+    const SPEC: &str = r#"
+data:
+  t:
+    - { sport: aquatics, x: 1, y: 10 }
+    - { sport: archery, x: 2, y: 20 }
+    - { sport: archery, x: 3, y: 30 }
+vconcat:
+  - input: menu
+    label: Sport
+    as: $query
+    from: t
+    column: sport
+    value: aquatics
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $query }
+        x: x
+        y: y
+    width: 400
+    height: 220
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(&mut app, 0), 1, "opened filtered to aquatics");
+    assert!(
+        app.chart_doc().selection_active(),
+        "seeded menu selection must be visible to selection_active()"
+    );
+    app.chart_doc_mut().clear_selection();
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        mark_rows(&mut app, 0),
+        3,
+        "clear_selection() must retract initial menu clause"
+    );
+}
+
+/// Regression: when a downstream `filterBy` menu's chosen value disappears
+/// after an upstream menu changes, the stale clause is retracted from the
+/// session rather than emptying subscribed plots.
+#[test]
+fn filter_by_menu_retracts_stale_clause_when_upstream_choice_changes() {
+    const SPEC: &str = r#"
+params:
+  f: { select: crossfilter }
+data:
+  t:
+    - { team: Dream, player: Rhyne, x: 1, y: 1 }
+    - { team: Aces, player: Aja, x: 2, y: 2 }
+    - { team: Aces, player: Kelsey, x: 3, y: 3 }
+vconcat:
+  - hconcat:
+      - input: menu
+        label: Team
+        from: t
+        column: team
+        as: $f
+      - input: menu
+        label: Player
+        from: t
+        column: player
+        filterBy: $f
+        as: $f
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $f }
+        x: x
+        y: y
+    width: 400
+    height: 220
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    // Pick Dream, then Rhyne (1 row).
+    let choose_dream = app
+        .chart_doc_mut()
+        .page_inputs
+        .menus
+        .get_mut("root/vconcat[0]/hconcat[0]")
+        .unwrap()
+        .choose_value(&SpecValue::String("Dream".to_string()))
+        .unwrap();
+    assert!(app.chart_doc_mut().apply_input_action(choose_dream));
+    frame(&mut app, &ctx, Vec::new());
+
+    let choose_rhyne = app
+        .chart_doc_mut()
+        .page_inputs
+        .menus
+        .get_mut("root/vconcat[0]/hconcat[1]")
+        .unwrap()
+        .choose_value(&SpecValue::String("Rhyne".to_string()))
+        .unwrap();
+    assert!(app.chart_doc_mut().apply_input_action(choose_rhyne));
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(&mut app, 0), 1);
+
+    // Switch Team to Aces -> Rhyne is no longer in Player's options; stale
+    // Rhyne clause must be cleared so Aces's 2 rows render.
+    let choose_aces = app
+        .chart_doc_mut()
+        .page_inputs
+        .menus
+        .get_mut("root/vconcat[0]/hconcat[0]")
+        .unwrap()
+        .choose_value(&SpecValue::String("Aces".to_string()))
+        .unwrap();
+    assert!(app.chart_doc_mut().apply_input_action(choose_aces));
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        mark_rows(&mut app, 0),
+        2,
+        "switching Team to Aces must retract stale Player=Rhyne clause"
+    );
+}

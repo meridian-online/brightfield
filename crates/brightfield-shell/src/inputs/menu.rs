@@ -28,7 +28,7 @@ pub(crate) fn draw_menu(
         ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
 
         match model.style {
-            MenuStyle::Checkbox if model.options.len() == 2 => {
+            MenuStyle::Checkbox if !model.derived && model.options.len() == 2 => {
                 ui.horizontal_centered(|ui| {
                     let mut checked = model.selected == 0;
                     let label = model.label.as_deref().unwrap_or("");
@@ -41,7 +41,7 @@ pub(crate) fn draw_menu(
                     }
                 });
             }
-            MenuStyle::Radio if !model.options.is_empty() => {
+            MenuStyle::Radio if !model.derived && !model.options.is_empty() => {
                 ui.vertical(|ui| {
                     if let Some(label) = model.label.as_deref() {
                         ui.label(egui::RichText::new(label).small().color(text_colour));

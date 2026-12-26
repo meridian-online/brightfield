@@ -1397,23 +1397,6 @@ impl Session {
         Ok(out)
     }
 
-    /// The ordered distinct values of `column` in `source_name`, for a
-    /// data-derived input widget's options. Modeled on
-    /// [`Self::profile_sources`]: read-only and non-`&mut`, bypassing every
-    /// mark cache, so it is safe on the launch session before the window
-    /// opens and on the watcher's throwaway off-thread session — and NEVER
-    /// needed on the coordinator's live session (options are launch-fixed).
-    ///
-    /// NULL rows are excluded and the values arrive in `ORDER BY value`
-    /// order, each in its native [`SpecValue`] variant (a VARCHAR column
-    /// yields `String`s, an integer column `Integer`s — the variant identity
-    /// is load-bearing downstream at SQL emit). A column holding more than
-    /// `cap` distinct values is truncated to the first `cap` with
-    /// `truncated: true` so the caller can warn.
-    ///
-    /// Errors are per-call and never poison the session: a bad column, a
-    /// vanished source, or a column type with no `SpecValue` mapping returns
-    /// [`EngineError::DistinctFailed`] and the connection stays usable.
     /// Compile an input widget's `filterBy` selection into a SQL WHERE predicate
     /// string, respecting crossfilter self-exclusion for `self_source`. Returns
     /// `None` when no `filterBy` is set or the selection holds no active clauses.
@@ -1692,6 +1675,22 @@ impl Session {
         })
     }
 
+    /// The ordered distinct values of `column` in `source_name`, for an
+    /// unfiltered data-derived input widget's options. Modeled on
+    /// [`Self::profile_sources`]: read-only and non-`&mut`, bypassing the mark
+    /// cache (for live `filterBy`-aware refreshes, call
+    /// [`Self::distinct_values_filtered`]).
+    ///
+    /// NULL rows are excluded and the values arrive in `ORDER BY value`
+    /// order, each in its native [`SpecValue`] variant (a VARCHAR column
+    /// yields `String`s, an integer column `Integer`s — the variant identity
+    /// is load-bearing downstream at SQL emit). A column holding more than
+    /// `cap` distinct values is truncated to the first `cap` with
+    /// `truncated: true` so the caller can warn.
+    ///
+    /// Errors are per-call and never poison the session: a bad column, a
+    /// vanished source, or a column type with no `SpecValue` mapping returns
+    /// [`EngineError::DistinctFailed`] and the connection stays usable.
     pub fn distinct_values(
         &self,
         source_name: &str,

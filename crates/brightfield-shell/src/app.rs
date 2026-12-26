@@ -1593,6 +1593,19 @@ impl ChartDoc {
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
         self.page_inputs.clear();
+        // Register any non-grid selection clauses seeded on load (such as a
+        // menu declaring an initial `value:`) so `selection_active()` and
+        // `clear_selection()` see and retract them.
+        for (name, entries) in live.session().current_selections() {
+            for (contributor, _) in entries {
+                if contributor.0 != crate::app::GRID_CONTRIBUTOR {
+                    let entry = (name.clone(), contributor.clone());
+                    if !self.active_selections.contains(&entry) {
+                        self.active_selections.push(entry);
+                    }
+                }
+            }
+        }
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }

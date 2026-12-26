@@ -1711,7 +1711,8 @@ pub(super) fn compose_from_results(
     };
 
     let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
-    let page_inputs = brightfield_spec::layout::placed_inputs(spec, viewport);
+    let page_inputs =
+        brightfield_spec::layout::placed_inputs_with(spec, viewport, &concat_title_height);
     let inputs_only = collect_marks(spec).is_empty() && !page_inputs.is_empty();
     let no_charts = page_has_no_charts(spec) || inputs_only;
     if placements.is_empty() && any_active && !no_charts {

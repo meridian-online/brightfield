@@ -55,6 +55,43 @@ pub(crate) fn draw_search(
                 model.note_text(String::new());
                 changed = true;
             }
+
+            // Show bounded autocomplete suggestions below the text box while
+            // focused when `from:` + `column:` populated suggestions.
+            let matches: Vec<String> = if resp.has_focus() && !model.suggestions.is_empty() {
+                model
+                    .matching_suggestions(8)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let popup_id = ui.make_persistent_id(("page-search-suggestions", &model.path));
+            let mut picked: Option<String> = None;
+            egui::Popup::new(
+                popup_id,
+                ui.ctx().clone(),
+                egui::PopupAnchor::from(resp.rect),
+                ui.layer_id(),
+            )
+            .open(!matches.is_empty())
+            .width(edit_width)
+            .show(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for item in &matches {
+                            if ui.selectable_label(false, item).clicked() {
+                                picked = Some(item.clone());
+                            }
+                        }
+                    });
+            });
+            if let Some(choice) = picked {
+                model.note_text(choice);
+                changed = true;
+            }
         });
     });
 

@@ -282,15 +282,16 @@ impl IntervalControl {
     /// slider, or `column = value` for a `select: point` slider.
     #[must_use]
     pub fn predicate(&self, value: f64) -> brightfield_engine::SqlPredicate {
+        let quoted = crate::sql_ident::quote(&self.column);
         if self.is_point {
             brightfield_engine::SqlPredicate::Point {
-                column: crate::sql_ident::quote(&self.column),
+                column: quoted,
                 values: vec![brightfield_sql::ir::ScalarValue::Float(value)],
                 meta: None,
             }
         } else {
             brightfield_engine::SqlPredicate::Interval {
-                column: self.column.clone(),
+                column: quoted,
                 lo: brightfield_sql::ir::ScalarValue::Float(self.min),
                 hi: brightfield_sql::ir::ScalarValue::Float(value),
                 meta: None,
@@ -1207,7 +1208,11 @@ fn interval_controls(spec: &Spec, session: Option<&Session>) -> Vec<IntervalCont
                     None
                 }
             });
-            let value = s.value.unwrap_or(max).clamp(min.min(max), min.max(max));
+            let default_value = if s.is_point { (min + max) / 2.0 } else { max };
+            let value = s
+                .value
+                .unwrap_or(default_value)
+                .clamp(min.min(max), min.max(max));
             Some(IntervalControl {
                 selection: s.selection,
                 column: s.column,
