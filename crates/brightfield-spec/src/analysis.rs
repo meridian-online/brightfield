@@ -305,6 +305,19 @@ fn collect_subscribers(component: &Component, path: &str, graph: &mut Subscriber
                     .or_default()
                     .push(ComponentPath(format!("{path}/interactor")));
             }
+            // Pan/zoom interactors bind selections via `x:` and `y:`.
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            graph
+                                .entry(pr.0.clone())
+                                .or_default()
+                                .push(ComponentPath(format!("{path}/interactor")));
+                        }
+                    }
+                }
+            }
             // filterBy on interactor
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("filterBy") {
                 graph
@@ -770,6 +783,15 @@ fn collect_as_names(component: &Component, names: &mut IndexSet<String>) {
             if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                 names.insert(pr.0.clone());
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            names.insert(pr.0.clone());
+                        }
+                    }
+                }
+            }
         }
         Component::Input(inp) => {
             if let Some(ref pr) = inp.as_param {
@@ -996,6 +1018,24 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
                 plot: lb.plot_path.0.clone(),
                 column: lb.colour_column.clone(),
             });
+    }
+    // Pan/zoom producers publish interval predicates on their `x:` / `y:`
+    // selections over `xfield`/`yfield` or the prior mark's channel column.
+    for pz in build_pan_zoom_bindings(spec) {
+        for (sel, field) in [
+            (&pz.x_selection, &pz.x_field),
+            (&pz.y_selection, &pz.y_field),
+        ] {
+            if let (Some(sel), Some(col)) = (sel, field.as_ref().and_then(ChannelField::column)) {
+                producers
+                    .entry(sel.clone())
+                    .or_default()
+                    .push(ProducerColumn {
+                        plot: pz.parent_plot.0.clone(),
+                        column: col.to_string(),
+                    });
+            }
+        }
     }
     // Interval sliders dispatch an interval over their OWN `column:`, which is
     // not any plot's channel — so `build_brushable_bindings` above cannot see
@@ -1325,11 +1365,35 @@ pub fn validate_interactor_bindings(spec: &Spec) -> Vec<ParseWarning> {
                 && !spec
                     .root
                     .as_ref()
-                    .is_some_and(|root| highlight_names(root, name))
+                    .is_some_and(|root| highlight_names(root, name) || pan_zoom_names(root, name))
         }
         _ => true,
     });
     warnings
+}
+
+/// Whether a plot's pan/zoom interactor names `selection` on an active axis.
+fn pan_zoom_names(component: &Component, selection: &str) -> bool {
+    match component {
+        Component::Interactor(i) => {
+            PanAxes::from_interactor_kind(i.kind).is_some_and(|(axes, _)| {
+                [("x", axes.moves_x()), ("y", axes.moves_y())]
+                    .into_iter()
+                    .any(|(key, active)| {
+                        active
+                            && matches!(
+                                i.options.get(key),
+                                Some(ValueOrParamRef::Param(pr)) if pr.0 == selection
+                            )
+                    })
+            })
+        }
+        Component::Plot(p) => p.items.iter().any(|c| pan_zoom_names(c, selection)),
+        Component::HConcat(c) | Component::VConcat(c) => {
+            c.items.iter().any(|c| pan_zoom_names(c, selection))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a plot's `highlight` names `selection`, whether or not the plot has
@@ -1374,6 +1438,20 @@ fn validate_interactor_bindings_in(
                         });
                     }
                     Some(ParamNode::Selection(_)) => {} // valid
+                }
+            }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if !active {
+                        continue;
+                    }
+                    if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                        if matches!(params.get(&pr.0), Some(ParamNode::Value(_))) {
+                            warnings.push(ParseWarning::InteractorBindingNonSelection {
+                                name: pr.0.clone(),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1666,6 +1744,21 @@ fn collect_interactor_bindings(
                     selection: pr.0.clone(),
                 });
             }
+            if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                    if active {
+                        if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                            bindings.push(InteractorBinding {
+                                path: ComponentPath(format!(
+                                    "{path}/interactor[{}]",
+                                    i.kind.wire_name()
+                                )),
+                                selection: pr.0.clone(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         Component::Plot(p) => {
             for (i, item) in p.items.iter().enumerate() {
@@ -1690,12 +1783,9 @@ fn collect_interactor_bindings(
 // Brushable interactor bindings
 // ---------------------------------------------------------------------------
 
-/// The kind of brush an interactor draws. Lives in brightfield-spec so
-/// `SpecAnalysis` can name brushable interactor variants.
-///
-/// `Point` is forward-compat for input-widget-driven point selections;
-/// the spec-side analysis filters it out of `brushable_bindings`
-/// because no chart-side dispatch path exists for it in v3.
+/// The kind of gesture a brush, click, hover or region interactor draws. Lives
+/// in `brightfield-spec` so [`SpecAnalysis`] can name each variant in
+/// `brushable_bindings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrushKind {
     /// X-only interval brush (intervalX).
@@ -2324,6 +2414,196 @@ fn option_string(mark: &Mark, key: &str) -> Option<String> {
     match mark.options.get(key)? {
         ValueOrParamRef::Value(SpecValue::String(s)) => Some(s.clone()),
         _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pan and zoom interactor bindings
+// ---------------------------------------------------------------------------
+
+/// Which axes a declared pan or pan-and-zoom interactor moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanAxes {
+    /// Horizontal axis only (`panX`, `panZoomX`).
+    X,
+    /// Vertical axis only (`panY`, `panZoomY`).
+    Y,
+    /// Both axes (`pan`, `panZoom`).
+    Both,
+}
+
+impl PanAxes {
+    /// Map an `InteractorKind` to `(axes, allows_zoom)`, or `None` for any
+    /// non-pan/zoom interactor.
+    #[must_use]
+    pub fn from_interactor_kind(kind: InteractorKind) -> Option<(Self, bool)> {
+        match kind {
+            InteractorKind::Pan => Some((Self::Both, false)),
+            InteractorKind::PanX => Some((Self::X, false)),
+            InteractorKind::PanY => Some((Self::Y, false)),
+            InteractorKind::PanZoom => Some((Self::Both, true)),
+            InteractorKind::PanZoomX => Some((Self::X, true)),
+            InteractorKind::PanZoomY => Some((Self::Y, true)),
+            _ => None,
+        }
+    }
+
+    /// Whether this interactor moves the x axis.
+    #[must_use]
+    pub fn moves_x(self) -> bool {
+        matches!(self, Self::X | Self::Both)
+    }
+
+    /// Whether this interactor moves the y axis.
+    #[must_use]
+    pub fn moves_y(self) -> bool {
+        matches!(self, Self::Y | Self::Both)
+    }
+}
+
+/// A declared pan or pan-and-zoom interactor binding — one entry per
+/// `(plot, pan/panZoom interactor)` pair.
+///
+/// Built by [`build_pan_zoom_bindings`] during [`analyse_spec`]. Split plots
+/// are excluded because their scales place only the first panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanZoomBinding {
+    /// Component path of the interactor (e.g. `root/hconcat[0]/plot[2]/interactor[panZoom]`).
+    pub interactor_path: ComponentPath,
+    /// Component path of the parent plot (e.g. `root/hconcat[0]`).
+    pub parent_plot: ComponentPath,
+    /// The contributor name this interactor publishes clauses under, sparing
+    /// its own plot under a crossfilter ([`crate::contributor`]).
+    pub contributor: ComponentPath,
+    /// Which axes this interactor moves.
+    pub axes: PanAxes,
+    /// Whether wheel zoom is enabled in addition to drag panning.
+    pub zoom: bool,
+    /// Selection name bound to `x:` (e.g. `x: $xs` → `Some("xs")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub x_selection: Option<String>,
+    /// Selection name bound to `y:` (e.g. `y: $ys` → `Some("ys")`), or `None`
+    /// when omitted, inactive for `axes`, or bound to a plain scalar param.
+    pub y_selection: Option<String>,
+    /// Field published in the `x` interval clause (`xfield:` if given, else
+    /// the nearest prior mark's `x` channel field).
+    pub x_field: Option<ChannelField>,
+    /// Field published in the `y` interval clause (`yfield:` if given, else
+    /// the nearest prior mark's `y` channel field).
+    pub y_field: Option<ChannelField>,
+    /// The plot's own drawn x column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `xfield:` names
+    /// another column.
+    pub plot_x_column: Option<String>,
+    /// The plot's own drawn y column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot even when `yfield:` names
+    /// another column.
+    pub plot_y_column: Option<String>,
+}
+
+/// Walk the spec tree and build the list of declared pan/zoom interactor
+/// bindings.
+#[must_use]
+pub fn build_pan_zoom_bindings(spec: &Spec) -> Vec<PanZoomBinding> {
+    let mut bindings = Vec::new();
+    if let Some(root) = &spec.root {
+        collect_pan_zoom_bindings(root, &spec.params, "root", &mut bindings);
+    }
+    bindings
+}
+
+fn collect_pan_zoom_bindings(
+    component: &Component,
+    params: &IndexMap<String, ParamNode>,
+    path: &str,
+    bindings: &mut Vec<PanZoomBinding>,
+) {
+    match component {
+        Component::Plot(p) => {
+            let split = crate::layout::plot_is_split(p);
+            for (i, item) in p.items.iter().enumerate() {
+                let item_path = format!("{path}/plot[{i}]");
+                match item {
+                    Component::Interactor(intc) => {
+                        let Some((axes, zoom)) = PanAxes::from_interactor_kind(intc.kind) else {
+                            continue;
+                        };
+                        if split {
+                            continue;
+                        }
+                        let channels = interactor_channels(&p.items, i);
+                        let sel_for = |key: &str, active: bool| -> Option<String> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Param(pr))
+                                    if !matches!(params.get(&pr.0), Some(ParamNode::Value(_))) =>
+                                {
+                                    Some(pr.0.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        let field_for = |key: &str,
+                                         fallback: Option<&ChannelField>,
+                                         active: bool|
+                         -> Option<ChannelField> {
+                            if !active {
+                                return None;
+                            }
+                            match intc.options.get(key) {
+                                Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                                    Some(ChannelField::Column(s.clone()))
+                                }
+                                _ => fallback.cloned(),
+                            }
+                        };
+                        let x_field = field_for("xfield", channels.x.as_ref(), axes.moves_x());
+                        let y_field = field_for("yfield", channels.y.as_ref(), axes.moves_y());
+                        bindings.push(PanZoomBinding {
+                            interactor_path: ComponentPath(format!(
+                                "{item_path}/interactor[{}]",
+                                intc.kind.wire_name()
+                            )),
+                            parent_plot: ComponentPath(path.to_string()),
+                            contributor: contributor(&item_path, &Spares::Plot),
+                            axes,
+                            zoom,
+                            x_selection: sel_for("x", axes.moves_x()),
+                            y_selection: sel_for("y", axes.moves_y()),
+                            x_field,
+                            y_field,
+                            plot_x_column: channels
+                                .x
+                                .as_ref()
+                                .and_then(ChannelField::column)
+                                .map(str::to_string),
+                            plot_y_column: channels
+                                .y
+                                .as_ref()
+                                .and_then(ChannelField::column)
+                                .map(str::to_string),
+                        });
+                    }
+                    Component::Plot(_) | Component::HConcat(_) | Component::VConcat(_) => {
+                        collect_pan_zoom_bindings(item, params, &item_path, bindings);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Component::HConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(item, params, &format!("{path}/hconcat[{i}]"), bindings);
+            }
+        }
+        Component::VConcat(c) => {
+            for (i, item) in c.items.iter().enumerate() {
+                collect_pan_zoom_bindings(item, params, &format!("{path}/vconcat[{i}]"), bindings);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3026,6 +3306,8 @@ pub struct SpecAnalysis {
     /// `interactor_bindings` to brush-compatible kinds and pairing each with
     /// resolved channel columns.
     pub brushable_bindings: Vec<BrushableBinding>,
+    /// Declared pan and pan-and-zoom interactor bindings.
+    pub pan_zoom_bindings: Vec<PanZoomBinding>,
     /// Legend producer bindings — one per standalone `legend: color` node
     /// bound `as:` a selection, resolved to its `for:` plot (legend
     /// click-to-filter).
@@ -3051,6 +3333,15 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
             Component::Interactor(i) => {
                 if let Some(ValueOrParamRef::Param(pr)) = i.options.get("as") {
                     produced.insert(pr.0.clone());
+                }
+                if let Some((axes, _)) = PanAxes::from_interactor_kind(i.kind) {
+                    for (key, active) in [("x", axes.moves_x()), ("y", axes.moves_y())] {
+                        if active {
+                            if let Some(ValueOrParamRef::Param(pr)) = i.options.get(key) {
+                                produced.insert(pr.0.clone());
+                            }
+                        }
+                    }
                 }
             }
             Component::Legend(l) => {
@@ -3201,6 +3492,9 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // filtered to brush-compatible kinds, paired with parent plot channels.
     let brushable_bindings = build_brushable_bindings(spec);
 
+    // Declared pan and pan-and-zoom bindings.
+    let pan_zoom_bindings = build_pan_zoom_bindings(spec);
+
     // Legend producer bindings — pushes LegendBinding*
     // warnings for `as:` targets that fail the crossfilter precondition.
     let legend_bindings = build_legend_bindings(spec, &mut warnings);
@@ -3217,6 +3511,7 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
         selection_subscribers,
         interactor_bindings,
         brushable_bindings,
+        pan_zoom_bindings,
         legend_bindings,
         highlight_bindings,
         warnings,
@@ -3248,6 +3543,7 @@ mod tests {
             selection_subscribers: SelectionSubscriberGraph::new(),
             interactor_bindings: Vec::new(),
             brushable_bindings: Vec::new(),
+            pan_zoom_bindings: Vec::new(),
             legend_bindings: Vec::new(),
             highlight_bindings: Vec::new(),
             warnings: Vec::new(),
@@ -5762,5 +6058,92 @@ plot:
             )),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn pan_zoom_bindings_resolve_axes_zoom_selections_and_field_overrides() {
+        let yaml = r#"
+data:
+  t:
+    - { a: 1, b: 2, c: 3, d: 4 }
+vconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoom, x: $xs, y: $ys, xfield: c, yfield: d }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panX, x: $xs, y: $ignored }
+  - plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomY, y: $ys }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $xs }, x: c, y: b }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+        assert_eq!(analysis.pan_zoom_bindings.len(), 3);
+
+        let b0 = &analysis.pan_zoom_bindings[0];
+        assert_eq!(b0.axes, PanAxes::Both);
+        assert!(b0.zoom);
+        assert_eq!(b0.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b0.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b0.x_field, Some(ChannelField::Column("c".to_string())));
+        assert_eq!(b0.y_field, Some(ChannelField::Column("d".to_string())));
+        assert_eq!(b0.plot_x_column.as_deref(), Some("a"));
+        assert_eq!(b0.plot_y_column.as_deref(), Some("b"));
+
+        let b1 = &analysis.pan_zoom_bindings[1];
+        assert_eq!(b1.axes, PanAxes::X);
+        assert!(!b1.zoom);
+        assert_eq!(b1.x_selection.as_deref(), Some("xs"));
+        assert_eq!(b1.y_selection, None);
+        assert_eq!(b1.x_field, Some(ChannelField::Column("a".to_string())));
+        assert_eq!(b1.y_field, None);
+
+        let b2 = &analysis.pan_zoom_bindings[2];
+        assert_eq!(b2.axes, PanAxes::Y);
+        assert!(b2.zoom);
+        assert_eq!(b2.x_selection, None);
+        assert_eq!(b2.y_selection.as_deref(), Some("ys"));
+        assert_eq!(b2.y_field, Some(ChannelField::Column("b".to_string())));
+
+        // `$xs` is created implicitly so `filterBy: $xs` subscribes mark 3.
+        assert!(
+            analysis
+                .selection_subscribers
+                .get("xs")
+                .is_some_and(|subs| subs.iter().any(|p| p.0.contains("vconcat[3]"))),
+            "{:?}",
+            analysis.selection_subscribers
+        );
+    }
+
+    #[test]
+    fn pan_zoom_bound_to_scalar_param_warns_and_drops_selection() {
+        let yaml = r#"
+params:
+  val: 10
+data:
+  t:
+    - { a: 1, b: 2 }
+plot:
+  - { mark: dot, data: { from: t }, x: a, y: b }
+  - { select: panZoomX, x: $val }
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analyses");
+        assert!(
+            analysis.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::InteractorBindingNonSelection { name } if name == "val"
+            )),
+            "{:?}",
+            analysis.warnings
+        );
+        assert_eq!(analysis.pan_zoom_bindings.len(), 1);
+        assert_eq!(analysis.pan_zoom_bindings[0].x_selection, None);
     }
 }

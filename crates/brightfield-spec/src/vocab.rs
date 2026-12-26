@@ -366,15 +366,13 @@ vocab_enum! {
         ToggleColor => ("toggleColor", Implemented),
         Highlight => ("highlight", Implemented),
         Region => ("region", Implemented),
-        // Demoted to Unimplemented (harden, 2026-07-02): parsed but unwired —
-        // apply_pan/apply_zoom/ChartState::set_navigation have no production
-        // caller (no scroll/wheel handler; NavigationState is always None).
-        Pan => ("pan", Unimplemented),
-        PanX => ("panX", Unimplemented),
-        PanY => ("panY", Unimplemented),
-        PanZoom => ("panZoom", Unimplemented),
-        PanZoomX => ("panZoomX", Unimplemented),
-        PanZoomY => ("panZoomY", Unimplemented),
+        // Pan and zoom gestures declared on a plot (`x`, `y`, `xfield`, `yfield`).
+        Pan => ("pan", Implemented),
+        PanX => ("panX", Implemented),
+        PanY => ("panY", Implemented),
+        PanZoom => ("panZoom", Implemented),
+        PanZoomX => ("panZoomX", Implemented),
+        PanZoomY => ("panZoomY", Implemented),
     }
 }
 
@@ -1161,30 +1159,10 @@ mod tests {
         );
     }
 
-    /// The six Pan/PanZoom variants stay `Unimplemented`, and the reason has
-    /// been restated because the old one cited functions that no longer have a
-    /// caller.
-    ///
-    /// It used to say `apply_pan` / `apply_zoom` / `ChartState::set_navigation`
-    /// existed unit-tested and unwired. Those live in modules the shipped
-    /// binary cannot reach; navigation is BUILT now, with its own gesture
-    /// arithmetic, its own settle rule, a persistent extent on the session and
-    /// pointer plus keyboard bindings.
-    ///
-    /// What these six variants are is a way for a SPEC to declare that a plot
-    /// is navigable and along which axes. Nothing reads them: navigation is
-    /// offered on any plot with a continuous positional scale, and the axis
-    /// lock is a view-level toggle the reader cycles rather than something the
-    /// spec pins. So the vocabulary entries remain genuinely unconsumed, which
-    /// is what `Unimplemented` means here, and promoting them would publish a
-    /// spec capability that changes nothing about what the app does.
-    ///
-    /// Nothing about conformance turns on this either way: `panZoom` appears in
-    /// exactly one of the 57 vendored upstream specs, and that spec also uses
-    /// `mark: frame`, which stays unimplemented — so these six unblock no
-    /// spec.
+    /// The six Pan/PanZoom variants are implemented and bind declared pan and
+    /// zoom axes and selections on a plot.
     #[test]
-    fn pan_variants_unimplemented_until_wired() {
+    fn pan_variants_implemented() {
         for variant in [
             InteractorKind::Pan,
             InteractorKind::PanX,
@@ -1195,9 +1173,8 @@ mod tests {
         ] {
             assert_eq!(
                 variant.status(),
-                ImplStatus::Unimplemented,
-                "{variant:?} is parsed, and nothing consumes it: navigation is a view \
-                 gesture rather than a spec-declared capability"
+                ImplStatus::Implemented,
+                "{variant:?} should be Implemented"
             );
         }
     }

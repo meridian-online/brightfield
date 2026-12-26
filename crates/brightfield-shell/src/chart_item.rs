@@ -347,8 +347,10 @@ impl Drag {
     }
 }
 
-/// An in-progress secondary-button pan: the plot it started on, where the
-/// pointer was last frame, and the page origin the press latched.
+/// An in-progress pan: the plot it started on, where the press landed, where
+/// the pointer was last frame, the page origin the press latched, and whether
+/// it is driven by the primary button (declared pan/zoom with no brush) or the
+/// secondary button.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
 /// `p - last`, and `last` was read a frame ago.
@@ -356,10 +358,17 @@ impl Drag {
 struct Pan {
     /// The plot index the pan is moving.
     plot: usize,
+    /// Where the button went down, in the latched origin.
+    start: kurbo::Point,
     /// Where the pointer was last frame, in the latched origin.
     last: kurbo::Point,
     /// The offset [`crate::app::page_offset`] answered at the press edge.
     by: egui::Vec2,
+    /// Whether the primary button owns this pan (declared pan/zoom without a
+    /// brush on the same plot).
+    primary: bool,
+    /// Whether the hand has stepped the frame at least once during this pan.
+    moved: bool,
 }
 
 /// The chart pane. See the module docs for what this one type replaces.
@@ -826,42 +835,99 @@ impl ChartItem {
                     let axis = axis_target_under(doc, plot, p);
                     self.axis_press = axis;
                     let handle = &doc.composed.plots[plot];
+                    let has_pan = !handle.pan_zoom.is_empty();
+                    let has_brush = brush_of(handle).is_some();
                     let pressed = handle
                         .gestures
                         .iter()
                         .any(|g| gesture_for(g.kind) != GestureClass::Rest);
-                    if axis.is_none() && pressed && doc.is_live() {
-                        // A press inside the plot's own committed rectangle
-                        // moves it instead of starting a fresh sweep. Gated on
-                        // the plot having a brush, so a point toggle alone,
-                        // whose commitment is a set of categories rather than
-                        // a rectangle a press can land inside, takes the
-                        // ordinary draw path below unchanged.
-                        let move_from = brush_of(handle)
-                            .and_then(|brush| match gesture_for(brush.kind) {
-                                GestureClass::Region => Self::region_on(doc, brush, handle),
-                                _ => handle.committed_rect.map(surface_rect_corners),
-                            })
-                            .filter(|r| holds(*r, p));
-                        self.drag = Some(Drag {
-                            plot,
-                            start: p,
-                            current: p,
-                            by,
-                            move_from,
-                        });
+                    if axis.is_none() && doc.is_live() {
+                        if has_pan && !has_brush {
+                            // A plot that declares pan/zoom and no brush pans
+                            // on a plain primary drag. If it also declares a
+                            // click toggle, keep a pending drag until the hand
+                            // travels past click slop so clicks still toggle.
+                            self.pan = Some(Pan {
+                                plot,
+                                start: p,
+                                last: p,
+                                by,
+                                primary: true,
+                                moved: false,
+                            });
+                            if pressed {
+                                self.drag = Some(Drag {
+                                    plot,
+                                    start: p,
+                                    current: p,
+                                    by,
+                                    move_from: None,
+                                });
+                            }
+                        } else if pressed {
+                            // A press inside the plot's own committed rectangle
+                            // moves it instead of starting a fresh sweep. Gated on
+                            // the plot having a brush, so a point toggle alone,
+                            // whose commitment is a set of categories rather than
+                            // a rectangle a press can land inside, takes the
+                            // ordinary draw path below unchanged.
+                            let move_from = brush_of(handle)
+                                .and_then(|brush| match gesture_for(brush.kind) {
+                                    GestureClass::Region => Self::region_on(doc, brush, handle),
+                                    _ => handle.committed_rect.map(surface_rect_corners),
+                                })
+                                .filter(|r| holds(*r, p));
+                            self.drag = Some(Drag {
+                                plot,
+                                start: p,
+                                current: p,
+                                by,
+                                move_from,
+                            });
+                        }
                     }
                 }
             }
         } else if down {
-            // The origin the press latched, not this frame's: a sweep that
-            // crosses into the other view is still the sweep the hand made.
-            if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+            if let Some(mut pan) = self.pan.filter(|p| p.primary) {
+                if let Some(p) = pan_pointer {
+                    let past_slop = pan.moved
+                        || self.drag.is_none()
+                        || (p.x - pan.start.x).abs() > 3.0
+                        || (p.y - pan.start.y).abs() > 3.0;
+                    let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
+                    if past_slop && (dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON) {
+                        self.drag = None;
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = handle.declared_pan_lock()?;
+                            Some(navigation::pan(&handle.scales, lock, dx, dy))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        pan.last = p;
+                    } else if let Some(drag) = self.drag.as_mut() {
+                        drag.current = p;
+                    }
+                    self.pan = Some(pan);
+                }
+            } else if let (Some(drag), Some(p)) = (self.drag.as_mut(), drag_pointer) {
+                // The origin the press latched, not this frame's: a sweep that
+                // crosses into the other view is still the sweep the hand made.
                 drag.current = p;
             }
         }
         let released = !down && self.was_down;
         self.was_down = down;
+        if released && self.pan.is_some_and(|p| p.primary) {
+            if let Some(pan) = self.pan.take() {
+                if pan.moved {
+                    doc.settle_navigation();
+                }
+            }
+        }
         // **The click on an axis part is the release**, as a button's is, and
         // it is asked of the window then rather than on the press: the list it
         // opens is drawn as a card that backs out
@@ -893,38 +959,60 @@ impl ChartItem {
         // has no wheel to turn.
         let mut scrolled = false;
         if doc.is_live() {
-            // A secondary-button drag pans the plot it started on. The
-            // delta is measured against the pointer's own previous
-            // position rather than against the gesture's origin, so each
-            // step moves the frame by exactly what the hand moved.
-            // A press on a layer over the chart starts no pan, for the reason
-            // it selects no tile; a pan already under way is still followed
-            // and settled wherever the hand goes.
-            if secondary_down && !self.was_secondary_down && covered {
-                self.pan = None;
-            } else if secondary_down && !self.was_secondary_down {
-                self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
-                    plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
-                });
-            } else if secondary_down {
-                // Both points in the origin the press latched, so a pan that
-                // leaves the hero pane keeps stepping by the hand's travel
-                // rather than stopping where the page is not drawn.
-                if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
-                    let lock = doc.axis_lock;
-                    let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
-                        navigation::pan(&handle.scales, lock, p.x - pan.last.x, p.y - pan.last.y)
+            // A secondary-button drag pans the plot it started on (used for
+            // plots with no declared pan/zoom, and for plots that declare both
+            // a brush and a pan). A primary-button pan already in progress is
+            // left undisturbed.
+            if !self.pan.is_some_and(|p| p.primary) {
+                if secondary_down && !self.was_secondary_down && covered {
+                    self.pan = None;
+                } else if secondary_down && !self.was_secondary_down {
+                    self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
+                        plot_at(&doc.composed.plots, p).map(|plot| Pan {
+                            plot,
+                            start: p,
+                            last: p,
+                            by,
+                            primary: false,
+                            moved: false,
+                        })
                     });
-                    if let Some(outcome) = outcome {
-                        doc.note_navigation(pan.plot, &outcome);
+                } else if secondary_down {
+                    // Both points in the origin the press latched, so a pan that
+                    // leaves the hero pane keeps stepping by the hand's travel
+                    // rather than stopping where the page is not drawn.
+                    if let (Some(mut pan), Some(p)) = (self.pan.filter(|p| !p.primary), pan_pointer)
+                    {
+                        let fallback = doc.axis_lock;
+                        let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_pan_lock()?
+                            } else {
+                                fallback
+                            };
+                            Some(navigation::pan(
+                                &handle.scales,
+                                lock,
+                                p.x - pan.last.x,
+                                p.y - pan.last.y,
+                            ))
+                        });
+                        if let Some(outcome) = outcome {
+                            if doc.note_navigation(pan.plot, &outcome) {
+                                pan.moved = true;
+                            }
+                        }
+                        self.pan = Some(Pan { last: p, ..pan });
                     }
-                    self.pan = Some(Pan { last: p, ..pan });
                 }
-            }
-            if !secondary_down && self.was_secondary_down {
-                // Release IS the settle.
-                self.pan = None;
-                doc.settle_navigation();
+                if !secondary_down && self.was_secondary_down {
+                    // Release IS the settle.
+                    if let Some(pan) = self.pan.take() {
+                        if pan.moved {
+                            doc.settle_navigation();
+                        }
+                    }
+                }
             }
 
             // The wheel zooms about the pointer. Read from THIS frame's wheel
@@ -949,31 +1037,39 @@ impl ChartItem {
             // layer settles on that frame, as on one with no wheel event.
             let scroll = wheel_travel(ctx);
             let scrolling = !covered && scroll.abs() > f64::EPSILON;
+            let mut zoomed = false;
             if scrolling {
                 if let Some(p) = pointer {
                     if let Some(plot) = plot_at(&doc.composed.plots, p) {
-                        let lock = doc.axis_lock;
-                        let outcome = doc.composed.plots.get(plot).map(|handle| {
+                        let fallback = doc.axis_lock;
+                        let outcome = doc.composed.plots.get(plot).and_then(|handle| {
+                            let lock = if !handle.pan_zoom.is_empty() {
+                                handle.declared_zoom_lock()?
+                            } else {
+                                fallback
+                            };
                             let local = (p.x - handle.rect.x, p.y - handle.rect.y);
-                            navigation::zoom(
+                            Some(navigation::zoom(
                                 &handle.scales,
                                 lock,
                                 Some(local),
                                 (scroll / WHEEL_ZOOM_PIXELS).exp(),
-                            )
+                            ))
                         });
                         if let Some(outcome) = outcome {
                             doc.note_navigation(plot, &outcome);
+                            zoomed = true;
                         }
                     }
                 }
-            } else if self.was_scrolling {
+            }
+            if !zoomed && self.was_scrolling {
                 // A frame with no wheel travel after one that had some is
                 // the end of the gesture — no clock in it.
                 doc.settle_navigation();
             }
-            self.was_scrolling = scrolling;
-            scrolled = scrolling;
+            self.was_scrolling = zoomed;
+            scrolled = zoomed;
         }
         self.was_secondary_down = secondary_down;
         // Release: resolve the gesture to a structured predicate and push
@@ -4081,6 +4177,7 @@ mod tests {
                 y_bound: AxisBound::Number,
                 pick: None,
             }],
+            pan_zoom: Vec::new(),
             x_column: Some("x".to_string()),
             y_column: Some("y".to_string()),
             group_column: None,

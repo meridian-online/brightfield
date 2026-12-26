@@ -613,3 +613,29 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 **Conformance layers suppressed:** 4
 
+## DEV-0024 — pan and zoom interactors — when linked plots follow a gesture
+
+**Mosaic behaviour.** Mosaic updates the bound axis selections on every pointer-move and wheel step, so linked plots move frame by frame alongside the plot under the pointer.
+
+
+**Brightfield behaviour.** The plot under the pointer moves with every drag or wheel step, and linked plots follow once the gesture settles (button release or the end of a wheel turn). The published interval clauses and resulting linked extents are Mosaic's.
+
+
+**Rationale.** Brightfield's navigation rule issues one query per settled gesture rather than putting DuckDB round trips inside the pointer loop. Moving the plot under the pointer immediately keeps direct manipulation responsive while settling linked plots once.
+
+
+**Conformance layers suppressed:** 4
+
+## DEV-0025 — pan and zoom — plots that declare no pan or zoom interactor
+
+**Mosaic behaviour.** A plot in Mosaic can be panned or zoomed only when its spec declares one of the pan or panZoom interactors.
+
+
+**Brightfield behaviour.** A plot that declares no pan or zoom interactor can still be panned with secondary drag and zoomed with the wheel (or from the keyboard), scoped to that plot alone, without publishing to any selection. A plot that does declare one takes exactly the axes and gestures its file names.
+
+
+**Rationale.** Brightfield offers view navigation on every continuous chart by default so explorers can inspect dense plots without editing the file first. Declaring a pan or zoom interactor opts into Mosaic's exact axis and gesture rules.
+
+
+**Conformance layers suppressed:** 4
+

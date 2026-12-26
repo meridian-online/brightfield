@@ -87,6 +87,7 @@ mod data_file;
 mod declared_brush;
 mod declared_margins;
 mod declared_nearest;
+mod declared_pan_zoom;
 mod declared_region;
 mod declared_toggle;
 mod destination_picker;

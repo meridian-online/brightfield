@@ -111,7 +111,6 @@ pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
         "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
         "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
         "interval" => "drag selection",
-        "pan" | "panX" | "panY" | "panZoom" | "panZoomX" | "panZoomY" => "pan and zoom control",
         "search" => "search box",
         "table" => "table view",
         _ => return None,
@@ -207,6 +206,6 @@ mod tests {
                 );
             }
         }
-        assert!(named >= 40, "only {named} registry names have a plain name");
+        assert!(named >= 30, "only {named} registry names have a plain name");
     }
 }

@@ -92,7 +92,7 @@ The three existing rules hold. A drag (region, a continuous legend, a slider, ty
 
 ## Proposed exceptions, for Hugh to confirm
 
-Each is recorded in `deviations.yaml` by the pull request that makes it so. The first (DEV-0022, for a nearest row) and the second (DEV-0023) are recorded; the pan and zoom ones are not yet.
+Each is recorded in `deviations.yaml` by the pull request that makes it so. All four (DEV-0022 for nearest, DEV-0023 for toggle, DEV-0024 and DEV-0025 for pan and zoom) are recorded.
 
 | What differs | Why |
 |---|---|
