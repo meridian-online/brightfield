@@ -181,8 +181,9 @@ mod tests {
         Ok(out)
     }
 
-    /// Find every `key: duckdb-managed-...` entry in `workflow_text` and parse
-    /// the path patterns passed to its `hashFiles(...)` call(s).
+    /// Collect `key: duckdb-managed-...` entries in `workflow_text` and parse
+    /// the path patterns passed to their `hashFiles(...)` call(s) (held by
+    /// `the_cache_key_parser_rejects_drift_and_malformed_keys`).
     fn managed_duckdb_cache_keys(workflow_text: &str) -> Result<Vec<(usize, Vec<String>)>, String> {
         let mut found = Vec::new();
         for (idx, raw) in workflow_text.lines().enumerate() {
