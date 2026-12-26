@@ -1931,15 +1931,7 @@ fn a_failed_model_reopen_over_the_same_protocol_does_not_raise_a_refused_banner(
     win.app.hold_worker_opens(true);
     let (under_way, _) = win.begin(&dir);
     assert!(under_way, "the reopen ran on a worker: {}", win.said());
-    let began = std::time::Instant::now();
-    while !win.app.worker_open_read() {
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(120),
-            "the worker reopen did not finish reading in two minutes"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        win.frame();
-    }
+    win.until_read();
     std::fs::remove_file(dir.join("model.ossie.yaml")).expect("remove model.ossie.yaml");
     win.app.hold_worker_opens(false);
     win.until_opened();
@@ -1950,13 +1942,22 @@ fn a_failed_model_reopen_over_the_same_protocol_does_not_raise_a_refused_banner(
         "the existing model pane stays open after the failed reopen: {}",
         win.said()
     );
+    let open_error_body = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "Could not open that Protocol")
+        .and_then(|n| n.body.as_deref())
+        .unwrap_or_else(|| {
+            panic!(
+                "the failed reopen raises the Protocol open error banner: {}",
+                win.said()
+            )
+        });
     assert!(
-        win.app
-            .notifications()
-            .iter()
-            .any(|n| n.title == "Could not open that Protocol"),
-        "the failed reopen raises the Protocol open error banner: {}",
-        win.said()
+        open_error_body.contains("model.ossie.yaml"),
+        "the open error came from ModelPane::open reading model.ossie.yaml, not an earlier \
+         own_files::reopen failure: {open_error_body}"
     );
     assert!(
         win.app.refused().is_empty(),
