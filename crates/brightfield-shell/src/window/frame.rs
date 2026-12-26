@@ -1302,6 +1302,7 @@ impl MeridianApp {
 
             let mut model_join_actions = Vec::new();
             let mut model_drop_choice = None;
+            let mut model_silver_ran = false;
             let join_wb = &mut self.join_workbench;
             let drawn = CentralPanel::default()
                 .frame(
@@ -1349,7 +1350,13 @@ impl MeridianApp {
                                         .layout(egui::Layout::top_down(egui::Align::Min)),
                                 );
                                 top_ui.shrink_clip_rect(top_rect);
-                                draw_model_pane(&mut top_ui, model, mode, adding, &mut requests);
+                                model_silver_ran |= draw_model_pane(
+                                    &mut top_ui,
+                                    model,
+                                    mode,
+                                    adding,
+                                    &mut requests,
+                                );
 
                                 let mut bottom_ui = ui.new_child(
                                     egui::UiBuilder::new()
@@ -1388,7 +1395,8 @@ impl MeridianApp {
                                     join_wb.drawn = Some(wb_drawn);
                                 }
                             } else {
-                                draw_model_pane(ui, model, mode, adding, &mut requests);
+                                model_silver_ran =
+                                    draw_model_pane(ui, model, mode, adding, &mut requests);
                             }
                         },
                     );
@@ -1396,6 +1404,9 @@ impl MeridianApp {
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
             model_row_clicked = rail_clicked;
+            if model_silver_ran {
+                self.refresh_model_possible_copies();
+            }
             if self.filled_button() != filled_for_title {
                 ctx.request_repaint();
             }

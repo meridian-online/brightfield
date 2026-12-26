@@ -198,6 +198,9 @@ pub struct ProtocolModel {
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
     run: Option<RunView>,
+    /// Newest observed `(run_id, possible_copies)` for this Protocol, kept
+    /// independently of step-set matching — see [`ProtocolInputs::observed_run_copies`].
+    observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
     /// [`ProtocolInputs::previous_measures`], kept as the run is.
@@ -420,6 +423,7 @@ impl ProtocolModel {
             assets: inputs.assets,
             steps: inputs.steps,
             run: inputs.run,
+            observed_run_copies: inputs.observed_run_copies,
             run_is_preview: inputs.run_is_preview,
             previous_measures: inputs.previous_measures,
             step_lines: Vec::new(),

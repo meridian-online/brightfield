@@ -405,6 +405,30 @@ impl ProtocolModel {
         self.run.as_ref()
     }
 
+    /// The newest observed `(run_id, possible_copies)` for this Protocol,
+    /// falling back to [`Self::run`] when populated directly.
+    #[must_use]
+    pub fn observed_run_copies(&self) -> Option<(&str, &[brightfield_protocol::PossibleCopy])> {
+        self.observed_run_copies
+            .as_ref()
+            .map(|(run_id, copies)| (run_id.as_str(), copies.as_slice()))
+            .or_else(|| {
+                self.run
+                    .as_ref()
+                    .map(|run| (run.run_id.as_str(), run.possible_copies.as_slice()))
+            })
+    }
+
+    /// Update [`Self::observed_run_copies`] after an out-of-band run (such as a
+    /// silver run driven by the waiting model pane) wrote a newer run record
+    /// into this Protocol's folder.
+    pub fn set_observed_run_copies(
+        &mut self,
+        observed: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
+    ) {
+        self.observed_run_copies = observed;
+    }
+
     /// Whether the run behind this Protocol is a preview Brightfield started itself, not a run the
     /// analyst asked for — see [`super::ProtocolInputs::run_is_preview`].
     #[must_use]
@@ -471,7 +495,11 @@ impl ProtocolModel {
             .filter(|step| !self.typed.contains_key(*step))
             .collect();
         let mut records = crate::run::records_newest_first(dir, &self.protocol);
-        let Some(view) = records.by_ref().find(|view| {
+        let mut newest_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)> = None;
+        let matched = records.by_ref().find(|view| {
+            if newest_copies.is_none() {
+                newest_copies = Some((view.run.run_id.clone(), view.run.possible_copies.clone()));
+            }
             view.run.protocol == self.protocol
                 && crate::run::records_these_steps(
                     dir,
@@ -479,7 +507,11 @@ impl ProtocolModel {
                     &declared,
                     &view.steps.keys().collect(),
                 )
-        }) else {
+        });
+        if newest_copies.is_some() {
+            self.observed_run_copies = newest_copies;
+        }
+        let Some(view) = matched else {
             return false;
         };
         // The records after this one are the older runs, read once.

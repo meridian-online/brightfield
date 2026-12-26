@@ -1298,6 +1298,7 @@ impl MeridianApp {
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);
+                self.say_possible_copies();
                 self.wire_chart_columns();
             }
             Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),
