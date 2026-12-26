@@ -865,6 +865,7 @@ impl MeridianApp {
             || self.adding_to(dir)
             || self.asset_runs_folder(dir)
             || self.secret_runs_folder(dir)
+            || self.reference_joins.preview_runs_in(dir)
     }
 
     /// Whether any run this window started has yet to land, whichever

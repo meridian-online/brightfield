@@ -730,10 +730,15 @@ pub fn match_table_in_db(
         token.cancel();
     }
     match_table_in_db_stoppable(None, db_path, table_name, columns, index, &token)
+        .unwrap_or_default()
 }
 
 /// [`match_table_in_db`] with Protocol `DbReadGuard` registration and live
 /// DuckDB query interruption via [`MatchCancelToken`].
+///
+/// Returns `None` if `ATTACH` fails (for example due to a transient writer
+/// lock) or cancellation triggers, so callers avoid caching a transient read
+/// failure as zero suggestions.
 pub fn match_table_in_db_stoppable(
     protocol_dir: Option<&Path>,
     db_path: &Path,
@@ -741,10 +746,13 @@ pub fn match_table_in_db_stoppable(
     columns: &[ReferenceColumnInput],
     index: &ReferenceIndex,
     cancel: &MatchCancelToken,
-) -> BTreeMap<String, Vec<ReferenceSuggestion>> {
+) -> Option<BTreeMap<String, Vec<ReferenceSuggestion>>> {
     let mut out = BTreeMap::new();
-    if columns.is_empty() || cancel.is_cancelled() || !db_path.is_file() {
-        return out;
+    if cancel.is_cancelled() {
+        return None;
+    }
+    if columns.is_empty() || !db_path.is_file() {
+        return Some(out);
     }
 
     // Pre-filter to columns that could plausibly match at least one key in `index`
@@ -754,12 +762,10 @@ pub fn match_table_in_db_stoppable(
         .filter(|c| column_has_plausible_key(index, c))
         .collect();
     if candidates.is_empty() {
-        return out;
+        return Some(out);
     }
 
-    let Ok(spill) = tempfile::tempdir() else {
-        return out;
-    };
+    let spill = tempfile::tempdir().ok()?;
     let wal = {
         let mut s = db_path.as_os_str().to_os_string();
         s.push(".wal");
@@ -770,17 +776,17 @@ pub fn match_table_in_db_stoppable(
     // `protocol_panels::wait_for_db_reads` and writer drains wait for this
     // read-only `.duckdb` handle to close. Drop `conn` before `_db_guard`.
     let _db_guard = protocol_dir.map(crate::protocol_panels::DbReadGuard::enter);
-    let sampled: Vec<(&ReferenceColumnInput, Vec<String>)> = {
+    let sampled: Option<Vec<(&ReferenceColumnInput, Vec<String>)>> = {
         let Ok(conn) = open_confined_duckdb(spill.path(), &[db_path, &wal], &[spill.path()]) else {
-            return out;
+            return None;
         };
         cancel.set_interrupt(conn.interrupt_handle());
         let attach_sql = format!(
             "ATTACH {} AS src (READ_ONLY)",
             sql_string(&db_path.to_string_lossy())
         );
-        let mut rows_by_col = Vec::new();
-        if conn.execute_batch(&attach_sql).is_ok() {
+        let result = if conn.execute_batch(&attach_sql).is_ok() {
+            let mut rows_by_col = Vec::new();
             let quoted_table = quote_ident(table_name);
             for col in &candidates {
                 if cancel.is_cancelled() {
@@ -820,23 +826,27 @@ pub fn match_table_in_db_stoppable(
                 }
             }
             let _ = conn.execute_batch("DETACH src");
-        }
+            (!cancel.is_cancelled()).then_some(rows_by_col)
+        } else {
+            None
+        };
         cancel.clear_interrupt();
         drop(conn);
-        rows_by_col
+        result
     };
     drop(_db_guard);
 
+    let sampled = sampled?;
     for (col, sample) in sampled {
         if cancel.is_cancelled() {
-            return BTreeMap::new();
+            return None;
         }
         let matched = match_column_values_stoppable(index, table_name, col, &sample, cancel);
         if !matched.is_empty() {
             out.insert(col.column_name.clone(), matched);
         }
     }
-    out
+    Some(out)
 }
 
 /// Sample and match directly from a single local Parquet file (such as an

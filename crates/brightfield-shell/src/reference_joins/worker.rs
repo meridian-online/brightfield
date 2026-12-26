@@ -251,15 +251,19 @@ impl ReferenceMatchWorker {
                 ReferenceSampleSource::Parquet {
                     parquet_path,
                     table_name,
-                } => match_table_in_parquet(
-                    parquet_path,
-                    table_name,
-                    &req.columns,
-                    &req.index,
-                    &worker_cancel,
-                ),
+                } => (!worker_cancel.is_cancelled()).then(|| {
+                    match_table_in_parquet(
+                        parquet_path,
+                        table_name,
+                        &req.columns,
+                        &req.index,
+                        &worker_cancel,
+                    )
+                }),
             };
-            if !worker_cancel.is_cancelled() {
+            if let Some(suggestions_by_column) =
+                suggestions_by_column.filter(|_| !worker_cancel.is_cancelled())
+            {
                 let _ = tx.send(ReferenceMatchResult {
                     key: req.key,
                     suggestions_by_column,

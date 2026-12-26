@@ -230,6 +230,14 @@ impl ReferenceJoinsHost {
         self.matcher.drain_handle()
     }
 
+    /// Whether a post-accept or post-undo reference preview run is active in
+    /// `dir`.
+    pub(super) fn preview_runs_in(&self, dir: &Path) -> bool {
+        self.pending_preview
+            .as_ref()
+            .is_some_and(|p| same_protocol_dir(&p.dir, dir))
+    }
+
     pub(super) fn bump_cache_generation(&mut self) {
         self.cache_generation = self.cache_generation.wrapping_add(1);
         self.matcher.clear();
@@ -765,6 +773,13 @@ impl MeridianApp {
         };
         if let Some(cached) = self.reference_joins.matcher.cached_for(&key) {
             return (false, cached.clone());
+        }
+        // Do not open a read-only DuckDB attach while a run, add, or preview
+        // is writing to the same Protocol folder.
+        if let ReferenceSampleSource::DuckDb { dir, .. } = &key.source {
+            if self.runs_folder(dir) || self.node_preview.runs_in(dir) {
+                return (false, BTreeMap::new());
+            }
         }
         let wake = ctx.clone();
         self.reference_joins.matcher.ensure(
