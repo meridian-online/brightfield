@@ -394,3 +394,122 @@ fn a_colour_filled_layer_tips_only_the_name() {
     win.rest(win.on_map(5.0, 5.0));
     assert_eq!(win.readout(), ["Square"]);
 }
+
+/// Rewrite a choropleth block so its data layer names its table through
+/// `params: { data: <table_name> }` and `from: $data`.
+fn parameterise_table(block: &str, table: &str) -> String {
+    let with_param = block.replacen("params:\n", &format!("params:\n  data: {table}\n"), 1);
+    let quoted = format!("from: '{table}'");
+    let unquoted = format!("from: {table}");
+    let out = if with_param.contains(&quoted) {
+        with_param.replacen(&quoted, "from: $data", 1)
+    } else {
+        with_param.replacen(&unquoted, "from: $data", 1)
+    };
+    assert!(
+        out.contains("from: $data") && out.contains(&format!("  data: {table}\n")),
+        "fixture check: block was rewritten to read through $data:\n{out}"
+    );
+    out
+}
+
+/// **A choropleth naming its table through a `$param` matches the direct one**:
+/// `ShapeLayer::table`, `ShapeLayer::key`, `ShapeLayer::keys`, and the
+/// unmatched-rows note agree, no dead-toggle advisory appears, clicking Great
+/// Britain selects both spellings of the UK, and switching `$data` at runtime
+/// updates the resolved table and key.
+#[test]
+fn a_choropleth_naming_its_table_through_a_parameter_matches_the_direct_one() {
+    let (_keep, dir) = orders("param-table");
+    let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
+        .expect("the choropleth is chosen");
+
+    let direct_spec = page(&dir, &choice.block);
+    let param_block = parameterise_table(&choice.block, &choice.join.step);
+    let param_spec = page(&dir, &param_block);
+
+    let direct = Window::over(&direct_spec, Some(&dir), None);
+    let mut param = Window::over(&param_spec, Some(&dir), None);
+
+    let direct_shapes = direct.app.chart_doc().composed.plots[MAP]
+        .shapes
+        .as_ref()
+        .expect("direct map shapes");
+    let param_shapes = param.app.chart_doc().composed.plots[MAP]
+        .shapes
+        .as_ref()
+        .expect("parameterised map shapes");
+
+    assert_eq!(param_shapes.table, Some(choice.join.step.clone()));
+    assert_eq!(param_shapes.table, direct_shapes.table);
+    assert!(param_shapes.key.is_some(), "keyed through the model");
+    assert_eq!(param_shapes.key, direct_shapes.key);
+    assert_eq!(param_shapes.keys, direct_shapes.keys);
+    assert!(
+        param_shapes.unmatched_note().is_some(),
+        "orders fixture has an unmatched country"
+    );
+    assert_eq!(param_shapes.unmatched, direct_shapes.unmatched);
+    assert_eq!(
+        param_shapes.unmatched_note(),
+        direct_shapes.unmatched_note()
+    );
+    assert_eq!(
+        param.advisories(),
+        Vec::<String>::new(),
+        "a keyed choropleth over $data selects, so toggle earns no advisory"
+    );
+
+    // Clicking Great Britain selects both spellings of the UK and narrows the bar.
+    param.click(param.on_map(BRITAIN.0, BRITAIN.1));
+    let clauses = param.clauses();
+    let [(name, clause)] = clauses.as_slice() else {
+        panic!("one clause is held: {clauses:?}");
+    };
+    assert_eq!(name, "sel");
+    assert_eq!(
+        point_values(clause, "\"country\""),
+        Some(vec!["UK".to_string(), "United Kingdom".to_string()]),
+        "{clause:?}"
+    );
+    let mut bars = param.bars();
+    bars.sort();
+    assert_eq!(bars, ["UK", "United Kingdom"]);
+
+    // Switching `$data` at runtime updates `ShapeLayer::table` and `ShapeLayer::key`
+    // via `Session::table_read`, not just the initial `spec.params`.
+    let switch_spec = param_spec.replacen(
+        "data:\n",
+        "data:\n  shapes:\n    - { name: Square, iso_a3: SQR, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}' }\n",
+        1,
+    );
+    let mut live = LiveDashboard::load_str(&switch_spec, Some(&dir)).expect("loads");
+    let first = live.present().expect("first present");
+    let first_shapes = first.plots[MAP].shapes.as_ref().expect("first shapes");
+    assert_eq!(first_shapes.table.as_deref(), Some("orders_countries"));
+    assert!(first_shapes.key.is_some());
+
+    let switched = live
+        .apply(brightfield_engine::coordinator::Interaction::SetParam {
+            name: "data".to_string(),
+            value: brightfield_spec::ast::SpecValue::String("shapes".to_string()),
+        })
+        .expect("re-presents after $data switches to an unkeyed table");
+    let switched_shapes = switched.plots[MAP]
+        .shapes
+        .as_ref()
+        .expect("switched shapes");
+    assert_eq!(switched_shapes.table.as_deref(), Some("shapes"));
+    assert_eq!(switched_shapes.key, None);
+
+    let back = live
+        .apply(brightfield_engine::coordinator::Interaction::SetParam {
+            name: "data".to_string(),
+            value: brightfield_spec::ast::SpecValue::String("orders_countries".to_string()),
+        })
+        .expect("re-presents after $data switches back to the keyed table");
+    let back_shapes = back.plots[MAP].shapes.as_ref().expect("back shapes");
+    assert_eq!(back_shapes.table.as_deref(), Some("orders_countries"));
+    assert_eq!(back_shapes.key, first_shapes.key);
+    assert_eq!(back_shapes.unmatched, first_shapes.unmatched);
+}
