@@ -481,7 +481,7 @@ mod tests {
             protocol_dir: None,
             mode: Mode::Light,
         };
-        draft.set("geometry", "shape".to_string());
+        draft.set("geometry", "saved_geom".to_string());
         let out_preview = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -498,8 +498,10 @@ mod tests {
             collect_drawn_text(&clipped.shape, &mut texts_preview);
         }
         assert!(
-            texts_preview.iter().any(|t| t == "shape"),
-            "preview columns must populate geometry picker: {texts_preview:?}"
+            texts_preview.iter().any(|t| t == "id")
+                && texts_preview.iter().any(|t| t == "shape")
+                && texts_preview.iter().any(|t| t == "saved_geom"),
+            "preview columns must populate geometry picker while keeping saved column: {texts_preview:?}"
         );
 
         // 3. Populated schema preserves an unknown saved geometry column.
@@ -532,8 +534,10 @@ mod tests {
             collect_drawn_text(&clipped.shape, &mut texts_unknown);
         }
         assert!(
-            texts_unknown.iter().any(|t| t == "legacy_shape"),
-            "unknown saved geometry column must stay visible: {texts_unknown:?}"
+            texts_unknown.iter().any(|t| t == "id")
+                && texts_unknown.iter().any(|t| t == "geom")
+                && texts_unknown.iter().any(|t| t == "legacy_shape"),
+            "populated schema picker must show schema columns alongside unknown saved geometry column: {texts_unknown:?}"
         );
     }
 }

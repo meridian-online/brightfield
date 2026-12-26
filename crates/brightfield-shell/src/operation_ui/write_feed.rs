@@ -571,8 +571,10 @@ mod tests {
             collect_drawn_text(&clipped.shape, &mut texts2);
         }
         assert!(
-            texts2.iter().any(|t| t == "legacy_headline"),
-            "unknown saved column must stay visible in selector: {texts2:?}"
+            texts2.iter().any(|t| t == "id")
+                && texts2.iter().any(|t| t == "title")
+                && texts2.iter().any(|t| t == "legacy_headline"),
+            "populated schema picker must show schema columns alongside unknown saved column: {texts2:?}"
         );
     }
 }
