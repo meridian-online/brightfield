@@ -1560,3 +1560,70 @@ fn clipped_offer_padding_only_is_not_clickable_and_records_no_offscreen_rect() {
         "recorded prefer_rect must stay inside clip_rect: {partial_rect:?} vs max_y={half_text_y}"
     );
 }
+
+#[test]
+fn derived_layer_keeps_offer_when_second_layer_declares_opened_for_another_file() {
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let data_file = dir.join(SAMPLE);
+        let opened = data_file::open(&data_file.to_string_lossy()).expect("sample opens");
+        opened.protocol.save_to(dir).expect("Protocol saves");
+
+        let other_csv = dir.join("other_opened.csv");
+        std::fs::write(&other_csv, "median_income,other_metric\n1.5,10\n2.5,20\n")
+            .expect("write other_opened.csv");
+        let chart_dir = dir.join("charts");
+        std::fs::create_dir_all(&chart_dir).expect("charts dir");
+        let yaml = format!(
+            "data:\n  california_housing_sample_derived: 'SELECT median_income, population FROM california_housing_sample'\n  opened:\n    file: {}\nplot:\n  - mark: dot\n    data: {{ from: california_housing_sample_derived }}\n    x: median_income\n    y: population\n  - mark: dot\n    data: {{ from: opened }}\n    x: median_income\n    y: other_metric\nxTickFormat: ',.2f'\nwidth: 600\nheight: 400\n",
+            other_csv.display()
+        );
+        std::fs::write(chart_dir.join("derived_and_opened.yaml"), yaml).expect("write chart");
+    });
+
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let choices = win.app.which_chart_choices().expect("which-chart choices");
+    let row = choices
+        .iter()
+        .position(|c| c.starts_with("derived_and_opened "))
+        .unwrap_or_else(|| panic!("no derived_and_opened choice in {choices:?}"));
+    for _ in 0..row {
+        win.key(egui::Key::ArrowDown);
+    }
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 2);
+
+    // Layer 0 reads `california_housing_sample_derived`, which derives from the held table and
+    // must still offer to keep `,.2f` even though layer 1 declares `data.opened.file` for another
+    // file.
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        Some(FormatPreferenceOffer {
+            column: INCOME.to_string(),
+            kind: FormatKind::Number,
+            specifier: ",.2f".to_string(),
+        }),
+        "derived layer over held table keeps offer when another layer declares data.opened.file"
+    );
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+
+    // Switch to layer 1 (`opened` backed by `other_opened.csv`): must offer nothing.
+    win.app.select_shelf_layer(1);
+    win.settle();
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None,
+        "layer 1 declaring data.opened.file for another file must not offer a preference"
+    );
+}

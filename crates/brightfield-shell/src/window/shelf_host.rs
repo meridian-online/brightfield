@@ -330,24 +330,10 @@ fn source_backs_held_file(
                     held_file,
                 );
             }
-            if held_label.is_some_and(|h| crate::chart_kinds::is_derived_source_of(source_name, h))
+            if let Some(h) =
+                held_label.filter(|h| crate::chart_kinds::is_derived_source_of(source_name, h))
             {
-                if spec
-                    .data
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case(crate::data_file::SOURCE))
-                {
-                    return source_backs_held_file(
-                        spec,
-                        base_dir,
-                        crate::data_file::SOURCE,
-                        held_label,
-                        held_file,
-                    );
-                }
-                if let Some(h) = held_label {
-                    return source_backs_held_file(spec, base_dir, h, held_label, held_file);
-                }
+                return source_backs_held_file(spec, base_dir, h, held_label, held_file);
             }
             false
         }

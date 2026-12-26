@@ -143,11 +143,19 @@ pub fn offer_for(column: &ColumnFacts, prefer: &Prefer) -> Option<FormatOffer> {
         .as_ref()
         .map(|m| m.max.to_string())
         .or_else(|| column.max.clone());
-    let temporal_max_us = column
-        .temporal
-        .as_ref()
-        .and_then(|t| t.distribution.as_ref())
-        .map(|d| d.max_us);
+    let is_time_only = matches!(
+        crate::chart_kinds::type_base(&column.storage).as_str(),
+        "TIME" | "TIMETZ"
+    );
+    let temporal_max_us = (!is_time_only)
+        .then(|| {
+            column
+                .temporal
+                .as_ref()
+                .and_then(|t| t.distribution.as_ref())
+                .map(|d| d.max_us)
+        })
+        .flatten();
     let offered: &[(&str, &str)] = match kind {
         FormatKind::Number => &NUMBER_FORMATS,
         FormatKind::Date => &DATE_FORMATS,
@@ -499,5 +507,31 @@ mod tests {
         let tz_offer =
             offer_for(&facts("TIMESTAMPTZ", "2024-03-01 14:05:00+02:00"), &prefer).unwrap();
         assert_eq!(tz_offer.choices.last().unwrap().words, "%H:%M · your own");
+    }
+
+    #[test]
+    fn time_column_with_temporal_distribution_does_not_fabricate_1970_dates() {
+        let mut col = facts("TIME", "14:05:00");
+        col.temporal = Some(brightfield_engine::profile::TemporalQuantiles {
+            p5: "08:00:00".into(),
+            p25: "10:00:00".into(),
+            median: "12:00:00".into(),
+            p75: "13:00:00".into(),
+            p95: "14:05:00".into(),
+            distribution: Some(brightfield_engine::profile::TemporalDistribution {
+                min_us: 0,
+                max_us: 50_700_000_000, // 14:05:00 since midnight, not Unix epoch
+                bins: [0; brightfield_engine::profile::DISPLAY_BINS],
+            }),
+        });
+        let offer = offer_for(&col, &Prefer::default()).unwrap();
+        for choice in &offer.choices[1..] {
+            assert!(
+                !choice.words.contains("1970"),
+                "TIME column must not format midnight microseconds as 1970: {}",
+                choice.words
+            );
+        }
+        assert_eq!(offer.choices[1].words, "%Y-%m-%d · ISO date");
     }
 }

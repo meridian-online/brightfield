@@ -328,6 +328,8 @@ pub(crate) struct ChartStash {
     generated_text_saved: bool,
     protocol_tables: Vec<String>,
     layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
     explorer_filter: crate::explorer_filter::ExplorerFilterState,
@@ -1437,6 +1439,8 @@ impl ChartDoc {
             generated_text_saved: std::mem::take(&mut self.generated_text_saved),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             layer_profiles: std::mem::take(&mut self.layer_profiles),
+            generated_scales: std::mem::take(&mut self.generated_scales),
+            generated_title_units: std::mem::take(&mut self.generated_title_units),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
             explorer_filter: std::mem::take(&mut self.explorer_filter),
@@ -1475,6 +1479,8 @@ impl ChartDoc {
         self.generated_text_saved = stash.generated_text_saved;
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
+        self.generated_scales = stash.generated_scales;
+        self.generated_title_units = stash.generated_title_units;
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
         self.explorer_filter = stash.explorer_filter;
@@ -2005,8 +2011,6 @@ impl ChartDoc {
     /// What every column of the table is, for the grid pane's header band.
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
-        self.generated_scales.clear();
-        self.generated_title_units.clear();
         self.grid_rows_facts = None;
     }
 
