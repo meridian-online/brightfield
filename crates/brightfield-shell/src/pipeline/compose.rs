@@ -1456,13 +1456,24 @@ pub(super) fn compose_from_results(
                         missing_split_column(batch, channel_maps[mi].facets()).is_some()
                     })
                 });
+            let hover_marks: Vec<usize> = on_screen
+                .iter()
+                .copied()
+                .filter(|&mi| {
+                    !batches[mi].as_ref().is_some_and(|batch| {
+                        channel_maps[mi]
+                            .filter_column()
+                            .is_some_and(|col| batch.schema().index_of(col).is_err())
+                    })
+                })
+                .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &on_screen,
+                        &hover_marks,
                         &marks,
                         &channel_maps,
                         &scales,

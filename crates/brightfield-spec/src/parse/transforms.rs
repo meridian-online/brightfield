@@ -622,7 +622,9 @@ pub(super) fn consumed_option_shape_is_readable(
                 return false;
             }
             return match val {
-                serde_yaml::Value::String(s) => !s.is_empty(),
+                serde_yaml::Value::String(s) => {
+                    !s.is_empty() && crate::expr::tokenise(s).is_literal()
+                }
                 serde_yaml::Value::Mapping(m) if m.len() == 1 => m
                     .get(serde_yaml::Value::String("sql".to_string()))
                     .and_then(serde_yaml::Value::as_str)

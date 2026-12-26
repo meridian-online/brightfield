@@ -1008,6 +1008,9 @@ impl Session {
         probe: &nearest::NearestProbe,
     ) -> Result<nearest::NearestRead, EngineError> {
         let rows_sql = self.step_rows_sql(index, RowsAudience::Plot)?;
+        let Some(rows_sql) = self.apply_mark_filter_sql(index, rows_sql) else {
+            return Ok(nearest::NearestRead::default());
+        };
         let Some(sql) = nearest::nearest_row_sql(&rows_sql, probe) else {
             return Ok(nearest::NearestRead::default());
         };
@@ -1015,6 +1018,36 @@ impl Session {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })?;
         Ok(read_nearest(&batches, probe))
+    }
+
+    /// Narrow `rows_sql` to the rows passing the mark's own `filter:` option
+    /// under Observable Plot truthiness, for pointer hover reads. Returns
+    /// `None` when the filter column/expression cannot be evaluated over
+    /// `rows_sql` (such as a missing column), so hover fails closed instead of
+    /// reading hidden rows.
+    fn apply_mark_filter_sql(&self, index: usize, rows_sql: String) -> Option<String> {
+        let mark = collect_marks(&self.spec).get(index).copied()?;
+        let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) else {
+            return Some(rows_sql);
+        };
+        let filter_expr = match filter {
+            brightfield_spec::layout::MarkFilter::Column(col) => {
+                format!("\"{}\"", col.replace('"', "\"\""))
+            }
+            brightfield_spec::layout::MarkFilter::Expression(expr) => {
+                let interpolated = brightfield_sql::emit::interpolate_sql(&expr, &self.param_state);
+                format!("({interpolated})")
+            }
+        };
+        let probe_sql = format!("SELECT ({filter_expr}) AS __bf_f FROM ({rows_sql}) AS _f LIMIT 0");
+        let mut stmt = self.conn.prepare(&probe_sql).ok()?;
+        let arrow = stmt.query_arrow([]).ok()?;
+        let schema = arrow.get_schema();
+        let data_type = schema.field(0).data_type();
+        let predicate = mark_filter_truthiness_sql(&filter_expr, data_type);
+        Some(format!(
+            "SELECT * FROM ({rows_sql}) AS _mf WHERE {predicate}"
+        ))
     }
 
     /// **The histogram bin under a point on a binned rect mark**: its low and
@@ -1190,6 +1223,31 @@ impl Session {
             values.truncate(cap);
         }
         Ok(DistinctValues { values, truncated })
+    }
+}
+
+/// DuckDB SQL predicate matching Observable Plot truthiness for a mark's
+/// `filter:` expression of Arrow type `data_type`.
+fn mark_filter_truthiness_sql(
+    expr: &str,
+    data_type: &duckdb::arrow::datatypes::DataType,
+) -> String {
+    use duckdb::arrow::datatypes::DataType;
+    match data_type {
+        DataType::Null => "FALSE".to_string(),
+        DataType::Boolean => format!("COALESCE(({expr}), FALSE)"),
+        t if t.is_integer() => format!("COALESCE(({expr}) != 0, FALSE)"),
+        DataType::Float16 | DataType::Float32 | DataType::Float64 => format!(
+            "COALESCE(NOT isnan(CAST(({expr}) AS DOUBLE)) AND CAST(({expr}) AS DOUBLE) != 0, FALSE)"
+        ),
+        DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => {
+            format!("COALESCE(({expr}) != 0, FALSE)")
+        }
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
+            format!("COALESCE(CAST(({expr}) AS VARCHAR) != '', FALSE)")
+        }
+        DataType::Dictionary(_, value_type) => mark_filter_truthiness_sql(expr, value_type),
+        _ => format!("({expr}) IS NOT NULL"),
     }
 }
 
@@ -1401,5 +1459,65 @@ plot:
             .distinct_values("t", "region", 50)
             .expect("session still usable");
         assert_eq!(dv.values.len(), 3);
+    }
+
+    #[test]
+    fn nearest_row_skips_rows_excluded_by_mark_filter() {
+        let yaml = "\
+data:
+  pts:
+    - { x: 10.0, y: 10.0, keep: 0, name: Hidden }
+    - { x: 12.0, y: 10.0, keep: 1, name: Shown }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+    filter: keep
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+    filter: { sql: 'x > 11' }
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+    filter: nonexistent
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("session")
+            .session;
+        let probe = nearest::NearestProbe {
+            x: nearest::NearestAxis {
+                column: "x".to_string(),
+                at: 10.0,
+                per_pixel: 1.0,
+            },
+            y: nearest::NearestAxis {
+                column: "y".to_string(),
+                at: 10.0,
+                per_pixel: 1.0,
+            },
+            read: vec!["name".to_string()],
+            radius: 5.0,
+        };
+        // Column filter (`keep = 0` hidden, `keep = 1` shown): probing at (10, 10)
+        // must skip Hidden and return Shown.
+        let col_read = session.nearest_row(0, &probe).expect("col nearest");
+        assert_eq!(col_read.rows, 1);
+        assert_eq!(col_read.cells[0].value, "Shown");
+
+        // SQL expression filter (`x > 11`): probing at (10, 10) must return Shown.
+        let sql_read = session.nearest_row(1, &probe).expect("sql nearest");
+        assert_eq!(sql_read.rows, 1);
+        assert_eq!(sql_read.cells[0].value, "Shown");
+
+        // Missing filter column fails closed with zero rows.
+        let missing_read = session.nearest_row(2, &probe).expect("missing nearest");
+        assert_eq!(missing_read.rows, 0);
+        assert!(missing_read.cells.is_empty());
     }
 }

@@ -1284,7 +1284,6 @@ impl Walker {
         mark_name: &str,
         parent: &serde_yaml::Mapping,
     ) {
-        let aggregating = crate::layout::mark_is_aggregating(mark);
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
@@ -1292,15 +1291,15 @@ impl Walker {
             // renderer drops (for example `dot` `r: {sql: ...}`, `fontSize: large`,
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
             // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
-            // A mark-level `filter:` is only read on row-level marks, so one
-            // written on an aggregating mark still warns.
-            let filter_blocked = key == crate::layout::MARK_FILTER_KEY && aggregating;
-            if key == "mark"
-                || key == "data"
-                || (!filter_blocked
-                    && crate::vocab::mark_option_is_consumed_by(mark_name, key)
-                    && consumed_option_shape_is_readable(mark_name, key, val))
-            {
+            // For `filter:`, ask `resolve_mark_filter` directly so parser warnings
+            // and downstream lowering/rendering stay aligned on every shape and mark.
+            let consumed = if key == crate::layout::MARK_FILTER_KEY {
+                crate::layout::resolve_mark_filter(mark).is_some()
+            } else {
+                crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                    && consumed_option_shape_is_readable(mark_name, key, val)
+            };
+            if key == "mark" || key == "data" || consumed {
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {

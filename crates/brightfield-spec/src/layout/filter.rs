@@ -141,6 +141,7 @@ pub fn resolve_mark_filter(mark: &Mark) -> Option<MarkFilter> {
             Some(SpecValue::String(sql)) if !sql.trim().is_empty() => {
                 Some(MarkFilter::Expression(sql.clone()))
             }
+            Some(SpecValue::Param(param)) => Some(MarkFilter::Expression(param.to_wire())),
             Some(SpecValue::Expression(expr)) => {
                 let sql = expr.to_wire();
                 (!sql.trim().is_empty()).then_some(MarkFilter::Expression(sql))
@@ -205,6 +206,18 @@ mod tests {
             param_sql_warnings.is_empty(),
             "warnings: {param_sql_warnings:?}"
         );
+
+        let (bare_param_sql, bare_param_warnings) = first_mark(
+            "params:\n  active: true\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    filter: { sql: '$active' }\n",
+        );
+        assert_eq!(
+            resolve_mark_filter(&bare_param_sql),
+            Some(MarkFilter::Expression("$active".to_string()))
+        );
+        assert!(
+            bare_param_warnings.is_empty(),
+            "warnings: {bare_param_warnings:?}"
+        );
     }
 
     #[test]
@@ -237,6 +250,7 @@ mod tests {
             "filter: ''",
             "filter: 42",
             "filter: $p",
+            "filter: 'year > $p'",
             "filter: { sql: '' }",
             "filter: { sql: 'year > 0', extra: true }",
             "filter: { other: foo }",

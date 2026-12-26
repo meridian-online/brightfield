@@ -1998,12 +1998,6 @@ fn draw_overlays(
     }
 }
 
-/// Why a layer that had rows laid down no ink, in words, for the note its
-/// plot shows: what it needed that its rows or its scales did not give it.
-///
-/// A fragment that follows the colon of the note's sentence, so it starts in
-/// lower case and has no full stop. A position is named as a reader sees
-/// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
 /// Whether a blank layer had rows that should have drawn something, so
 /// [`why_drew_nothing`] ought to report it.
 ///
@@ -2024,6 +2018,13 @@ pub fn layer_has_rows_to_draw(entry: &ChartData<'_>) -> bool {
     }
 }
 
+/// Why a layer that had rows laid down no ink, in words, for the note its
+/// plot shows: what it needed that its rows or its scales did not give it.
+///
+/// A fragment that follows the colon of the note's sentence, so it starts in
+/// lower case and has no full stop. A position is named as a reader sees
+/// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
+///
 /// The first answer that holds is the one given:
 ///
 /// - its `fx` or `fy` names a column its rows do not have;
