@@ -8,7 +8,7 @@
 //! a run (or an obsolete/cancelled request) interrupts in-flight read-only
 //! probes promptly without stalling the UI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
@@ -21,6 +21,10 @@ use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_protocol::sql_assets::{extract_statement_assets, StatementAssets};
 
 use super::MeridianApp;
+
+const MAX_GLOB_MATCHES: usize = 512;
+const MAX_GLOB_DIRS: usize = 256;
+const MAX_GLOB_DEPTH: usize = 32;
 
 /// Inputs that affect a CTE's `DESCRIBE` schema or `EXPLAIN` estimate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,13 +60,26 @@ impl Drop for InFlight {
     }
 }
 
-/// Cached local reader paths parsed from `(expanded_sql, protocol_dir)` so
-/// steady frames only `stat` the resolved paths instead of re-parsing SQL on
-/// every repaint.
-struct CachedReaderPaths {
+/// One local reader target confined inside the Protocol folder, keeping the
+/// literal base directory separate from any glob pattern segments so characters
+/// such as `[` in the Protocol folder's own path are never treated as wildcards.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ReaderSpec {
+    /// A non-glob file path confined within the canonical Protocol root.
+    Literal(PathBuf),
+    /// A glob pattern rooted at `base` (confined within the canonical Protocol
+    /// root) with wildcard components in `segs` (never containing `..`).
+    Glob { base: PathBuf, segs: Vec<String> },
+}
+
+/// Cached confined local reader specs parsed from `(expanded_sql, protocol_dir)`
+/// so steady frames only `stat` confined paths instead of re-parsing SQL on
+/// each repaint.
+struct CachedReaderSpecs {
     expanded_sql: BTreeMap<StepId, String>,
     protocol_dir: Option<PathBuf>,
-    paths: Vec<PathBuf>,
+    canon_root: Option<PathBuf>,
+    specs: Vec<ReaderSpec>,
 }
 
 /// Window-owned cache and worker slot for background CTE measurements.
@@ -70,17 +87,17 @@ struct CachedReaderPaths {
 pub(super) struct CteMeasureHost {
     settled: Option<(CteMeasureKey, BTreeMap<AssetId, CteMeasurement>)>,
     in_flight: Option<InFlight>,
-    reader_paths: Option<CachedReaderPaths>,
+    reader_specs: Option<CachedReaderSpecs>,
 }
 
 impl CteMeasureHost {
     /// Drop any in-flight measurement (signalling its [`PreviewStop`]) and
-    /// clear cached results and parsed reader paths (called on document swaps
+    /// clear cached results and parsed reader specs (called on document swaps
     /// and reloads).
     pub(super) fn reset(&mut self) {
         self.settled = None;
         self.in_flight = None;
-        self.reader_paths = None;
+        self.reader_specs = None;
     }
 
     /// Whether a background CTE measurement worker is currently running.
@@ -88,27 +105,30 @@ impl CteMeasureHost {
         self.in_flight.is_some()
     }
 
-    /// Return the resolved local reader paths for `(expanded_sql, protocol_dir)`,
-    /// reusing the parsed list across steady frames.
-    fn local_reader_paths(
+    /// Return the canonical Protocol root and confined local reader specs for
+    /// `(expanded_sql, protocol_dir)`, reusing the parsed list across steady
+    /// frames.
+    fn local_reader_specs(
         &mut self,
         expanded_sql: &BTreeMap<StepId, String>,
         protocol_dir: Option<&Path>,
-    ) -> &[PathBuf] {
-        let hit = self.reader_paths.as_ref().is_some_and(|c| {
+    ) -> (Option<&Path>, &[ReaderSpec]) {
+        let hit = self.reader_specs.as_ref().is_some_and(|c| {
             &c.expanded_sql == expanded_sql && c.protocol_dir.as_deref() == protocol_dir
         });
         if !hit {
-            let paths = extract_local_reader_paths(expanded_sql, protocol_dir);
-            self.reader_paths = Some(CachedReaderPaths {
+            let (canon_root, specs) = extract_local_reader_specs(expanded_sql, protocol_dir);
+            self.reader_specs = Some(CachedReaderSpecs {
                 expanded_sql: expanded_sql.clone(),
                 protocol_dir: protocol_dir.map(Path::to_path_buf),
-                paths,
+                canon_root,
+                specs,
             });
         }
-        self.reader_paths
-            .as_ref()
-            .map_or(&[], |c| c.paths.as_slice())
+        match &self.reader_specs {
+            Some(c) => (c.canon_root.as_deref(), c.specs.as_slice()),
+            None => (None, &[]),
+        }
     }
 }
 
@@ -128,6 +148,42 @@ fn has_glob_meta(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[')
 }
 
+/// Lexically normalise `path` (collapsing `.` and `..` without touching the
+/// filesystem). Returns `None` if a relative `..` would climb past the root.
+fn lexical_normalise(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    Some(out)
+}
+
+/// Check whether `candidate` stays strictly inside `canon_root` both lexically
+/// and (when it exists on disk) after canonicalising symlinks.
+fn confined_to_root(candidate: &Path, canon_root: &Path) -> Option<PathBuf> {
+    let norm = lexical_normalise(candidate)?;
+    if !norm.starts_with(canon_root) {
+        return None;
+    }
+    if norm.exists() {
+        let canon = std::fs::canonicalize(&norm).ok()?;
+        if !canon.starts_with(canon_root) {
+            return None;
+        }
+    }
+    Some(norm)
+}
+
 /// Simple wildcard matcher supporting `*`, `?`, and `[...]` character classes
 /// on a single path component.
 fn glob_match_segment(pattern: &str, text: &str) -> bool {
@@ -138,10 +194,7 @@ fn glob_match_segment(pattern: &str, text: &str) -> bool {
             return t.is_empty();
         }
         match p[0] {
-            '*' => {
-                // Match zero or more characters.
-                inner(&p[1..], t) || (!t.is_empty() && inner(p, &t[1..]))
-            }
+            '*' => inner(&p[1..], t) || (!t.is_empty() && inner(p, &t[1..])),
             '?' => !t.is_empty() && inner(&p[1..], &t[1..]),
             '[' => {
                 if t.is_empty() {
@@ -179,118 +232,140 @@ fn glob_match_segment(pattern: &str, text: &str) -> bool {
     inner(&p, &t)
 }
 
-/// Deterministically expand a local filesystem path that may contain `*`, `?`,
-/// `[...]`, or `**` glob components into matching file paths.
-fn expand_local_glob(pattern: &Path) -> Vec<PathBuf> {
-    let mut prefix = PathBuf::new();
-    let mut rest: Vec<String> = Vec::new();
-    let mut seen_glob = false;
-    for comp in pattern.components() {
-        match comp {
-            Component::Prefix(p) => prefix.push(p.as_os_str()),
-            Component::RootDir => prefix.push(comp.as_os_str()),
-            Component::CurDir => {
-                if seen_glob {
-                    rest.push(".".to_string());
-                } else {
-                    prefix.push(".");
-                }
-            }
-            Component::ParentDir => {
-                if seen_glob {
-                    rest.push("..".to_string());
-                } else {
-                    prefix.push("..");
-                }
-            }
-            Component::Normal(seg) => {
-                let s = seg.to_string_lossy();
-                if !seen_glob && !has_glob_meta(&s) {
-                    prefix.push(seg);
-                } else {
-                    seen_glob = true;
-                    rest.push(s.into_owned());
-                }
-            }
-        }
+/// Deterministically expand a glob rooted at `base` (already confined inside
+/// `canon_root`), never following directory symlinks and enforcing depth,
+/// visited-directory, and match-count caps
+/// (`glob_expansion_ignores_symlink_cycles_and_stays_bounded`).
+fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<PathBuf> {
+    struct WalkState<'a> {
+        canon_root: &'a Path,
+        dirs_visited: usize,
+        out: Vec<PathBuf>,
     }
-    if !seen_glob {
-        return vec![pattern.to_path_buf()];
-    }
-    let mut matches = Vec::new();
-    const MAX_GLOB_MATCHES: usize = 512;
-    fn walk(dir: &Path, segs: &[String], out: &mut Vec<PathBuf>) {
-        if out.len() >= MAX_GLOB_MATCHES {
+
+    fn walk(dir: &Path, segs: &[String], depth: usize, state: &mut WalkState<'_>) {
+        if state.out.len() >= MAX_GLOB_MATCHES
+            || state.dirs_visited >= MAX_GLOB_DIRS
+            || depth > MAX_GLOB_DEPTH
+        {
             return;
         }
         let Some((head, tail)) = segs.split_first() else {
-            if dir.is_file() {
-                out.push(dir.to_path_buf());
+            if let Ok(meta) = std::fs::symlink_metadata(dir) {
+                if meta.is_file() {
+                    if let Ok(canon) = std::fs::canonicalize(dir) {
+                        if canon.starts_with(state.canon_root) {
+                            state.out.push(canon);
+                        }
+                    }
+                }
             }
             return;
         };
         if head == "**" {
             // Zero directories match: advance pattern without descending.
-            walk(dir, tail, out);
+            walk(dir, tail, depth, state);
+            if state.dirs_visited >= MAX_GLOB_DIRS || depth >= MAX_GLOB_DEPTH {
+                return;
+            }
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
+            // `DirEntry::file_type()` does not follow symlinks, preventing
+            // infinite recursion on symlink cycles to `.` or ancestor dirs.
             let mut dirs: Vec<PathBuf> = entries
                 .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
                 .map(|e| e.path())
-                .filter(|p| p.is_dir())
                 .collect();
             dirs.sort();
             for sub in dirs {
-                if out.len() >= MAX_GLOB_MATCHES {
+                if state.out.len() >= MAX_GLOB_MATCHES || state.dirs_visited >= MAX_GLOB_DIRS {
                     return;
                 }
-                walk(&sub, segs, out);
+                state.dirs_visited += 1;
+                walk(&sub, segs, depth + 1, state);
             }
             return;
         }
         if !has_glob_meta(head) {
             let next = dir.join(head);
-            if next.exists() {
-                walk(&next, tail, out);
+            let Ok(meta) = std::fs::symlink_metadata(&next) else {
+                return;
+            };
+            if tail.is_empty() {
+                if meta.is_file() {
+                    if let Ok(canon) = std::fs::canonicalize(&next) {
+                        if canon.starts_with(state.canon_root) {
+                            state.out.push(canon);
+                        }
+                    }
+                }
+            } else if meta.is_dir() && state.dirs_visited < MAX_GLOB_DIRS {
+                state.dirs_visited += 1;
+                walk(&next, tail, depth + 1, state);
             }
             return;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        let mut children: Vec<PathBuf> = entries
+        let mut children: Vec<(PathBuf, std::fs::FileType)> = entries
             .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| glob_match_segment(head, &n.to_string_lossy()))
+            .filter_map(|e| {
+                let ft = e.file_type().ok()?;
+                let name = e.file_name();
+                glob_match_segment(head, &name.to_string_lossy()).then(|| (e.path(), ft))
             })
             .collect();
-        children.sort();
-        for child in children {
-            if out.len() >= MAX_GLOB_MATCHES {
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+        for (child, ft) in children {
+            if state.out.len() >= MAX_GLOB_MATCHES || state.dirs_visited >= MAX_GLOB_DIRS {
                 return;
             }
-            walk(&child, tail, out);
+            if tail.is_empty() {
+                if ft.is_file() {
+                    if let Ok(canon) = std::fs::canonicalize(&child) {
+                        if canon.starts_with(state.canon_root) {
+                            state.out.push(canon);
+                        }
+                    }
+                }
+            } else if ft.is_dir() {
+                state.dirs_visited += 1;
+                walk(&child, tail, depth + 1, state);
+            }
         }
     }
-    let start = if prefix.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        prefix
+
+    let mut state = WalkState {
+        canon_root,
+        dirs_visited: 0,
+        out: Vec::new(),
     };
-    walk(&start, &rest, &mut matches);
-    matches.sort();
-    matches.dedup();
-    matches
+    walk(base, segs, 0, &mut state);
+    state.out.sort();
+    state.out.dedup();
+    state.out
 }
 
-fn extract_local_reader_paths(
+/// Extract local reader specs confined to `protocol_dir`, keeping the literal
+/// base directory separate from raw SQL glob segments so folder names containing
+/// `[`, `*`, or `?` work without scanning parent directories, and rejecting any
+/// literal or glob path that escapes `protocol_dir`
+/// (`extract_and_stamp_confines_paths_to_protocol_dir`,
+/// `bracketed_protocol_dir_name_preserves_literal_and_glob_stamps`).
+fn extract_local_reader_specs(
     expanded_sql: &BTreeMap<StepId, String>,
     protocol_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut unique = std::collections::BTreeSet::new();
+) -> (Option<PathBuf>, Vec<ReaderSpec>) {
+    let Some(dir) = protocol_dir else {
+        return (None, Vec::new());
+    };
+    let Ok(canon_root) = std::fs::canonicalize(dir) else {
+        return (None, Vec::new());
+    };
+    let mut unique = BTreeSet::new();
     for sql in expanded_sql.values() {
         for stmt in extract_statement_assets(sql) {
             let StatementAssets::Parsed { consumed_files, .. } = stmt else {
@@ -301,42 +376,120 @@ fn extract_local_reader_paths(
                     continue;
                 }
                 let raw_path = Path::new(&raw);
-                let resolved = if raw_path.is_absolute() {
-                    raw_path.to_path_buf()
-                } else if let Some(dir) = protocol_dir {
-                    dir.join(raw_path)
+                if !has_glob_meta(&raw) {
+                    let candidate = if raw_path.is_absolute() {
+                        // Allow absolute paths that name either the raw or
+                        // canonical form of `protocol_dir`.
+                        if let Ok(rel) = raw_path.strip_prefix(dir) {
+                            canon_root.join(rel)
+                        } else {
+                            raw_path.to_path_buf()
+                        }
+                    } else {
+                        canon_root.join(raw_path)
+                    };
+                    if let Some(confined) = confined_to_root(&candidate, &canon_root) {
+                        unique.insert(ReaderSpec::Literal(confined));
+                    }
+                    continue;
+                }
+                // Glob path: keep `canon_root` literal and parse only the
+                // relative remainder's components for wildcards.
+                let rel_path: &Path = if raw_path.is_absolute() {
+                    if let Ok(rel) = raw_path.strip_prefix(&canon_root) {
+                        rel
+                    } else if let Ok(rel) = raw_path.strip_prefix(dir) {
+                        rel
+                    } else {
+                        continue;
+                    }
                 } else {
-                    raw_path.to_path_buf()
+                    raw_path
                 };
-                unique.insert(resolved);
+                let mut base = canon_root.clone();
+                let mut segs: Vec<String> = Vec::new();
+                let mut seen_glob = false;
+                let mut escaped = false;
+                for comp in rel_path.components() {
+                    match comp {
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            // Refuse `..` after a wildcard or climbing out of `canon_root`.
+                            if seen_glob || !base.pop() || !base.starts_with(&canon_root) {
+                                escaped = true;
+                                break;
+                            }
+                        }
+                        Component::Normal(seg) => {
+                            let s = seg.to_string_lossy();
+                            if !seen_glob && !has_glob_meta(&s) {
+                                base.push(seg);
+                            } else {
+                                seen_glob = true;
+                                segs.push(s.into_owned());
+                            }
+                        }
+                        Component::Prefix(_) | Component::RootDir => {
+                            escaped = true;
+                            break;
+                        }
+                    }
+                }
+                if escaped || segs.is_empty() {
+                    continue;
+                }
+                if let Some(confined_base) = confined_to_root(&base, &canon_root) {
+                    unique.insert(ReaderSpec::Glob {
+                        base: confined_base,
+                        segs,
+                    });
+                }
             }
         }
     }
-    unique.into_iter().collect()
+    (Some(canon_root), unique.into_iter().collect())
 }
 
-/// Stamp local files (including glob patterns) referenced by `read_*` calls in
-/// expanded CTEs so adding, removing, or editing a matched file without
-/// modifying the DuckDB file invalidates [`CteMeasureKey`]
+/// Stamp confined local files (including glob patterns) referenced by `read_*`
+/// calls in expanded CTEs so adding, removing, or editing a matched file
+/// without modifying the DuckDB file invalidates [`CteMeasureKey`]
 /// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`,
 /// `modifying_glob_files_read_by_cte_invalidates_measurement_cache`).
-fn stamp_reader_paths(paths: &[PathBuf]) -> BTreeMap<PathBuf, Option<(SystemTime, u64)>> {
+fn stamp_reader_specs(
+    canon_root: Option<&Path>,
+    specs: &[ReaderSpec],
+) -> BTreeMap<PathBuf, Option<(SystemTime, u64)>> {
+    let Some(canon_root) = canon_root else {
+        return BTreeMap::new();
+    };
     let mut stamps = BTreeMap::new();
-    for path in paths {
-        let s = path.to_string_lossy();
-        if has_glob_meta(&s) {
-            let matched = expand_local_glob(path);
-            if matched.is_empty() {
-                stamps.entry(path.clone()).or_insert(None);
-            } else {
-                for m in matched {
-                    stamps.entry(m.clone()).or_insert_with(|| file_stamp(&m));
+    for spec in specs {
+        match spec {
+            ReaderSpec::Literal(path) => {
+                let stamp = if path.exists() {
+                    std::fs::canonicalize(path)
+                        .ok()
+                        .filter(|c| c.starts_with(canon_root))
+                        .and_then(|c| file_stamp(&c))
+                } else {
+                    None
+                };
+                stamps.entry(path.clone()).or_insert(stamp);
+            }
+            ReaderSpec::Glob { base, segs } => {
+                let matched = expand_confined_glob(base, segs, canon_root);
+                if matched.is_empty() {
+                    let mut sentinel = base.clone();
+                    for seg in segs {
+                        sentinel.push(seg);
+                    }
+                    stamps.entry(sentinel).or_insert(None);
+                } else {
+                    for m in matched {
+                        stamps.entry(m.clone()).or_insert_with(|| file_stamp(&m));
+                    }
                 }
             }
-        } else {
-            stamps
-                .entry(path.clone())
-                .or_insert_with(|| file_stamp(path));
         }
     }
     stamps
@@ -398,10 +551,10 @@ impl MeridianApp {
             return;
         };
 
-        let cached_paths = self
+        let (canon_root, cached_specs) = self
             .cte_measure
-            .local_reader_paths(&expanded_sql, protocol_dir.as_deref());
-        let reader_file_stamps = stamp_reader_paths(cached_paths);
+            .local_reader_specs(&expanded_sql, protocol_dir.as_deref());
+        let reader_file_stamps = stamp_reader_specs(canon_root, cached_specs);
         let key = CteMeasureKey {
             protocol: self.protocol.doc.model.protocol.clone(),
             db_stamp: file_stamp(&db_path),
@@ -511,5 +664,144 @@ impl MeridianApp {
             self.protocol.doc.model.set_cte_measurements(measurements);
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "bf-cte-measure-unit-{}-{}-{n}",
+            std::process::id(),
+            label
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_expansion_ignores_symlink_cycles_and_stays_bounded() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("symlink-cycle");
+        let sub = dir.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("ok.parquet");
+        std::fs::write(&file, b"ok").unwrap();
+        // Create both a parent cycle and a self-cycle under the traversed tree.
+        symlink(&dir, sub.join("loop_parent")).unwrap();
+        symlink(&sub, sub.join("loop_self")).unwrap();
+
+        let canon_root = std::fs::canonicalize(&dir).unwrap();
+        let matched = expand_confined_glob(
+            &canon_root,
+            &["**".to_string(), "*.parquet".to_string()],
+            &canon_root,
+        );
+        assert_eq!(matched, vec![std::fs::canonicalize(&file).unwrap()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_and_stamp_confines_paths_to_protocol_dir() {
+        let root = temp_dir("confine");
+        let proto = root.join("proto");
+        let build = proto.join("build");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let inside_file = build.join("ok.parquet");
+        let outside_file = outside.join("secret.parquet");
+        std::fs::write(&inside_file, b"in").unwrap();
+        std::fs::write(&outside_file, b"out").unwrap();
+
+        let out_abs = outside_file.to_string_lossy().replace('\'', "''");
+        let out_glob = outside
+            .join("*.parquet")
+            .to_string_lossy()
+            .replace('\'', "''");
+        let mut expanded_sql = BTreeMap::new();
+        expanded_sql.insert(
+            "s".to_string(),
+            format!(
+                "CREATE TABLE t AS \
+                 WITH a AS (SELECT * FROM read_parquet('build/ok.parquet')), \
+                      b AS (SELECT * FROM read_parquet('../outside/secret.parquet')), \
+                      c AS (SELECT * FROM read_parquet('../outside/*.parquet')), \
+                      d AS (SELECT * FROM read_parquet('{out_abs}')), \
+                      e AS (SELECT * FROM read_parquet('{out_glob}')), \
+                      f AS (SELECT * FROM read_parquet('build/*/../outside/secret.parquet')) \
+                 SELECT * FROM a;"
+            ),
+        );
+
+        let (canon_root, specs) = extract_local_reader_specs(&expanded_sql, Some(&proto));
+        assert_eq!(specs.len(), 1, "only in-folder path kept: {specs:?}");
+        let stamps = stamp_reader_specs(canon_root.as_deref(), &specs);
+        let canon_inside = std::fs::canonicalize(&inside_file).unwrap();
+        assert_eq!(stamps.len(), 1);
+        assert!(stamps.get(&canon_inside).and_then(|s| *s).is_some());
+
+        // `protocol_dir = None` extracts and stamps nothing.
+        let (none_root, none_specs) = extract_local_reader_specs(&expanded_sql, None);
+        assert!(none_root.is_none());
+        assert!(none_specs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bracketed_protocol_dir_name_preserves_literal_and_glob_stamps() {
+        let root = temp_dir("brackets");
+        let proto = root.join("reports [2026]");
+        let build = proto.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let items = build.join("items.parquet");
+        let part1 = build.join("part_1.parquet");
+        std::fs::write(&items, b"one").unwrap();
+        std::fs::write(&part1, b"p1").unwrap();
+
+        let mut expanded_sql = BTreeMap::new();
+        expanded_sql.insert(
+            "s".to_string(),
+            "CREATE TABLE t AS \
+             WITH a AS (SELECT * FROM read_parquet('build/items.parquet')), \
+                  b AS (SELECT * FROM read_parquet('build/part_*.parquet')) \
+             SELECT * FROM a;"
+                .to_string(),
+        );
+
+        let (canon_root, specs) = extract_local_reader_specs(&expanded_sql, Some(&proto));
+        let stamps_before = stamp_reader_specs(canon_root.as_deref(), &specs);
+        let canon_items = std::fs::canonicalize(&items).unwrap();
+        let canon_part1 = std::fs::canonicalize(&part1).unwrap();
+        assert!(
+            stamps_before.get(&canon_items).and_then(|s| *s).is_some(),
+            "literal path inside bracketed dir must stamp: {stamps_before:?}"
+        );
+        assert!(
+            stamps_before.get(&canon_part1).and_then(|s| *s).is_some(),
+            "glob path inside bracketed dir must stamp: {stamps_before:?}"
+        );
+
+        // Edit the literal file and add a second glob-matched file; stamps change.
+        std::fs::write(&items, b"one-updated").unwrap();
+        let part2 = build.join("part_2.parquet");
+        std::fs::write(&part2, b"p2").unwrap();
+        let stamps_after = stamp_reader_specs(canon_root.as_deref(), &specs);
+        assert_ne!(stamps_before, stamps_after);
+        let canon_part2 = std::fs::canonicalize(&part2).unwrap();
+        assert!(stamps_after.get(&canon_part2).and_then(|s| *s).is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
