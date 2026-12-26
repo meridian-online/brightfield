@@ -293,12 +293,154 @@ fn names(read: &str, file: &str) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
     read == file
-        || read
-            .strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || read
-            .find(['*', '?', '['])
-            .is_some_and(|glob| !read[..glob].is_empty() && file.starts_with(&read[..glob]))
+        || (!folder.is_empty()
+            && (read == folder
+                || read
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'))))
+        || glob_matches_path(read, folder)
+}
+
+/// Whether the glob `pattern` matches `path`, segment by segment, supporting
+/// `*`, `?`, `[...]` classes, and `**` across folders.
+///
+/// Bare `*` or `**` literals (common in SQL such as `replace(x, '*', '')`) are
+/// not treated as file globs, and relative globs do not match absolute paths
+/// or remote URLs.
+fn glob_matches_path(pattern: &str, path: &str) -> bool {
+    if path.is_empty()
+        || !pattern.contains(['*', '?', '['])
+        || pattern.bytes().all(|b| b == b'*')
+        || pattern.starts_with('/') != path.starts_with('/')
+        || pattern.contains("://") != path.contains("://")
+    {
+        return false;
+    }
+    let pattern_parts: Vec<&str> = pattern.split('/').collect();
+    let path_parts: Vec<&str> = path.split('/').collect();
+    crate::share_protocol::glob_parts_match(&pattern_parts, &path_parts)
+}
+
+/// Candidate path and glob tokens from a shell `command:` string: unquoted and
+/// quoted words split on whitespace and shell operators, right-hand sides of
+/// `KEY=value` / `--flag=value` assignments, and tokens inside quoted nested
+/// scripts (such as `sh -c 'wc b.csv'` or `python3 -c "open('b.csv', 'r')"`).
+fn command_words(command: &str, out: &mut Vec<String>) {
+    command_words_depth(command, 0, out);
+}
+
+fn command_words_depth(command: &str, depth: usize, out: &mut Vec<String>) {
+    const MAX_DEPTH: usize = 2;
+    let mut chars = command.chars().peekable();
+    let mut word = String::new();
+    let mut quoted_segments: Vec<String> = Vec::new();
+    let mut in_word = false;
+
+    let flush = |word: &mut String,
+                 quoted_segments: &mut Vec<String>,
+                 in_word: &mut bool,
+                 out: &mut Vec<String>| {
+        if !*in_word {
+            return;
+        }
+        *in_word = false;
+        let full = std::mem::take(word);
+        if !full.is_empty() {
+            if let Some((lhs, rhs)) = full.split_once('=') {
+                if !lhs.is_empty() && !lhs.contains('/') && !rhs.is_empty() {
+                    out.push(rhs.to_string());
+                }
+            }
+            out.push(full.clone());
+        }
+        for seg in quoted_segments.drain(..) {
+            if !seg.is_empty() && seg != full {
+                if let Some((lhs, rhs)) = seg.split_once('=') {
+                    if !lhs.is_empty() && !lhs.contains('/') && !rhs.is_empty() {
+                        out.push(rhs.to_string());
+                    }
+                }
+                out.push(seg.clone());
+            }
+            if depth < MAX_DEPTH
+                && seg.chars().any(|c| {
+                    c.is_ascii_whitespace()
+                        || matches!(
+                            c,
+                            '\'' | '"' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`'
+                        )
+                })
+            {
+                command_words_depth(&seg, depth + 1, out);
+            }
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            // Shell comment at the start of a word runs to end of line.
+            '#' if !in_word => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            c if c.is_ascii_whitespace()
+                || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`') =>
+            {
+                flush(&mut word, &mut quoted_segments, &mut in_word, out);
+            }
+            '\'' => {
+                in_word = true;
+                let mut seg = String::new();
+                for next in chars.by_ref() {
+                    if next == '\'' {
+                        break;
+                    }
+                    seg.push(next);
+                }
+                word.push_str(&seg);
+                quoted_segments.push(seg);
+            }
+            '"' => {
+                in_word = true;
+                let mut seg = String::new();
+                while let Some(next) = chars.next() {
+                    if next == '"' {
+                        break;
+                    }
+                    if next == '\\' {
+                        if let Some(&escaped) = chars.peek() {
+                            if matches!(escaped, '"' | '\\' | '$' | '`' | '\n') {
+                                chars.next();
+                                if escaped != '\n' {
+                                    seg.push(escaped);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    seg.push(next);
+                }
+                word.push_str(&seg);
+                quoted_segments.push(seg);
+            }
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    if escaped != '\n' {
+                        in_word = true;
+                        word.push(escaped);
+                    }
+                }
+            }
+            _ => {
+                in_word = true;
+                word.push(ch);
+            }
+        }
+    }
+    flush(&mut word, &mut quoted_segments, &mut in_word, out);
 }
 
 /// The schemes of a store that keeps folders, where a listing's `from` names a
@@ -732,6 +874,9 @@ impl Without {
                 if let Some(value) = step.get(key) {
                     strings(value, &mut read);
                 }
+            }
+            if let Some(command) = step.get("command").and_then(Value::as_str) {
+                command_words(command, &mut read);
             }
             read.iter()
                 .any(|read| files.iter().any(|to| names(read, to)))
@@ -1370,7 +1515,8 @@ mod tests {
     fn a_step_that_depends_on_the_file_or_changes_its_table_is_left_out() {
         let dir = protocol(
             "steps:\n  - name: a\n    sql: models/a.sql\n  - name: b\n    sql: models/b.sql\n  \
-             - name: count\n    command: wc b.csv\n    depends_on: [b.csv]\n  - name: back\n    \
+             - name: count\n    command: wc b.csv\n  - name: dep\n    command: echo ok\n    \
+             depends_on: [b.csv]\n  - name: other\n    command: wc ab.csv\n  - name: back\n    \
              sql: models/back.sql\n  - name: more\n    sql: models/more.sql\n",
             &[
                 ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
@@ -1387,7 +1533,67 @@ mod tests {
             .expect("it writes files");
         assert_eq!(
             without.left_out,
-            BTreeSet::from(["b", "back", "count", "more"].map(String::from))
+            BTreeSet::from(["b", "back", "count", "dep", "more"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_step_reading_a_leading_wildcard_glob_over_an_unwritten_export_is_left_out() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: export\n    \
+             sql: models/export.sql\n  - name: glob_read\n    sql: models/glob_read.sql\n  \
+             - name: clean\n    sql: models/clean.sql\n",
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 'a1' AS s;"),
+                ("export.sql", "COPY a TO 'big.csv';"),
+                (
+                    "glob_read.sql",
+                    "CREATE OR REPLACE TABLE all_csv AS FROM read_csv('*.csv');",
+                ),
+                (
+                    "clean.sql",
+                    "CREATE OR REPLACE TABLE clean AS SELECT regexp_replace(s, '[^0-9]', '') \
+                     AS digits, replace(s, '*', '') AS plain FROM a;",
+                ),
+            ],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["export", "glob_read"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn a_command_hook_or_step_reading_an_unwritten_export_is_left_out() {
+        let dir = protocol(
+            "hooks:\n  on_init:\n    name: init_ok\n    command: echo ok\n  on_success:\n    \
+             name: check_csv\n    command: wc b.csv\nsteps:\n  - name: b\n    sql: models/b.sql\n  \
+             - name: redir\n    command: wc <b.csv\n  - name: flag\n    \
+             command: python3 check.py --input=b.csv\n  - name: nested\n    \
+             command: sh -c 'wc b.csv'\n  - name: py\n    \
+             command: python3 -c \"open('b.csv', 'r')\"\n  - name: glob_cmd\n    \
+             command: wc *.csv\n  - name: comment_only\n    \
+             command: |\n      # does not touch b.csv\n      echo ok\n  - name: awk_star\n    \
+             command: awk '{print $1 * 2}' other.txt\n  - name: regex_cmd\n    \
+             command: grep '[^0-9]' other.txt\n  - name: suffix_diff\n    \
+             command: wc b.csv.bak\n",
+            &[("b.sql", "COPY (SELECT 1 AS n) TO 'b.csv';")],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert!(
+            !without.manifest.contains("on_success"),
+            "{}",
+            without.manifest
+        );
+        assert!(without.manifest.contains("on_init"), "{}", without.manifest);
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(["b", "flag", "glob_cmd", "nested", "py", "redir"].map(String::from))
         );
     }
 
@@ -1679,7 +1885,18 @@ mod tests {
             ("out/parts/x.parquet", "out/parts", true),
             ("out/partsy", "out/parts", false),
             ("out/*.csv", "./out/a.csv", true),
+            ("out/*.csv", "out/a.parquet", false),
             ("in/*.csv", "out/a.csv", false),
+            ("*.csv", "big.csv", true),
+            ("*.csv", "out/big.csv", false),
+            ("**/*.csv", "big.csv", true),
+            ("**/*.csv", "out/big.csv", true),
+            ("**/*.csv", "/tmp/big.csv", false),
+            ("**/*.csv", "s3://bucket/big.csv", false),
+            ("big?.csv", "big1.csv", true),
+            ("[^0-9]", "big.csv", false),
+            ("*", "big.csv", false),
+            ("**", "big.csv", false),
         ] {
             assert_eq!(names(read, file), expected, "{read} {file}");
         }
