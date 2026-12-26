@@ -408,8 +408,9 @@ impl RegionJob {
     /// [`Self::run`], giving up between steps once `cancelled` is set. The
     /// reader's interrupt stops a query under way, and
     /// [`RegionReader::query_unless`] also checks `cancelled` between
-    /// `prepare` and execution so a run cancelled during `prepare` never
-    /// starts executing.
+    /// `prepare` and execution so a run cancelled during `prepare` skips
+    /// execution (`query_while_stops_between_prepare_and_execution` in
+    /// `crates/brightfield-engine/src/rows.rs`).
     fn run_unless(self, cancelled: &AtomicBool) -> Option<PlotRegions> {
         let stopped = || cancelled.load(Ordering::Acquire);
         let read = |sql: &str| -> Option<Vec<RecordBatch>> {
@@ -1059,8 +1060,10 @@ impl RegionsWorker {
 }
 
 impl Drop for RegionsWorker {
-    /// Stop every run and wait for its thread up to [`STOP_PATIENCE`], so no
-    /// run outlives the worker and remains inside DuckDB at process exit.
+    /// Stop active runs and wait for tracked threads up to [`STOP_PATIENCE`],
+    /// so runs finish and join before the worker drops
+    /// (`dropping_worker_joins_in_flight_duckdb_region_runs` in
+    /// `tests/regions_overlay.rs`).
     ///
     /// A run still going after `STOP_PATIENCE` is left to finish alone
     /// rather than hang the window forever on an uninterruptible read. That is
