@@ -276,6 +276,7 @@ mod palette_words;
 mod paste_a_table;
 mod plot_frame;
 mod point_map_kind;
+mod possible_copies;
 mod predicate_readout;
 mod preferences;
 mod preview_connections;

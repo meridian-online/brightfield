@@ -811,6 +811,7 @@ impl MeridianApp {
             .doc
             .open_for_reload(agent_protocol_inputs(&dir), true);
         self.say_reading_refused();
+        self.say_possible_copies();
         let same_run =
             self.protocol.doc.model.run().map(|r| r.run_id.as_str()) == previous_run_id.as_deref();
         if same_run {

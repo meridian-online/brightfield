@@ -1911,6 +1911,7 @@ fn run_record(outcome: Outcome) -> RunView {
         params: Vec::new(),
         param_sources: std::collections::BTreeMap::new(),
         checks: brightfield_protocol::contract::ChecksSummary::default(),
+        possible_copies: Vec::new(),
     }
 }
 
