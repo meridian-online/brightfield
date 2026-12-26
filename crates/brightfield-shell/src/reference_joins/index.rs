@@ -574,7 +574,10 @@ impl IndexStore {
         // Send `If-None-Match` when a valid cached index is on disk so an
         // orphaned `etag.txt` cannot elicit a 304 and leave Brightfield on the
         // bundled offline seed (`preferences_online_switch_refreshes_with_etag_persists_and_honours_offline_only`).
-        let has_valid_cache = self.load_initial().1 == IndexSource::Cached;
+        let has_valid_cache = std::fs::read(self.cache_path())
+            .ok()
+            .and_then(|bytes| ReferenceIndex::from_gzip_bytes(&bytes).ok())
+            .is_some();
         let etag = if has_valid_cache {
             std::fs::read_to_string(self.etag_path())
                 .ok()

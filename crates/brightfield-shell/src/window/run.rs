@@ -847,7 +847,7 @@ impl MeridianApp {
             || self.asset_run_here()
             || self.secret_run_here()
             || self
-                .open_protocol_dir()
+                .active_reference_protocol_dir()
                 .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir))
     }
 

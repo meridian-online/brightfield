@@ -1534,6 +1534,21 @@ impl MeridianApp {
         ctx: &egui::Context,
         target: &brightfield_render::model_scene::Selection,
     ) -> bool {
+        if matches!(
+            target,
+            brightfield_render::model_scene::Selection::Relationship(_)
+        ) && self
+            .model
+            .as_ref()
+            .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return false;
+        }
         let Some(mut model) = self.model.take() else {
             return false;
         };

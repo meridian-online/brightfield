@@ -2404,6 +2404,14 @@ impl MeridianApp {
                     self.open_model_in_grid(ctx, &Selection::Relationship(relationship.clone()));
                 }
                 JoinWorkbenchAction::ConfirmSchemaBreakingApply => {
+                    if self.reference_joins.preview_runs_in(&dir) {
+                        self.toasts.push(Toast::new(
+                            Severity::Info,
+                            "Wait for the reference-join preview to finish, then try again.",
+                        ));
+                        ctx.request_repaint();
+                        return;
+                    }
                     if let Some(pending) = self.join_workbench.pending_model_rewrite.take() {
                         let runner = self
                             .runner
@@ -2471,6 +2479,19 @@ impl MeridianApp {
     }
 
     fn apply_model_drop_confirm_choice(&mut self, ctx: &egui::Context, choice: DropConfirmChoice) {
+        if !matches!(choice, DropConfirmChoice::Cancel)
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let Some(confirm) = self.join_workbench.pending_drop_confirm.take() else {
             return;
         };
@@ -2576,6 +2597,18 @@ impl MeridianApp {
     }
 
     fn persist_model_join_workbench_edit(&mut self, ctx: &egui::Context, rel_name: &str) {
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|m| self.reference_joins.preview_runs_in(&m.doc.protocol.dir))
+        {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let Some(state) = self.join_workbench.state.as_ref() else {
             return;
         };
@@ -3183,6 +3216,14 @@ impl MeridianApp {
         else {
             return;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let (cfg, next_initial_cfg) = match self.join_workbench.state.as_ref() {
             Some(state) => (
                 build_commit_config(state, Some(step_name.clone())),

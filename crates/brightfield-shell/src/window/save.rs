@@ -163,9 +163,12 @@ impl MeridianApp {
     /// Refuse a Save while sources are being added, whose worker is rewriting the files a Save
     /// writes, and say so. Answers why, when it refused.
     pub(super) fn refuse_save_while_adding(&mut self, ctx: &egui::Context) -> Option<String> {
-        let dir = self.open_protocol_dir()?;
-        let adding = self.adding_to(&dir);
-        let ref_preview = self.reference_joins.preview_runs_in(&dir);
+        let adding = self
+            .open_protocol_dir()
+            .is_some_and(|dir| self.adding_to(&dir));
+        let ref_preview = self
+            .active_reference_protocol_dir()
+            .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir));
         if !adding && !ref_preview {
             return None;
         }
