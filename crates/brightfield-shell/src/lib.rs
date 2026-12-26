@@ -145,6 +145,7 @@ pub mod clip;
 pub mod column_explorer;
 pub mod column_format;
 pub mod column_header;
+pub mod column_mark;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
