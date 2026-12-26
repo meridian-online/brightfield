@@ -379,17 +379,12 @@ vocab_enum! {
 vocab_enum! {
     /// Known input widget kinds (the `input:` discriminator).
     pub enum InputKind {
-        // Wired end-to-end (2026-07-17): a hosted MenuElement drives
-        // its param via commit_menu → propagate_param → re-render, with radio
-        // and checkbox as `style:` presentations of menu (options-bag key — NO
-        // new vocabulary; `input: radio`/`input: checkbox` stay UnknownName).
+        // Drawn on the chart page via `brightfield_shell::inputs` over
+        // `brightfield_model::inputs::{menu, search, slider, table}`.
         Menu => ("menu", Implemented),
-        Search => ("search", Unimplemented),
-        // Wired end-to-end (2026-07-03): a hosted SliderElement drives
-        // its param via commit_slider → propagate_param → re-render. Search/
-        // Table remain Unimplemented (no widget yet).
+        Search => ("search", Implemented),
         Slider => ("slider", Implemented),
-        Table => ("table", Unimplemented),
+        Table => ("table", Implemented),
     }
 }
 
@@ -1129,25 +1124,22 @@ mod tests {
         }
     }
 
-    /// Input-widget status (recorded 2026-07-03; updated 2026-07-17).
-    /// `InputKind::Slider` is Implemented (a hosted SliderElement drives its
-    /// param through commit_slider → propagate_param → re-render) AND
-    /// `InputKind::Menu` is Implemented (a hosted MenuElement
-    /// drives its param through commit_menu → propagate_param → re-render,
-    /// radio/checkbox riding as `style:` presentations). Search/Table stay
-    /// Unimplemented — and keep warning honestly at parse.
+    /// Input-widget status: `Menu`, `Search`, `Slider`, and `Table` are
+    /// implemented and drawn on the chart page.
     #[test]
     fn input_kind_slider_implemented_when_wired() {
-        assert_eq!(
-            InputKind::Slider.status(),
-            ImplStatus::Implemented,
-            "Slider is wired end-to-end — re-promoted"
-        );
-        assert_eq!(
-            InputKind::Menu.status(),
-            ImplStatus::Implemented,
-            "Menu is wired end-to-end — promoted"
-        );
+        for kind in [
+            InputKind::Menu,
+            InputKind::Search,
+            InputKind::Slider,
+            InputKind::Table,
+        ] {
+            assert_eq!(
+                kind.status(),
+                ImplStatus::Implemented,
+                "{kind:?} is wired end-to-end"
+            );
+        }
         let implemented: Vec<InputKind> = InputKind::all()
             .iter()
             .copied()
@@ -1155,8 +1147,13 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            vec![InputKind::Menu, InputKind::Slider],
-            "exactly Menu + Slider are implemented; Search/Table remain Unimplemented"
+            vec![
+                InputKind::Menu,
+                InputKind::Search,
+                InputKind::Slider,
+                InputKind::Table,
+            ],
+            "all four input kinds are implemented"
         );
     }
 

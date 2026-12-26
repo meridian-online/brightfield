@@ -5,7 +5,7 @@ use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::emit::{
     collect_marks, emit_rows_query, rows_source, selection_node, RowsAudience,
 };
-use brightfield_sql::ir::{Predicate, SelectionPredicate};
+use brightfield_sql::ir::{Predicate, ScalarValue, SelectionPredicate};
 use brightfield_sql::lower::compile_selection;
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
@@ -17,6 +17,228 @@ use super::{
     collect_column_refs, condition_has_star, escape_ident, gate_condition, gate_order,
     ordered_window_sql, serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
 };
+
+/// Parameters for [`Session::table_input_page`].
+#[derive(Debug, Clone, Copy)]
+pub struct TableInputQuery<'a> {
+    /// Table name or `$param` reference from `from:`.
+    pub source_name: &'a str,
+    /// Optional explicit column projection (`None` = `SELECT *`).
+    pub columns: Option<&'a [String]>,
+    /// Optional `filterBy:` selection name.
+    pub filter_by: Option<&'a str>,
+    /// Input's contributor path for crossfilter self-exclusion.
+    pub self_source: &'a str,
+    /// Optional `(column, descending)` sort order.
+    pub sort: Option<(&'a str, bool)>,
+    /// Starting row offset for this batch.
+    pub offset: usize,
+    /// Maximum rows to return in this batch.
+    pub limit: usize,
+}
+
+/// Column metadata for one column of an `input: table` page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableInputColumn {
+    /// Source column name.
+    pub name: String,
+    /// `true` for numeric Arrow types (default right-aligned in Mosaic tables).
+    pub is_numeric: bool,
+}
+
+/// One loaded row of an `input: table` page, carrying both display strings and
+/// typed SQL scalars for `PointSet` selection clauses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableInputRow {
+    /// Formatted cell text for each displayed column.
+    pub cells: Vec<String>,
+    /// Typed scalar value (or `None` for SQL `NULL`) for each displayed column.
+    pub values: Vec<Option<ScalarValue>>,
+}
+
+/// One paged batch of rows queried for an `input: table` widget.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableInputPage {
+    /// Column metadata in display order.
+    pub columns: Vec<TableInputColumn>,
+    /// Total filtered row count in DuckDB across batches.
+    pub total_rows: usize,
+    /// Rows in this batch (`offset..offset+rows.len()`).
+    pub rows: Vec<TableInputRow>,
+}
+
+/// Read one Arrow cell as `(display_text, Option<ScalarValue>)` for `input: table`.
+fn table_cell_at(
+    array: &dyn duckdb::arrow::array::Array,
+    row: usize,
+) -> (String, Option<ScalarValue>) {
+    use duckdb::arrow::array::{
+        BooleanArray, Decimal128Array, Float32Array, Float64Array, Int16Array, Int32Array,
+        Int64Array, Int8Array, LargeStringArray, StringArray, StringViewArray,
+        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+        TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    };
+    use duckdb::arrow::datatypes::{DataType, TimeUnit};
+
+    if array.is_null(row) {
+        return (String::new(), None);
+    }
+    let any = array.as_any();
+    match array.data_type() {
+        DataType::Utf8 => {
+            let s = any
+                .downcast_ref::<StringArray>()
+                .map(|a| a.value(row).to_string())
+                .unwrap_or_default();
+            (s.clone(), Some(ScalarValue::Text(s)))
+        }
+        DataType::LargeUtf8 => {
+            let s = any
+                .downcast_ref::<LargeStringArray>()
+                .map(|a| a.value(row).to_string())
+                .unwrap_or_default();
+            (s.clone(), Some(ScalarValue::Text(s)))
+        }
+        DataType::Utf8View => {
+            let s = any
+                .downcast_ref::<StringViewArray>()
+                .map(|a| a.value(row).to_string())
+                .unwrap_or_default();
+            (s.clone(), Some(ScalarValue::Text(s)))
+        }
+        DataType::Boolean => {
+            let b = any
+                .downcast_ref::<BooleanArray>()
+                .is_some_and(|a| a.value(row));
+            (b.to_string(), Some(ScalarValue::Bool(b)))
+        }
+        DataType::Int8 => {
+            let v = i64::from(any.downcast_ref::<Int8Array>().map_or(0, |a| a.value(row)));
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::Int16 => {
+            let v = i64::from(any.downcast_ref::<Int16Array>().map_or(0, |a| a.value(row)));
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::Int32 => {
+            let v = i64::from(any.downcast_ref::<Int32Array>().map_or(0, |a| a.value(row)));
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::Int64 => {
+            let v = any.downcast_ref::<Int64Array>().map_or(0, |a| a.value(row));
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::UInt8 => {
+            let v = i64::from(any.downcast_ref::<UInt8Array>().map_or(0, |a| a.value(row)));
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::UInt16 => {
+            let v = i64::from(
+                any.downcast_ref::<UInt16Array>()
+                    .map_or(0, |a| a.value(row)),
+            );
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::UInt32 => {
+            let v = i64::from(
+                any.downcast_ref::<UInt32Array>()
+                    .map_or(0, |a| a.value(row)),
+            );
+            (v.to_string(), Some(ScalarValue::Int(v)))
+        }
+        DataType::UInt64 => {
+            let raw = any
+                .downcast_ref::<UInt64Array>()
+                .map_or(0, |a| a.value(row));
+            let scalar = i64::try_from(raw)
+                .map(ScalarValue::Int)
+                .unwrap_or(ScalarValue::Float(raw as f64));
+            (raw.to_string(), Some(scalar))
+        }
+        DataType::Float32 => {
+            let v = f64::from(
+                any.downcast_ref::<Float32Array>()
+                    .map_or(0.0, |a| a.value(row)),
+            );
+            (format_table_float(v), Some(ScalarValue::Float(v)))
+        }
+        DataType::Float64 => {
+            let v = any
+                .downcast_ref::<Float64Array>()
+                .map_or(0.0, |a| a.value(row));
+            (format_table_float(v), Some(ScalarValue::Float(v)))
+        }
+        DataType::Decimal128(_, scale) => {
+            let raw = any
+                .downcast_ref::<Decimal128Array>()
+                .map_or(0, |a| a.value(row));
+            let v = (raw as f64) / 10_f64.powi(i32::from(*scale));
+            (format_table_float(v), Some(ScalarValue::Float(v)))
+        }
+        DataType::Date32 | DataType::Date64 => {
+            let text =
+                duckdb::arrow::util::display::array_value_to_string(array, row).unwrap_or_default();
+            (text.clone(), Some(ScalarValue::Text(text)))
+        }
+        DataType::Timestamp(unit, tz) => {
+            let us = match unit {
+                TimeUnit::Second => any
+                    .downcast_ref::<TimestampSecondArray>()
+                    .map_or(0, |a| a.value(row))
+                    .saturating_mul(1_000_000),
+                TimeUnit::Millisecond => any
+                    .downcast_ref::<TimestampMillisecondArray>()
+                    .map_or(0, |a| a.value(row))
+                    .saturating_mul(1_000),
+                TimeUnit::Microsecond => any
+                    .downcast_ref::<TimestampMicrosecondArray>()
+                    .map_or(0, |a| a.value(row)),
+                TimeUnit::Nanosecond => {
+                    any.downcast_ref::<TimestampNanosecondArray>()
+                        .map_or(0, |a| a.value(row))
+                        / 1_000
+                }
+            };
+            let text =
+                duckdb::arrow::util::display::array_value_to_string(array, row).unwrap_or_default();
+            let scalar = if tz.is_some() {
+                ScalarValue::TimestampTzMicros(us)
+            } else {
+                ScalarValue::TimestampMicros(us)
+            };
+            (text, Some(scalar))
+        }
+        _ => {
+            let s =
+                duckdb::arrow::util::display::array_value_to_string(array, row).unwrap_or_default();
+            (s.clone(), Some(ScalarValue::Text(s)))
+        }
+    }
+}
+
+fn format_table_float(v: f64) -> String {
+    if !v.is_finite() {
+        return v.to_string();
+    }
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn is_numeric_arrow_type(dt: &duckdb::arrow::datatypes::DataType) -> bool {
+    use duckdb::arrow::datatypes::DataType;
+    dt.is_integer()
+        || matches!(
+            dt,
+            DataType::Float16
+                | DataType::Float32
+                | DataType::Float64
+                | DataType::Decimal128(_, _)
+                | DataType::Decimal256(_, _)
+        )
+}
 
 /// The ordered distinct values of a source column, resolved for a
 /// data-derived input widget's options. Produced by
@@ -1350,6 +1572,124 @@ impl Session {
             }
         }
         Ok(None)
+    }
+
+    /// Query a paged batch of rows and total count for an `input: table` widget,
+    /// honouring `filter_by` (sparing `self_source` under crossfilter), column
+    /// selection, optional sorting, and `LIMIT`/`OFFSET`.
+    pub fn table_input_page(
+        &self,
+        query: &TableInputQuery<'_>,
+    ) -> Result<TableInputPage, EngineError> {
+        use duckdb::arrow::array::Int64Array;
+        let TableInputQuery {
+            source_name,
+            columns,
+            filter_by,
+            self_source,
+            sort,
+            offset,
+            limit,
+        } = *query;
+        let resolved_source = self.resolve_source_table(source_name);
+        let fail = |reason: String| EngineError::DistinctFailed {
+            source_name: resolved_source.to_string(),
+            column: columns
+                .and_then(|c| c.first())
+                .cloned()
+                .unwrap_or_else(|| "*".to_string()),
+            reason,
+        };
+        let src = escape_ident(resolved_source);
+        let filter_sql = self.compiled_filter_sql(filter_by, self_source);
+        let where_frag = match filter_sql {
+            Some(ref pred) => format!(" WHERE ({pred})"),
+            None => String::new(),
+        };
+
+        // 1. Filtered total row count.
+        let count_sql = format!("SELECT CAST(count(*) AS BIGINT) FROM \"{src}\"{where_frag}");
+        let count_batches = self
+            .query_arrow_raw(&count_sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let total_rows = count_batches
+            .first()
+            .filter(|b| b.num_rows() > 0)
+            .and_then(|b| b.column(0).as_any().downcast_ref::<Int64Array>())
+            .map_or(0, |a| usize::try_from(a.value(0).max(0)).unwrap_or(0));
+
+        // 2. Projection and optional sort.
+        let projection = match columns {
+            Some(cols) if !cols.is_empty() => cols
+                .iter()
+                .map(|c| format!("\"{}\"", escape_ident(c)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => "*".to_string(),
+        };
+        let order_frag = match sort {
+            Some((col, desc)) => {
+                let dir = if desc { "DESC" } else { "ASC" };
+                format!(" ORDER BY \"{}\" {dir}", escape_ident(col))
+            }
+            None => String::new(),
+        };
+        let data_sql = format!(
+            "SELECT {projection} FROM \"{src}\"{where_frag}{order_frag} LIMIT {limit} OFFSET {offset}"
+        );
+        let batches = self
+            .query_arrow_raw(&data_sql)
+            .map_err(|e| fail(e.to_string()))?;
+
+        // Extract schema from the first batch, or fall back to a LIMIT 0 probe
+        // when the filtered table is empty so headers still render.
+        let schema_batch = if let Some(first) = batches.first() {
+            Some(first.schema())
+        } else {
+            let probe_sql = format!("SELECT {projection} FROM \"{src}\" LIMIT 0");
+            self.query_arrow_raw(&probe_sql)
+                .ok()
+                .and_then(|bs| bs.first().map(RecordBatch::schema))
+        };
+        let cols_meta: Vec<TableInputColumn> = match schema_batch {
+            Some(schema) => schema
+                .fields()
+                .iter()
+                .map(|f| TableInputColumn {
+                    name: f.name().clone(),
+                    is_numeric: is_numeric_arrow_type(f.data_type()),
+                })
+                .collect(),
+            None => columns
+                .unwrap_or(&[])
+                .iter()
+                .map(|name| TableInputColumn {
+                    name: name.clone(),
+                    is_numeric: false,
+                })
+                .collect(),
+        };
+
+        let mut rows = Vec::new();
+        for batch in &batches {
+            let ncols = batch.num_columns();
+            for r in 0..batch.num_rows() {
+                let mut cells = Vec::with_capacity(ncols);
+                let mut values = Vec::with_capacity(ncols);
+                for c in 0..ncols {
+                    let (text, scalar) = table_cell_at(batch.column(c).as_ref(), r);
+                    cells.push(text);
+                    values.push(scalar);
+                }
+                rows.push(TableInputRow { cells, values });
+            }
+        }
+
+        Ok(TableInputPage {
+            columns: cols_meta,
+            total_rows,
+            rows,
+        })
     }
 
     pub fn distinct_values(

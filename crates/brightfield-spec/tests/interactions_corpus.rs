@@ -14,9 +14,6 @@ use brightfield_spec::{parse_spec_path, NameSurface, ParseWarning};
 /// What is still not answered: the name warned of, and the file it is allowed
 /// in, or `None` for any.
 const ALLOWED: &[(&str, Option<&str>)] = &[
-    // Inputs.
-    ("search", None),
-    ("table", None),
     // Legends.
     ("opacity", None),
     ("symbol", None),

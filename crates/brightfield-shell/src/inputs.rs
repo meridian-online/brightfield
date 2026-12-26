@@ -8,7 +8,9 @@
 //! `ChartDoc::composed.params` / `intervals` with the controls rail.
 
 use brightfield_model::inputs::menu::PageMenuModel;
+use brightfield_model::inputs::search::PageSearchModel;
 use brightfield_model::inputs::slider::PageSliderModel;
+use brightfield_model::inputs::table::PageTableModel;
 use brightfield_model::inputs::InputAction;
 use brightfield_spec::layout::collect_input_nodes;
 use brightfield_spec::vocab::InputKind;
@@ -19,15 +21,25 @@ use crate::app::ChartDoc;
 use crate::design::Mode;
 
 pub mod menu;
+pub mod search;
 pub mod slider;
+pub mod table;
 
-/// Live state for all composition-level inputs drawn on one chart page.
+/// Live state for composition-level inputs drawn on one chart page.
 #[derive(Default)]
 pub struct PageInputsState {
     /// `input: menu` models, keyed by component path (e.g. `root/vconcat[0]/hconcat[0]`).
     pub menus: IndexMap<String, PageMenuModel>,
     /// `input: slider` models, keyed by component path.
     pub sliders: IndexMap<String, PageSliderModel>,
+    /// `input: search` models, keyed by component path.
+    pub searches: IndexMap<String, PageSearchModel>,
+    /// `input: table` models, keyed by component path.
+    pub tables: IndexMap<String, PageTableModel>,
+    /// Per-table screen geometry recorded on the last frame (keyed by path).
+    pub table_rects: IndexMap<String, table::TableDrawnRects>,
+    /// Last frame's hovered row per table (for pointer-stillness gating).
+    table_hover_seen: IndexMap<String, Option<usize>>,
     /// Screen-space rects drawn this frame for hit-testing (`(contributor_key, rect)`).
     /// Cleared at the start of `draw_page_inputs`.
     pub rects: Vec<(String, egui::Rect)>,
@@ -41,10 +53,14 @@ pub struct PageInputsState {
 }
 
 impl PageInputsState {
-    /// Reset all input state on document swap or live-session replacement.
+    /// Reset input state on document swap or live-session replacement.
     pub fn clear(&mut self) {
         self.menus.clear();
         self.sliders.clear();
+        self.searches.clear();
+        self.tables.clear();
+        self.table_rects.clear();
+        self.table_hover_seen.clear();
         self.rects.clear();
         self.built = false;
         self.last_generation = None;
@@ -54,6 +70,7 @@ impl PageInputsState {
     /// Clear per-frame hit rects at the start of a frame.
     pub fn begin_frame(&mut self) {
         self.rects.clear();
+        self.table_rects.clear();
         self.dragging = false;
     }
 
@@ -63,15 +80,14 @@ impl PageInputsState {
         self.rects.iter().any(|(_, rect)| rect.contains(pos))
     }
 
-    /// Look up the screen rect drawn this frame for the input at `path` (or
-    /// matching contributor key).
+    /// Look up the screen rect drawn this frame for the input at `key`.
     #[must_use]
     pub fn rect_for(&self, key: &str) -> Option<egui::Rect> {
         self.rects.iter().find(|(k, _)| k == key).map(|(_, r)| *r)
     }
 }
 
-/// Ensure all page-input models exist for `doc`'s live spec and are refreshed
+/// Ensure page-input models exist for `doc`'s live spec and are refreshed
 /// against the live session whenever the document loads or selections change.
 pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
     let mut state = std::mem::take(&mut doc.page_inputs);
@@ -83,6 +99,9 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             if needs_build {
                 state.menus.clear();
                 state.sliders.clear();
+                state.searches.clear();
+                state.tables.clear();
+                state.table_hover_seen.clear();
                 let spec = live.spec();
                 for (path, input) in collect_input_nodes(spec) {
                     match input.kind {
@@ -96,7 +115,16 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                                 state.sliders.insert(path, model);
                             }
                         }
-                        InputKind::Search | InputKind::Table => {}
+                        InputKind::Search => {
+                            if let Some(model) = PageSearchModel::from_input(spec, &path, input) {
+                                state.searches.insert(path, model);
+                            }
+                        }
+                        InputKind::Table => {
+                            if let Some(model) = PageTableModel::from_input(spec, &path, input) {
+                                state.tables.insert(path, model);
+                            }
+                        }
                     }
                 }
                 state.built = true;
@@ -113,6 +141,18 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                     let _ = model.refresh(session);
                 }
             }
+            for model in state.searches.values_mut() {
+                if needs_build || model.filter_by.is_some() {
+                    let _ = model.refresh(session);
+                }
+                model.sync_from_session(session);
+            }
+            for model in state.tables.values_mut() {
+                if needs_build || model.filter_by.is_some() {
+                    let _ = model.refresh(session);
+                }
+                model.sync_from_session(session);
+            }
             state.last_generation = Some(generation);
         }
     }
@@ -120,7 +160,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
 }
 
 /// Draw the placed page inputs over `page_rect`, returning `true` when an
-/// interaction or pending coalesced drag requests a repaint.
+/// interaction or pending coalesced update requests a repaint.
 pub(crate) fn draw_page_inputs(
     doc: &mut ChartDoc,
     ui: &mut egui::Ui,
@@ -141,14 +181,16 @@ pub(crate) fn draw_page_inputs(
     let intervals = doc.composed.intervals.clone();
     let mut actions: Vec<InputAction> = Vec::new();
     let mut slider_drags: Vec<(String, f64)> = Vec::new();
+    let mut table_sorts: Vec<(String, String, bool)> = Vec::new();
+    let mut table_load_more: Vec<String> = Vec::new();
     let mut dragging = false;
+    let mut repaint = false;
 
     for item in &placed {
         let screen_rect = egui::Rect::from_min_size(
             page_rect.min + egui::vec2(item.rect.x as f32, item.rect.y as f32),
             egui::vec2(item.rect.width as f32, item.rect.height as f32),
         );
-        // Never draw or register hit rects for inputs clipped wholly off-screen.
         let visible = screen_rect.intersect(clip);
         if visible.width() < 2.0 || visible.height() < 2.0 {
             continue;
@@ -159,7 +201,7 @@ pub(crate) fn draw_page_inputs(
             let (drawn_rect, maybe_action) = menu::draw_menu(ui, screen_rect, clip, model, mode);
             let hit_rect = drawn_rect.intersect(clip);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
-                doc.page_inputs.rects.push((key.clone(), hit_rect));
+                doc.page_inputs.rects.push((key, hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));
                 let label = model
                     .label
@@ -183,7 +225,6 @@ pub(crate) fn draw_page_inputs(
             let current = if is_selection {
                 doc.interval_drags.shown(&key, model.value)
             } else {
-                // Keep scalar param slider synced with the live param value.
                 if let Some(brightfield_model::inputs::InputTarget::Param(ref name)) = model.target
                 {
                     if let Some(p) = doc.composed.params.iter().find(|p| p.name == *name) {
@@ -212,6 +253,77 @@ pub(crate) fn draw_page_inputs(
                     actions.push(action);
                 }
             }
+            continue;
+        }
+
+        if let Some(model) = doc.page_inputs.searches.get_mut(&item.path) {
+            let key = model.contributor.0.clone();
+            let outcome = search::draw_search(ui, screen_rect, clip, model, mode);
+            let hit_rect = outcome.rect.intersect(clip);
+            if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
+                doc.page_inputs.rects.push((key, hit_rect));
+                doc.page_inputs.rects.push((item.path.clone(), hit_rect));
+                let label = model.label.as_deref().unwrap_or("Search");
+                doc.controls
+                    .push(chrome::NamedControl::labelled(hit_rect, label));
+            }
+            if outcome.changed || model.has_pending() {
+                if let Some(action) = model.take_pending_action() {
+                    actions.push(action);
+                }
+            }
+            continue;
+        }
+
+        if let Some(model) = doc.page_inputs.tables.get_mut(&item.path) {
+            let key = model.contributor.0.clone();
+            let outcome = table::draw_table(ui, screen_rect, clip, model, mode);
+            if let Some(hit_rect) = outcome.drawn.rect {
+                if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
+                    doc.page_inputs.rects.push((key, hit_rect));
+                    doc.page_inputs.rects.push((item.path.clone(), hit_rect));
+                    doc.controls
+                        .push(chrome::NamedControl::labelled(hit_rect, &model.from));
+                }
+            }
+            doc.page_inputs
+                .table_rects
+                .insert(item.path.clone(), outcome.drawn);
+
+            if let Some((col, reset)) = outcome.sort_click {
+                table_sorts.push((item.path.clone(), col, reset));
+            }
+            if outcome.wants_more {
+                table_load_more.push(item.path.clone());
+            }
+
+            // Pointer-stillness gate for table row hover: moving onto a new row
+            // records it and asks for one frame; resting on the same row on the
+            // next frame publishes; leaving the table body clears immediately.
+            let prev = doc
+                .page_inputs
+                .table_hover_seen
+                .get(&item.path)
+                .copied()
+                .flatten();
+            doc.page_inputs
+                .table_hover_seen
+                .insert(item.path.clone(), outcome.hovered_row);
+            match outcome.hovered_row {
+                None => {
+                    if let Some(action) = model.hover_action(None) {
+                        actions.push(action);
+                    }
+                }
+                Some(row_idx) if prev != Some(row_idx) => {
+                    repaint = true;
+                }
+                Some(row_idx) => {
+                    if let Some(action) = model.hover_action(Some(row_idx)) {
+                        actions.push(action);
+                    }
+                }
+            }
         }
     }
 
@@ -220,15 +332,35 @@ pub(crate) fn draw_page_inputs(
         doc.set_input_dragging(true);
     }
 
-    let mut repaint = false;
+    // Apply table header sorts and incremental scroll batch loads against the session.
+    if !table_sorts.is_empty() || !table_load_more.is_empty() {
+        let mut state = std::mem::take(&mut doc.page_inputs);
+        if let Some(live) = doc.live_dashboard() {
+            let session = live.session();
+            for (path, col, reset) in table_sorts {
+                if let Some(model) = state.tables.get_mut(&path) {
+                    if model.toggle_sort(&col, reset, session).is_ok() {
+                        repaint = true;
+                    }
+                }
+            }
+            for path in table_load_more {
+                if let Some(model) = state.tables.get_mut(&path) {
+                    if matches!(model.load_more(session), Ok(true)) {
+                        repaint = true;
+                    }
+                }
+            }
+        }
+        doc.page_inputs = state;
+    }
+
     for action in actions {
         if doc.apply_input_action(action) {
             repaint = true;
         }
     }
 
-    // Coalesce selection slider drags through the shared `IntervalDrags` machine
-    // so page sliders and controls-rail sliders behave identically.
     for (key, value) in slider_drags {
         if let Some(ctrl) = intervals.iter().find(|c| c.key() == key) {
             doc.note_interval_drag(ctrl, value);

@@ -10,7 +10,9 @@ use brightfield_spec::ast::{Input, ParamNode, ParamRef, Spec, SpecValue, ValueOr
 use brightfield_sql::ir::{Predicate, ScalarValue};
 
 pub mod menu;
+pub mod search;
 pub mod slider;
+pub mod table;
 
 /// What an input widget writes when the user interacts with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
