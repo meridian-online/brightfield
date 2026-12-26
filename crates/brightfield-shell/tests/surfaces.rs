@@ -1467,13 +1467,11 @@ fn every_modal_backdrop_is_exactly_the_scrim_token_over_the_page() {
             let mut first = None;
             for y in 0..shot.open.height() {
                 for x in 0..shot.open.width() {
-                    #[allow(clippy::cast_precision_loss)]
                     if keep_out.contains(egui::pos2(x as f32, y as f32)) {
                         continue;
                     }
                     let was = shot.closed.get_pixel(x, y);
                     let now = shot.open.get_pixel(x, y);
-                    #[allow(clippy::cast_precision_loss)]
                     if hint.is_some_and(|rect| rect.contains(egui::pos2(x as f32, y as f32))) {
                         if now.0 != was.0 {
                             hint_ink += 1;

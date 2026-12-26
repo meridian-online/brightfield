@@ -141,7 +141,6 @@ impl Window {
         let l = &self.app.chart_doc().composed.plots[index].layout;
         let x = l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fraction;
         let y = (l.plot_y_start() + l.plot_y_end()) / 2.0;
-        #[allow(clippy::cast_possible_truncation)]
         egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32)
     }
 
@@ -617,7 +616,6 @@ fn a_true_false_column_opens_as_a_ranking_that_draws() {
     let l = &win.app.chart_doc().composed.plots[0].layout;
     let x = l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * 0.05;
     let y = l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * 0.25;
-    #[allow(clippy::cast_possible_truncation)]
     let pos = egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32);
     win.run(vec![vec![
         egui::Event::PointerMoved(pos),

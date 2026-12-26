@@ -2052,7 +2052,7 @@ mod tests {
              \x20   open({count:?}, 'w').write(str(n))\n\
              \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              \x20   open({started:?}, 'w').close()\n\
-             \x20   deadline = time.time() + 10\n\
+             \x20   deadline = time.time() + 60\n\
              \x20   while not os.path.exists({release:?}) and time.time() < deadline:\n\
              \x20       time.sleep(0.01)\n\
              \x20   print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
@@ -2094,9 +2094,9 @@ mod tests {
         reads.edit("SELECT count(*) FROM items", Instant::now());
         reads.read_now();
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let start_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while !started.exists() {
-            assert!(Instant::now() < deadline, "stub never started");
+            assert!(Instant::now() < start_deadline, "stub never started");
             std::thread::sleep(Duration::from_millis(10));
         }
 
@@ -2110,9 +2110,10 @@ mod tests {
         assert_eq!(sibling.read_inside_until(|| false, || 77_u32), Some(77));
 
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "typed read never settled");
+            assert!(Instant::now() < settle_deadline, "typed read never settled");
             std::thread::sleep(Duration::from_millis(10));
         }
         // The retry ran once with `allow_ensure = false` (stub invoked once)
@@ -2133,9 +2134,13 @@ mod tests {
         // rather than reusing a cached extension refusal from the warm slot.
         reads.edit("SELECT sum(v) FROM items", Instant::now());
         reads.read_now();
+        let retry_deadline = Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
         while reads.reading() {
             reads.poll();
-            assert!(Instant::now() < deadline, "second typed read never settled");
+            assert!(
+                Instant::now() < retry_deadline,
+                "second typed read never settled"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(

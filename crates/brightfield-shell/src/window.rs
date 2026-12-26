@@ -248,6 +248,16 @@ fn display_name(path: &std::path::Path) -> String {
     )
 }
 
+/// Stamp-validated cache of a data file's recorded column preferences, shared between the
+/// inspector's format drop-down and the chart shelf's axis format offer without re-parsing JSON
+/// or cloning the map on every frame.
+pub(super) struct CachedPreferences {
+    pub(super) file: PathBuf,
+    pub(super) package: Option<(PathBuf, crate::data_file::PackageStamp)>,
+    pub(super) prefs:
+        Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>>,
+}
+
 /// The chart half of the window: its document and its live items.
 struct ChartView {
     doc: ChartDoc,
@@ -278,10 +288,10 @@ struct ChartView {
     /// The format drop-down the inspector's Column section draws for the selected column
     /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
     inspector_format: crate::column_format::FormatHandle,
-    /// What the record of the file the dashboard reads prefers for a column, read once for the
-    /// file and column selected and kept until another is, or until a format is chosen: the
-    /// format drop-down is declared every frame, and the record is a file.
-    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
+    /// Cached column preferences for the file the dashboard or chart reads, validated against the
+    /// backing `datapackage.json`'s `(modified, len)` metadata stamp and cleared on document swap
+    /// or preference write.
+    format_record: Option<CachedPreferences>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -1314,6 +1324,10 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// The `(run_id, files)` the possible-copies warning banner was last raised
+    /// for, so in-place reloads over the same run keep a dismissed banner
+    /// dismissed while a newer run or newly opened Protocol raises it again.
+    last_possible_copies: Option<(String, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -2113,6 +2127,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
@@ -2162,6 +2177,7 @@ impl MeridianApp {
         app.say_folder_refused();
         app.say_reading_refused();
         app.say_refused(Ask::Now);
+        app.say_possible_copies();
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -2577,6 +2593,7 @@ impl MeridianApp {
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
@@ -2606,6 +2623,7 @@ impl MeridianApp {
         self.say_folder_refused();
         self.say_reading_refused();
         self.say_refused(Ask::Now);
+        self.say_possible_copies();
     }
 
     /// The pane the window's chrome is reading from, if any.
@@ -3948,7 +3966,7 @@ use keys::{
 };
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
-pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
+pub use notices::{POSSIBLE_COPIES_BANNER, REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,

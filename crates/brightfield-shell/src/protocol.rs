@@ -96,12 +96,14 @@ pub use inspector_pane::{
     ASKING_STEP_VALUES, CHECKS_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, MEASURES_LABEL,
     REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
+#[cfg(test)]
+pub(crate) use load::load_manifest;
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
     load_protocol_through_arc, load_protocol_through_arc_with_typed, offline_optin, outcome_word,
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
-pub(crate) use load::{embedded_sources, load_manifest};
+pub(crate) use load::{embedded_sources, load_manifest_with_typed};
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
     PUT_COLUMN_VERBS, REMOVE_STEP,
@@ -202,6 +204,9 @@ pub struct ProtocolModel {
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
     run: Option<RunView>,
+    /// Newest observed `(run_id, possible_copies)` for this Protocol, kept
+    /// independently of step-set matching — see [`ProtocolInputs::observed_run_copies`].
+    observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
     /// [`ProtocolInputs::previous_measures`], kept as the run is.
@@ -425,6 +430,7 @@ impl ProtocolModel {
             assets: inputs.assets,
             steps: inputs.steps,
             run: inputs.run,
+            observed_run_copies: inputs.observed_run_copies,
             run_is_preview: inputs.run_is_preview,
             previous_measures: inputs.previous_measures,
             step_lines: Vec::new(),
@@ -2721,6 +2727,41 @@ mod tests {
             "the raster key does not change when the grid the canvas comes \
              back on is another node's, so the cache would go on serving the \
              raster built with the first node's chip filled"
+        );
+    }
+
+    #[test]
+    fn canvas_key_tracks_selector_match_set() {
+        let mut doc = ProtocolDoc::headless(model());
+        let (unfiltered, _) = doc.canvas_key_now(2.0, Mode::Light);
+
+        doc.model.set_filter_query("+resolved.parquet".to_string());
+        let (upstream, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            unfiltered, upstream,
+            "raster cache key must advance on the first selector narrowing"
+        );
+
+        doc.model.set_filter_query("op:splink".to_string());
+        let (op_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            upstream, op_only,
+            "raster cache key must advance when switching to an operator selector"
+        );
+
+        doc.model
+            .set_filter_query("op:finetype_validate".to_string());
+        let (shield_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            op_only, shield_only,
+            "raster cache key must advance when switching to a shield operator selector"
+        );
+
+        doc.model.clear_filters();
+        let (cleared, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            shield_only, cleared,
+            "raster cache key must advance when clearing active selectors"
         );
     }
 

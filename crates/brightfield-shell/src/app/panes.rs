@@ -54,7 +54,6 @@ pub fn page_offset(
 /// that reads a plot's box back are asking one question. The other reader is
 /// [`crate::window::MeridianApp::composed_plot_rects`], which is the test hook.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn plot_window_rect(page: egui::Rect, plot: &crate::pipeline::PlotHandle) -> egui::Rect {
     egui::Rect::from_min_size(
         egui::pos2(

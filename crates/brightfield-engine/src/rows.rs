@@ -871,7 +871,6 @@ impl Session {
                         // reads them as an integer that compares equal to
                         // the double exactly, and `house_age = 28` reads as
                         // the analyst would write it where `2.8e1` would not.
-                        #[allow(clippy::cast_possible_truncation)]
                         let whole = f as i64;
                         whole.to_string()
                     } else if f.is_finite() {

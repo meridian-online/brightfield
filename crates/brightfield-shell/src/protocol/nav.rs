@@ -399,7 +399,16 @@ impl ProtocolModel {
     pub(super) fn recompute_filter_matches(&mut self) {
         let maps = self.filter_signal_maps();
         let signals = maps.signals(&self.statuses);
-        let next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
+        let mut next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
+        if self.model_joins.is_some() {
+            let stage_label = ResolvedStage::Model.display_label();
+            next.selector_issue = brightfield_protocol::selector::reconcile_synthetic_step_issue(
+                &self.filter.query,
+                next.selector_issue,
+                super::spine::MODEL_STEP,
+                &stage_label,
+            );
+        }
         if next != self.filter_matches {
             self.filter_matches = next;
             self.filter_gen = self.filter_gen.wrapping_add(1);

@@ -175,6 +175,11 @@ pub fn render_asset_graph_at_scale(
             .filter_matches
             .is_some_and(|m| m.active && !m.visible_matches.contains(id))
     };
+    let edge_dimmed = |route: &EdgeRoute| {
+        marks
+            .filter_matches
+            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
+    };
     // The picked step's lanes go last, over the ones they cross.
     for on_top in [false, true] {
         for route in layout.lanes.iter().filter(|r| picked(r) == on_top) {
@@ -185,7 +190,7 @@ pub fn render_asset_graph_at_scale(
             } else {
                 (palette.edge, 1.0)
             };
-            let ink = if dimmed(&route.from) || dimmed(&route.to) {
+            let ink = if edge_dimmed(route) {
                 ink.multiply_alpha(FILTER_DIM_ALPHA)
             } else {
                 ink

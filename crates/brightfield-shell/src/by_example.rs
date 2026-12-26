@@ -507,7 +507,6 @@ fn small_rational(v: f64) -> Option<(i64, i64)> {
         let scaled = v * (den as f64);
         let num = scaled.round();
         if num.abs() < 1e12 && (scaled - num).abs() < 1e-9 {
-            #[allow(clippy::cast_possible_truncation)]
             let n = num as i64;
             let g = gcd(n, den);
             return Some((n / g, den / g));
@@ -521,7 +520,6 @@ fn small_rational(v: f64) -> Option<(i64, i64)> {
 fn format_sql_number(v: f64) -> String {
     let rounded = v.round();
     if (v - rounded).abs() < 1e-12 && rounded.abs() < 1e15 {
-        #[allow(clippy::cast_possible_truncation)]
         let int = rounded as i64;
         return int.to_string();
     }
