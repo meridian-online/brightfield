@@ -2424,9 +2424,9 @@ fn option_string(mark: &Mark, key: &str) -> Option<String> {
 /// Which axes a declared pan or pan-and-zoom interactor moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanAxes {
-    /// Horizontal axis only (`panX`, `panZoomX`).
+    /// Horizontal axis (`panX`, `panZoomX`).
     X,
-    /// Vertical axis only (`panY`, `panZoomY`).
+    /// Vertical axis (`panY`, `panZoomY`).
     Y,
     /// Both axes (`pan`, `panZoom`).
     Both,

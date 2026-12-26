@@ -103,8 +103,8 @@ pub struct LiveDashboard {
     /// so panning or zooming one axis alone holds the other axis steady instead
     /// of rescaling it to the rows surviving the navigated axis's query.
     pan_zoom_base: HashMap<String, ViewExtent>,
-    /// Local extents for unnamed axes of plots declaring pan/zoom (e.g. `panX`
-    /// with no `x:` selection, or `panZoom` with `x:` only).
+    /// Local extents for unnamed axes of plots declaring pan/zoom (such as
+    /// `panX` with no `x:` selection, or `panZoom` naming `x:` alone).
     pan_zoom_local: HashMap<String, ViewExtent>,
     /// What each `Domain: Fixed` plot's axes are pinned to — the frame of
     /// reference a spec asked to hold while filters move the rows.
@@ -1494,8 +1494,8 @@ impl LiveDashboard {
         }
     }
 
-    /// Synchronise every plot that declares a pan/zoom interactor so each axis
-    /// bound to a selection follows that selection's current interval in both
+    /// Synchronise plots that declare a pan/zoom interactor so each axis bound
+    /// to a selection follows that selection's current interval in
     /// `view_extents` and the session's `navigation_extents`.
     fn sync_pan_zoom_from_selections(&mut self) {
         let bindings = build_pan_zoom_bindings(&self.spec);

@@ -236,7 +236,7 @@ impl PlotHandle {
     }
 
     /// Which axes this plot's declared pan/zoom interactors allow wheel zooming,
-    /// or `None` when none allows zooming (including `pan`, `panX`, `panY`).
+    /// or `None` when zoom is disabled (such as `pan`, `panX`, `panY`).
     #[must_use]
     pub fn declared_zoom_lock(&self) -> Option<AxisLock> {
         let x = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_x());
