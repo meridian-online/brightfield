@@ -78,8 +78,8 @@ static REVOKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Whether a run of the Protocol in `dir` is refused: it has a step this edition cannot run
 /// ([`crate::beyond_edition`]), which no trust lifts, or this process stopped trusting it and the
-/// store does not trust it again. A Protocol never revoked here is not refused for its trust, so
-/// one opened from the command line, which runs with no record, still runs.
+/// store does not trust it again. A Protocol that was not revoked in this process is not refused
+/// here for its trust, so shipped starts and headless callers without a trust record still run.
 #[must_use]
 pub fn refuses_run(dir: &Path) -> bool {
     crate::beyond_edition::of_folder(dir, crate::edition::current()).is_some()

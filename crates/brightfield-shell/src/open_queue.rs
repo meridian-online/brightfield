@@ -72,23 +72,45 @@ pub enum Route {
 /// The manifest that makes a folder a Protocol.
 const MANIFEST: &str = "arcform.yaml";
 
-/// Where `path` goes: [`Route::Existing`] with the Protocol directory when `path` or its parent
-/// holds `arcform.yaml`, [`Route::Archive`] for a `.zip` whose single top-level folder holds one,
-/// and [`Route::New`] otherwise.
+/// Resolve `dir` to an absolute path with `.` and `..` folded, following symlinks only when
+/// `..` traverses a symlink (so an absolute path without `.` or `..` keeps its spelled name).
+fn normalize_dir(dir: &Path) -> PathBuf {
+    let absolute = if dir.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+    };
+    let mut folded = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if folded.is_symlink() {
+                    if let Ok(target) = std::fs::canonicalize(&folded) {
+                        folded = target;
+                    }
+                }
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
+/// Where `path` goes: [`Route::Existing`] with the normalised Protocol directory when `path` or
+/// its parent holds `arcform.yaml`, [`Route::Archive`] for a `.zip` whose single top-level folder
+/// holds one, and [`Route::New`] otherwise.
 ///
 /// The parent counts so that a data file an earlier Brightfield saved a Protocol beside, and the
 /// manifest itself, open that Protocol rather than making another.
 #[must_use]
 pub fn route(path: &Path) -> Route {
     if path.is_dir() && path.join(MANIFEST).is_file() {
-        return Route::Existing(path.to_path_buf());
+        return Route::Existing(normalize_dir(path));
     }
     if let Some(parent) = path.parent() {
-        let dir = if parent.as_os_str().is_empty() || parent == Path::new(".") {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        } else {
-            parent.to_path_buf()
-        };
+        let dir = normalize_dir(parent);
         if dir.join(MANIFEST).is_file() {
             return Route::Existing(dir);
         }
@@ -176,7 +198,10 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
 #[must_use]
 pub fn protocol_named(path: &Path) -> Option<PathBuf> {
     match route(path) {
-        Route::Existing(dir) if dir == path || path.file_name().is_some_and(|n| n == MANIFEST) => {
+        Route::Existing(dir)
+            if (path.is_dir() && path.join(MANIFEST).is_file())
+                || path.file_name().is_some_and(|n| n == MANIFEST) =>
+        {
             Some(dir)
         }
         Route::Archive(archive) => Some(archive),

@@ -866,13 +866,19 @@ impl MeridianApp {
             // What opens, named as the route found it: a file inside a Protocol is that
             // Protocol's, not a Protocol itself.
             let (dir, what) = match &route {
-                Route::Existing(dir) if dir == handed => (
-                    dir,
-                    format!(
-                        "{} is a Protocol, so it opened on its own",
-                        display_name(dir)
-                    ),
-                ),
+                Route::Existing(dir)
+                    if dir == handed
+                        || (handed.is_dir()
+                            && handed.join(arc::spec::MANIFEST_FILENAME).is_file()) =>
+                {
+                    (
+                        dir,
+                        format!(
+                            "{} is a Protocol, so it opened on its own",
+                            display_name(dir)
+                        ),
+                    )
+                }
                 Route::Existing(dir) => (
                     dir,
                     format!(
