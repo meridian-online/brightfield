@@ -2,8 +2,8 @@
 //! and one painter wherever Brightfield names a column (grid, Column Explorer,
 //! chart shelf, SQL surfaces, and filter line).
 //!
-//! Every colour comes from `meridian_design::semantic(dark).column_shading` (via
-//! [`ColumnKind`] and [`ColumnShading::kind`]) or neutral `text.*` / `surfaces.*`
+//! Colours come from `meridian_design::semantic(dark).column_shading` (via
+//! [`ColumnKind`] and `ColumnShading::kind`) or neutral `text.*` / `surfaces.*`
 //! tokens for untyped, nested, and binary columns. This module carries no raw
 //! colour literals.
 
@@ -87,7 +87,7 @@ pub fn kind_for(
 }
 
 /// Colour kind implied by a usable FineType label alone, or `None` when the
-/// label says nothing about colour so coordinate status and storage decide.
+/// label implies no colour kind so coordinate status and storage decide.
 #[must_use]
 pub fn kind_for_label(label: &str) -> Option<ColumnKind> {
     if label.starts_with("datetime.") {
@@ -809,8 +809,8 @@ impl ColumnMarkIndex {
     }
 }
 
-/// Reserved SQL clause/operator keywords that never act as bare unquoted column
-/// identifiers (double-quoted `"order"` still matches via `QuotedIdentifier`).
+/// Reserved SQL clause/operator keywords excluded from bare unquoted column
+/// matching (double-quoted names still match as `QuotedIdentifier`).
 fn is_reserved_sql_keyword(upper: &str) -> bool {
     matches!(
         upper,
