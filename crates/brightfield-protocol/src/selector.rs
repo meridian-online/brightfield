@@ -18,8 +18,8 @@
 //!   comma-separated intersection (`a,b`), and whitespace-separated union
 //!   (`a b`).
 //!
-//! Uses `BTreeMap` and `BTreeSet` (never `HashMap`) so evaluation and error
-//! reporting stay deterministic.
+//! Uses `BTreeMap` and `BTreeSet` so evaluation and error reporting stay
+//! deterministic.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
