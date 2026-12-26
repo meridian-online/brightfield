@@ -1,7 +1,8 @@
 //! End-to-end window tests for `google_sheets_write@1`: palette discovery,
 //! defaults, shared Keychain secret picker, staging `New secret…` without
-//! binding before Save, Save keeping only `credentials_env` in `arcform.yaml`,
-//! Edit step rebinding, and post-Run Inspector remote summary with Copy URI.
+//! binding before Save, Save writing `credentials_env` rather than secret
+//! values into `arcform.yaml`, Edit step rebinding, and post-Run Inspector
+//! remote summary with Copy URI.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
