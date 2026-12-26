@@ -3015,10 +3015,14 @@ fn expand_glob(
 
 /// Whether the relative path segments `path_parts` match the glob segments `pattern_parts`,
 /// where `**` crosses zero or more directory levels.
-fn glob_parts_match(pattern_parts: &[String], path_parts: &[String]) -> bool {
+pub(crate) fn glob_parts_match<P: AsRef<str>, S: AsRef<str>>(
+    pattern_parts: &[P],
+    path_parts: &[S],
+) -> bool {
     let mut prev = vec![false; path_parts.len() + 1];
     prev[0] = true;
     for pat in pattern_parts {
+        let pat = pat.as_ref();
         let mut next = vec![false; path_parts.len() + 1];
         if pat == "**" {
             let mut any = false;
@@ -3030,7 +3034,7 @@ fn glob_parts_match(pattern_parts: &[String], path_parts: &[String]) -> bool {
             }
         } else {
             for i in 0..path_parts.len() {
-                if prev[i] && glob_part_matches(pat, &path_parts[i]) {
+                if prev[i] && glob_part_matches(pat, path_parts[i].as_ref()) {
                     next[i + 1] = true;
                 }
             }
