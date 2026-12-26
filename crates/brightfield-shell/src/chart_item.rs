@@ -83,7 +83,7 @@ use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
 use crate::pick::{as_value, Pick};
 use crate::pipeline::{
-    AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
+    AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
 use crate::starts;
 use crate::window::HERO_PLOT;
@@ -3825,27 +3825,23 @@ fn interval_predicate(
     let mut clauses = Vec::new();
     if matches!(binding.kind, BrushKind::IntervalX | BrushKind::IntervalXY) {
         let field = binding.x_field.as_ref()?;
-        let scale = plot.scales.get(Channel::X)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.x_bound,
+            plot,
             Channel::X,
-            a.x - plot.rect.x,
-            b.x - plot.rect.x,
+            (a.x - plot.rect.x, b.x - plot.rect.x),
             cut,
         )?);
     }
     if matches!(binding.kind, BrushKind::IntervalY | BrushKind::IntervalXY) {
         let field = binding.y_field.as_ref()?;
-        let scale = plot.scales.get(Channel::Y)?;
         clauses.push(axis_interval(
             field,
-            scale,
-            plot.scales.projection(),
+            binding.y_bound,
+            plot,
             Channel::Y,
-            a.y - plot.rect.y,
-            b.y - plot.rect.y,
+            (a.y - plot.rect.y, b.y - plot.rect.y),
             cut,
         )?);
     }
@@ -3905,13 +3901,14 @@ fn interval_predicate(
 /// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
     field: &ChannelField,
-    scale: &Scale,
-    projection: Option<Projection>,
+    kind: AxisBound,
+    plot: &PlotHandle,
     axis: Channel,
-    p0: f64,
-    p1: f64,
+    (p0, p1): (f64, f64),
     cut: Cut,
 ) -> Option<SqlPredicate> {
+    let scale = plot.scales.get(axis)?;
+    let projection = plot.scales.projection();
     let globe = match (projection, axis) {
         (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
             Some((-90.0, 90.0))
@@ -3940,9 +3937,12 @@ fn axis_interval(
         (Some(a), Some(b)) => (b - a).abs(),
         _ => f64::NAN,
     };
-    let bound = |v: f64, px: f64, toward: Toward| match scale {
-        Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
+    let bound = |v: f64, px: f64, toward: Toward| match (kind, scale) {
+        (AxisBound::Time { zoned: true }, _) => ScalarValue::TimestampTzMicros(v.round() as i64),
+        (AxisBound::Time { zoned: false }, _) | (_, Scale::Time { .. }) => {
+            ScalarValue::TimestampMicros(v.round() as i64)
+        }
+        (AxisBound::Number, _) => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
     };
     let (down, up) = match cut {
         Cut::Outward => (Toward::Down, Toward::Up),
@@ -4077,6 +4077,8 @@ mod tests {
                 kind,
                 x_field: Some(ChannelField::Column("x".to_string())),
                 y_field: Some(ChannelField::Column("y".to_string())),
+                x_bound: AxisBound::Number,
+                y_bound: AxisBound::Number,
                 pick: None,
             }],
             x_column: Some("x".to_string()),
@@ -5062,6 +5064,8 @@ mod tests {
             kind,
             x_field: Some(ChannelField::Column("temp".to_string())),
             y_field: Some(ChannelField::Column("power".to_string())),
+            x_bound: AxisBound::Number,
+            y_bound: AxisBound::Number,
             pick: None,
         }];
         plot
@@ -5869,5 +5873,288 @@ plot:
             ),
             None
         );
+    }
+
+    fn int_column(batches: &[arrow::record_batch::RecordBatch], name: &str) -> Vec<i64> {
+        use arrow::array::Int64Array;
+        let mut out = Vec::new();
+        for batch in batches {
+            let col = batch
+                .column_by_name(name)
+                .expect("column present")
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("i64 column");
+            out.extend(col.values().iter().copied());
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// A brush over a `TIMESTAMPTZ` axis writes UTC bounds
+    /// (`make_timestamp(us) AT TIME ZONE 'UTC'`), so under a non-UTC session
+    /// `TimeZone` (here `Australia/Sydney`, UTC+11 in January) the filtered
+    /// chart keeps the exact brushed hours rather than shifting by the UTC
+    /// offset.
+    #[test]
+    fn a_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { select: intervalX, as: $brush }
+    width: 480
+    height: 240
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
+    width: 480
+    height: 240
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+
+        let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let px_of = |h: i64| plot0.rect.x + x_scale.map_f64(hour_us(h) as f64);
+        let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(px_of(10), mid_y),
+            current: kurbo::Point::new(px_of(14), mid_y),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction, got {interaction:?}");
+        };
+        let SqlPredicate::Interval { lo, hi, .. } = predicate else {
+            panic!("expected Interval predicate, got {predicate:?}");
+        };
+        assert!(
+            matches!(lo, ScalarValue::TimestampTzMicros(_))
+                && matches!(hi, ScalarValue::TimestampTzMicros(_)),
+            "zoned axis must emit TimestampTzMicros bounds, got {lo:?} .. {hi:?}"
+        );
+
+        let after = dash.apply(interaction).expect("brush applies");
+        assert!(
+            after.plots[0].committed_rect.is_some(),
+            "committed brush ink must draw for TimestampTzMicros bounds"
+        );
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// A `TIMESTAMPTZ` column on the y axis (`intervalY` and `intervalXY`)
+    /// writes UTC bounds too, so filtering under `Australia/Sydney` keeps the
+    /// exact brushed hours.
+    #[test]
+    fn a_y_brush_over_times_with_a_time_zone_filters_in_utc_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT i AS v, make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: v, y: at }
+      - { select: intervalY, as: $brush }
+    width: 300
+    height: 480
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: v, y: at }
+    width: 300
+    height: 480
+"#;
+        let mut dash = crate::pipeline::LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("dashboard presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.y_bound, AxisBound::Time { zoned: true });
+
+        let y_scale = plot0.scales.get(Channel::Y).expect("y time scale");
+        let hour_us = |h: i64| 1_704_067_200_000_000_i64 + h * 3_600_000_000;
+        let py_of = |h: i64| plot0.rect.y + y_scale.map_f64(hour_us(h) as f64);
+        let mid_x = plot0.data_area().x + plot0.data_area().width / 2.0;
+
+        let drag = Drag {
+            plot: 0,
+            start: kurbo::Point::new(mid_x, py_of(10)),
+            current: kurbo::Point::new(mid_x, py_of(14)),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        let interaction =
+            resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+        let Interaction::Select { ref predicate, .. } = interaction else {
+            panic!("expected Select interaction");
+        };
+        assert!(
+            matches!(
+                predicate,
+                SqlPredicate::Interval {
+                    lo: ScalarValue::TimestampTzMicros(_),
+                    hi: ScalarValue::TimestampTzMicros(_),
+                    ..
+                }
+            ),
+            "y brush on TIMESTAMPTZ must emit TimestampTzMicros, got {predicate:?}"
+        );
+
+        dash.apply(interaction).expect("brush applies");
+        let filtered = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark executes");
+        assert_eq!(int_column(&filtered, "v"), vec![10, 11, 12, 13, 14]);
+    }
+
+    /// Naive `TIMESTAMP` and `DATE` columns stay unzoned (`make_timestamp(us)`),
+    /// so under `Australia/Sydney` DuckDB does not shift them by the local UTC
+    /// offset either.
+    #[test]
+    fn a_brush_over_naive_times_and_dates_stays_unzoned_under_another_zone() {
+        let cases = [
+            (
+                "naive TIMESTAMP",
+                "SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(48) r(i)",
+                3_600_000_000_i64,
+                10_i64,
+                14_i64,
+                vec![10, 11, 12, 13, 14],
+            ),
+            (
+                "DATE",
+                "SELECT DATE '2024-01-01' + i::INTEGER AS at, i AS v FROM range(30) r(i)",
+                86_400_000_000_i64,
+                5_i64,
+                9_i64,
+                vec![5, 6, 7, 8, 9],
+            ),
+        ];
+        for (label, query, step_us, lo_i, hi_i, expected) in cases {
+            let yaml = format!(
+                "params:\n\
+                 \x20 brush: {{ select: crossfilter }}\n\
+                 data:\n\
+                 \x20 t:\n\
+                 \x20   query: {query}\n\
+                 hconcat:\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t }}, x: at, y: v }}\n\
+                 \x20     - {{ select: intervalX, as: $brush }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n\
+                 \x20 - plot:\n\
+                 \x20     - {{ mark: dot, data: {{ from: t, filterBy: $brush }}, x: at, y: v }}\n\
+                 \x20   width: 480\n\
+                 \x20   height: 240\n"
+            );
+            let mut dash =
+                crate::pipeline::LiveDashboard::load_str(&yaml, None).expect("spec loads");
+            dash.coordinator()
+                .session_mut()
+                .set_time_zone("Australia/Sydney")
+                .expect("set Sydney time zone");
+            let composed = dash.present().expect("dashboard presents");
+            let plot0 = &composed.plots[0];
+            let binding = &plot0.gestures[0];
+            assert_eq!(
+                binding.x_bound,
+                AxisBound::Time { zoned: false },
+                "{label} must be unzoned"
+            );
+
+            let x_scale = plot0.scales.get(Channel::X).expect("x time scale");
+            let at_us = |k: i64| 1_704_067_200_000_000_i64 + k * step_us;
+            let px_of = |k: i64| plot0.rect.x + x_scale.map_f64(at_us(k) as f64);
+            let mid_y = plot0.data_area().y + plot0.data_area().height / 2.0;
+
+            let drag = Drag {
+                plot: 0,
+                start: kurbo::Point::new(px_of(lo_i), mid_y),
+                current: kurbo::Point::new(px_of(hi_i), mid_y),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+            let interaction =
+                resolve_gesture(binding, plot0, drag, None, None).expect("sweep resolves");
+            let Interaction::Select { ref predicate, .. } = interaction else {
+                panic!("{label}: expected Select");
+            };
+            assert!(
+                matches!(
+                    predicate,
+                    SqlPredicate::Interval {
+                        lo: ScalarValue::TimestampMicros(_),
+                        hi: ScalarValue::TimestampMicros(_),
+                        ..
+                    }
+                ),
+                "{label}: expected naive TimestampMicros, got {predicate:?}"
+            );
+
+            dash.apply(interaction).expect("brush applies");
+            let filtered = dash
+                .coordinator()
+                .session_mut()
+                .execute_mark(1)
+                .expect("filtered mark executes");
+            assert_eq!(
+                int_column(&filtered, "v"),
+                expected,
+                "{label}: wrong filtered rows under Australia/Sydney"
+            );
+        }
+    }
+
+    /// When a plot layers two marks with the same column name and different
+    /// time types, the interactor reads the type of the mark nearest before it,
+    /// matching `interactor_channels`.
+    #[test]
+    fn a_brush_over_zoned_times_uses_the_mark_before_the_interactor() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  naive:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AS at, i AS v FROM range(6) r(i)
+  zoned:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(6) r(i)
+plot:
+  - { mark: dot, data: { from: naive }, x: at, y: v }
+  - { mark: dot, data: { from: zoned }, x: at, y: v }
+  - { select: intervalX, as: $brush }
+width: 400
+height: 240
+"#;
+        let composed = crate::pipeline::compose_spec_str(yaml, None).expect("spec composes");
+        let binding = &composed.plots[0].gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
     }
 }

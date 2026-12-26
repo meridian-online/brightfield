@@ -616,6 +616,21 @@ impl Session {
         self.last_mark_query_ms.clear();
     }
 
+    /// Set DuckDB's session `TimeZone` (for example `'Australia/Sydney'`) and
+    /// invalidate cached query results so subsequent mark reads run under the
+    /// new zone.
+    ///
+    /// # Errors
+    ///
+    /// Returns DuckDB's error if `zone` is not a recognised time zone name.
+    pub fn set_time_zone(&mut self, zone: &str) -> Result<(), duckdb::Error> {
+        let escaped = zone.replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("SET TimeZone = '{escaped}'"))?;
+        self.invalidate_derived_state();
+        Ok(())
+    }
+
     /// Clear accumulated per-mark query durations before an interaction or
     /// presentation cycle.
     pub fn clear_mark_query_timings(&mut self) {
