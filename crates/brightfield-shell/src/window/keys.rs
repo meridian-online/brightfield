@@ -5,11 +5,9 @@
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_workbench::{arrangement, PaneKey};
-use meridian_egui::Picker;
 
 use crate::data_grid::DATA;
 use crate::editor::EDITOR;
-use crate::overlays::HelpSheet;
 use crate::protocol::OUTLINE;
 
 use super::{
@@ -622,12 +620,12 @@ impl MeridianApp {
             .quick_open
             .is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t));
         if palette {
-            self.open_palette_for_canvas(graph_on_canvas);
+            self.open_palette_for_canvas(ctx, graph_on_canvas);
             self.answered("open-palette");
         } else if quick_open {
             if !self.refuse_key(ctx, QUICK_OPEN) {
                 self.answered(QUICK_OPEN);
-                self.open_quick_open();
+                self.open_quick_open(ctx);
             }
         } else if self.graph_filter_header_visible() && pressed(self.overlay_keys.jump) {
             ctx.input_mut(|i| {
@@ -639,7 +637,7 @@ impl MeridianApp {
             self.answered("focus-jump");
             ctx.request_repaint();
         } else if pressed(self.overlay_keys.help) {
-            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.open_help(ctx);
             self.answered("open-help");
         }
     }

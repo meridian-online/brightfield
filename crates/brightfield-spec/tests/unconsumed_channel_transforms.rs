@@ -516,6 +516,37 @@ plot:
         intervalled.contains("x:sum"),
         "an interval channel refuses the band lift: {intervalled:?}"
     );
+    // A non-count summary naming its own group column would alias the
+    // aggregate to the same name as the group key and draw the group value
+    // instead of the summary.
+    let same_col = transforms(
+        "data:
+  weather: { file: data/weather.parquet }
+plot:
+- mark: dot
+  data: { from: weather }
+  x: wind
+  y: { sum: wind }
+",
+    );
+    assert!(
+        same_col.contains("y:sum"),
+        "summing a column against itself refuses the lift and keeps warning: {same_col:?}"
+    );
+    let same_col_count = transforms(
+        "data:
+  weather: { file: data/weather.parquet }
+plot:
+- mark: dot
+  data: { from: weather }
+  x: wind
+  y: { count: wind }
+",
+    );
+    assert!(
+        same_col_count.is_empty(),
+        "counting a column against itself aliases to __bf_count and still lifts: {same_col_count:?}"
+    );
 }
 
 /// The band lift itself, through the diagnostic that is the only thing an

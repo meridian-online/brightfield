@@ -10,9 +10,9 @@ use meridian_egui::{icons, key_chip};
 use super::list::{ColumnList, End, ListReport, ListTab};
 use super::settings::{
     format_preset_names, reachable_presets, scale_parameter, scheme_strip, ChannelSettings,
-    FormatFacts, RangeFacts, RowEdit, RowStep, SettingRow, SettingValue, AUTO, CUSTOM_FORMAT,
-    CUSTOM_RANGE, FORMAT_FIELD_SAYS, FORMAT_ROW, OWN_PAIR, PIVOT_ROW, SCALE_ROW, SCHEME_ROW,
-    STEPS_ROW,
+    FormatFacts, FormatPreferenceOffer, RangeFacts, RowEdit, RowStep, SettingRow, SettingValue,
+    AUTO, CUSTOM_FORMAT, CUSTOM_RANGE, FORMAT_FIELD_SAYS, FORMAT_ROW, OWN_PAIR, PIVOT_ROW,
+    SCALE_ROW, SCHEME_ROW, STEPS_ROW,
 };
 use crate::column_header::{column_header_frame, draw_rug_in_colour, GridDensity, RugDrawn};
 use crate::column_mark::{ColumnMark, ColumnMarkDrawn, MarkPaint, MarkShape};
@@ -183,6 +183,9 @@ pub struct SettingRowDrawn {
     /// The schemes the strip under the scheme row offers, in the order drawn,
     /// while the cursor is on the row. Empty on every other row.
     pub schemes: Vec<SchemeDrawn>,
+    /// Where the inline "Use as `<column>`'s format" action was drawn beneath
+    /// the format row, when offered and visible within the clip rect.
+    pub prefer_rect: Option<egui::Rect>,
 }
 
 /// One scheme of the strip under colour's scheme row as it was drawn.
@@ -1225,6 +1228,8 @@ impl ColumnList {
         let mut reset: Option<(ShelfChannel, usize)> = None;
         // The ramp of the strip a click landed on, with the row it belongs to.
         let mut picked: Option<(ShelfChannel, usize, &'static str)> = None;
+        // The column-preference offer a click landed on beneath the format row.
+        let mut preferred: Option<FormatPreferenceOffer> = None;
         for &(row_channel, i) in &order {
             if is_set_tab && prev_channel != Some(row_channel) {
                 if prev_channel.is_some() {
@@ -1330,8 +1335,29 @@ impl ColumnList {
             let offer_height = offer
                 .as_ref()
                 .map_or(0.0, |(_, layout)| layout.height + 2.0 * spacing::SPACE_2);
+            let prefer_galley = (self.field.is_none() && reason.is_none())
+                .then(|| {
+                    row.format
+                        .as_ref()
+                        .and_then(|facts| facts.prefer_offer.as_ref())
+                })
+                .flatten()
+                .map(|offer| {
+                    let room = (width - 2.0 * (b.pad_x + spacing::SPACE_4)).max(0.0);
+                    let galley = text_ink::fit(
+                        &painter,
+                        &offer.label(),
+                        caption_font(),
+                        room,
+                        chrome::colour(sem.text.secondary),
+                    );
+                    (offer.clone(), galley)
+                });
+            let prefer_height = prefer_galley.as_ref().map_or(0.0, |(_, g)| {
+                g.size().y + spacing::SPACE_1 + spacing::SPACE_2
+            });
             let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(width, b.row + reason_height + offer_height),
+                egui::vec2(width, b.row + reason_height + offer_height + prefer_height),
                 egui::Sense::click(),
             );
             let line = egui::Rect::from_min_size(rect.min, egui::vec2(width, b.row));
@@ -1757,6 +1783,53 @@ impl ColumnList {
                 painter.galley(at.min, galley, said_in);
                 at
             });
+            let prefer_rect = prefer_galley.and_then(|(offer, galley)| {
+                let top = line.bottom() + spacing::SPACE_1;
+                let text_rect =
+                    egui::Rect::from_min_size(egui::pos2(content.left(), top), galley.size());
+                let visible_text = text_rect.intersect(ui.clip_rect());
+                let is_visible = !visible_text.is_negative()
+                    && visible_text.width() > 0.0
+                    && visible_text.height() > 0.0;
+                let hit = egui::Rect::from_min_max(
+                    egui::pos2(content.left(), line.bottom()),
+                    egui::pos2(text_rect.right().min(content.right()), rect.bottom()),
+                );
+                let visible_hit = hit.intersect(ui.clip_rect());
+                let pointer = ui.input(|i| i.pointer.hover_pos());
+                let hovered = is_visible
+                    && response.hovered()
+                    && pointer.is_some_and(|p| visible_hit.contains(p));
+                let link_ink = if hovered {
+                    primary
+                } else {
+                    chrome::colour(sem.text.secondary)
+                };
+                let rule_ink = if hovered {
+                    primary
+                } else {
+                    chrome::colour(sem.borders.default_)
+                };
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                painter.galley_with_override_text_color(text_rect.min, galley, link_ink);
+                let underline_y = text_rect.bottom() + 0.5;
+                painter.line_segment(
+                    [
+                        egui::pos2(text_rect.left(), underline_y),
+                        egui::pos2(text_rect.right(), underline_y),
+                    ],
+                    egui::Stroke::new(1.0, rule_ink),
+                );
+                if is_visible && response.clicked() {
+                    let at = response.interact_pointer_pos();
+                    if at.is_some_and(|p| visible_hit.contains(p)) {
+                        preferred = Some(offer);
+                    }
+                }
+                is_visible.then_some(visible_text)
+            });
             drawn.push(SettingRowDrawn {
                 channel: row_channel,
                 name: row.name,
@@ -1776,6 +1849,7 @@ impl ColumnList {
                 value_zone,
                 ramp,
                 schemes: ramps,
+                prefer_rect,
             });
         }
         self.scroll = false;
@@ -1835,7 +1909,12 @@ impl ColumnList {
             }
         }
         let mut reports = Vec::new();
-        if let Some(edit) =
+        if let Some(offer) = preferred {
+            if is_set_tab {
+                self.set_pinned = None;
+            }
+            reports.push(ListReport::PreferFormat(offer));
+        } else if let Some(edit) =
             reset.and_then(|(ch, i)| self.auto_edit_for(ch, &self.settings.rows(ch)[i]))
         {
             if is_set_tab {

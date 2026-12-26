@@ -107,15 +107,18 @@ pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Opti
         return None;
     }
     let bar = kind.band_aggregate_axes().is_some();
+    let facets = brightfield_spec::layout::resolve_mark_facets(mark, plot);
+    let grouped_col =
+        |col: &str| column_of(mark, other(channel)) == Some(col) || facets.columns().contains(&col);
     if let Some((func, column)) = aggregate_of(mark, channel) {
-        return Some(AxisSummary {
+        return (!column.is_some_and(grouped_col)).then(|| AxisSummary {
             func: Some(func),
             column: column.map(str::to_string),
             bar,
         });
     }
     let column = column_of(mark, channel)?;
-    (column_of(mark, other(channel)) != Some(column)).then(|| AxisSummary {
+    (!grouped_col(column)).then(|| AxisSummary {
         func: None,
         column: Some(column.to_string()),
         bar,
@@ -187,7 +190,11 @@ fn summarise(
         .filter(|&i| mark_could_summarise(marks[i], channel))
         .filter_map(|i| {
             let column = column_drawn(marks[i], channel)?;
-            (aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
+            let facets = brightfield_spec::layout::resolve_mark_facets(marks[i], target);
+            let collides = func.is_some_and(|f| f != AggregateFunc::Count)
+                && (column_of(marks[i], other(channel)) == Some(column)
+                    || facets.columns().contains(&column));
+            (!collides && aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
                 .then(|| write(plot, i, channel, func, column))
         })
         .collect();

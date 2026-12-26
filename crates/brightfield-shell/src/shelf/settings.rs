@@ -1424,6 +1424,26 @@ impl ColourScaleFacts {
     }
 }
 
+/// An offer to keep this axis's format specifier as its column's preference
+/// in the source record, so the grid, the tooltip and generated tiles follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatPreferenceOffer {
+    /// The column whose preference would be updated.
+    pub column: String,
+    /// Whether the preference writes `number_format` or `date_format`.
+    pub kind: crate::column_format::FormatKind,
+    /// The specifier to record.
+    pub specifier: String,
+}
+
+impl FormatPreferenceOffer {
+    /// The inline action text drawn beneath the format row.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!("Use as {}'s format", self.column)
+    }
+}
+
 /// What the format row carries beyond its value, read from the plot and the scale
 /// the chart was drawn against.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1442,6 +1462,11 @@ pub struct FormatFacts {
     /// in muted ink beside the value. `None` where no scale has been drawn, or the
     /// axis draws no text a number format sets.
     pub sample: Option<String>,
+    /// Offer to keep this axis's specifier as the column's recorded preference.
+    /// Populated by [`ChannelSettings::with_preference_offers`] when the axis
+    /// holds a valid specifier that differs from the column's rule and current
+    /// preference, and the column belongs to a source with a lasting record.
+    pub prefer_offer: Option<FormatPreferenceOffer>,
 }
 
 /// The settings rows of the four channels: the mark's size and opacity, and the
@@ -1643,6 +1668,47 @@ impl ChannelSettings {
                 row.value = AUTO.to_string();
                 row.set = false;
             }
+        }
+        self
+    }
+
+    /// Offer to keep each axis's format specifier as its column's recorded preference where
+    /// `x` / `y` gives `(column, kind, current_prefer)`. Only offered when the format row
+    /// applies, does not warn, holds a specifier that parses for `kind`, and that specifier
+    /// differs from both the column's rule format and its currently recorded preference.
+    #[must_use]
+    pub fn with_preference_offers(
+        mut self,
+        x: Option<(&str, crate::column_format::FormatKind, Option<&str>)>,
+        y: Option<(&str, crate::column_format::FormatKind, Option<&str>)>,
+    ) -> Self {
+        for (rows, axis) in [(&mut self.x, x), (&mut self.y, y)] {
+            let Some((column, kind, current_prefer)) = axis else {
+                continue;
+            };
+            let Some(row) = rows.iter_mut().find(|row| row.name == FORMAT_ROW) else {
+                continue;
+            };
+            if row.reason.is_some() || row.warns() {
+                continue;
+            }
+            let Some(facts) = row.format.as_mut() else {
+                continue;
+            };
+            let Some(specifier) = facts.specifier.as_deref() else {
+                continue;
+            };
+            if facts.rule.as_deref() == Some(specifier) || current_prefer == Some(specifier) {
+                continue;
+            }
+            if !kind.accepts(specifier) {
+                continue;
+            }
+            facts.prefer_offer = Some(FormatPreferenceOffer {
+                column: column.to_string(),
+                kind,
+                specifier: specifier.to_string(),
+            });
         }
         self
     }
@@ -2367,6 +2433,7 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
                     };
                     top_tick_text(scale, target, format_read.as_ref())
                 }),
+                prefer_offer: None,
             }),
             ..row(
                 FORMAT_ROW,

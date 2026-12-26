@@ -497,6 +497,28 @@ impl ProtocolModel {
         &self.tiles
     }
 
+    /// Update the display representation of `column` across the held table's columns, tiles, and
+    /// underlying `OneStepProtocol` source after its preference changed in the source record, so
+    /// subsequent in-place Protocol reloads (`adopt_saved_protocol`, `land_run`) keep it.
+    pub fn set_column_representation(
+        &mut self,
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        for facts in self.columns.iter_mut().chain(self.tiles.iter_mut()) {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
+        if let Some(source) = self.source.as_mut() {
+            for facts in source.columns.iter_mut().chain(source.tiles.iter_mut()) {
+                if facts.column == column {
+                    facts.representation = representation.clone();
+                }
+            }
+        }
+    }
+
     /// The spec Save would write, when this Protocol came from a data file.
     ///
     /// It survives the write: saving does not clear it, so saving twice writes
@@ -2128,7 +2150,8 @@ COPY orders TO 'exports/orders.csv' (HEADER);
         let manifest = parse_manifest_str(yaml).expect("manifest parses");
         let sources = BTreeMap::from([("build_and_export".to_owned(), Ok(sql.to_owned()))]);
         let build = |run_is_preview: bool, with_file_asset: bool| {
-            let mut inputs = crate::protocol::load_manifest(&manifest, &sources);
+            let mut inputs = crate::protocol::load_manifest(&manifest, &sources)
+                .expect("load manifest through arc");
             inputs
                 .statuses
                 .insert("build_and_export".to_owned(), SeamStatus::Ok);

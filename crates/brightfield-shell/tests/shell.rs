@@ -22,6 +22,7 @@ mod arrangement;
 mod assets_bridge;
 mod assets_preflight_flow;
 mod availability;
+mod axis_format_preference;
 mod axis_vocabulary_date_format;
 mod axis_vocabulary_domain;
 mod axis_vocabulary_ends;

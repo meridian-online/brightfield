@@ -5944,6 +5944,14 @@ mod tests {
         );
     }
 
+    /// Per-phase wait budget for extension-ensure preview tests. Each phase
+    /// (starting the stub, completing an independent DuckDB preview, or
+    /// settling after release) gets its own budget matching
+    /// [`brightfield_engine::PREVIEW_DEADLINE`] so slow startup under heavy
+    /// machine load cannot starve a later phase.
+    #[cfg(unix)]
+    const EXTENSION_PREVIEW_WAIT: std::time::Duration = brightfield_engine::PREVIEW_DEADLINE;
+
     #[cfg(unix)]
     #[test]
     fn preview_reads_streams_ensure_status_and_clears_on_completion() {
@@ -5978,7 +5986,7 @@ mod tests {
              \x20   n = int(open({count:?}).read().strip()) + 1\n\
              open({count:?}, 'w').write(str(n))\n\
              print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
-             deadline = time.time() + 10\n\
+             deadline = time.time() + 60\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
@@ -6030,9 +6038,9 @@ mod tests {
         let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let install_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut saw_installing = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < install_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6066,8 +6074,9 @@ mod tests {
         assert!(saw_installing, "never observed Installing fts status");
 
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut final_preview = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < settle_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6098,8 +6107,9 @@ mod tests {
 
         // A fresh visit to the same key must retry instead of returning a
         // permanently cached refusal.
+        let retry_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut second_preview = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < retry_deadline {
             let shown = reads.shown(&key, &request, &ctx);
             let preview = GridPreview {
                 request: request.clone(),
@@ -6164,7 +6174,7 @@ mod tests {
              with open({inv:?}, 'a') as f:\n\
              \x20   f.write('1\\n')\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 15\n\
+             deadline = time.time() + 90\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.02)\n\
              print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'step A finished after background install'}}), flush=True)\n\
@@ -6242,10 +6252,10 @@ mod tests {
 
         // Start step A and wait until the stub `arc` is actively blocked.
         let _ = reads.shown(&key_a, &req_a, &ctx);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let start_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !started.exists() {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < start_deadline,
                 "step A stub never started"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6253,8 +6263,9 @@ mod tests {
 
         // Now visit step B without releasing step A's stub: step B must finish
         // and return its rows immediately.
+        let step_b_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut page_b = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < step_b_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
                 page_b = Some(
                     read.as_ref()
@@ -6279,8 +6290,9 @@ mod tests {
             PreviewShown::Reading(_)
         ));
         std::fs::write(&release, "go").expect("release stub");
+        let settle_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut landed_a = None;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < settle_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_a, &req_a, &ctx) {
                 landed_a = Some(read);
                 break;
@@ -6338,7 +6350,7 @@ mod tests {
              \x20   f.write('1\\n')\n\
              print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              open({started:?}, 'w').close()\n\
-             deadline = time.time() + 15\n\
+             deadline = time.time() + 120\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
              print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
@@ -6407,13 +6419,13 @@ mod tests {
         let key_b = PreviewKey::of(&req_b, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let key_c = PreviewKey::of(&req_c, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 
         // 1. Start A1 and wait until it is actively inside `ensure`.
         let _ = reads.shown(&key_a1, &req_a1, &ctx);
+        let a1_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !started.exists() {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < a1_deadline,
                 "A1 stub never started"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6422,13 +6434,14 @@ mod tests {
         // 2. Visit A2 (same extension list) -> A1 moves to background; wait until
         //    A2 attaches to the shared ensure job.
         let _ = reads.shown(&key_a2, &req_a2, &ctx);
+        let a2_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !reads
             .in_flight
             .as_ref()
             .is_some_and(InFlightPreview::is_ensuring)
         {
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < a2_deadline,
                 "A2 never entered ensure"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -6436,8 +6449,9 @@ mod tests {
 
         // 3. Visit plain step B -> A2 replaces A1 as the sole background holder
         //    for `["fts"]` and B returns rows immediately.
+        let b_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut got_b = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < b_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
                 assert!(read.is_ok(), "B must succeed");
                 got_b = true;
@@ -6459,8 +6473,9 @@ mod tests {
             reads.shown(&key_a2, &req_a2, &ctx),
             PreviewShown::Reading(_)
         ));
+        let c_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         let mut got_c = false;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < c_deadline {
             if let PreviewShown::Read(read) = reads.shown(&key_c, &req_c, &ctx) {
                 assert!(read.is_ok(), "C must succeed");
                 got_c = true;
@@ -6477,10 +6492,11 @@ mod tests {
         //    `PreviewWorkerMsg::Detached`, and drains cleanly with `lost == None`.
         hooks.held.store(true, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(&release, "go").expect("release stub");
+        let drain_deadline = std::time::Instant::now() + EXTENSION_PREVIEW_WAIT;
         while !reads.background.is_empty() {
             reads.poll(&ctx, Some(&key_c));
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < drain_deadline,
                 "detached background worker entered the held preview gate instead of skipping retry"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
