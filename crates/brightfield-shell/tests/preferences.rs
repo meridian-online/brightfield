@@ -669,6 +669,16 @@ fn an_open_during_the_move_question_waits_for_the_move() {
     win.app
         .answer_close_question(&win.ctx.clone(), CloseAnswer::SaveAndClose);
     win.settle();
+    if win.app.sources_browser().is_some() {
+        win.run(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.settle();
+    }
     win.settle();
     assert!(
         new.join("moving_one").join("arcform.yaml").is_file(),
