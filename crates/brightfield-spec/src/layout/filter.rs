@@ -125,9 +125,9 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
     }
 }
 
-/// Resolve `mark`'s own `filter:` option, or `None` when the mark writes none,
-/// writes an unsupported shape, or lowers to an aggregated query that drops
-/// row-level columns.
+/// Resolve `mark`'s own `filter:` option, returning `None` when the mark omits
+/// `filter:`, writes an unsupported shape, or lowers to an aggregated query
+/// that drops row-level columns.
 #[must_use]
 pub fn resolve_mark_filter(mark: &Mark) -> Option<MarkFilter> {
     if !mark_kind_filters(mark.kind) || mark_is_aggregating(mark) {
