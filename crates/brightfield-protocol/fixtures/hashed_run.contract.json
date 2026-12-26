@@ -1,0 +1,83 @@
+{
+  "contract_version": "b5/1",
+  "run": {
+    "run_id": "20261119-090000-8a4c2e1f",
+    "attempt_id": "20261119-090000-8a4c2e1f",
+    "protocol": {
+      "name": "orders_hashed",
+      "manifest_sha256": "4023a24abdbbbaca090c018d70aaa6f7cabbb52b4edd0db6ea7949cf6609b1fa",
+      "dir": "/tmp/orders_hashed"
+    },
+    "engine": { "arc": "0.1.0", "duckdb": "v1.5.4" },
+    "params": [],
+    "started_at": "2026-11-19T09:00:00Z",
+    "finished_at": "2026-11-19T09:00:01Z",
+    "outcome": "success"
+  },
+  "assets": [
+    {
+      "id": "table:orders",
+      "kind": "table",
+      "name": "orders",
+      "path": null,
+      "bytes": 8192,
+      "row_count": 120,
+      "content_hash": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "produced_by": "load",
+      "consumed_by": ["summarise"]
+    },
+    {
+      "id": "table:order_summary",
+      "kind": "table",
+      "name": "order_summary",
+      "path": null,
+      "bytes": null,
+      "row_count": 4,
+      "content_hash": null,
+      "produced_by": "summarise",
+      "consumed_by": []
+    }
+  ],
+  "steps": [
+    {
+      "name": "load",
+      "kind": "sql",
+      "op_ref": null,
+      "resolved_with": null,
+      "sql": {
+        "model_path": "models/load.sql",
+        "sql_text": "CREATE OR REPLACE TABLE orders AS SELECT i AS order_id, (i % 4) AS region_id FROM range(120) t(i);\n",
+        "sql_hash": "f8b48d5b5dc0dd9d133c6c5ffcbd62e8fbddd39cb2e8de6a97953914be0b6ba5",
+        "statements": [{ "produces": ["orders"], "reads": [] }]
+      },
+      "status": { "state": "success", "skip_reason": null },
+      "attempts": 1,
+      "duration_sec": 0.12,
+      "retry": null,
+      "timeout_sec": null,
+      "io": { "stdout_path": null, "stderr_path": null },
+      "ingress_meta": null,
+      "narrative": { "label": null, "stage": null, "doc": null }
+    },
+    {
+      "name": "summarise",
+      "kind": "sql",
+      "op_ref": null,
+      "resolved_with": null,
+      "sql": {
+        "model_path": "models/summarise.sql",
+        "sql_text": "CREATE OR REPLACE TABLE order_summary AS SELECT region_id, count(*) AS orders FROM orders GROUP BY region_id;\n",
+        "sql_hash": "32c393135056085107fe2dc8192ae8a2bea95363da0ff2e5cd6cc87ce5e85b0c",
+        "statements": [{ "produces": ["order_summary"], "reads": ["orders"] }]
+      },
+      "status": { "state": "success", "skip_reason": null },
+      "attempts": 1,
+      "duration_sec": 0.04,
+      "retry": null,
+      "timeout_sec": null,
+      "io": { "stdout_path": null, "stderr_path": null },
+      "ingress_meta": null,
+      "narrative": { "label": null, "stage": null, "doc": null }
+    }
+  ]
+}
