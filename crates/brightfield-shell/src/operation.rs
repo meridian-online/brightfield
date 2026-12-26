@@ -1274,11 +1274,37 @@ pub fn update_step_with_history(
     }
 }
 
+/// Format `text` as a double-quoted single-line YAML scalar, escaping control
+/// characters and Unicode line separators so the value round-trips verbatim on
+/// one line.
+fn yaml_double_quoted(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Format `text` as a safe single-line YAML scalar: bare when it starts with
 /// an ASCII letter or underscore, uses plain identifier/path bytes, and is not
-/// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
-/// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
-/// deserialising as numbers.
+/// a YAML boolean or null keyword; double-quoted with escapes when it contains
+/// a control character or line separator; single-quoted otherwise so
+/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
+/// strings rather than deserialising as numbers.
 pub(crate) fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
@@ -1296,6 +1322,11 @@ pub(crate) fn yaml_scalar(text: &str) -> String {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
     if plain {
         text.to_string()
+    } else if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        yaml_double_quoted(text)
     } else {
         format!("'{}'", text.replace('\'', "''"))
     }
@@ -2737,6 +2768,19 @@ mod step_values_tests {
             yaml_scalar("don't drop rows: check"),
             "'don''t drop rows: check'"
         );
+        for raw in [
+            "test -f a\ntest -f b",
+            "a\tb\rc\\\"d",
+            "line\u{2028}sep\u{0007}",
+        ] {
+            let encoded = yaml_scalar(raw);
+            assert!(
+                !encoded.contains('\n') && !encoded.contains('\r'),
+                "single-line YAML scalar: {encoded:?}"
+            );
+            let decoded: String = serde_yaml::from_str(&encoded).expect("valid YAML scalar");
+            assert_eq!(decoded, raw, "round-trips {encoded:?}");
+        }
     }
 
     #[test]
