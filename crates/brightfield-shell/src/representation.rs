@@ -598,7 +598,10 @@ pub fn format_bin_range(
                     .with_dollar(false);
                     return finish(rep, Some(&spec), edge * 100.0);
                 }
-                if rule_spec.ends_with('f') || rule_spec.ends_with('d') {
+                if rule_spec.ends_with('f')
+                    || rule_spec.ends_with('d')
+                    || rule_format.is_some_and(|f| !f.has_type() && !f.has_precision())
+                {
                     let parts = Parts::of(rule_spec);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
                     let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
@@ -1985,6 +1988,27 @@ mod tests {
         );
         assert_eq!(labels.first().map(String::as_str), Some("1e-9"));
         assert_eq!(labels.last().map(String::as_str), Some("100"));
+
+        // Bin hover tooltips on that log column keep scientific notation for
+        // sub-micro bins and grouped fixed-point for upper bins (not `6e+1–1e+2`).
+        let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
+        let log_hi = 10f64.powf(0.1);
+        assert_eq!(
+            format_bin_range(
+                Some(&rep),
+                Some(&axis),
+                false,
+                true,
+                1e-9,
+                1e-9 * log_hi,
+                1e-9 * (log_hi - 1.0),
+            ),
+            "1.0e-9\u{2013}1.3e-9"
+        );
+        assert_eq!(
+            format_bin_range(Some(&rep), Some(&axis), false, true, 63.1, 100.0, 36.9),
+            "63\u{2013}100"
+        );
     }
 
     #[test]
