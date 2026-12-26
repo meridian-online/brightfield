@@ -547,6 +547,22 @@ impl ColumnMark {
         pad + icon_size + gap + text_w
     }
 
+    /// Minimum legible width for a [`MarkShape::Chip`] mark: horizontal
+    /// padding, an un-squished icon of `icon_size`, the glyph-to-label gap,
+    /// and an ellipsis in `font`.
+    #[must_use]
+    pub fn min_chip_width(painter: &egui::Painter, font: &egui::FontId, icon_size: f32) -> f32 {
+        let ellipsis_w = painter
+            .layout_no_wrap(
+                "\u{2026}".to_owned(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        2.0f32.mul_add(CHIP_PAD_X, icon_size + CHIP_GLYPH_GAP + ellipsis_w)
+    }
+
     /// Paint this column mark inside `slot` (vertically centred, left-aligned,
     /// eliding the label if wider than `slot`) and return what was drawn.
     pub fn paint(
@@ -570,32 +586,65 @@ impl ColumnMark {
             ),
         };
 
-        let avail_w = slot.width().max(0.0);
+        if slot.width() <= 0.0 || slot.height() <= 0.0 {
+            let empty = egui::Rect::from_min_size(slot.left_top(), egui::Vec2::ZERO);
+            return ColumnMarkDrawn {
+                column: self.column.clone(),
+                kind: self.kind,
+                glyph: self.glyph.name(),
+                glyph_colour,
+                text_colour,
+                fill_colour,
+                rect: empty,
+                glyph_rect: None,
+                name_rect: empty,
+            };
+        }
+
+        let avail_w = slot.width();
         let inner_w = (avail_w - 2.0 * pad_x).max(0.0);
-        let icon_side = params.icon_size.min(inner_w).min(slot.height().max(0.0));
+        let icon_side = params.icon_size.min(inner_w).min(slot.height());
         let text_room = if icon_side > 0.0 {
             (inner_w - icon_side - gap).max(0.0)
         } else {
             inner_w
         };
-        let galley = text_ink::fit(
-            painter,
-            &self.label,
-            params.font.clone(),
-            text_room,
-            text_colour,
-        );
-        let text_size = galley.size();
-        let content_w = if icon_side > 0.0 {
-            icon_side + gap + text_size.x
-        } else {
-            text_size.x
+        let fitted = (text_room > 0.0 && !self.label.is_empty()).then(|| {
+            let galley = text_ink::fit(
+                painter,
+                &self.label,
+                params.font.clone(),
+                text_room,
+                text_colour,
+            );
+            let size = galley.size();
+            (galley, size)
+        });
+        // Skip painting a label whose minimum elided form still overflows
+        // `text_room`, so neither `name_rect` nor any painted glyph leaves `slot`.
+        let label_galley = fitted.filter(|(_, size)| size.x > 0.0 && size.x <= text_room + 0.5);
+        let text_size = label_galley
+            .as_ref()
+            .map_or(egui::Vec2::ZERO, |(_, size)| *size);
+        let content_w = match (icon_side > 0.0, label_galley.is_some()) {
+            (true, true) => icon_side + gap + text_size.x,
+            (true, false) => icon_side,
+            (false, true) => text_size.x,
+            (false, false) => 0.0,
         };
-        let total_w = (2.0f32.mul_add(pad_x, content_w)).min(avail_w);
+        let total_w = if content_w > 0.0 {
+            (2.0f32.mul_add(pad_x, content_w)).min(avail_w)
+        } else {
+            0.0
+        };
         let content_h = text_size.y.max(icon_side);
-        let total_h = match params.shape {
-            MarkShape::Inline => content_h.min(slot.height().max(0.0)),
-            MarkShape::Chip => (content_h + 2.0 * CHIP_PAD_Y).min(slot.height().max(0.0)),
+        let total_h = if content_h > 0.0 {
+            match params.shape {
+                MarkShape::Inline => content_h.min(slot.height()),
+                MarkShape::Chip => (content_h + 2.0 * CHIP_PAD_Y).min(slot.height()),
+            }
+        } else {
+            0.0
         };
         let rect = egui::Rect::from_min_size(
             egui::pos2(slot.left(), slot.center().y - total_h / 2.0),
@@ -620,11 +669,16 @@ impl ColumnMark {
         } else {
             None
         };
-        let name_pos = egui::pos2(x, rect.center().y - text_size.y / 2.0);
-        let name_rect = egui::Rect::from_min_size(name_pos, text_size);
-        if text_size.x > 0.0 {
+        let name_rect = if let Some((galley, size)) = label_galley {
+            let name_pos = egui::pos2(x, rect.center().y - size.y / 2.0);
             painter.galley(name_pos, galley, text_colour);
-        }
+            egui::Rect::from_min_size(name_pos, size)
+        } else {
+            egui::Rect::from_min_size(
+                egui::pos2(x.min(rect.right()), rect.center().y),
+                egui::Vec2::ZERO,
+            )
+        };
 
         ColumnMarkDrawn {
             column: self.column.clone(),
@@ -756,28 +810,40 @@ impl ColumnMarkIndex {
         if self.is_empty() || tokens.is_empty() {
             return Vec::new();
         }
-        let next_non_comment_text = |from: usize| -> Option<&str> {
+        let next_non_comment = |from: usize| -> Option<(&SqlToken, &str)> {
             tokens[from..].iter().find_map(|t| match t.kind {
                 SqlTokenKind::LineComment | SqlTokenKind::BlockComment => None,
-                _ => sql.get(t.span.clone()),
+                _ => sql.get(t.span.clone()).map(|text| (t, text)),
             })
         };
         let mut out = Vec::new();
         let mut prev_keyword: Option<String> = None;
+        let mut prev_was_cast = false;
         for (i, tok) in tokens.iter().enumerate() {
             match tok.kind {
                 SqlTokenKind::LineComment | SqlTokenKind::BlockComment => {}
                 SqlTokenKind::Keyword => {
+                    let was_cast = prev_was_cast;
+                    prev_was_cast = false;
                     let Some(raw) = sql.get(tok.span.clone()) else {
                         prev_keyword = None;
                         continue;
                     };
                     let upper = raw.to_ascii_uppercase();
-                    let skip_context = prev_keyword
-                        .as_deref()
-                        .is_some_and(is_non_column_preceding_keyword);
-                    let is_call = next_non_comment_text(i + 1) == Some("(");
-                    if !skip_context && !is_call && !is_reserved_sql_keyword(&upper) {
+                    let skip_context = was_cast
+                        || prev_keyword
+                            .as_deref()
+                            .is_some_and(is_non_column_preceding_keyword);
+                    let next = next_non_comment(i + 1);
+                    let is_call = next.is_some_and(|(_, text)| text == "(");
+                    let is_typed_literal = next.is_some_and(|(t, _)| {
+                        matches!(t.kind, SqlTokenKind::String | SqlTokenKind::DollarString)
+                    });
+                    if !skip_context
+                        && !is_call
+                        && !is_typed_literal
+                        && !is_reserved_sql_keyword(&upper)
+                    {
                         if let Some(mark) = self.get(raw) {
                             out.push((tok.span.clone(), mark));
                             prev_keyword = None;
@@ -787,13 +853,21 @@ impl ColumnMarkIndex {
                     prev_keyword = Some(upper);
                 }
                 SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier => {
+                    let was_cast = prev_was_cast;
+                    prev_was_cast = false;
                     let skip_context = prev_keyword
                         .as_deref()
-                        .is_some_and(is_non_column_preceding_keyword);
+                        .is_some_and(is_non_column_preceding_keyword)
+                        || (tok.kind == SqlTokenKind::Identifier && was_cast);
                     prev_keyword = None;
+                    let next = next_non_comment(i + 1);
                     let is_call = tok.kind == SqlTokenKind::Identifier
-                        && next_non_comment_text(i + 1) == Some("(");
-                    if skip_context || is_call {
+                        && next.is_some_and(|(_, text)| text == "(");
+                    let is_typed_literal = tok.kind == SqlTokenKind::Identifier
+                        && next.is_some_and(|(t, _)| {
+                            matches!(t.kind, SqlTokenKind::String | SqlTokenKind::DollarString)
+                        });
+                    if skip_context || is_call || is_typed_literal {
                         continue;
                     }
                     if let Some(raw) = sql.get(tok.span.clone()) {
@@ -802,8 +876,13 @@ impl ColumnMarkIndex {
                         }
                     }
                 }
+                SqlTokenKind::Operator => {
+                    prev_keyword = None;
+                    prev_was_cast = sql.get(tok.span.clone()) == Some("::");
+                }
                 _ => {
                     prev_keyword = None;
+                    prev_was_cast = false;
                 }
             }
         }
@@ -1171,6 +1250,76 @@ mod tests {
             .map(|m| m.column.as_str())
             .collect();
         assert_eq!(refs, vec!["time", "place", "mag"]);
+    }
+
+    #[test]
+    fn sql_column_tokens_skip_typed_literals_and_double_colon_casts() {
+        let mut index = ColumnMarkIndex::new();
+        index.insert(ColumnMark::from_storage("created_at", "TIMESTAMP"));
+        index.insert(ColumnMark::from_storage("time", "TIME"));
+        index.insert(ColumnMark::from_storage("date", "DATE"));
+        index.insert(ColumnMark::from_storage("timestamp", "TIMESTAMP"));
+        index.insert(ColumnMark::from_storage("timestamptz", "TIMESTAMPTZ"));
+
+        let typed_lit = r#""created_at" >= TIME '08:00:00' AND "created_at" <= TIMESTAMP '2024-01-01 00:00:00' AND "created_at" != TIMESTAMPTZ '2024-01-01 00:00:00+00' AND "created_at" > DATE '2024-01-01'"#;
+        let lit_refs: Vec<&str> = index
+            .referenced_in_sql(typed_lit)
+            .into_iter()
+            .map(|m| m.column.as_str())
+            .collect();
+        assert_eq!(lit_refs, vec!["created_at"]);
+
+        let cast_sql = "SELECT created_at::time, created_at::date, created_at::timestamptz FROM events WHERE time >= TIME '08:00:00'";
+        let tokens = lex_sql(cast_sql);
+        let spans: Vec<&str> = index
+            .sql_column_tokens(cast_sql, &tokens)
+            .into_iter()
+            .map(|(span, _)| &cast_sql[span])
+            .collect();
+        assert_eq!(
+            spans,
+            vec!["created_at", "created_at", "created_at", "time"]
+        );
+    }
+
+    #[test]
+    fn paint_stays_within_normal_narrow_and_zero_sized_slots() {
+        let ctx = egui::Context::default();
+        let mark = ColumnMark::from_storage("median_house_value", "DOUBLE");
+        for shape in [MarkShape::Inline, MarkShape::Chip] {
+            let params = MarkPaint::new(egui::FontId::proportional(12.0), 12.0, shape, Mode::Light);
+            for (w, h) in [
+                (200.0, 20.0),
+                (48.0, 20.0),
+                (18.0, 20.0),
+                (4.0, 20.0),
+                (0.0, 20.0),
+                (40.0, 0.0),
+            ] {
+                let slot = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(w, h));
+                let mut drawn = None;
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    drawn = Some(mark.paint(ui.painter(), slot, &params));
+                });
+                let drawn = drawn.expect("painted");
+                assert!(
+                    drawn.rect.right() <= slot.right() + 0.5,
+                    "{shape:?} ({w}x{h}): rect {:?} overflows slot {:?}",
+                    drawn.rect,
+                    slot
+                );
+                assert!(
+                    drawn.name_rect.right() <= slot.right() + 0.5,
+                    "{shape:?} ({w}x{h}): name_rect {:?} overflows slot {:?}",
+                    drawn.name_rect,
+                    slot
+                );
+                if w <= 0.0 || h <= 0.0 {
+                    assert!(drawn.glyph_rect.is_none());
+                    assert_eq!(drawn.name_rect.width(), 0.0);
+                }
+            }
+        }
     }
 
     #[test]

@@ -1634,7 +1634,7 @@ impl MeridianTableDelegate<'_> {
         if let Some(bar) = header_bar {
             let top_bar = egui::Rect::from_min_size(
                 rect.left_top(),
-                egui::vec2(rect.width(), spacing::SPACE_1),
+                egui::vec2(rect.width(), crate::column_header::HEADER_BAR_HEIGHT),
             );
             ui.painter().rect_filled(top_bar, 0.0, bar);
         }

@@ -225,7 +225,7 @@ const RUG_ALPHA_FLOOR: f32 = 0.12;
 /// The height of the top accent or active role bar painted along the top edge
 /// of each header band cell (3 pt, matching the design guideline). Fits inside
 /// [`INSET_Y`] (4 pt) so it does not change the band's summed extent.
-const HEADER_BAR_HEIGHT: f32 = 3.0;
+pub(crate) const HEADER_BAR_HEIGHT: f32 = 3.0;
 
 /// Minimum share (1 in 20 = 5%) for a categorical column's leading value to
 /// render as a top-value proportion bar rather than a cardinality bar,

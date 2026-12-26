@@ -234,8 +234,8 @@ impl ColumnList {
         list
     }
 
-    /// Hand the list the table's [`ColumnMarkIndex`] so every column row paints
-    /// its shared glyph and kind colour.
+    /// Hand the list the table's [`ColumnMarkIndex`] so column rows paint
+    /// their shared glyph and kind colour.
     pub fn set_column_marks(&mut self, marks: ColumnMarkIndex) {
         self.column_marks = marks;
     }

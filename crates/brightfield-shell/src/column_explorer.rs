@@ -994,14 +994,15 @@ fn draw_filter_bar(
     let mut column_marks = Vec::new();
     if words.width() > 1.0 {
         let painter = ui.painter().with_clip_rect(words.intersect(ui.clip_rect()));
-        let filtered_cols: Vec<&str> = if filter.status == FilterProfileStatus::Loading {
-            Vec::new()
-        } else {
-            filter
-                .state
-                .map(ExplorerFilterState::columns)
-                .unwrap_or_default()
-        };
+        let filtered_cols: Vec<&str> =
+            if filter.status == FilterProfileStatus::Loading || filter.chart_selection {
+                Vec::new()
+            } else {
+                filter
+                    .state
+                    .map(ExplorerFilterState::columns)
+                    .unwrap_or_default()
+            };
         let resolved: Vec<&ColumnMark> = filtered_cols
             .iter()
             .filter_map(|name| {
@@ -1012,16 +1013,21 @@ fn draw_filter_bar(
                     .map(|c| &c.mark)
             })
             .collect();
-        let cut = if !resolved.is_empty() && resolved.len() == filtered_cols.len() {
-            let prefix = text_ink::fit(
-                &painter,
-                "Filtered by ",
-                figure_font(),
-                words.width(),
-                paint(palette.secondary),
-            );
+        let min_chip = ColumnMark::min_chip_width(&painter, &figure_font(), control::ICON_XS);
+        let prefix = text_ink::fit(
+            &painter,
+            "Filtered by ",
+            figure_font(),
+            words.width(),
+            paint(palette.secondary),
+        );
+        let chips_fit = !resolved.is_empty()
+            && resolved.len() == filtered_cols.len()
+            && !prefix.elided
+            && words.width() >= prefix.size().x + min_chip;
+        let cut = if chips_fit {
             let mut x = words.left();
-            let mut clipped = prefix.elided;
+            let mut clipped = false;
             if prefix.size().x > 0.0 {
                 painter.galley(
                     egui::pos2(x, words.center().y - prefix.size().y / 2.0),
@@ -1041,7 +1047,7 @@ fn draw_filter_bar(
                     x += spacing::SPACE_1;
                 }
                 let room = (words.right() - x).max(0.0);
-                if room <= control::ICON_XS {
+                if room < min_chip {
                     clipped = true;
                     break;
                 }
@@ -2228,7 +2234,7 @@ mod tests {
         }
         // With several columns filtered the filter bar is drawn too, its
         // words giving way to its two controls.
-        for column in ["country", "balance", "price"] {
+        for column in ["country", "balance", "opened"] {
             bench
                 .filter
                 .borrow_mut()
@@ -3133,5 +3139,148 @@ mod tests {
             c004.rect,
             settled.list_rect
         );
+    }
+
+    #[test]
+    fn rows_card_headers_and_filter_bar_record_shared_column_marks() {
+        use brightfield_engine::{SemanticType, ValueCheck};
+        use meridian_design::semantic::ColumnKind;
+
+        let mut city = text("city", 100, 0, 5, &[("Sydney", 40)]);
+        city.semantic = SemanticType::Labelled {
+            label: "geography.location.city".to_owned(),
+            confidence: 0.99,
+            check: ValueCheck::NoConstraint,
+        };
+        let lat = numeric("latitude", -35.0, -32.0);
+        let lon = numeric("longitude", 150.0, 152.0);
+        let struct_col = bare("payload", "STRUCT(a INT)", 100, 0, 10);
+        let profiles = vec![
+            numeric("balance", 0.0, 100.0),
+            temporal("opened"),
+            text("status", 100, 0, 3, &[("ok", 80)]),
+            city,
+            lat,
+            lon,
+            struct_col,
+        ];
+        let empty_facts = ColumnBandFacts::default();
+        let cols = explorer_columns(&profiles, &empty_facts, None);
+        let bench = Bench::new(360.0, 2400.0);
+        let mut state = ColumnExplorerState::default();
+        // Check closed rows first, then open cards.
+        let closed_drawn = bench.settle(&cols, &mut state, Vec::new());
+        let expected = [
+            ("balance", Some(ColumnKind::Number), "hash"),
+            ("opened", Some(ColumnKind::DateTime), "clock"),
+            ("status", Some(ColumnKind::Words), "letter-case"),
+            ("city", Some(ColumnKind::Place), "map-pin"),
+            ("latitude", Some(ColumnKind::Place), "current-location"),
+            ("longitude", Some(ColumnKind::Place), "current-location"),
+            ("payload", None, "question-mark"),
+        ];
+        for (name, kind, glyph) in expected {
+            let inks = crate::column_mark::ColumnInks::of(kind, Mode::Light);
+            let r = row(&closed_drawn, name);
+            assert_eq!(r.mark.kind, kind, "row {name} kind");
+            assert_eq!(r.mark.glyph, glyph, "row {name} glyph");
+            assert_eq!(r.mark.glyph_colour, chrome::colour(inks.bar));
+            assert_eq!(r.mark.text_colour, chrome::colour(inks.text));
+        }
+
+        for col in &cols {
+            state.open.insert(col.name().to_owned());
+        }
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value("city", Some("Sydney".to_owned()));
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value("latitude", Some("-33.8".to_owned()));
+
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        for (name, kind, glyph) in expected {
+            let inks = crate::column_mark::ColumnInks::of(kind, Mode::Light);
+            let c = card(&drawn, name);
+            assert_eq!(c.header.mark.kind, kind, "card {name} kind");
+            assert_eq!(c.header.mark.glyph, glyph, "card {name} glyph");
+            assert_eq!(c.header.mark.glyph_colour, chrome::colour(inks.bar));
+            assert_eq!(c.header.mark.text_colour, chrome::colour(inks.text));
+        }
+
+        let bar = drawn.filter_bar.as_ref().expect("filter bar");
+        let chip_names: Vec<&str> = bar.column_marks.iter().map(|m| m.column.as_str()).collect();
+        assert_eq!(chip_names, vec!["city", "latitude"]);
+        for chip in &bar.column_marks {
+            assert_eq!(chip.kind, Some(ColumnKind::Place));
+            assert!(
+                chip.name_rect.right() <= chip.rect.right() + 0.5,
+                "chip {} name overflowed chip rect",
+                chip.column
+            );
+            if let Some(g) = chip.glyph_rect {
+                assert!((g.width() - control::ICON_XS).abs() < 0.1);
+            }
+        }
+
+        // Loading and chart-selection fallback keep column_marks empty.
+        for (status, chart) in [
+            (FilterProfileStatus::Loading, false),
+            (FilterProfileStatus::Current, true),
+        ] {
+            let filter = bench.filter.borrow();
+            let input = ExplorerInput {
+                columns: &cols,
+                mode: Mode::Light,
+                rebin_of: &no_rebins,
+                filter: ExplorerFilter {
+                    state: Some(&filter),
+                    status,
+                    chart_selection: chart,
+                    ..ExplorerFilter::default()
+                },
+                takes_keys: true,
+            };
+            let mut out = None;
+            let _ = bench.ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = Some(draw_column_explorer(ui, bench.area, &input, &mut state));
+            });
+            assert!(
+                out.expect("frame")
+                    .filter_bar
+                    .expect("filter bar")
+                    .column_marks
+                    .is_empty(),
+                "status={status:?} chart={chart} must fall back to plain text without chips"
+            );
+        }
+
+        // Narrow rail width truncates cleanly without squishing icons or overflowing chip rects.
+        let narrow = Bench::new(MIN_WIDTH, 400.0);
+        for column in ["city", "latitude", "longitude", "balance"] {
+            narrow
+                .filter
+                .borrow_mut()
+                .toggle_value(column, Some("1".to_owned()));
+        }
+        let narrow_drawn = narrow.settle(&cols, &mut state, Vec::new());
+        let narrow_bar = narrow_drawn.filter_bar.as_ref().expect("narrow filter bar");
+        for chip in &narrow_bar.column_marks {
+            assert!(
+                chip.name_rect.right() <= chip.rect.right() + 0.5,
+                "narrow chip {} name overflowed chip rect",
+                chip.column
+            );
+            if let Some(g) = chip.glyph_rect {
+                assert!(
+                    (g.width() - control::ICON_XS).abs() < 0.1,
+                    "narrow chip {} icon squished: {}",
+                    chip.column,
+                    g.width()
+                );
+            }
+        }
     }
 }
