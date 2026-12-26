@@ -4,16 +4,15 @@
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_workbench::{PaneKey, Request};
-use meridian_egui::{Notification, NotificationId, Picker, Severity, Toast};
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::app::CHART;
-use crate::overlays::HelpSheet;
 use crate::protocol::NodeView;
 
 use super::keys::{navigation_verb, registered_longname};
 use super::{
     chart_rename_sheet, console_tab_of, dashboard_add_sheet, declared_sentence, place_move_verb,
-    CanvasHolds, Leaving, MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
+    CanvasHolds, Leaving, MeridianApp, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
     CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
     KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
     OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
@@ -136,10 +135,10 @@ impl MeridianApp {
                 // The palette, the help sheet and the Graph filter search,
                 // chosen from a menu: what their keys open or focus.
                 Request::Verb(verb) if verb.as_str() == "open-palette" => {
-                    self.open_palette_for_canvas(graph_on_canvas);
+                    self.open_palette_for_canvas(ctx, graph_on_canvas);
                 }
                 Request::Verb(verb) if verb.as_str() == "open-help" => {
-                    self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+                    self.open_help(ctx);
                 }
                 Request::Verb(verb) if verb.as_str() == "focus-jump" => {
                     taken = self.graph_filter_header_visible();
@@ -155,7 +154,7 @@ impl MeridianApp {
                         Some(brightfield_keys::Availability::Available)
                     );
                     if taken {
-                        self.open_quick_open();
+                        self.open_quick_open(ctx);
                     }
                 }
                 // set-channel hands the hero pane's keys to the shelf band, as

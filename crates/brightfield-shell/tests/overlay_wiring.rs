@@ -142,6 +142,16 @@ fn press(key: egui::Key) -> egui::Event {
     }
 }
 
+fn press_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Opening and closing
 // ---------------------------------------------------------------------------
@@ -159,6 +169,153 @@ fn space_opens_the_palette_and_escape_closes_it() {
 
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
+}
+
+/// Pressing Space delivers both a key event and `Event::Text(" ")` in the
+/// same frame. The palette opens and draws in that frame, so its query line
+/// must start empty rather than with `" "`, both on first open and when
+/// reopened once the modal's layout size is cached.
+#[test]
+fn space_with_its_text_opens_the_palette_with_an_empty_query() {
+    for mut win in [Window::crosswalk(), Window::open(Boot::empty())] {
+        for attempt in 1..=2 {
+            win.run(vec![vec![
+                press(egui::Key::Space),
+                egui::Event::Text(" ".to_owned()),
+            ]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some("palette"),
+                "attempt {attempt}: Space did not open the palette"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "attempt {attempt}: Space's text landed in the palette query"
+            );
+            // A character typed on the next frame still reaches the query line.
+            win.type_text("s");
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some("s"),
+                "attempt {attempt}: the palette query line did not take focus"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Pressing `?` delivers both a key event (with or without Shift) and
+/// `Event::Text("?")` in the same frame. The Keys sheet opens and draws in
+/// that frame, so its query line must start empty rather than filtered to
+/// `"?"`, both on first open and when reopened.
+#[test]
+fn question_mark_with_its_text_opens_the_help_sheet_with_an_empty_query() {
+    let variants = [
+        press(egui::Key::Questionmark),
+        press_with(egui::Key::Questionmark, egui::Modifiers::SHIFT),
+    ];
+    for mut win in [Window::crosswalk(), Window::open(Boot::empty())] {
+        for (i, key_event) in variants.iter().enumerate() {
+            win.run(vec![vec![
+                key_event.clone(),
+                egui::Event::Text("?".to_owned()),
+            ]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some("help"),
+                "variant {i}: ? did not open the help sheet"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "variant {i}: ?'s text landed in the help sheet query"
+            );
+            win.type_text("s");
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some("s"),
+                "variant {i}: the help sheet query line did not take focus"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Opening the palette, help sheet or quick open through `MeridianApp::apply`
+/// in a frame carrying a bare key's `Event::Text` (such as Space activating a
+/// focused control) must not seed the newly opened picker's query line.
+#[test]
+fn apply_opening_a_picker_drops_the_frames_text() {
+    let mut win = Window::crosswalk();
+    for (verb, expected_overlay) in [
+        ("open-palette", "palette"),
+        ("open-help", "help"),
+        ("quick-open", "quick-open"),
+    ] {
+        for attempt in 1..=2 {
+            win.app.open_queue().ask_verb(verb);
+            win.run(vec![vec![egui::Event::Text(" ".to_owned())]]);
+            assert_eq!(
+                win.app.open_overlay(),
+                Some(expected_overlay),
+                "{verb} attempt {attempt} did not open {expected_overlay}"
+            );
+            assert_eq!(
+                win.app.open_picker_query(),
+                Some(""),
+                "{verb} attempt {attempt}: the frame's text landed in the picker query"
+            );
+            win.key(egui::Key::Escape);
+            assert_eq!(win.app.open_overlay(), None);
+        }
+    }
+}
+
+/// Activating the front door's Keys button with Space while it holds focus
+/// delivers `Event::Text(" ")` in the same frame that opens the help sheet;
+/// the sheet's query line must still start empty.
+#[test]
+fn front_door_help_button_activated_by_space_starts_with_an_empty_query() {
+    let mut win = Window::open(Boot::empty());
+    win.settle();
+    let help_rect = win.app.front_door_help_rect().expect("Keys button drawn");
+
+    for attempt in 1..=2 {
+        // Tab until the front door's Keys button takes keyboard focus, then
+        // press Space with its Text(" ") in the same frame.
+        let mut focused = false;
+        for _ in 0..32 {
+            win.run(vec![vec![press(egui::Key::Tab)]]);
+            let focused_id = win.ctx.memory(|m| m.focused());
+            if focused_id
+                .and_then(|id| win.ctx.read_response(id))
+                .is_some_and(|r| r.rect == help_rect)
+            {
+                focused = true;
+                break;
+            }
+        }
+        assert!(
+            focused,
+            "attempt {attempt}: Tab never focused the front door's Keys button"
+        );
+
+        win.run(vec![vec![
+            press(egui::Key::Space),
+            egui::Event::Text(" ".to_owned()),
+        ]]);
+        assert_eq!(win.app.open_overlay(), Some("help"));
+        assert_eq!(
+            win.app.open_picker_query(),
+            Some(""),
+            "attempt {attempt}: Space's text landed in the help sheet query when activated from the front door button"
+        );
+        win.key(egui::Key::Escape);
+        assert_eq!(win.app.open_overlay(), None);
+    }
 }
 
 /// `?` opens the help sheet — on either view, because a reference sheet is
