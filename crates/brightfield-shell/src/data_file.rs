@@ -1383,9 +1383,9 @@ pub fn set_preference_record(
     Ok(updated)
 }
 
-/// Every recorded column preference of the file at `path`: `None` when `path` has no lasting
-/// column record ([`record_location`]) or its package cannot be read, `Some(map)` otherwise (with
-/// an empty map when no column records a preference yet).
+/// Recorded column preferences of the file at `path`: `None` when `path` has no lasting column
+/// record ([`record_location`]) or its package cannot be read, `Some(map)` otherwise (with an
+/// empty map when no column records a preference yet).
 #[must_use]
 pub fn preferences_of(path: &Path) -> Option<BTreeMap<String, crate::column_record::Prefer>> {
     let (package, resource) = record_location(path).ok()?;
