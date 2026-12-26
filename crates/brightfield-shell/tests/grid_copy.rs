@@ -195,6 +195,89 @@ fn an_object_is_copied_as_its_text_and_not_as_the_grids_placeholder() {
     assert!(!text.contains('?'), "{text}");
 }
 
+/// Non-UTF-8 bytes in a BLOB column are dropped to `NULL` by Arrow's text cast,
+/// so copying reads them again as DuckDB's text while keeping NULL blobs empty.
+#[test]
+fn a_binary_column_copies_as_duckdb_text_and_null_blob_stays_empty() {
+    let dir = scenes::scratch().join("copy-binary");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hashes.parquet");
+    let write = format!(
+        "COPY (SELECT * FROM (VALUES (1, '\\xFF\\xFE'::BLOB), (2, NULL::BLOB)) AS t(n, raw)) \
+         TO '{}' (FORMAT PARQUET)",
+        file.display()
+    );
+    let db = duckdb::Connection::open_in_memory().expect("a database");
+    db.execute_batch(&write).expect("the file writes");
+    let boot = brightfield_shell::window::Boot::data_file(&file.to_string_lossy());
+    let mut win = scenes::Window::open(boot.expect("the file opens"));
+    win.press("cmd-alt-g");
+    win.settle();
+    // Both rows draw as NULL on the grid because Arrow's Utf8 cast drops non-UTF-8 bytes.
+    assert!(
+        win.drawn.iter().filter(|(_, text)| text == "NULL").count() >= 2,
+        "expected both binary cells to render as NULL before re-reading"
+    );
+
+    let copied = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-rows")
+        .expect("the rows copy");
+    assert_eq!(copied.text, "n\traw\n1\t\\xFF\\xFE\n2\t");
+
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 1 });
+    let cell = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-cell")
+        .expect("the binary cell copies");
+    assert_eq!(cell.text, "\\xFF\\xFE");
+
+    let column = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-column")
+        .expect("the binary column copies");
+    assert_eq!(column.text, "raw\n\\xFF\\xFE\n");
+
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 1, col: 1 });
+    let missing = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-cell")
+        .expect("the NULL binary cell copies");
+    assert_eq!(missing.text, "");
+}
+
+/// Over a preview, copying a binary column is refused rather than returning
+/// empty text, while a sibling non-binary cell still copies.
+#[test]
+fn a_binary_column_cannot_be_copied_from_a_preview() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::Space);
+    win.type_text("select 1 as n, '\\xFF\\xFE'::BLOB as raw union all select 2, null::BLOB");
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    let refused = win.app.chart_doc_mut().copy_from_grid("copy-rows");
+    assert_eq!(
+        refused.expect_err("a preview cannot copy binary bytes"),
+        "The column raw holds binary values, which cannot be copied from a preview."
+    );
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+    let sibling = win
+        .app
+        .chart_doc_mut()
+        .copy_from_grid("copy-cell")
+        .expect("the non-binary sibling cell copies from a preview");
+    assert_eq!(sibling.text, "1");
+}
+
 #[test]
 fn a_copy_key_with_no_cell_says_what_it_needs() {
     let mut win = scenes::data_file();
