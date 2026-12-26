@@ -1881,4 +1881,124 @@ mod tests {
         );
         assert!(making.secret_picks.is_empty());
     }
+
+    #[test]
+    fn remote_only_modal_hides_cloud_credentials_on_direct_uri_and_switches_back_to_s3() {
+        use crate::destination_picker::{
+            DestinationModal, DestinationOptions, StorageLayer, SOURCE_TITLE,
+        };
+        use crate::secrets::{CredentialsVault, MemorySecretStore};
+        use crate::storage_browser::{
+            StorageCancel, StorageFailure, StorageLister, StorageListing, StorageRequest,
+        };
+        use std::sync::Arc;
+
+        struct NoopLister;
+        impl StorageLister for NoopLister {
+            fn list(
+                &self,
+                _request: &StorageRequest,
+                _cancel: &StorageCancel,
+            ) -> Result<StorageListing, StorageFailure> {
+                Ok(StorageListing {
+                    uri: String::new(),
+                    entries: Vec::new(),
+                    truncated: false,
+                    next_cursor: None,
+                })
+            }
+        }
+
+        fn collect(shape: &egui::epaint::Shape, out: &mut Vec<(egui::Pos2, String)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push((t.pos, t.galley.text().to_string())),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+        let mut modal = DestinationModal::new(
+            DestinationOptions {
+                default_ext: "",
+                allow_directory: false,
+                allow_remote: true,
+                inside_only: false,
+            },
+            "file",
+            false,
+            Arc::new(NoopLister),
+        )
+        .remote_only(true, false, Some(SOURCE_TITLE))
+        .holding("sftp://files.example/raw/a.csv", None, StorageLayer::Remote);
+
+        let ctx = egui::Context::default();
+        let draw_frame = |modal: &mut DestinationModal, events: Vec<egui::Event>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 640.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = modal.show(ui, &vault, None);
+                    });
+                },
+            );
+            let mut texts = Vec::new();
+            for c in &out.shapes {
+                collect(&c.shape, &mut texts);
+            }
+            texts
+        };
+
+        let texts = draw_frame(&mut modal, Vec::new());
+        assert!(
+            !texts.iter().any(|(_, t)| t == "Credentials"),
+            "object-store Credentials section must be hidden on sftp:// direct URI: {texts:?}"
+        );
+
+        let s3_pos = texts
+            .iter()
+            .find(|(_, t)| t == "Amazon S3")
+            .map(|(p, _)| *p + egui::vec2(12.0, 6.0))
+            .expect("Amazon S3 tab drawn");
+        let click_events = vec![
+            egui::Event::PointerMoved(s3_pos),
+            egui::Event::PointerButton {
+                pos: s3_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos: s3_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        let _ = draw_frame(&mut modal, click_events);
+        let after = draw_frame(&mut modal, Vec::new());
+        assert!(
+            after.iter().any(|(_, t)| t == "Credentials"),
+            "clicking Amazon S3 must switch back from sftp:// and restore Credentials: {after:?}"
+        );
+        let chosen = modal
+            .destination(None)
+            .expect("switched S3 destination valid");
+        assert!(
+            chosen.path.starts_with("s3://"),
+            "expected s3:// after clicking Amazon S3 tab, got {:?}",
+            chosen.path
+        );
+    }
 }

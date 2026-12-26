@@ -211,7 +211,7 @@ pub struct OperatorUi {
     pub stage: Stage,
     /// Tabler icon name for the ribbon.
     pub icon: &'static str,
-    /// Where this operator starts (`Table`, `Spine`, or `Protocol`).
+    /// Where this operator starts (`Table`, `Spine`, `Protocol`, or `RemoteDestination`).
     pub start: OperatorStart,
     /// Optional keystroke bindings; empty by default (palette/ribbon/menu-first).
     pub binding_specs: &'static [(&'static str, BindingContext)],

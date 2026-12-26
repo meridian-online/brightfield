@@ -695,9 +695,10 @@ struct Remote {
 
 impl Remote {
     /// Go to another store: its addresses, credentials and folders are not this
-    /// one's.
+    /// one's. Also switches a direct file-server or HTTP address back to
+    /// `service`'s scheme when the analyst clicks that store's tab.
     fn turn_to(&mut self, service: RemoteService) {
-        if service == self.service {
+        if service == self.service && RemoteService::of_address(&self.address) == Some(service) {
             return;
         }
         self.service = service;
@@ -1261,17 +1262,24 @@ impl DestinationModal {
         vault: &CredentialsVault,
         effect: &mut DestinationEffect,
     ) -> bool {
+        let is_direct = self.allow_file_servers && is_direct_remote_address(&self.remote.address);
         ui.horizontal_wrapped(|ui| {
             for service in RemoteService::ALL {
                 if ui
-                    .selectable_label(self.remote.service == service, service.label())
+                    .selectable_label(
+                        !is_direct && self.remote.service == service,
+                        service.label(),
+                    )
                     .clicked()
                 {
                     self.remote.turn_to(service);
                 }
             }
         });
-        if self.remote.service == RemoteService::Azure
+        let is_direct = self.allow_file_servers && is_direct_remote_address(&self.remote.address);
+        if !self.allow_file_servers
+            && !is_direct
+            && self.remote.service == RemoteService::Azure
             && crate::edition::current() == Edition::Managed
         {
             note(
@@ -1280,33 +1288,35 @@ impl DestinationModal {
             );
         }
 
-        ui.add_space(spacing::SPACE_4);
-        note(ui, "Credentials");
-        ui.horizontal_wrapped(|ui| {
-            let none = self.remote.credential.is_none();
-            if !self.remote.service.needs_credential()
-                && ui.selectable_label(none, NO_SAVED).clicked()
-            {
-                self.remote.pick_credential(None);
-            }
-            for (id, label) in self.remote.service.credentials(vault) {
-                let held = self.remote.credential.as_deref() == Some(id.as_str());
-                if ui.selectable_label(held, label).clicked() {
-                    self.remote.pick_credential(Some(id));
+        if !is_direct {
+            ui.add_space(spacing::SPACE_4);
+            note(ui, "Credentials");
+            ui.horizontal_wrapped(|ui| {
+                let none = self.remote.credential.is_none();
+                if !self.remote.service.needs_credential()
+                    && ui.selectable_label(none, NO_SAVED).clicked()
+                {
+                    self.remote.pick_credential(None);
                 }
-            }
-            if button(
-                ui,
-                Button::new(ADD_CREDENTIALS).weight(Weight::Quiet).dense(),
-            )
-            .clicked
-            {
-                *effect = DestinationEffect::AddCredentials;
-            }
-        });
+                for (id, label) in self.remote.service.credentials(vault) {
+                    let held = self.remote.credential.as_deref() == Some(id.as_str());
+                    if ui.selectable_label(held, label).clicked() {
+                        self.remote.pick_credential(Some(id));
+                    }
+                }
+                if button(
+                    ui,
+                    Button::new(ADD_CREDENTIALS).weight(Weight::Quiet).dense(),
+                )
+                .clicked
+                {
+                    *effect = DestinationEffect::AddCredentials;
+                }
+            });
 
-        if self.remote.credential.is_none() && !self.remote.service.needs_credential() {
-            note(ui, NO_SAVED_NOTE);
+            if self.remote.credential.is_none() && !self.remote.service.needs_credential() {
+                note(ui, NO_SAVED_NOTE);
+            }
         }
 
         ui.add_space(spacing::SPACE_4);
