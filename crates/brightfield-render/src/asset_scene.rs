@@ -1807,6 +1807,11 @@ pub fn render_asset_graph_with_marks(
             .filter_matches
             .is_some_and(|m| m.active && !m.visible_matches.contains(id))
     };
+    let is_edge_dimmed = |route: &EdgeRoute| {
+        marks
+            .filter_matches
+            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
+    };
     let part_nodes = picked_part_nodes(layout, graph, marks.picked_step);
     let paint_edge = |scene: &mut Scene, route: &EdgeRoute, picked: bool| {
         let seam_status = route
@@ -1815,7 +1820,7 @@ pub fn render_asset_graph_with_marks(
             .and_then(|v| marks.status.get(v))
             .copied()
             .unwrap_or(SeamStatus::NotRun);
-        let dimmed = is_node_dimmed(&route.from) || is_node_dimmed(&route.to);
+        let dimmed = is_edge_dimmed(route);
         if dimmed {
             if let Some(clip) = edge_clip_rect(route) {
                 scene.push_layer(
@@ -3274,10 +3279,9 @@ steps:
         hidden_match_counts.insert(stage_id.clone(), 2);
         let filter = FilterMatches {
             active: true,
-            matched_full_nodes: BTreeSet::new(),
             visible_matches,
             hidden_match_counts,
-            lineage_nodes: None,
+            ..FilterMatches::default()
         };
 
         for dark in [false, true] {
@@ -3430,10 +3434,9 @@ steps:
         hidden_match_counts.insert(family_id, 3);
         let filter = FilterMatches {
             active: true,
-            matched_full_nodes: BTreeSet::new(),
             visible_matches,
             hidden_match_counts,
-            lineage_nodes: None,
+            ..FilterMatches::default()
         };
 
         let mut base = Scene::new();
@@ -3573,10 +3576,9 @@ steps:
         hidden_match_counts.insert(family_id.clone(), 3);
         let filter = FilterMatches {
             active: true,
-            matched_full_nodes: BTreeSet::new(),
             visible_matches,
             hidden_match_counts,
-            lineage_nodes: None,
+            ..FilterMatches::default()
         };
         let mut warning_badges = BTreeMap::new();
         warning_badges.insert(family_id.clone(), "2 warnings".to_string());
@@ -3706,5 +3708,281 @@ steps:
             parquet_w + PILL_GAP + plus2_w <= narrow_limit + 0.5,
             "+2 pill fits inside kind_limit_x"
         );
+    }
+
+    #[test]
+    fn operator_and_shield_matches_keep_marked_edges_full_ink_at_full_and_scaled_detail() {
+        use brightfield_protocol::graph::{Edge, Seam, SeamKind};
+
+        let src_id = "file.demo.in.parquet".to_string();
+        let mid_id = "file.demo.resolved.parquet".to_string();
+        let sink_id = "file.demo.out.parquet".to_string();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            src_id.clone(),
+            AssetNode {
+                id: src_id.clone(),
+                kind: AssetKind::File,
+                label: "in.parquet".to_string(),
+                step: Some("fetch".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Acquire),
+                group: None,
+                kinds: vec![KindBadge::Http],
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            mid_id.clone(),
+            AssetNode {
+                id: mid_id.clone(),
+                kind: AssetKind::File,
+                label: "resolved.parquet".to_string(),
+                step: Some("resolve".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Model),
+                group: None,
+                kinds: vec![KindBadge::Splink],
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            sink_id.clone(),
+            AssetNode {
+                id: sink_id.clone(),
+                kind: AssetKind::Dataset,
+                label: "out.parquet".to_string(),
+                step: Some("export".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Publish),
+                group: None,
+                kinds: vec![KindBadge::Parquet],
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        let mut seams = BTreeMap::new();
+        seams.insert(
+            "resolve".to_string(),
+            Seam {
+                step: "resolve".to_string(),
+                index: 1,
+                kind: SeamKind::Op {
+                    name: "splink".to_string(),
+                    version: "1".to_string(),
+                },
+                gate: false,
+                description: None,
+                stage: Some("model".to_string()),
+                stage_authored: true,
+                group: None,
+                tags: Vec::new(),
+                gate_target: None,
+            },
+        );
+        seams.insert(
+            "export".to_string(),
+            Seam {
+                step: "export".to_string(),
+                index: 2,
+                kind: SeamKind::Op {
+                    name: "parquet_export".to_string(),
+                    version: "1".to_string(),
+                },
+                gate: false,
+                description: None,
+                stage: Some("publish".to_string()),
+                stage_authored: true,
+                group: None,
+                tags: Vec::new(),
+                gate_target: None,
+            },
+        );
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: src_id.clone(),
+                    to: mid_id.clone(),
+                    via: Some("resolve".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: mid_id.clone(),
+                    to: sink_id.clone(),
+                    via: Some("export".to_string()),
+                    shield: true,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let status = BTreeMap::new();
+        let step_marks = BTreeMap::new();
+
+        let dim_count = |scene: &Scene| -> usize {
+            scene
+                .encoding()
+                .draw_data
+                .iter()
+                .filter(|&&word| word == FILTER_DIM_ALPHA.to_bits())
+                .count()
+        };
+
+        for dark in [false, true] {
+            // Node-only filter on `mid` dims both edges and both other nodes (4 dimmed layers).
+            let node_only = FilterMatches {
+                active: true,
+                visible_matches: BTreeSet::from([mid_id.clone()]),
+                ..FilterMatches::default()
+            };
+            // `op:splink` keeps `resolve`'s marked edge full ink (3 dimmed layers).
+            let op_match = FilterMatches {
+                active: true,
+                visible_matches: BTreeSet::from([mid_id.clone()]),
+                matched_edge_steps: BTreeSet::from(["resolve".to_string()]),
+                ..FilterMatches::default()
+            };
+            let mut s_node = Scene::new();
+            render_asset_graph_with_marks(
+                &mut s_node,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&node_only),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+            let mut s_op = Scene::new();
+            render_asset_graph_with_marks(
+                &mut s_op,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&op_match),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+            assert_eq!(
+                dim_count(&s_op) + 1,
+                dim_count(&s_node),
+                "dark={dark}: matched operator edge must emit one fewer dimmed layer"
+            );
+
+            // Shield match on `sink` keeps the shielded `mid -> sink` edge full ink.
+            let sink_only = FilterMatches {
+                active: true,
+                visible_matches: BTreeSet::from([sink_id.clone()]),
+                ..FilterMatches::default()
+            };
+            let shield_match = FilterMatches {
+                active: true,
+                visible_matches: BTreeSet::from([sink_id.clone()]),
+                matched_shield_targets: BTreeSet::from([sink_id.clone()]),
+                ..FilterMatches::default()
+            };
+            let mut s_sink = Scene::new();
+            render_asset_graph_with_marks(
+                &mut s_sink,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&sink_only),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+            let mut s_shield = Scene::new();
+            render_asset_graph_with_marks(
+                &mut s_shield,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&shield_match),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+            assert_eq!(
+                dim_count(&s_shield) + 1,
+                dim_count(&s_sink),
+                "dark={dark}: matched shield edge must emit one fewer dimmed layer"
+            );
+
+            // Scaled Names detail (`0.4`) also keeps matched operator edge at full ink.
+            let mut scaled_node = Scene::new();
+            detail::render_asset_graph_at_scale(
+                &mut scaled_node,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&node_only),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                &[],
+                0.4,
+                dark,
+            );
+            let mut scaled_op = Scene::new();
+            detail::render_asset_graph_at_scale(
+                &mut scaled_op,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&op_match),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                &[],
+                0.4,
+                dark,
+            );
+            assert_ne!(
+                scaled_op.encoding().draw_data,
+                scaled_node.encoding().draw_data,
+                "dark={dark}: scaled Names detail must paint matched operator edge at full ink"
+            );
+        }
     }
 }

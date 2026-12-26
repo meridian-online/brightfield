@@ -30,6 +30,9 @@ const MAX_SEARCH_WIDTH: f32 = 200.0;
 /// Minimum chip width allowed before suppressing a clipped chip at ultra-narrow widths.
 const MIN_CHIP_WIDTH: f32 = 16.0;
 
+/// Hover tooltip on the Graph and Spine filter inputs explaining selector syntax.
+const SELECTOR_SEARCH_HOVER: &str = "Filter by name, or use selectors: +name+ (lineage), N+name+M (hops), @name, op:name, step:, stage:, group:, tag:, kind:, status:, * wildcards, space (union), comma (intersection).";
+
 /// Stable egui widget id for the Graph canvas filter search input.
 #[must_use]
 pub(crate) fn graph_filter_search_id() -> egui::Id {
@@ -65,6 +68,8 @@ pub struct FilterBarDrawn {
     pub lineage_buttons: Vec<(Option<LineageDirection>, String, egui::Rect)>,
     /// Clear button rect, when drawn.
     pub clear_button: Option<egui::Rect>,
+    /// Inline warning notice drawn for an invalid or unresolvable selector, when shown.
+    pub selector_notice: Option<(String, egui::Rect)>,
     /// Interactive click controls rendered inside the filter bar, for `named_controls`.
     pub controls: Vec<NamedControl>,
 }
@@ -87,6 +92,8 @@ pub struct SpineFilterDrawn {
     pub warnings_chip: Option<(String, egui::Rect)>,
     /// Clear button rect, when drawn.
     pub clear_button: Option<egui::Rect>,
+    /// Inline warning notice drawn for an invalid or unresolvable selector, when shown.
+    pub selector_notice: Option<(String, egui::Rect)>,
     /// Interactive click controls rendered by the Spine filter toggle/strip, for `named_controls`.
     pub controls: Vec<NamedControl>,
 }
@@ -364,6 +371,52 @@ fn measure_text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
         .ceil()
 }
 
+/// Paint a bounded inline warning notice inside `rect` for an invalid or
+/// unresolvable selector, clipping cleanly at narrow viewports and showing the
+/// full message on hover.
+fn paint_selector_notice(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    message: &str,
+    mode: Mode,
+) -> Option<egui::Rect> {
+    let clip = ui.clip_rect();
+    if rect.width() < MIN_CHIP_WIDTH || !clip.intersects(rect) {
+        return None;
+    }
+    let visible = rect.intersect(clip);
+    if !visible.is_positive() {
+        return None;
+    }
+    let sem = semantic(mode.is_dark());
+    let warn = sem.role(Role::Warning);
+    let _ = ui
+        .interact(visible, id, egui::Sense::hover())
+        .on_hover_text(message);
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius::CONTROL, chrome::colour(warn.background.base));
+    painter.rect_stroke(
+        rect,
+        radius::CONTROL,
+        egui::Stroke::new(control::HAIRLINE, chrome::colour(warn.border.base)),
+        egui::StrokeKind::Inside,
+    );
+    let text_clip = rect
+        .shrink2(egui::vec2(spacing::SPACE_2, 0.0))
+        .intersect(clip);
+    if text_clip.is_positive() {
+        painter.with_clip_rect(text_clip).text(
+            egui::pos2(text_clip.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            message,
+            caption_font(),
+            chrome::colour(warn.foreground.base),
+        );
+    }
+    Some(visible)
+}
+
 /// Draw a single non-wrapping horizontal row of chips inside `row_rect`,
 /// scrolling horizontally if the chips exceed `row_rect.width()` so the header
 /// height stays constant and clipped chips register no off-screen hit rects
@@ -452,6 +505,7 @@ pub(crate) fn draw_graph_filter_header(
         lineage_target_label: lineage_label.clone(),
         lineage_buttons: Vec::new(),
         clear_button: None,
+        selector_notice: None,
         controls: Vec::new(),
     };
 
@@ -472,13 +526,24 @@ pub(crate) fn draw_graph_filter_header(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         child.set_clip_rect(search_rect.intersect(ui.clip_rect()));
-        let resp = child.add(
-            egui::TextEdit::singleline(&mut query)
-                .id(search_id)
-                .font(font.clone())
-                .hint_text("Find step or table...")
-                .desired_width(search_rect.width()),
-        );
+        let resp = child
+            .add(
+                egui::TextEdit::singleline(&mut query)
+                    .id(search_id)
+                    .font(font.clone())
+                    .hint_text("Find step or table...")
+                    .desired_width(search_rect.width()),
+            )
+            .on_hover_text(SELECTOR_SEARCH_HOVER);
+        if doc.model.filter_matches.selector_issue.is_some() {
+            let warn = sem.role(Role::Warning);
+            ui.painter().rect_stroke(
+                search_rect,
+                radius::CONTROL,
+                egui::Stroke::new(control::HAIRLINE, chrome::colour(warn.border.base)),
+                egui::StrokeKind::Inside,
+            );
+        }
         if resp.lost_focus() {
             doc.model.filter_search_focused = false;
         } else if resp.gained_focus() {
@@ -866,6 +931,22 @@ pub(crate) fn draw_graph_filter_header(
         y += row_h;
     }
 
+    if let Some(issue) = doc.model.filter_matches.selector_issue.as_ref() {
+        y += spacing::SPACE_2;
+        let notice_rect =
+            egui::Rect::from_min_size(egui::pos2(inner_left, y), egui::vec2(inner_w, row_h));
+        if let Some(hit) = paint_selector_notice(
+            ui,
+            ui.id().with("graph-filter-selector-notice"),
+            notice_rect,
+            issue.message(),
+            mode,
+        ) {
+            drawn.selector_notice = Some((issue.message().to_string(), hit));
+        }
+        y += row_h;
+    }
+
     let total_h = (y + pad_y - max_rect.top()).max(0.0);
     let band_rect = egui::Rect::from_min_size(max_rect.min, egui::vec2(max_rect.width(), total_h));
     ui.painter().set(
@@ -1025,13 +1106,24 @@ pub(crate) fn draw_spine_filter_strip(
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 child.set_clip_rect(search_rect.intersect(ui.clip_rect()));
-                let resp = child.add(
-                    egui::TextEdit::singleline(&mut query)
-                        .id(search_id)
-                        .font(font.clone())
-                        .hint_text("Find step or table...")
-                        .desired_width(search_rect.width()),
-                );
+                let resp = child
+                    .add(
+                        egui::TextEdit::singleline(&mut query)
+                            .id(search_id)
+                            .font(font.clone())
+                            .hint_text("Find step or table...")
+                            .desired_width(search_rect.width()),
+                    )
+                    .on_hover_text(SELECTOR_SEARCH_HOVER);
+                if doc.model.filter_matches.selector_issue.is_some() {
+                    let warn = sem.role(Role::Warning);
+                    ui.painter().rect_stroke(
+                        search_rect,
+                        radius::CONTROL,
+                        egui::Stroke::new(control::HAIRLINE, chrome::colour(warn.border.base)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 if resp.lost_focus() {
                     doc.model.filter_search_focused = false;
                 } else if resp.gained_focus() {
@@ -1053,6 +1145,22 @@ pub(crate) fn draw_spine_filter_strip(
                 }
             }
             cur_y += control::HEIGHT_XS + spacing::SPACE_2;
+            if let Some(issue) = doc.model.filter_matches.selector_issue.as_ref() {
+                let notice_rect = egui::Rect::from_min_size(
+                    egui::pos2(strip_left + spacing::SPACE_1, cur_y),
+                    egui::vec2(search_avail, control::HEIGHT_XS),
+                );
+                if let Some(hit) = paint_selector_notice(
+                    ui,
+                    ui.id().with("spine-filter-selector-notice"),
+                    notice_rect,
+                    issue.message(),
+                    mode,
+                ) {
+                    drawn.selector_notice = Some((issue.message().to_string(), hit));
+                }
+                cur_y += control::HEIGHT_XS + spacing::SPACE_2;
+            }
         } else {
             doc.model.filter_search_focused = false;
             if ui.ctx().memory(|m| m.has_focus(search_id)) {

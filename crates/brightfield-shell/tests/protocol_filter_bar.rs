@@ -1282,3 +1282,180 @@ fn spine_filter_search_escape_unwinds_query_then_chips() {
     );
     assert!(!win.app.protocol_model().has_active_filter());
 }
+
+#[test]
+fn selector_grammar_narrows_graph_reports_unresolvable_and_clears_on_escape() {
+    let mut win = Live::crosswalk();
+    let acquire_band_id = win
+        .app
+        .protocol_model()
+        .folded
+        .bands
+        .iter()
+        .find(|b| b.stage == ResolvedStage::Acquire)
+        .expect("Acquire band")
+        .id
+        .clone();
+    let resolved = "file.edgar_gleif.build/resolved.parquet".to_string();
+    let sink = "file.edgar_gleif.build/edgar_gleif.parquet".to_string();
+
+    // At rest, no selector notice is shown.
+    assert!(
+        win.app
+            .graph_filter_bar()
+            .expect("filter bar")
+            .selector_notice
+            .is_none(),
+        "resting filter bar must show no selector notice"
+    );
+
+    // 1. Focus search via `/` and type `+resolved.parquet` (upstream lineage).
+    win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    win.type_text("+resolved.parquet");
+    let matches = &win.app.protocol_model().filter_matches;
+    assert!(matches.active);
+    assert!(matches.selector_issue.is_none());
+    assert!(
+        matches.visible_matches.contains(&acquire_band_id),
+        "+resolved.parquet must keep Acquire undimmed"
+    );
+    assert!(matches.visible_matches.contains(&resolved));
+    assert!(
+        !matches.visible_matches.contains(&sink),
+        "+resolved.parquet must dim downstream terminal sink"
+    );
+    assert!(win
+        .app
+        .graph_filter_bar()
+        .expect("filter bar")
+        .selector_notice
+        .is_none());
+
+    // 2. Operator selector `op:splink` keeps `resolve` edges and `resolved.parquet`
+    //    full ink while dimming unrelated nodes and Spine rows.
+    win.app
+        .protocol_model_mut()
+        .set_filter_query("op:splink".to_string());
+    win.settle();
+    let op_matches = &win.app.protocol_model().filter_matches;
+    assert!(op_matches.visible_matches.contains(&resolved));
+    assert!(!op_matches.visible_matches.contains(&sink));
+    assert!(op_matches.matched_edge_steps.contains("resolve"));
+    assert!(op_matches.selector_issue.is_none());
+
+    // 3. Shield operator `op:finetype_validate` keeps the guarded terminal sink
+    //    and its shield edge undimmed.
+    win.app
+        .protocol_model_mut()
+        .set_filter_query("op:finetype_validate".to_string());
+    win.settle();
+    let shield_matches = &win.app.protocol_model().filter_matches;
+    assert!(shield_matches.visible_matches.contains(&sink));
+    assert!(shield_matches.matched_shield_targets.contains(&sink));
+    assert!(shield_matches.selector_issue.is_none());
+
+    // 4. Unresolvable selector dims the graph and renders a bounded inline notice.
+    win.app
+        .protocol_model_mut()
+        .set_filter_query("+missing_asset+".to_string());
+    win.settle();
+    let bar = win.app.graph_filter_bar().expect("filter bar");
+    let (msg, notice_rect) = bar
+        .selector_notice
+        .as_ref()
+        .expect("unresolvable selector must render inline notice");
+    assert_eq!(msg, "No step or table matches \"missing_asset\".");
+    assert!(
+        bar.rect.expand(0.5).contains_rect(*notice_rect),
+        "selector notice {:?} must stay bounded inside filter bar {:?}",
+        notice_rect,
+        bar.rect
+    );
+    assert!(win
+        .app
+        .protocol_model()
+        .filter_matches
+        .visible_matches
+        .is_empty());
+
+    // 5. Invalid selector syntax reports its plain-English error and remains
+    //    bounded even at a narrow viewport.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 680.0));
+    win.app
+        .protocol_model_mut()
+        .set_filter_query("unknown:foo".to_string());
+    win.settle();
+    let narrow_bar = win.app.graph_filter_bar().expect("narrow filter bar");
+    let (err_msg, err_rect) = narrow_bar
+        .selector_notice
+        .as_ref()
+        .expect("invalid selector syntax must render inline notice");
+    assert!(
+        err_msg.contains("Unknown selector \"unknown:\""),
+        "unexpected error message: {err_msg}"
+    );
+    assert!(
+        narrow_bar.rect.expand(0.5).contains_rect(*err_rect),
+        "narrow selector notice {:?} overflowed filter bar {:?}",
+        err_rect,
+        narrow_bar.rect
+    );
+
+    // 6. Clearing via Escape removes the query and clears the notice.
+    win.press_key(egui::Key::Escape);
+    if win.app.protocol_model().has_active_filter() {
+        win.press_key(egui::Key::Escape);
+    }
+    assert!(!win.app.protocol_model().filter_matches.active);
+    assert!(
+        win.app
+            .graph_filter_bar()
+            .expect("filter bar after Esc")
+            .selector_notice
+            .is_none(),
+        "clearing filters must clear the selector notice"
+    );
+}
+
+#[test]
+fn spine_filter_strip_reports_selector_notice_bounded_inside_narrow_rail() {
+    let mut win = scenes::data_file();
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        let caret = win
+            .app
+            .rail_collapse_rect(NAVIGATOR_RAIL)
+            .expect("navigator collapse caret")
+            .center();
+        win.click(caret);
+    }
+    let toggle = win
+        .app
+        .spine_filter_bar()
+        .and_then(|d| d.toggle_chip)
+        .expect("Spine filter toggle chip");
+    win.click(toggle.center());
+    win.app
+        .protocol_model_mut()
+        .set_filter_query("op:nonexistent".to_string());
+    win.settle();
+
+    let body = win.app.spine_body().expect("spine body");
+    let strip = win.app.spine_filter_bar().expect("expanded spine filter");
+    let (msg, rect) = strip
+        .selector_notice
+        .as_ref()
+        .expect("Spine filter strip must surface unresolvable selector notice");
+    assert_eq!(msg, "No operator matches \"op:nonexistent\".");
+    assert!(
+        body.expand(0.5).contains_rect(*rect),
+        "Spine selector notice {:?} overflowed spine body {:?}",
+        rect,
+        body
+    );
+}

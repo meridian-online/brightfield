@@ -2692,6 +2692,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn canvas_key_tracks_selector_match_set() {
+        let mut doc = ProtocolDoc::headless(model());
+        let (unfiltered, _) = doc.canvas_key_now(2.0, Mode::Light);
+
+        doc.model.set_filter_query("+resolved.parquet".to_string());
+        let (upstream, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            unfiltered, upstream,
+            "raster cache key must advance on the first selector narrowing"
+        );
+
+        doc.model.set_filter_query("op:splink".to_string());
+        let (op_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            upstream, op_only,
+            "raster cache key must advance when switching to an operator selector"
+        );
+
+        doc.model
+            .set_filter_query("op:finetype_validate".to_string());
+        let (shield_only, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            op_only, shield_only,
+            "raster cache key must advance when switching to a shield operator selector"
+        );
+
+        doc.model.clear_filters();
+        let (cleared, _) = doc.canvas_key_now(2.0, Mode::Light);
+        assert_ne!(
+            shield_only, cleared,
+            "raster cache key must advance when clearing active selectors"
+        );
+    }
+
     /// The offline pipeline builds the full graph and folds large Protocols at
     /// rest into stage tiles; expanding Acquire exposes the parameterised
     /// ncen family tile.
