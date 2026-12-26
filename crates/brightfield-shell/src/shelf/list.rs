@@ -8,10 +8,10 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::settings::{
     end_number, end_text, format_specifier, log_refusal, opacity_number, pivot_number, row_key,
-    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends, Number,
-    RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT,
-    NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
-    TITLE_NEEDS_TEXT, TITLE_ROW,
+    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends,
+    FormatPreferenceOffer, Number, RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW,
+    FORMAT_ROW, LEGEND_ROW, LOG_CANNOT, NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW,
+    SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TITLE_NEEDS_TEXT, TITLE_ROW,
 };
 use super::{chord_token, key_token, shelf_keys, ShelfChannels, UNDO};
 use crate::shelf_edit::{default_marks, ListMark};
@@ -84,6 +84,9 @@ pub enum ListReport {
     /// open: the window drops any preview, while the status band derives its
     /// refusal line each frame from the open field.
     Refused(String),
+    /// The explorer accepted the offer beneath the format row to keep the
+    /// axis's format specifier as the column's recorded preference.
+    PreferFormat(FormatPreferenceOffer),
 }
 
 /// Which of its three states a channel's list is in: the table's columns, the

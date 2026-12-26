@@ -1358,22 +1358,96 @@ pub fn set_preference(
     column: &str,
     prefer: crate::column_record::Prefer,
 ) -> Result<(), String> {
+    set_preference_record(path, column, prefer).map(|_| ())
+}
+
+/// As [`set_preference`], returning the updated [`crate::column_record::FieldRecord`] for `column`
+/// so callers can recompute its [`crate::representation::Representation`] immediately.
+///
+/// # Errors
+///
+/// The record cannot be found, read or written.
+pub fn set_preference_record(
+    path: &Path,
+    column: &str,
+    prefer: crate::column_record::Prefer,
+) -> Result<crate::column_record::FieldRecord, String> {
     let (package, resource) = record_location(path)?;
     let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
-    record.fields.entry(column.to_string()).or_default().prefer = prefer;
-    crate::column_record::write_record(&package, &resource, &record)
+    let updated = {
+        let entry = record.fields.entry(column.to_string()).or_default();
+        entry.prefer = prefer;
+        entry.clone()
+    };
+    crate::column_record::write_record(&package, &resource, &record)?;
+    Ok(updated)
+}
+
+/// File-metadata stamp (`modified`, `len`) for a column-record package file (`None` when the file
+/// does not exist yet).
+pub type PackageStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+/// Read the current [`PackageStamp`] of `package` from filesystem metadata.
+#[must_use]
+pub fn package_stamp(package: &Path) -> PackageStamp {
+    let meta = std::fs::metadata(package).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// Snapshot of a file's column-record package location, its filesystem stamp, and the recorded
+/// column preferences read from it (`None` when the package could not be parsed).
+#[derive(Debug, Clone)]
+pub struct PreferencesSnapshot {
+    pub package: PathBuf,
+    pub stamp: PackageStamp,
+    pub preferences: Option<BTreeMap<String, crate::column_record::Prefer>>,
+}
+
+/// Resolve the column-record package for `path`, its current [`PackageStamp`], and its recorded
+/// column preferences. Returns `None` when `path` has no lasting column record
+/// ([`record_location`]). Returns a snapshot with `preferences: None` when the package path exists
+/// but could not be read, so a caller caching by `(package, stamp)` retries when the file changes.
+#[must_use]
+pub fn preferences_snapshot(path: &Path) -> Option<PreferencesSnapshot> {
+    let (package, resource) = record_location(path).ok()?;
+    let stamp = package_stamp(&package);
+    let preferences = crate::column_record::read_record(&package, &resource)
+        .ok()
+        .map(|record| {
+            record
+                .map(|r| {
+                    r.fields
+                        .into_iter()
+                        .filter(|(_, field)| {
+                            field.prefer.number_format.is_some()
+                                || field.prefer.date_format.is_some()
+                        })
+                        .map(|(name, field)| (name, field.prefer))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    Some(PreferencesSnapshot {
+        package,
+        stamp,
+        preferences,
+    })
+}
+
+/// Recorded column preferences of the file at `path`: `None` when `path` has no lasting column
+/// record ([`record_location`]) or its package cannot be read, `Some(map)` otherwise (with an
+/// empty map when no column records a preference yet).
+#[must_use]
+pub fn preferences_of(path: &Path) -> Option<BTreeMap<String, crate::column_record::Prefer>> {
+    preferences_snapshot(path).and_then(|snap| snap.preferences)
 }
 
 /// What the record of the file at `path` prefers for `column`: empty when it records none, or
 /// the record cannot be found or read.
 #[must_use]
 pub fn preference_of(path: &Path, column: &str) -> crate::column_record::Prefer {
-    record_location(path)
-        .and_then(|(package, resource)| crate::column_record::read_record(&package, &resource))
-        .ok()
-        .flatten()
-        .and_then(|mut record| record.fields.remove(column))
-        .map(|field| field.prefer)
+    preferences_of(path)
+        .and_then(|mut prefs| prefs.remove(column))
         .unwrap_or_default()
 }
 

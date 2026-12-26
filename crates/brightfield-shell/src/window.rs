@@ -248,6 +248,16 @@ fn display_name(path: &std::path::Path) -> String {
     )
 }
 
+/// Stamp-validated cache of a data file's recorded column preferences, shared between the
+/// inspector's format drop-down and the chart shelf's axis format offer without re-parsing JSON
+/// or cloning the map on every frame.
+pub(super) struct CachedPreferences {
+    pub(super) file: PathBuf,
+    pub(super) package: Option<(PathBuf, crate::data_file::PackageStamp)>,
+    pub(super) prefs:
+        Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>>,
+}
+
 /// The chart half of the window: its document and its live items.
 struct ChartView {
     doc: ChartDoc,
@@ -280,10 +290,10 @@ struct ChartView {
     inspector_format: crate::column_format::FormatHandle,
     /// Reference-dataset join suggestions drawn in the inspector's Column section.
     inspector_reference_joins: crate::inspector::ReferenceSuggestionsHandle,
-    /// What the record of the file the dashboard reads prefers for a column, read once for the
-    /// file and column selected and kept until another is, or until a format is chosen: the
-    /// format drop-down is declared every frame, and the record is a file.
-    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
+    /// Cached column preferences for the file the dashboard or chart reads, validated against the
+    /// backing `datapackage.json`'s `(modified, len)` metadata stamp and cleared on document swap
+    /// or preference write.
+    format_record: Option<CachedPreferences>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
