@@ -2330,12 +2330,13 @@ impl ChartDoc {
                 let edits = crate::shelf_edit::put_diverging_scheme(&mut spec, path, rdbu)?;
                 return Ok((!edits.is_empty()).then_some((spec, edits)));
             }
-            // On any other scale over colours of the analyst's own, a
+            // On any non-diverging scale over a rendered `colorRange` (including
+            // a leftover diverging pair on a mark that ignores diverging), a
             // scheme chosen, or `⌫`, takes the colours out: they are drawn in
             // place of any scheme.
-            let own_colours = edit::plot_at_path(before, &path.0)
-                .is_some_and(|plot| crate::shelf::own_colour_range(before, plot).is_some());
-            if !diverging && own_colours {
+            let custom_range = edit::plot_at_path(before, &path.0)
+                .is_some_and(|plot| crate::shelf::drawn_colour_range(before, plot).is_some());
+            if !diverging && custom_range {
                 let scheme = match &edit.value {
                     SettingValue::Word(word) => {
                         match brightfield_render::scale::SequentialScheme::from_wire(word) {

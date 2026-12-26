@@ -391,7 +391,7 @@ pub fn own_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
 /// The colours of any `colorRange` on `plot` the renderer draws: two or more
 /// that it reads as colours, brightfield's pair included. A stepped scale over
 /// them draws one step per colour and leaves `colorN` unread.
-fn drawn_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
+pub(crate) fn drawn_colour_range(spec: &Spec, plot: &PlotNode) -> Option<Vec<[f32; 4]>> {
     let colours = resolve_colour_range(plot, &spec.params)?
         .into_iter()
         .map(|name| brightfield_render::mark::parse_colour_literal(name).map(|c| c.components))
@@ -1859,23 +1859,38 @@ pub(crate) fn mark_reads_colour_data(mark: &Mark) -> bool {
 /// The marks on `plot` whose colour reads data (excluding literal-ink backdrop
 /// or ghost layers), optionally restricted to the marks `drawn` rendered.
 ///
-/// Falls back to `drawn` (or all marks of `plot`) when no mark carries a data
-/// fill, as in unit fixtures that omit `fill:` on the spec and pass the mark
-/// kind explicitly.
+/// Falls back to `drawn` (or all marks of `plot`) when `plot` itself declares
+/// no data-coloured mark, as in unit fixtures that omit `fill:` on the spec and
+/// pass the mark kind explicitly. When `plot` declares data-coloured marks whose
+/// intersection with `drawn` is empty (for instance, a crossfiltered hexbin that
+/// returned zero rows while its literal-ink ghost dots still rendered), keeps
+/// the plot's data-coloured marks so literal-ink layers never leak in.
 pub(crate) fn coloured_marks_of(plot: &PlotNode, drawn: Option<&[MarkKind]>) -> Vec<MarkKind> {
-    let coloured: Vec<MarkKind> = marks_of(plot)
+    let plot_coloured: Vec<MarkKind> = marks_of(plot)
         .into_iter()
         .filter(|mark| mark_reads_colour_data(mark))
         .map(|mark| mark.kind)
-        .filter(|kind| drawn.is_none_or(|marks| marks.contains(kind)))
         .collect();
-    if coloured.is_empty() {
-        drawn.map_or_else(
+    if plot_coloured.is_empty() {
+        return drawn.map_or_else(
             || marks_of(plot).into_iter().map(|m| m.kind).collect(),
             <[MarkKind]>::to_vec,
-        )
-    } else {
-        coloured
+        );
+    }
+    match drawn {
+        Some(marks) => {
+            let active: Vec<MarkKind> = plot_coloured
+                .iter()
+                .copied()
+                .filter(|kind| marks.contains(kind))
+                .collect();
+            if active.is_empty() {
+                plot_coloured
+            } else {
+                active
+            }
+        }
+        None => plot_coloured,
     }
 }
 
@@ -1976,7 +1991,16 @@ fn colour_rows(
         offered_scales,
         undrawn_here,
         diverging,
-        range: own_colour_range(spec, plot),
+        // On a diverging scale brightfield's own blue-red pair is auto (`blue-red`),
+        // not custom. Off diverging (including a chart whose marks ignore
+        // `diverging`), any rendered `colorRange`, the pair included, overrides
+        // `colorScheme`, so the scheme row reads it as custom and lets the user
+        // replace or clear it.
+        range: if diverging {
+            own_colour_range(spec, plot)
+        } else {
+            drawn_colour_range(spec, plot)
+        },
     };
     // With nothing on colour the file's scale and domain keys draw nothing, and
     // the muted rows offer no way to clear them: those rows read their auto,

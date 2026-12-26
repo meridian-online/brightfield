@@ -136,3 +136,66 @@ fn a_hexbin_keeps_linear_under_diverging_and_draws_quantize() {
         Some(Scale::Quantized { colours, .. }) if colours.len() == 4
     ));
 }
+
+#[test]
+fn a_literal_dot_under_a_geo_or_raster_does_not_quantize_its_fill_ramp() {
+    let geo_over_ghost_dot = "\
+data:
+  pts:
+    - { x: 1, y: 1 }
+  regions:
+    - { name: r0, v: 1, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[9,0],[9,9],[0,9],[0,0]]]}' }
+    - { name: r1, v: 10, geom: '{\"type\":\"Polygon\",\"coordinates\":[[[10,0],[19,0],[19,9],[10,9],[10,0]]]}' }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+    fill: '#b7b3ae'
+  - mark: geo
+    data: { from: regions }
+    fill: v
+colorScale: quantize
+colorN: 4
+";
+    let composed = compose_spec_str(geo_over_ghost_dot, None).expect("composes");
+    assert!(
+        matches!(
+            composed.plots[0].scales.get(Channel::Fill),
+            Some(Scale::Sequential { .. })
+        ),
+        "geo over literal-ink dot keeps linear sequential ramp, got {:?}",
+        composed.plots[0].scales.get(Channel::Fill)
+    );
+
+    let raster_over_ghost_dot = "\
+data:
+  pts:
+    - { x: 0, y: 0 }
+    - { x: 1, y: 1 }
+    - { x: 2, y: 2 }
+    - { x: 3, y: 3 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+    fill: '#b7b3ae'
+  - mark: raster
+    data: { from: pts }
+    x: x
+    y: y
+    bins: 4
+colorScale: quantize
+colorN: 4
+";
+    let composed = compose_spec_str(raster_over_ghost_dot, None).expect("composes");
+    assert!(
+        matches!(
+            composed.plots[0].scales.get(Channel::Fill),
+            Some(Scale::Sequential { .. })
+        ),
+        "raster over literal-ink dot keeps linear sequential ramp, got {:?}",
+        composed.plots[0].scales.get(Channel::Fill)
+    );
+}

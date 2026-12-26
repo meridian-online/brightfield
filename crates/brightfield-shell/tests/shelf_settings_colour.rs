@@ -2673,4 +2673,25 @@ fn a_literal_filled_dot_or_country_does_not_offer_its_colour_scales() {
     );
     assert!(!scale(dot, MarkKind::Dot, "colorScale: diverging").warns());
     assert!(!scale(dot, MarkKind::Dot, "colorScale: log").warns());
+
+    // When a crossfiltered hexbin returns zero rows while its literal-ink ghost
+    // dots still render (`drawn = [MarkKind::Dot]`), the literal-ink dots do not
+    // leak into the scale picker: the hexbin keeps `["linear", "steps"]`.
+    let emptied = "data:\n  t:\n    - { a: 1 }\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: a\n    fill: '#b7b3ae'\n  - mark: hexbin\n    data: { from: t }\n    x: a\n    y: a\n    fill: { count: }\ncolorScale: diverging\n";
+    let spec = parse_spec(emptied, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("root plot");
+    let settings = ChannelSettings::of_plot_marked(
+        &spec,
+        plot,
+        "root",
+        &channels(),
+        &ramp_scales(),
+        &[MarkKind::Dot],
+    );
+    let emptied_scale = named(settings.rows(ShelfChannel::Colour), SCALE_ROW);
+    assert_eq!(
+        emptied_scale.colour.as_ref().unwrap().offered(),
+        &["linear", "steps"]
+    );
+    assert!(emptied_scale.warns());
 }

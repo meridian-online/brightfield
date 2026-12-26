@@ -2211,4 +2211,43 @@ fn colour_scale_row_in_the_window_offers_only_what_the_hero_mark_draws() {
     ));
     geo.type_letter(egui::Key::L, "l");
     assert_eq!(geo.row(SCALE_ROW).value, "log", "geo stops after log");
+
+    // 4. A hexbin carrying a leftover diverging pair `colorRange` (e.g. after
+    //    switching a diverging dot chart to hexbin) shows `custom` on the
+    //    scheme row; stepping to a sequential scheme removes `colorRange` so
+    //    the chosen scheme actually renders.
+    let pair = brightfield_render::scale::own_diverging_range();
+    let pair_yaml = pair
+        .iter()
+        .map(|[r, g, b, _]| {
+            format!(
+                "'#{:02x}{:02x}{:02x}'",
+                (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut hex_pair = reopen_with("scale-hexbin-pair", &|data| {
+        format!(
+            "data:\n  opened:\n    file: '{data}'\nplot:\n  - mark: hexbin\n    data: {{ from: opened }}\n    x: longitude\n    y: latitude\n    fill: {{ count: }}\ncolorScale: diverging\ncolorRange: [{pair_yaml}]\nwidth: 400\nheight: 300\n"
+        )
+    });
+    assert!(hex_pair.row(SCALE_ROW).warns());
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "custom");
+    hex_pair.move_to_row(SCHEME_ROW);
+    // `l` steps from custom to viridis (clearing colorRange), then `l` to blues.
+    hex_pair.type_letter(egui::Key::L, "l");
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "viridis");
+    hex_pair.type_letter(egui::Key::L, "l");
+    assert_eq!(hex_pair.row(SCHEME_ROW).value, "blues");
+    assert_eq!(hex_pair.fill_stops(), SequentialScheme::Blues.stops());
+    hex_pair.save();
+    let text = hex_pair.chart_text();
+    assert!(text.contains("colorScheme: blues"), "{text}");
+    assert!(
+        !text.contains("colorRange"),
+        "choosing a scheme removes the leftover diverging colorRange:\n{text}"
+    );
 }
