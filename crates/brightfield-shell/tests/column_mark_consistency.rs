@@ -6,7 +6,7 @@
 //! `(kind, glyph, glyph_colour, text_colour)` across every surface in both
 //! Light and Dark themes.
 //!
-//! Covers all six required cases plus unlabelled `UUID` and `ENUM` storage:
+//! Covers the six required cases plus unlabelled `UUID` and `ENUM` storage:
 //! 1. a place (`geography.location.city`),
 //! 2. a date (`datetime.date.iso`),
 //! 3. a number (`DOUBLE`),
@@ -253,7 +253,7 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
         );
         let open_explorer = open_explorer.expect("open explorer drawn");
 
-        // 3. Shelf (`ShelfBand` chips for each column + `ColumnList` rows for all columns)
+        // 3. Shelf (`ShelfBand` chips for each column + `ColumnList` rows for these columns)
         let list_cols: Vec<ListColumn> = profiles
             .iter()
             .map(|p| ListColumn {
