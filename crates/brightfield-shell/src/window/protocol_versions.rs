@@ -60,11 +60,24 @@ impl MeridianApp {
         let versions = self.charts.doc.versions();
         let back = self.versions_are_shown() && versions.lists_protocol() && versions.has_both();
         self.charts.doc.versions_mut().list_protocol(!back);
-        self.open_ledger_on(VERSIONS);
-        // The panel takes the keys, so the cursor's work at once.
-        self.versions_hold = true;
+        if self.console_can_draw() {
+            self.open_ledger_on(VERSIONS);
+            // Sync before the next frame's `versions_keys` so `lists_protocol()`
+            // is already true over the Graph and does not drop `versions_hold`.
+            self.sync_versions(self.versions_are_shown());
+            // The panel takes the keys, so the cursor's work at once.
+            self.versions_hold = true;
+        }
         ctx.request_repaint();
         true
+    }
+
+    /// Whether the current surface renders the console rail (the front door,
+    /// Model view, and empty Protocols draw no console).
+    fn console_can_draw(&self) -> bool {
+        !self.front_door_is_live()
+            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && self.empty_protocol.is_none()
     }
 
     /// **Step the Protocol back to the version under the cursor**: stage its
@@ -222,8 +235,13 @@ impl MeridianApp {
                 let commit = staged.commit();
                 self.charts.doc.versions_mut().list_protocol(true);
                 self.charts.doc.versions_mut().invalidate();
-                self.open_ledger_on(VERSIONS);
-                self.versions_hold = true;
+                if self.console_can_draw() {
+                    self.open_ledger_on(VERSIONS);
+                    self.sync_versions(self.versions_are_shown());
+                    self.versions_hold = true;
+                } else {
+                    self.versions_hold = false;
+                }
                 let said = format!("Stepped back to the version of {time}");
                 match commit {
                     Ok(()) => Ok(Some(said)),

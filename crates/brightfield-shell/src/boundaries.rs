@@ -916,8 +916,8 @@ pub fn undo(runner: &Runner, dir: &Path, written: &Written) -> Result<(), String
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             } else {
                 crate::discovery::write_model_file(dir, &text)?;
-                brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
             }
+            brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
         }
     }
     let added = |name: &str| written.steps.iter().any(|s| s == name);

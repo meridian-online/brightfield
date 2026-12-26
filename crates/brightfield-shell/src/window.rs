@@ -1270,6 +1270,10 @@ pub struct MeridianApp {
     /// Whether the ledger's Versions panel holds the keys: a press in it gave
     /// them to it, and no press elsewhere has taken them since.
     versions_hold: bool,
+    /// Suppress `"Opened ..."` toasts while an internal reopen (such as
+    /// stepping a Protocol back) is running, so the caller owns the single
+    /// outcome notice.
+    suppress_open_toast: bool,
     /// The palette's frecency: verbs run from the palette rank higher on its
     /// next empty-query open, by how often and how lately each was run. It is
     /// read from the config folder when the window is made and written back
@@ -2076,6 +2080,7 @@ impl MeridianApp {
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
+            suppress_open_toast: false,
             frecency: crate::palette_history::load(),
             notifications: NotificationLayer::new(),
             last_chart_fault: None,
@@ -2415,6 +2420,7 @@ impl MeridianApp {
         self.sink_output_dir_cache = None;
         self.last_revealed_path = None;
         self.last_copied_uri = None;
+        self.versions_hold = false;
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
         // reload of the same document, or a move within it, leaves them as they are.
@@ -3244,7 +3250,7 @@ impl MeridianApp {
     /// is the file a Save writes ([`Self::save_panel_tile`]), the draft's
     /// target or the saved chart/dashboard's own file when one holds the
     /// canvas, and otherwise Brightfield's own chart file beside the Protocol.
-    fn sync_versions(&mut self, shown: bool) {
+    pub(super) fn sync_versions(&mut self, shown: bool) {
         let tile = self.open_tile_path().zip(
             self.tiles
                 .as_ref()

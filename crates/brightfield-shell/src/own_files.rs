@@ -1951,6 +1951,20 @@ pub fn listed() -> Vec<PathBuf> {
 /// source file it names is missing, a step cannot be written, the run fails for another reason,
 /// or the raw tables cannot be profiled.
 pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+    reopen_inner(dir, runner, false)
+}
+
+/// Like [`reopen`], but runs the preview before dropping unmade silver tables
+/// so a failed step-back preview leaves existing DuckDB tables intact.
+///
+/// # Errors
+///
+/// As [`reopen`].
+pub fn reopen_preserving_tables(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+    reopen_inner(dir, runner, true)
+}
+
+fn reopen_inner(dir: &Path, runner: &Runner, drop_after_preview: bool) -> Result<Reopened, String> {
     let _reopening = reopen_lock(dir);
     let sources = read_sources(dir)?;
     sources_present(dir, &sources)?;
@@ -1965,8 +1979,13 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
         profiles: Vec::new(),
     };
     write_silver(&p, &model)?;
-    drop_unmade_silver(&p, &model)?;
+    if !drop_after_preview {
+        drop_unmade_silver(&p, &model)?;
+    }
     let refused = run_preview_for_open(&p.dir, runner)?;
+    if drop_after_preview {
+        drop_unmade_silver(&p, &model)?;
+    }
     profile(&mut p)?;
     Ok(Reopened {
         protocol: p,

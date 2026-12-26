@@ -523,7 +523,9 @@ impl MeridianApp {
         self.remember_own_protocol(&dir, false);
         // The door lists the Protocol from the moment it is made.
         self.forget_door_listing();
-        self.toasts.push(Toast::new(Severity::Success, said));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(Severity::Success, said));
+        }
         self.retitle(ctx);
         // An empty Protocol shows the sources browser over its empty canvas.
         self.show_sources_browser(ctx, None, None);

@@ -416,40 +416,134 @@ fn failed_preview_run_rolls_back_folder_and_shows_no_success_toast() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn step_back_is_refused_while_open_or_add_is_writing() {
+fn step_back_is_refused_while_worker_open_is_writing() {
+    use std::os::unix::fs::PermissionsExt;
+
     let (mut win, step) = with_a_step();
     let dir = folder(&win);
     let manifest_before = std::fs::read_to_string(dir.join("arcform.yaml")).unwrap();
 
-    // Hold a worker open writing into the Protocols folder.
-    let extra_csv = dir.parent().unwrap().join("extra.csv");
-    std::fs::write(&extra_csv, "k,v\n1,a\n2,b\n").unwrap();
+    // Gate the worker open's `arc` invocation so the worker thread remains
+    // actively writing in the Protocols folder (`open_writing() == true`) under
+    // the non-modal "Opening" banner (`overlay == None`), letting `Enter` reach
+    // `try_step_protocol_back`.
+    let gate = tempfile::tempdir().unwrap();
+    let started = gate.path().join("started");
+    let release = gate.path().join("release");
+    let script = gate.path().join("slow-arc");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 1\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let other_csv = dir.parent().unwrap().join("other.csv");
+    std::fs::write(&other_csv, "k,v\n1,a\n2,b\n").unwrap();
     win.choose("open-protocol-versions");
     win.settle();
     win.wait(10.0);
     cursor_before(&mut win, &step);
 
+    win.app
+        .set_runner(Some(brightfield_shell::run::Runner::at(&script)));
     win.app.set_opening_protocols_on_a_worker(true);
-    win.app.hold_worker_opens(true);
     win.app
         .open_queue()
-        .push(brightfield_shell::open_queue::OpenRequest::AddSource(
-            extra_csv,
-        ));
-    win.settle();
-    wait_until(&mut win, "the add is read", |w| w.app.worker_open_read());
+        .push(brightfield_shell::open_queue::OpenRequest::Path(other_csv));
+    wait_until(&mut win, "worker open starts writing", |w| {
+        started.is_file() && w.app.open_writing()
+    });
+    assert_eq!(win.app.open_overlay(), None, "no modal overlay blocks keys");
 
-    // Pressing Enter to step back while the add worker is writing must refuse.
+    let toasts_before = win.app.toasts().len();
     win.press("enter");
     win.settle();
-    assert!(
-        steps(&win).contains(&step),
-        "stepped back while add worker was writing"
+    assert_eq!(
+        std::fs::read_to_string(dir.join("arcform.yaml")).unwrap(),
+        manifest_before,
+        "stepped back while worker open was writing"
     );
-    let _ = manifest_before;
-    win.app.hold_worker_opens(false);
-    wait_until(&mut win, "the add finishes", |w| !w.app.open_writing());
+    assert!(
+        win.app.toasts().len() > toasts_before
+            && drew_text(&win, "still being opened or made in the Protocols folder"),
+        "expected open-writing refusal toast; drawn: {:?}",
+        win.drawn
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    std::fs::write(&release, "go").unwrap();
+    wait_until(&mut win, "the worker open finishes", |w| {
+        !w.app.open_writing()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn step_back_is_refused_while_a_run_is_writing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut win, step) = with_a_step();
+    let dir = folder(&win);
+    let manifest_before = std::fs::read_to_string(dir.join("arcform.yaml")).unwrap();
+
+    // Install a gated stub runner that blocks until the test touches `release`.
+    let gate = tempfile::tempdir().unwrap();
+    let started = gate.path().join("started");
+    let release = gate.path().join("release");
+    let script = gate.path().join("slow-arc");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 1\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    win.choose("open-protocol-versions");
+    win.settle();
+    win.wait(10.0);
+    cursor_before(&mut win, &step);
+
+    win.app
+        .set_runner(Some(brightfield_shell::run::Runner::at(&script)));
+    win.choose("run-protocol");
+    wait_until(&mut win, "stub runner starts", |w| {
+        started.is_file() && w.app.run_outstanding()
+    });
+    assert_eq!(win.app.open_overlay(), None, "run uses no modal overlay");
+
+    let toasts_before = win.app.toasts().len();
+    win.press("enter");
+    win.settle();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("arcform.yaml")).unwrap(),
+        manifest_before,
+        "stepped back while a run was writing"
+    );
+    assert!(
+        win.app.toasts().len() > toasts_before
+            && drew_text(&win, "A run is writing into the Protocol's folder"),
+        "expected active-run refusal toast; drawn: {:?}",
+        win.drawn
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    std::fs::write(&release, "go").unwrap();
+    wait_until(&mut win, "stub runner exits", |w| !w.app.run_outstanding());
 }
 
 #[test]
@@ -748,4 +842,85 @@ fn with_no_chart_to_list_there_is_no_switch() {
     win.press("p");
     win.settle();
     assert!(win.app.chart_doc().versions().lists_protocol());
+
+    // While Protocol versions holds focus over the Graph, bare Graph keys
+    // (including Enter before moving the cursor, h/l, S, and d d) do not leak
+    // into the Graph underneath.
+    assert_eq!(
+        win.app.dispatch_context(),
+        brightfield_keys::DispatchContext::VersionsFocused,
+        "versions should hold focus over Graph; graph_on_canvas={}, model_shown={}",
+        win.app.graph_on_canvas(),
+        win.app.model_pane().is_some(),
+    );
+    let selected_before = win.app.protocol_model().selected().cloned();
+    assert!(!win.app.protocol_model().show_sheet());
+    for key in ["enter", "h", "l", "shift-s", "d", "d"] {
+        win.press(key);
+        assert_eq!(
+            win.app.protocol_model().selected().cloned(),
+            selected_before,
+            "key {key:?} moved Graph selection; dispatch_context={:?}",
+            win.app.dispatch_context(),
+        );
+    }
+    assert!(
+        !win.app.protocol_model().show_sheet(),
+        "shift-s leaked through focused Versions panel to open Steps sheet"
+    );
+    assert!(
+        !win.app.has_unsaved_work(),
+        "d d leaked through focused Versions panel to draft a step removal"
+    );
+}
+
+#[test]
+fn returning_to_model_view_releases_versions_focus_for_model_shortcuts() {
+    scenes::scratch();
+    let dir_tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir_tmp.path().join("orders.csv"),
+        "order_id,cust_id,amount\n1,c1,10\n2,c2,20\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir_tmp.path().join("customers.csv"),
+        "cust_id,name\nc1,Ada\nc2,Bob\n",
+    )
+    .unwrap();
+
+    let runner = operations::runner();
+    let mut win = scenes::Window::open(Boot::empty());
+    win.app.set_history(Some(HistoryStore::Arcform));
+    win.app.set_runner(Some(runner));
+    let ctx = win.ctx.clone();
+    win.app.open_path(&ctx, &dir_tmp.path().to_string_lossy());
+    win.settle();
+
+    assert!(win.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset("orders".to_owned()),
+    ));
+    win.settle();
+    win.choose("open-protocol-versions");
+    win.settle();
+    assert_eq!(
+        win.app.dispatch_context(),
+        brightfield_keys::DispatchContext::VersionsFocused
+    );
+
+    // Return to Model view (which draws no console): Versions focus releases
+    // and Model view shortcuts such as `v` work immediately.
+    win.choose("relate");
+    win.settle();
+    assert_ne!(
+        win.app.dispatch_context(),
+        brightfield_keys::DispatchContext::VersionsFocused
+    );
+    win.press("v");
+    assert_eq!(
+        win.answered,
+        ["cycle-model-view"],
+        "Model view shortcuts must remain active after returning from Protocol versions"
+    );
 }

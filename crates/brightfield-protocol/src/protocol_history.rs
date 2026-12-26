@@ -470,6 +470,10 @@ pub struct StagedStepBack {
     sql_drops: Vec<(PathBuf, String)>,
     /// `(abs_path, previous_bytes)` when `model.ossie.yaml` was modified.
     model_write: Option<(PathBuf, Option<String>)>,
+    /// Existing `models/02_silver_*.sql` and `models/02_failed_*.sql` files
+    /// before staging so rollback can remove any newly generated silver files
+    /// written during a failed multi-table reopen.
+    silver_files_before: BTreeSet<PathBuf>,
 }
 
 impl StagedStepBack {
@@ -545,6 +549,15 @@ impl StagedStepBack {
     /// Every file that could not be restored, joined into one sentence.
     pub fn rollback(self) -> Result<(), String> {
         let mut errors = Vec::new();
+        // Restore every step SQL file the replaced version held (covers both
+        // files modified/dropped by staging and silver/failed files rewritten
+        // or removed by `write_silver` during a failed multi-table reopen).
+        for (rel, old) in &self.replaced_state.sql {
+            let path = join_inside_path(&self.dir, rel);
+            if let Err(e) = write_whole(&path, old) {
+                errors.push(e);
+            }
+        }
         for (path, old) in &self.sql_drops {
             if let Err(e) = write_whole(path, old) {
                 errors.push(e);
@@ -557,6 +570,13 @@ impl StagedStepBack {
             };
             if let Err(e) = res {
                 errors.push(e);
+            }
+        }
+        for path in silver_sql_files(&self.dir) {
+            if !self.silver_files_before.contains(&path) {
+                if let Err(e) = remove_if_exists(&path) {
+                    errors.push(e);
+                }
             }
         }
         if let Some((path, old)) = &self.model_write {
@@ -577,6 +597,27 @@ impl StagedStepBack {
             Err(errors.join("; "))
         }
     }
+}
+
+/// Existing `models/02_silver_*.sql` and `models/02_failed_*.sql` files in
+/// `dir`.
+fn silver_sql_files(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(dir.join("models")) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.ends_with(".sql")
+            && (name.starts_with("02_silver_") || name.starts_with("02_failed_"))
+        {
+            found.insert(entry.path());
+        }
+    }
+    found
 }
 
 impl HistoryStore {
@@ -735,17 +776,15 @@ impl HistoryStore {
             }
         }
 
-        // Restore `model.ossie.yaml` when the target version recorded one and
-        // it differs from disk.
-        let planned_model = match &target_state.model {
-            Some(then_model) => {
-                let model_path = dir.join(MODEL_FILENAME);
-                let now_model = read_model_file(dir);
-                (now_model.as_deref() != Some(then_model.as_str()))
-                    .then(|| (model_path, now_model, then_model.clone()))
-            }
-            None => None,
-        };
+        // Restore or remove `model.ossie.yaml` so it matches the target
+        // version's recorded model state (including removing it when stepping
+        // back to a version recorded before `model.ossie.yaml` existed).
+        let model_path = dir.join(MODEL_FILENAME);
+        let now_model = read_model_file(dir);
+        let planned_model = (now_model != target_state.model)
+            .then(|| (model_path, now_model, target_state.model.clone()));
+
+        let silver_files_before = silver_sql_files(dir);
 
         if target_manifest == replaced_manifest {
             if planned_writes.is_empty() && planned_drops.is_empty() && planned_model.is_none() {
@@ -778,7 +817,11 @@ impl HistoryStore {
         }
 
         let applied_model = if let Some((model_path, now_model, then_model)) = planned_model {
-            if let Err(why) = write_whole(&model_path, &then_model) {
+            let res = match &then_model {
+                Some(text) => write_whole(&model_path, text),
+                None => remove_if_exists(&model_path),
+            };
+            if let Err(why) = res {
                 undo_writes(&applied_writes);
                 return Err(why);
             }
@@ -815,6 +858,7 @@ impl HistoryStore {
             sql_writes: applied_writes,
             sql_drops: removed_drops,
             model_write: applied_model,
+            silver_files_before,
         })
     }
 
@@ -1142,5 +1186,62 @@ mod tests {
         s.store().step_protocol_back(&s.dir(), v_initial).unwrap();
         assert_eq!(read(s.sql("load")), "SELECT 42");
         assert!(!s.sql("added").exists());
+    }
+
+    #[test]
+    fn stepping_back_before_model_existed_removes_model_and_forward_restores_it() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("load"), "SELECT 1").unwrap();
+        let v_no_model = s.save(&["load"]);
+        assert!(!s.model_path().exists());
+
+        std::fs::write(s.sql("countries"), "SELECT 'AU' AS code").unwrap();
+        std::fs::write(s.model_path(), "version: 0.2.0.dev0\nname: countries\n").unwrap();
+        let v_with_model = s.save(&["load", "countries"]);
+
+        // Stepping back removes `model.ossie.yaml`.
+        s.store().step_protocol_back(&s.dir(), &v_no_model).unwrap();
+        assert!(!s.model_path().exists());
+
+        // Stepping forward brings `model.ossie.yaml` back.
+        s.store()
+            .step_protocol_back(&s.dir(), &v_with_model)
+            .unwrap();
+        assert_eq!(
+            read(s.model_path()),
+            "version: 0.2.0.dev0\nname: countries\n"
+        );
+
+        // Rolling back a staged removal puts `model.ossie.yaml` back.
+        let staged = s
+            .store()
+            .stage_step_protocol_back(&s.dir(), &v_no_model)
+            .unwrap();
+        assert!(!s.model_path().exists());
+        staged.rollback().unwrap();
+        assert_eq!(
+            read(s.model_path()),
+            "version: 0.2.0.dev0\nname: countries\n"
+        );
+    }
+
+    #[test]
+    fn rollback_restores_overwritten_and_cleans_extra_silver_sql_files() {
+        let s = Scratch::new();
+        std::fs::write(s.dir().join("models/02_silver_a.sql"), "SELECT 1").unwrap();
+        std::fs::write(s.sql("extra"), "SELECT 2").unwrap();
+        let v1 = s.save(&["02_silver_a"]);
+        let _v2 = s.save(&["02_silver_a", "extra"]);
+
+        let staged = s.store().stage_step_protocol_back(&s.dir(), &v1).unwrap();
+        // Simulate `write_silver` during a failed reopen overwriting an existing
+        // silver file and creating a new one that did not exist before staging.
+        std::fs::write(s.dir().join("models/02_silver_a.sql"), "SELECT 999").unwrap();
+        let created = s.dir().join("models/02_silver_created_during_reopen.sql");
+        std::fs::write(&created, "SELECT 888").unwrap();
+
+        staged.rollback().unwrap();
+        assert_eq!(read(s.dir().join("models/02_silver_a.sql")), "SELECT 1");
+        assert!(!created.exists());
     }
 }

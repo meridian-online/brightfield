@@ -13,7 +13,7 @@ The console's Versions panel lists a chart's versions or the Protocol's own vers
 
 - **One panel for both histories.** When the open window has both a chart file and a Protocol folder, a switch at the trailing end of the head line toggles between the chart's versions and the Protocol's (`Show the Protocol's versions` / `Show the chart's versions`, or `p` while the panel holds focus). With no chart to list (such as a hand-written Protocol with no chart), the panel lists the Protocol's versions directly and draws no switch.
 - **Step descriptions.** Each Protocol version row names the steps added, changed or removed since the version before it, and `other settings changed` for changes outside the steps.
-- **Focus rules.** While the Versions panel holds focus, the grid and Model view do not consume its keys (`j`, `k`, `Enter`, `Esc`, `p`). Clicking back into the canvas returns keyboard focus to the grid or Model view without closing the console.
+- **Focus rules.** While the console is drawn and the Versions panel holds focus, the grid and workflow graph do not consume its keys (`j`, `k`, `Enter`, `Esc`, `p`). Clicking back into the canvas returns keyboard focus without closing the console, and switching to surfaces that draw no console (such as Model view, the front door, or an empty Protocol) releases Versions focus cleanly.
 
 ## Recorded step SQL and `model.ossie.yaml`
 
@@ -21,7 +21,7 @@ The console's Versions panel lists a chart's versions or the Protocol's own vers
 - **What is recorded.** Every Brightfield Protocol write (`operation::*`, `manifest_edit::write`, `secrets_picker::record_picks`) captures all relative `sql:`, `check:`, and `measure:` step files named by the manifest, plus `model.ossie.yaml` when present. Join materialisations, rewrites, drops, and country boundary model updates refresh the latest recorded version's `model.ossie.yaml` after writing the model file.
 - **Folder moves and copies.** Reading a version's recorded state adopts `protocol-state/<id>.json` from an earlier key directory via `protocol-versions.jsonl` if the Protocol folder was renamed, moved, or copied, matching `arc`'s snapshot adoption. State files are pruned alongside `arc`'s 50-entry manifest bound, so rewriting one step's SQL more than 50 times never prunes an earlier manifest version's SQL.
 - **Versions without recorded SQL are refused.** Versions written by `arc` outside Brightfield, and versions saved before this change, have no recorded `ProtocolState` and are refused before any file is written, with a plain explanation.
-- **`model.ossie.yaml` across joins.** Because `model.ossie.yaml` is recorded and restored with each version, stepping back across a join materialisation, key-clean rewrite, or dropped join keeps `model.ossie.yaml` and `arcform.yaml` in lockstep, and stepping forward restores the later state.
+- **`model.ossie.yaml` across joins.** Because `model.ossie.yaml` is recorded and restored (or removed when stepping back to a version before it existed) with each version, stepping back across a join materialisation, key-clean rewrite, country join, or dropped join keeps `model.ossie.yaml` and `arcform.yaml` in lockstep, and stepping forward restores the later state.
 
 ## Guards and rollback on reopen failure
 

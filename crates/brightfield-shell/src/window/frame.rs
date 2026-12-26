@@ -708,7 +708,8 @@ impl MeridianApp {
         if graph_on_canvas && !door {
             let typing = (self.keyboard_held || ctx.egui_wants_keyboard_input())
                 && !self.protocol.doc.model.filter_search_focused;
-            if self.overlay.is_none() && !typing {
+            let versions_holding = self.versions_hold && self.versions_are_shown();
+            if self.overlay.is_none() && !typing && !versions_holding {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                 self.protocol

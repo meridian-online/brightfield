@@ -890,7 +890,7 @@ impl MeridianApp {
             DispatchContext::EditorFocused
         } else if self.grid_has_keys() {
             DispatchContext::GridFocused
-        } else if self.versions_hold {
+        } else if self.versions_hold && self.versions_are_shown() {
             DispatchContext::VersionsFocused
         } else if self.graph_on_canvas() || focus == Some(PaneKey::new(OUTLINE)) {
             DispatchContext::ProtocolFocused
@@ -1187,8 +1187,16 @@ impl MeridianApp {
         self.versions_are_shown()
     }
 
-    /// Whether the console is open on the Versions panel.
+    /// Whether the console is open on the Versions panel and actually drawn on
+    /// the current surface (the front door, Model view, and empty Protocols
+    /// draw no console rail).
     pub(super) fn versions_are_shown(&self) -> bool {
+        if self.front_door_is_live()
+            || self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            || self.empty_protocol.is_some()
+        {
+            return false;
+        }
         let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
         let panes = region_panes(ledger);
         !self.collapsed.contains(&ledger.id)

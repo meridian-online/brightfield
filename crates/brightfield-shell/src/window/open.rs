@@ -593,9 +593,11 @@ impl MeridianApp {
         self.own_protocol = own_protocol;
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
-        let label = opened_name.unwrap_or_else(|| self.title());
-        self.toasts
-            .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        if !self.suppress_open_toast {
+            let label = opened_name.unwrap_or_else(|| self.title());
+            self.toasts
+                .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }
@@ -1371,8 +1373,24 @@ impl MeridianApp {
         ctx: &egui::Context,
         dir: &std::path::Path,
     ) -> Result<(), String> {
+        let prev_suppress = std::mem::replace(&mut self.suppress_open_toast, true);
+        let result = self.reopen_stepped_back_inner(ctx, dir);
+        self.suppress_open_toast = prev_suppress;
+        result
+    }
+
+    fn reopen_stepped_back_inner(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), String> {
         self.drop_opening();
         self.join_workbench.worker.drain_dir(dir);
+        if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
+            self.open_restricted(ctx, dir, Some(beyond));
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         let path = manifest.to_string_lossy().into_owned();
         if crate::own_files::empty_protocol_dir(dir).is_some() {
@@ -1408,7 +1426,7 @@ impl MeridianApp {
                 .filter(|m| !m.shown())
                 .map(|m| m.grid_table.clone());
             let crate::own_files::Reopened { protocol, refused } =
-                crate::own_files::reopen(dir, &runner)?;
+                crate::own_files::reopen_preserving_tables(dir, &runner)?;
             let doc = crate::model_pane::ModelPane::open(protocol, runner)?;
             let fallback_table = doc
                 .model
@@ -2167,10 +2185,12 @@ impl MeridianApp {
                 grid_sort: self.grid_sort,
                 opened_at: now_secs(),
             });
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!("Opened {}", self.title()),
-        ));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(
+                Severity::Success,
+                format!("Opened {}", self.title()),
+            ));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }
