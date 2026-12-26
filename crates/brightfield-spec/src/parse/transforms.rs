@@ -1300,8 +1300,8 @@ mod tests {
             );
         }
 
-        // `count` aliases to `__bf_count`, so counting the group column never
-        // collides with the group key; `facet: false` turns the facet off.
+        // `count` aliases to `__bf_count`, so counting the group column does
+        // not collide with the group key; `facet: false` turns the facet off.
         for (mark, want) in [
             (
                 "{ mark: dot, x: wind, y: { count: wind } }",
