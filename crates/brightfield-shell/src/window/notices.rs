@@ -20,6 +20,48 @@ pub const REFUSED_BANNER: &str = "refused-access";
 /// That banner's title.
 pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
 
+/// The standing warning banner naming files beside `arcform.yaml` that a run
+/// record flagged under `run.protocol.possible_copies`.
+pub const POSSIBLE_COPIES_BANNER: &str = "protocol-possible-copies";
+
+/// Distinct non-empty file names from `copies`, preserving the order the run
+/// record listed them in.
+fn possible_copy_files(copies: &[brightfield_protocol::PossibleCopy]) -> Vec<String> {
+    let mut files = Vec::new();
+    for copy in copies {
+        let name = copy.file.trim();
+        if !name.is_empty() && !files.iter().any(|existing| existing == name) {
+            files.push(name.to_string());
+        }
+    }
+    files
+}
+
+/// Title and body for the possible-copies warning banner over one or more
+/// distinct file names.
+fn possible_copies_notice(files: &[String]) -> (String, String) {
+    if let [file] = files {
+        (
+            "Possible copy beside this Protocol file".to_string(),
+            format!(
+                "Brightfield ran arcform.yaml and did not read {file}. A synced drive may have \
+                 set it aside after a conflict; check it for steps to keep, then move or remove \
+                 it."
+            ),
+        )
+    } else {
+        (
+            format!("{} possible copies beside this Protocol file", files.len()),
+            format!(
+                "Brightfield ran arcform.yaml and did not read these files: {}. A synced drive \
+                 may have set them aside after a conflict; check them for steps to keep, then \
+                 move or remove them.",
+                files.join(", ")
+            ),
+        )
+    }
+}
+
 impl MeridianApp {
     /// Raise a banner for everything the chart document's load had to say,
     /// and take down whatever the previous document's load had said.
@@ -256,6 +298,49 @@ impl MeridianApp {
                 self.notifications.dismiss(banner);
             }
         }
+    }
+
+    /// Raise a warning banner naming every file beside `arcform.yaml` that the
+    /// held run record lists under `run.protocol.possible_copies`, or take it
+    /// down when the run record names none (or no run stands behind the window).
+    ///
+    /// Keyed by `(run_id, files)` in [`Self::last_possible_copies`], so an
+    /// in-place reload or layout refresh over the same run leaves a dismissed
+    /// banner dismissed, while a newer run or a newly opened Protocol raises it
+    /// again.
+    pub(super) fn say_possible_copies(&mut self) {
+        let banner = NotificationId::new(POSSIBLE_COPIES_BANNER);
+        let current = self
+            .protocol
+            .doc
+            .model
+            .run()
+            .map(|run| {
+                (
+                    run.run_id.clone(),
+                    possible_copy_files(&run.possible_copies),
+                )
+            })
+            .or_else(|| {
+                self.model
+                    .as_ref()
+                    .and_then(|model| model.observed_run_copies.as_ref())
+                    .map(|(run_id, copies)| (run_id.clone(), possible_copy_files(copies)))
+            })
+            .filter(|(_, files)| !files.is_empty());
+        let Some((run_id, files)) = current else {
+            self.last_possible_copies = None;
+            self.notifications.dismiss(banner);
+            return;
+        };
+        let next = (run_id, files);
+        if self.last_possible_copies.as_ref() == Some(&next) {
+            return;
+        }
+        let (title, body) = possible_copies_notice(&next.1);
+        self.notifications
+            .raise(Notification::new(banner, Severity::Warning, title).body(body));
+        self.last_possible_copies = Some(next);
     }
 
     /// **Raise the refused-access banner over the open Protocol's refused model reads**, or take

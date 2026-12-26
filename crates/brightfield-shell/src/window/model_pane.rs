@@ -35,6 +35,10 @@ pub(super) struct ModelDoc {
     pub(super) in_grid: Option<String>,
     /// The record of the last whole run Run started from the pane, read by the manifest's name.
     last_run: Option<brightfield_protocol::RunView>,
+    /// The `(run_id, possible_copies)` from the newest observed run record for
+    /// this Protocol folder (on open, after `run_model_protocol`, or when
+    /// returning from an opened table grid), read by [`MeridianApp::say_possible_copies`].
+    pub(super) observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// What the toast said when that run landed, since the pane draws no strip to say it.
     last_run_said: Option<String>,
     /// The model table whose rows the grid holds while the pane waits behind it: `None` while the
@@ -1074,11 +1078,16 @@ impl MeridianApp {
         };
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
+        let observed_run_copies = arc::spec::Manifest::load(&dir)
+            .ok()
+            .and_then(|manifest| crate::run::records_newest_first(&dir, &manifest.name).next())
+            .map(|view| (view.run.run_id, view.run.possible_copies));
         self.model = Some(ModelDoc {
             doc,
             items: crate::model_pane::model_registry().instantiate(),
             in_grid: None,
             last_run: None,
+            observed_run_copies,
             last_run_said: None,
             grid_table: None,
             grid_join: None,
@@ -1099,6 +1108,7 @@ impl MeridianApp {
         // than Shape's, which a model with no grid open cannot take.
         self.ribbon
             .show_stage(brightfield_keys::ribbon::Stage::Model);
+        self.say_possible_copies();
         self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
@@ -1913,6 +1923,15 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
+        if let Some(run) = self.protocol.doc.model.run() {
+            model.observed_run_copies = Some((run.run_id.clone(), run.possible_copies.clone()));
+        }
+        let dismissed_possible_copies = self.last_possible_copies.clone().filter(|_| {
+            !self
+                .notifications
+                .iter()
+                .any(|n| n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER))
+        });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
         self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
         self.protocol.doc.model.fold_state = preserved_fold;
@@ -1926,6 +1945,8 @@ impl MeridianApp {
         model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.last_possible_copies = dismissed_possible_copies;
+        self.say_possible_copies();
         self.ribbon
             .show_stage(brightfield_keys::ribbon::Stage::Model);
         true
@@ -1988,6 +2009,9 @@ impl MeridianApp {
             .and_then(|record| brightfield_protocol::load_contract(record).ok())
             .filter(|view| view.run.protocol == name)
             .map(|view| view.run);
+        if let Some(run) = model.last_run.as_ref() {
+            model.observed_run_copies = Some((run.run_id.clone(), run.possible_copies.clone()));
+        }
         let succeeded = finished.succeeded
             && model
                 .last_run
@@ -2024,6 +2048,7 @@ impl MeridianApp {
             );
         }
         self.note_run_refusal(&finished);
+        self.say_possible_copies();
         self.record_telemetry_protocol_run(&dir, &finished);
         self.toasts.push(Toast::new(severity, said));
         self.refresh_share_dialog(&dir);

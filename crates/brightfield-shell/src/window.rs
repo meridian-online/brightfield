@@ -1312,6 +1312,10 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// The `(run_id, files)` the possible-copies warning banner was last raised
+    /// for, so in-place reloads over the same run keep a dismissed banner
+    /// dismissed while a newer run or newly opened Protocol raises it again.
+    last_possible_copies: Option<(String, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -2087,6 +2091,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
@@ -2136,6 +2141,7 @@ impl MeridianApp {
         app.say_folder_refused();
         app.say_reading_refused();
         app.say_refused(Ask::Now);
+        app.say_possible_copies();
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -2550,6 +2556,7 @@ impl MeridianApp {
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
@@ -2579,6 +2586,7 @@ impl MeridianApp {
         self.say_folder_refused();
         self.say_reading_refused();
         self.say_refused(Ask::Now);
+        self.say_possible_copies();
     }
 
     /// The pane the window's chrome is reading from, if any.
@@ -3914,7 +3922,7 @@ use keys::{
 };
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
-pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
+pub use notices::{POSSIBLE_COPIES_BANNER, REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,

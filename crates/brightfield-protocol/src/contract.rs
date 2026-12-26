@@ -149,6 +149,22 @@ pub struct Protocol {
     /// Source directory of the protocol, when recorded.
     #[serde(default)]
     pub dir: Option<String>,
+    /// Each other file beside `arcform.yaml` whose name suggests a synced drive
+    /// set it aside after a save conflict, which the run did not read.
+    #[serde(default)]
+    pub possible_copies: Vec<PossibleCopy>,
+}
+
+/// A file beside the Protocol's file whose name says it may be a copy a synced
+/// drive set aside when two people saved the Protocol (one whose name starts
+/// with `arcform` and ends with `.yaml`), which the run did not read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PossibleCopy {
+    /// The file's name, as it sits in the Protocol's directory.
+    pub file: String,
+    /// The warning the run printed for it on standard error.
+    #[serde(default)]
+    pub warning: String,
 }
 
 /// Engine version fingerprint.
@@ -635,5 +651,61 @@ mod tests {
         assert_eq!(skipped.skip_reason_kind(), Some(SkipReason::HashClean));
         let ran: StepStatus = serde_json::from_str(r#"{ "state": "success" }"#).unwrap();
         assert_eq!(ran.skip_reason_kind(), None);
+    }
+
+    /// `run.protocol.possible_copies` deserialises each entry in order, and a
+    /// record written before the field existed reads with an empty list.
+    #[test]
+    fn possible_copies_deserialises_and_defaults_to_empty() {
+        let with_copies = r#"{
+            "contract_version": "b5/1",
+            "run": {
+                "run_id": "r1",
+                "protocol": {
+                    "name": "sales",
+                    "possible_copies": [
+                        {
+                            "file": "arcform (conflicted copy).yaml",
+                            "warning": "`arcform (conflicted copy).yaml` sits beside arcform.yaml"
+                        },
+                        {
+                            "file": "arcform-LAPTOP.yaml",
+                            "warning": "`arcform-LAPTOP.yaml` sits beside arcform.yaml"
+                        }
+                    ]
+                },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let parsed = parse_contract(with_copies.as_bytes()).expect("contract parses");
+        assert_eq!(
+            parsed.run.protocol.possible_copies,
+            vec![
+                PossibleCopy {
+                    file: "arcform (conflicted copy).yaml".to_string(),
+                    warning: "`arcform (conflicted copy).yaml` sits beside arcform.yaml"
+                        .to_string(),
+                },
+                PossibleCopy {
+                    file: "arcform-LAPTOP.yaml".to_string(),
+                    warning: "`arcform-LAPTOP.yaml` sits beside arcform.yaml".to_string(),
+                },
+            ]
+        );
+
+        let without_field = r#"{
+            "contract_version": "b4/1",
+            "run": {
+                "run_id": "r0",
+                "protocol": { "name": "sales" },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let legacy = parse_contract(without_field.as_bytes()).expect("legacy contract parses");
+        assert!(legacy.run.protocol.possible_copies.is_empty());
     }
 }

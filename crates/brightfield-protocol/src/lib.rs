@@ -68,7 +68,8 @@ pub use collapse::{
     FamilyTile, FoldState, FoldedGraph, GroupBand, StageBand, AUTO_FOLD_STEP_THRESHOLD,
 };
 pub use contract::{
-    parse_contract, Contract, SkipReason, SUPPORTED_CONTRACT_FAMILIES, SUPPORTED_CONTRACT_VERSION,
+    parse_contract, Contract, PossibleCopy, SkipReason, SUPPORTED_CONTRACT_FAMILIES,
+    SUPPORTED_CONTRACT_VERSION,
 };
 pub use contract_graph::{
     apply_stream, build_contract_view, downstream_steps, AssetMeta, ContractView, RunView,

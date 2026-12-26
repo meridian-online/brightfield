@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     Asset, CheckSection, ChecksSummary, Contract, ContractAssetKind, MeasureSection, Outcome,
-    SkipReason, Step, StepKind, StepState,
+    PossibleCopy, SkipReason, Step, StepKind, StepState,
 };
 use crate::graph::{
     AssetGraph, AssetId, AssetKind, AssetNode, Edge, Seam, SeamKind, StepId, EXPORT_OP, GATE_OP,
@@ -71,6 +71,9 @@ pub struct RunView {
     pub param_sources: BTreeMap<String, String>,
     /// How the run's checks fared, as the record counts them.
     pub checks: ChecksSummary,
+    /// Files beside `arcform.yaml` that the run named as possible synced-drive
+    /// copies and did not read, in record order.
+    pub possible_copies: Vec<PossibleCopy>,
 }
 
 /// The execution-status channel a seam renders — the per-step run
@@ -850,6 +853,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
             .filter_map(|p| Some((p.key.clone()?, p.source.clone()?)))
             .collect(),
         checks: contract.run.checks,
+        possible_copies: contract.run.protocol.possible_copies.clone(),
     };
 
     ContractView {
@@ -1364,6 +1368,40 @@ steps:
         assert_eq!(
             c_class.step_stages.get("check_consumed_fallback"),
             Some(&ResolvedStage::Acquire)
+        );
+    }
+
+    #[test]
+    fn contract_view_preserves_possible_copies_from_run_record() {
+        let json = r#"{
+            "contract_version": "b5/1",
+            "run": {
+                "run_id": "r1",
+                "protocol": {
+                    "name": "synced",
+                    "possible_copies": [
+                        { "file": "arcform (conflicted copy).yaml", "warning": "copy 1" },
+                        { "file": "arcform-DESKTOP.yaml", "warning": "copy 2" }
+                    ]
+                },
+                "outcome": "success"
+            },
+            "assets": [],
+            "steps": []
+        }"#;
+        let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parses"));
+        assert_eq!(
+            view.run.possible_copies,
+            vec![
+                PossibleCopy {
+                    file: "arcform (conflicted copy).yaml".to_string(),
+                    warning: "copy 1".to_string(),
+                },
+                PossibleCopy {
+                    file: "arcform-DESKTOP.yaml".to_string(),
+                    warning: "copy 2".to_string(),
+                },
+            ]
         );
     }
 }

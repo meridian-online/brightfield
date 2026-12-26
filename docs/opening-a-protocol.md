@@ -36,6 +36,10 @@ A refusal of anything else, such as a source file, still fails the open, under t
 
 Why: the folder was readable, since its manifest was, so a refused file in it is a permissions change on that one file. Keeping the explorer out of the whole Protocol for it, under a heading that named a data file and a body of engine output, said less than the window already knew.
 
+## A possible copy beside the Protocol file
+
+When a run's record lists files under `run.protocol.possible_copies` (other `.yaml` files beside `arcform.yaml` whose names start with `arcform`, such as a conflicted copy a synced drive set aside), the window raises a standing warning banner (`POSSIBLE_COPIES_BANNER`) naming every file the record lists (`MeridianApp::say_possible_copies`). The banner is synced on open, on every landed run (including the model pane and panel tiles), and on document swaps. Dismissing it stays dismissed across in-place reloads of the same run, and a newer run either raises it again if a copy still sits beside `arcform.yaml` or takes it down once none remain.
+
 ## Two Brightfield processes over one folder
 
 A run writes the Protocol's DuckDB database, which DuckDB lets one process write at a time. The window's own checks stop it starting a second run of a folder, but say nothing to another Brightfield process. So a run holds an OS lock on `build/.arcform/brightfield-run.lock` in the Protocol's folder until it finishes (`crates/brightfield-shell/src/run_lock.rs`), and a run asked for meanwhile, from any Brightfield process, waits its turn on its worker. The window reads as running while it waits. A preview takes the lock before it reads which steps have run. One that leaves out a step's file keeps it until arc's record of that step is marked out of date.
