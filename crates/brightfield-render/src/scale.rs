@@ -1344,6 +1344,7 @@ pub struct ScaleSet {
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
+    has_view_extent: bool,
     split: bool,
     hex_lattice: Option<HexLattice>,
 }
@@ -1401,6 +1402,21 @@ impl ScaleSet {
         self.navigated = true;
     }
 
+    /// Whether the plot carries a pan/zoom [`ViewExtent`] (true already during
+    /// the first `augment_scales` pass before [`Self::set_navigated`] is set).
+    /// Grid marks check this so pass 1 never applies un-navigated declared bin
+    /// pitches to a batch re-binned over a navigated extent
+    /// (`navigated_written_domain_heatmap_keeps_bounded_grid_and_accurate_ramp`).
+    #[must_use]
+    pub fn has_view_extent(&self) -> bool {
+        self.has_view_extent
+    }
+
+    /// Record that the plot carries a [`ViewExtent`] ([`Self::has_view_extent`]).
+    pub fn set_has_view_extent(&mut self) {
+        self.has_view_extent = true;
+    }
+
     /// The lattice a hexbin layer on this plot binned on, when it recorded one
     /// ([`HexLattice`]).
     #[must_use]
@@ -1429,6 +1445,7 @@ impl ScaleSet {
             shape_frame: None,
             plot_frame: None,
             navigated: false,
+            has_view_extent: false,
             split: false,
             hex_lattice: None,
         }

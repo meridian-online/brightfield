@@ -1348,10 +1348,15 @@ impl ChannelMap {
                 | MarkKind::Heatmap
                 | MarkKind::Contour
         ) {
+            // Keep literal-only `bins`/`thresholds` resolution in lockstep with
+            // `DensityLowerer::lower` (`opt_f64`), which ignores param refs.
             let bin_opt = |key: &str| {
                 mark.options
                     .get(key)
-                    .and_then(|o| resolve_option_value(o, params))
+                    .and_then(|o| match o {
+                        ValueOrParamRef::Value(v) => Some(v),
+                        ValueOrParamRef::Param(_) => None,
+                    })
                     .and_then(spec_number)
                     .map(|f| f as i64)
                     .filter(|&n| n > 0)
@@ -1781,5 +1786,38 @@ mod tests {
         let plain = ChannelMap::from_mark_in(&mark, Some(&plain_plot));
         assert_eq!(plain.get(Channel::Y), Some(AGGREGATE_COUNT_COL));
         assert!(!plain.has(Channel::Y1) && !plain.has(Channel::Y2));
+    }
+
+    #[test]
+    fn grid_bins_ignores_param_ref_to_match_density_lowerer() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+params:
+  n: 20
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+    bins: $n
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.grid_bins(), Some(100));
+        assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
     }
 }

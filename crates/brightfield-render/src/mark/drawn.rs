@@ -99,10 +99,14 @@ pub fn row_points(
         },
         None => None,
     };
-    // Frame-anchored text marks (including those with literal x/y or unbound
-    // axes) place each row through `placed_labels`, so nearest-pick measures
-    // to each drawn label's centre rather than the plot midpoint or `None`.
-    if channel_map.frame_anchor().is_some() && channel_map.get(Channel::Text).is_some() {
+    // Frame-anchored or literal-positioned text marks place each row through
+    // `placed_labels`, so nearest-pick measures to each drawn label's centre
+    // rather than the plot midpoint or `None`.
+    if channel_map.get(Channel::Text).is_some()
+        && (channel_map.frame_anchor().is_some()
+            || channel_map.literal(Channel::X).is_some()
+            || channel_map.literal(Channel::Y).is_some())
+    {
         let mut points = vec![None; batch.num_rows()];
         if let Some(placed) = placed_labels(batch, channel_map, scales) {
             let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
@@ -816,5 +820,45 @@ mod tests {
         assert!((p0.x - expected_cx).abs() < 1e-6);
         assert!(p0.y > 27.0);
         assert_eq!(points[1], None, "filtered-out row returns None");
+    }
+
+    #[test]
+    fn literal_x_text_without_frame_anchor_uses_placed_label_in_row_points() {
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("y", numbers(&[Some(50.0)]), false),
+            ("label", words(&["Note"]), false),
+        ])
+        .expect("two columns");
+        let mut map = ChannelMap::new();
+        map.insert_literal(Channel::X, 20.0);
+        map.insert(Channel::Y, "y".to_string());
+        map.insert(Channel::Text, "label".to_string());
+
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 200.0,
+                range_end: 0.0,
+            },
+        );
+        let points = row_points(&batch, &map, &scales);
+        let p0 = points[0].expect("row 0 placed");
+        assert!(
+            (p0.x - 40.0).abs() < 1e-6,
+            "literal x=20 maps to 40 px, not plot midpoint 100 px: got {}",
+            p0.x
+        );
     }
 }

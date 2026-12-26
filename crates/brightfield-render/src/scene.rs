@@ -241,6 +241,12 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.plot_y_start(),
         data.layout.plot_y_end(),
     ));
+    if data
+        .view_extent
+        .is_some_and(|e| e.x.is_some() || e.y.is_some())
+    {
+        scales.set_has_view_extent();
+    }
 
     // Let the mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis). A mark
@@ -279,6 +285,9 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
                 let overridden = override_scale_domain(y_scale, y_min, y_max);
                 scales.insert(Channel::Y, overridden);
             }
+        }
+        if extent.x.is_some() || extent.y.is_some() {
+            scales.set_navigated();
         }
     }
 
@@ -980,6 +989,20 @@ fn seed_written_empty_scales(
         let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
             continue;
         };
+        if entry.channel_map.wants_band(channel) {
+            continue;
+        }
+        let numeric_column = match entry.channel_map.get(channel) {
+            Some(col) => entry
+                .batch
+                .schema()
+                .field_with_name(col)
+                .is_ok_and(|f| f.data_type().is_numeric()),
+            None => entry.channel_map.literal(channel).is_some(),
+        };
+        if !numeric_column {
+            continue;
+        }
         let scale_type = entry.channel_map.scale_type_for(channel);
         if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
             continue;
@@ -1671,6 +1694,12 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         layout.plot_y_start(),
         layout.plot_y_end(),
     ));
+    if entries[0]
+        .view_extent
+        .is_some_and(|e| e.x.is_some() || e.y.is_some())
+    {
+        scales.set_has_view_extent();
+    }
 
     // Let each mark contribute positional scales generic column inference can't
     // supply (regression's x/y extents, 1D-density's perpendicular axis).
@@ -5234,6 +5263,176 @@ mod tests {
                 .iter()
                 .any(|&v| (f32::from_bits(v) - 300.0).abs() < 1e-3),
             "frame-anchored text clip must extend to full chart width 300.0"
+        );
+    }
+
+    #[test]
+    fn seed_written_empty_scales_skips_temporal_and_band_columns() {
+        use crate::mark::RasterRenderer;
+        use arrow::datatypes::TimeUnit;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                false,
+            ),
+            Field::new("py", DataType::Float64, false),
+            Field::new("__bf_count", DataType::Float64, false),
+        ]));
+        let empty = RecordBatch::new_empty(schema);
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "ts".to_string());
+        cm.insert(Channel::Y, "py".to_string());
+        let renderer = RasterRenderer::default();
+        let entry = ChartData {
+            batch: &empty,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let pins = PinnedDomains {
+            x: Some(PinnedDomain::Linear(0.0, 100.0)),
+            y: Some(PinnedDomain::Linear(0.0, 50.0)),
+            x_written: true,
+            y_written: true,
+            ..PinnedDomains::default()
+        };
+        let mut scales = ScaleSet::new();
+        seed_written_empty_scales(&mut scales, &[&entry], &pins);
+        assert!(
+            scales.get(Channel::X).is_none(),
+            "temporal x column must not be seeded with a numeric linear scale"
+        );
+        assert_eq!(
+            scales.get(Channel::Y).and_then(|s| s.domain_max()),
+            Some(50.0),
+            "numeric y column is seeded from written yDomain"
+        );
+    }
+
+    #[test]
+    fn navigated_written_domain_heatmap_keeps_bounded_grid_and_accurate_ramp() {
+        use crate::mark::HeatmapRenderer;
+
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+plot:
+  - mark: heatmap
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
+
+        let make_batch = |xs: Vec<f64>, ys: Vec<f64>, cs: Vec<f64>| {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("px", DataType::Float64, false),
+                Field::new("py", DataType::Float64, false),
+                Field::new("__bf_count", DataType::Float64, false),
+            ]));
+            RecordBatch::try_new(
+                schema,
+                vec![
+                    Arc::new(Float64Array::from(xs)),
+                    Arc::new(Float64Array::from(ys)),
+                    Arc::new(Float64Array::from(cs)),
+                ],
+            )
+            .unwrap()
+        };
+
+        // (a) Zoomed OUT to [0, 10000] (batch binned at pitch 100.0): must NOT
+        // divide 10,000 by un-navigated step 1.0 during pass 1 of infer_multi_mark_scales.
+        let wide = make_batch(
+            vec![50.0, 9950.0, 50.0, 9950.0],
+            vec![50.0, 50.0, 9950.0, 9950.0],
+            vec![2.0, 3.0, 4.0, 5.0],
+        );
+        let renderer = HeatmapRenderer::default();
+        let wide_ext = ViewExtent {
+            x: Some((0.0, 10_000.0)),
+            y: Some((0.0, 10_000.0)),
+        };
+        let entry = ChartData {
+            batch: &wide,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&wide_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let wide_scales = infer_multi_mark_scales(&[&entry], ChartInk::default());
+        assert!(wide_scales.get(Channel::Fill).is_some());
+
+        // (b) Zoomed IN to [40, 42] (batch binned at pitch 0.02): Fill domain_max
+        // must match the true navigated KDE peak, not an inflated pass-1 merge.
+        let fine = make_batch(
+            vec![40.01, 40.03, 40.05, 40.01, 40.03, 40.05],
+            vec![40.01, 40.01, 40.01, 40.03, 40.03, 40.03],
+            vec![1.0, 5.0, 1.0, 2.0, 8.0, 2.0],
+        );
+        let fine_ext = ViewExtent {
+            x: Some((40.0, 42.0)),
+            y: Some((40.0, 42.0)),
+        };
+        let fine_entry = ChartData {
+            batch: &fine,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&fine_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let fine_scales = infer_multi_mark_scales(&[&fine_entry], ChartInk::default());
+        let mut cm_plain = ChannelMap::new();
+        cm_plain.insert(Channel::X, "px".to_string());
+        cm_plain.insert(Channel::Y, "py".to_string());
+        let plain_entry = ChartData {
+            batch: &fine,
+            channel_map: &cm_plain,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&fine_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let expected_max = infer_multi_mark_scales(&[&plain_entry], ChartInk::default())
+            .get(Channel::Fill)
+            .and_then(|s| s.domain_max())
+            .expect("plain fill scale");
+        let fill_max = fine_scales
+            .get(Channel::Fill)
+            .and_then(|s| s.domain_max())
+            .expect("fill scale");
+        assert!(
+            (fill_max - expected_max).abs() < 1e-9,
+            "zoomed-in heatmap Fill domain_max {fill_max} must match navigated KDE peak {expected_max}"
         );
     }
 }

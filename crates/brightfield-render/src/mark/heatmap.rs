@@ -8,7 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
-use super::density::build_kde_grid_with_steps;
+use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::raster::bin_step;
 use super::{HighlightState, MarkOpacity, MarkRenderer};
 
@@ -51,11 +51,7 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let cell_steps = if scales.navigated() {
-            (None, None)
-        } else {
-            channel_map.grid_cell_size()
-        };
+        let cell_steps = kde_cell_steps(channel_map, scales);
         let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
         else {
             return;
@@ -133,11 +129,7 @@ impl MarkRenderer for HeatmapRenderer {
         else {
             return;
         };
-        let cell_steps = if scales.navigated() {
-            (None, None)
-        } else {
-            channel_map.grid_cell_size()
-        };
+        let cell_steps = kde_cell_steps(channel_map, scales);
         let Some(grid) = build_kde_grid_with_steps(batch, x_col, y_col, self.bandwidth, cell_steps)
         else {
             return;

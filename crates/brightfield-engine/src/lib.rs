@@ -767,8 +767,7 @@ impl Session {
     pub(crate) fn read_source_facts(&mut self) {
         let mut facts = SourceFacts {
             geometry_keys: self.source_facts.geometry_keys.clone(),
-            nav_domains: self.source_facts.nav_domains.clone(),
-            domain_params: self.source_facts.domain_params.clone(),
+            nav_domains: self.compute_nav_domains(),
             ..SourceFacts::default()
         };
         for (name, val) in &self.param_state {

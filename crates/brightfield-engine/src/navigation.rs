@@ -105,6 +105,43 @@ impl Session {
         &self.nav_extents
     }
 
+    /// Recompute per-mark navigated grid domain overrides from `self.nav_extents`
+    /// against the current `self.mark_index_map` and `self.spec`. Shared by
+    /// [`Session::set_navigation_extent`] and [`Session::read_source_facts`] so
+    /// spec reloads never retain stale mark indices or column bindings
+    /// (`reload_spec_recomputes_nav_domains_for_reindexed_marks`).
+    pub(crate) fn compute_nav_domains(
+        &self,
+    ) -> std::collections::BTreeMap<
+        usize,
+        (
+            Option<brightfield_sql::lower::DomainBounds>,
+            Option<brightfield_sql::lower::DomainBounds>,
+        ),
+    > {
+        let mut out = std::collections::BTreeMap::new();
+        let mark_count = self.mark_index_map.len();
+        for index in 0..mark_count {
+            let Some(plot) = self.mark_plot_path(index) else {
+                continue;
+            };
+            let Some(active) = self.nav_extents.get(&plot) else {
+                continue;
+            };
+            let (x_col, y_col) = self.positional_column_names(index);
+            let axis_bounds = |a: Option<&AxisExtent>, col: Option<&String>| {
+                a.filter(|a| col.is_some_and(|c| *c == a.column))
+                    .and_then(|a| brightfield_sql::lower::DomainBounds::new(a.min, a.max))
+            };
+            let nx = axis_bounds(active.x.as_ref(), x_col.as_ref());
+            let ny = axis_bounds(active.y.as_ref(), y_col.as_ref());
+            if nx.is_some() || ny.is_some() {
+                out.insert(index, (nx, ny));
+            }
+        }
+        out
+    }
+
     /// Hold `plot` at `extent` from now on, WITHOUT re-querying.
     ///
     /// A full extent removes the entry outright rather than storing an empty
@@ -121,28 +158,7 @@ impl Session {
         } else {
             self.nav_extents.insert(plot.to_string(), extent);
         }
-        let mark_count = self.mark_index_map.len();
-        for index in 0..mark_count {
-            if self.mark_plot_path(index).as_deref() != Some(plot) {
-                continue;
-            }
-            let Some(active) = self.nav_extents.get(plot) else {
-                self.source_facts.nav_domains.remove(&index);
-                continue;
-            };
-            let (x_col, y_col) = self.positional_column_names(index);
-            let axis_bounds = |a: Option<&AxisExtent>, col: Option<&String>| {
-                a.filter(|a| col.is_some_and(|c| *c == a.column))
-                    .and_then(|a| brightfield_sql::lower::DomainBounds::new(a.min, a.max))
-            };
-            let nx = axis_bounds(active.x.as_ref(), x_col.as_ref());
-            let ny = axis_bounds(active.y.as_ref(), y_col.as_ref());
-            if nx.is_some() || ny.is_some() {
-                self.source_facts.nav_domains.insert(index, (nx, ny));
-            } else {
-                self.source_facts.nav_domains.remove(&index);
-            }
-        }
+        self.source_facts.nav_domains = self.compute_nav_domains();
     }
 
     /// Hold `plot` at `extent` and re-query the marks that plot draws.
@@ -472,5 +488,70 @@ plot:
         // With None/None, should behave like execute_all (no filter).
         let results = session.update_extent(None, None);
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn reload_spec_recomputes_nav_domains_for_reindexed_marks() {
+        use super::{AxisExtent, NavigationExtent};
+
+        let initial = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 130.0, py: 50.0 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let (spec, analysis) = parse_and_analyse(initial);
+        let engine = Engine::new();
+        let mut session = engine.load_spec(spec, analysis, None).unwrap().session;
+        session.set_navigation_extent(
+            "root",
+            NavigationExtent {
+                x: Some(AxisExtent {
+                    column: "px".to_string(),
+                    min: 50.0,
+                    max: 150.0,
+                }),
+                y: None,
+            },
+        );
+        let sql0 = session.emitted_sql_for_mark(0).expect("raster sql");
+        assert!(sql0.contains("CAST(150.0 AS DOUBLE)"), "got: {sql0}");
+
+        // Reload with a leading text mark so the raster shifts from mark 0 to mark 1.
+        let reloaded = r#"
+data:
+  pts:
+    - { px: 20.0, py: 20.0 }
+    - { px: 130.0, py: 50.0 }
+plot:
+  - mark: text
+    data: [{ label: Hi }]
+    text: label
+    frameAnchor: top-left
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let (spec2, analysis2) = parse_and_analyse(reloaded);
+        session.reload_spec(spec2, analysis2);
+        let sql1 = session.emitted_sql_for_mark(1).expect("shifted raster sql");
+        assert!(
+            sql1.contains("CAST(150.0 AS DOUBLE)"),
+            "shifted raster at index 1 must keep navigated bounds: {sql1}"
+        );
+        assert!(
+            !session.source_facts.nav_domains.contains_key(&0),
+            "stale index 0 entry must be dropped after reload"
+        );
     }
 }

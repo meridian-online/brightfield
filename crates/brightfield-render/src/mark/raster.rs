@@ -70,12 +70,14 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
 
 /// Resolve the data-unit cell pitch for one raster axis.
 ///
-/// When the enclosing plot fixed numeric ends on this axis, the SQL lowerer
-/// binned into `grid_bins` equal cells over those bounds (or over the navigated
-/// extent once panned/zoomed), so the pitch is known even for a single occupied
-/// cell or widely spaced cells (`sparse_and_single_cell_raster_uses_declared_grid_cell_size`).
-/// Time axes and un-pinned axes fall back to recovering the GCD pitch from
-/// occupied centres.
+/// When unnavigated and the enclosing plot fixed numeric ends on this axis, the
+/// SQL lowerer binned into `grid_bins` equal cells over those bounds, so the
+/// pitch is known even for a single occupied cell or widely spaced cells
+/// (`sparse_and_single_cell_raster_uses_declared_grid_cell_size`). While
+/// navigated (including live zoom previews where the rendered scale moves ahead
+/// of a settled batch), occupied-centre `bin_step` takes precedence so cells do
+/// not shrink or overlap, falling back to the scale span divided by `grid_bins`
+/// for a single occupied cell (`navigated_raster_keeps_batch_cell_pitch_during_live_zoom`).
 fn raster_cell_pitch(
     channel: Channel,
     centres: &[f64],
@@ -90,13 +92,17 @@ fn raster_cell_pitch(
     let is_time = matches!(scales.get(channel), Some(Scale::Time { .. }));
     if !is_time {
         if let Some(step) = known {
-            if scales.navigated() {
-                if let Some(scale) = scales.get(channel) {
-                    if let (Some(lo), Some(hi)) = (scale.domain_min(), scale.domain_max()) {
-                        let bins = channel_map.grid_bins().unwrap_or(100);
-                        if bins > 0 && hi > lo {
-                            return Some((hi - lo) / bins as f64);
-                        }
+            if !scales.navigated() && !scales.has_view_extent() {
+                return Some(step);
+            }
+            if let Some(observed) = bin_step(centres) {
+                return Some(observed);
+            }
+            if let Some(scale) = scales.get(channel) {
+                if let (Some(lo), Some(hi)) = (scale.domain_min(), scale.domain_max()) {
+                    let bins = channel_map.grid_bins().unwrap_or(100);
+                    if bins > 0 && hi > lo {
+                        return Some((hi - lo) / bins as f64);
                     }
                 }
             }
@@ -801,6 +807,51 @@ yDomain: [0, 100]
             sparse_scales.get(Channel::X).unwrap().domain_min(),
             Some(10.0),
             "half-bin widening uses pitch 1.0 (10.5 - 0.5), not 40.0"
+        );
+    }
+
+    #[test]
+    fn navigated_raster_keeps_batch_cell_pitch_during_live_zoom() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 40, py: 40 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 37.5,
+                domain_max: 62.5,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales.set_navigated();
+        // Batch still holds [0, 100]-binned centres spaced by 1.0 during live zoom.
+        assert_eq!(
+            super::raster_cell_pitch(Channel::X, &[40.5, 41.5, 42.5], &cm, &scales),
+            Some(1.0),
+            "live zoom must preserve the batch's 1.0 bin pitch rather than shrinking to 0.25"
         );
     }
 }
