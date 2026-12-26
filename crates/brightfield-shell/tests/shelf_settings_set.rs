@@ -339,7 +339,7 @@ colorReverse: true
 }
 
 /// **When the open channel has nothing set, only channels with set values draw
-/// headings, and each row wears its own channel's hue under the cursor.**
+/// headings, and the cursor row wears `rows.cursor_bar`.**
 #[test]
 fn channels_without_set_values_are_omitted_and_cursor_row_uses_cursor_bar_ink() {
     let attrs = "\

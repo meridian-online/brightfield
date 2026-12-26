@@ -19,8 +19,8 @@ A layout file written when the grid had other layouts still loads: `grid_layout:
 Every place a column appears - the grid header band and cells, the Column Explorer rows, card headers and filter bar, the chart shelf band and column list, SQL editors and the statement card, and the grid's `where` / `order by` filter line - resolves its kind, glyph and semantic colours through one shared component (`column_mark.rs`, `ColumnMark` and `ColumnMarkIndex`) over `meridian_design`'s `ColumnKind` and `ColumnShading` tokens, clearing 4.5:1 text contrast in both Light and Dark modes with zero raw colour literals:
 
 - **Four semantic kinds plus neutral (`Option<ColumnKind>`)**:
-  - `Number` (emerald): `representation.numeric.*`, `finance.*`, `measurement.*`, or numeric storage (`INTEGER`, `BIGINT`, `DOUBLE`, `DECIMAL`, etc.).
-  - `Words` (blue): text, boolean, categorical, `UUID`, `ENUM`, or other semantic text labels.
+  - `Number` (emerald): numeric storage types (`INTEGER`, `BIGINT`, `DOUBLE`, `DECIMAL`, etc.).
+  - `Words` (blue): text, boolean, `UUID`, `ENUM`, or string-stored columns without a `datetime.*` or place `geography.*` FineType label.
   - `DateTime` (violet): `datetime.*` FineType labels (even when stored as `VARCHAR`) or temporal storage (`DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`).
   - `Place` (crimson): unlabelled coordinate pairs detected by `dashboard::coordinate_pair` (`ColumnFacts::coordinate`) and `geography.*` FineType labels (except non-place codes `geohash`, `calling_code`, `hs_code`, and `iso6346`).
   - `None` (neutral `text.primary`, no resting wash): nested, binary, or synthetic chrome columns (such as the Steps sheet).

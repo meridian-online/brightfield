@@ -1503,7 +1503,14 @@ pub fn foot_band(
             } else {
                 egui::Sense::hover()
             };
-            let chip_resp = child.interact(field_rect, field.id(), chip_sense);
+            let chip_cursor = if interactive {
+                egui::CursorIcon::Text
+            } else {
+                egui::CursorIcon::PointingHand
+            };
+            let chip_resp = child
+                .interact(field_rect, field.id(), chip_sense)
+                .on_hover_cursor(chip_cursor);
             if field_rect.is_positive() {
                 let clip_painter = ui.painter_at(field_rect);
                 let paint_params =
@@ -1563,7 +1570,11 @@ pub fn foot_band(
                     }
                 }
             }
-            (false, chip_resp.clicked(), None)
+            (
+                false,
+                chip_resp.clicked() || (interactive && chip_resp.has_focus()),
+                None,
+            )
         } else {
             let before_show = state
                 .asking
@@ -1851,5 +1862,80 @@ mod tests {
             combine_where_conditions(Some("(name = 'a)b')"), r#""x" = 1"#),
             r#"(name = 'a)b') AND ("x" = 1)"#
         );
+    }
+
+    #[test]
+    fn focusing_or_clicking_a_resting_chip_field_enters_edit_mode() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 120.0));
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, FOOT_BAND_HEIGHT));
+
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: Some("price > 10".to_owned()),
+            order: None,
+        });
+        let mut state = FootState::default();
+
+        // Frame 1: draws resting chip for `price`.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        let drawn = state.drawn().expect("drawn");
+        assert_eq!(drawn.where_marks.len(), 1);
+        assert_eq!(drawn.where_marks[0].column, "price");
+
+        // Frame 2: keyboard/AccessKit focus lands on `FootField::Where.id()`.
+        ctx.memory_mut(|m| m.request_focus(FootField::Where.id()));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        assert_eq!(state.asking(), Some((FootField::Where, "price > 10")));
+
+        // Empty `sql_layout_job_with_marks` keeps a single section so an empty
+        // focused input lays out a row with positive caret height.
+        let empty_job =
+            sql_layout_job_with_marks("", &[], None, None, Some(&marks), cell_font(), false);
+        assert_eq!(empty_job.sections.len(), 1);
     }
 }

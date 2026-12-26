@@ -206,10 +206,13 @@ pub fn sql_layout_job_with_marks(
     dark: bool,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    if sql.is_empty() {
-        return job;
-    }
     let inks = sql_inks(dark);
+    if sql.is_empty() {
+        return egui::text::LayoutJob::single_section(
+            String::new(),
+            egui::TextFormat::simple(font, to_color32(inks.plain)),
+        );
+    }
     let mode = if dark { Mode::Dark } else { Mode::Light };
     let owned_tokens;
     let tok_slice = if tokens_valid_for(sql, tokens) {

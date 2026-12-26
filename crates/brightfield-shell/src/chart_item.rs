@@ -2545,7 +2545,7 @@ impl Item<ChartDoc> for ChartItem {
         }
 
         // **The ring round the hero's legend while colour's list is open**, in
-        // colour's hue, so the block the list is choosing for reads as the
+        // `borders.focus`, so the block the list is choosing for reads as the
         // list's. It is cut back at the plot's data area and drawn after both
         // placements, over the legend and clear of every mark. With no legend
         // there is no block, and nothing is drawn.

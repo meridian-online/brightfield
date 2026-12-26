@@ -851,9 +851,9 @@ fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
 }
 
 /// Inspects the actual painted `egui` shapes on a frame where x's list is open
-/// and the pointer hovers y's title: x's teal open-list bar, y's violet hover
-/// bar and y's violet tint are all painted in their exact channel colours at
-/// the recorded rects, and none of them enter the plot's data area.
+/// and the pointer hovers y's title: x's open-list bar, y's hover bar and y's
+/// hover wash are all painted in semantic focus/selection tokens at the
+/// recorded rects, and none of them enter the plot's data area.
 #[test]
 fn painted_shapes_carry_both_open_marker_and_hover_chrome_in_focus_tokens() {
     use brightfield_workbench::chrome;

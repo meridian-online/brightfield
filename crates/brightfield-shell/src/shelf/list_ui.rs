@@ -197,8 +197,8 @@ pub struct SchemeDrawn {
     pub ramp: egui::Rect,
     /// Where the scheme's name was laid out.
     pub name: egui::Rect,
-    /// The ring in colour's hue round the ramp, on the scheme the plot is drawn
-    /// in and on no other.
+    /// The focus ring (`borders.focus`) round the ramp, on the scheme the plot
+    /// is drawn in and on no other.
     pub ring: Option<egui::Rect>,
 }
 
@@ -468,8 +468,8 @@ impl ColumnList {
     /// (`a_click_on_each_word_of_the_strip_turns_the_list_to_it`).
     ///
     /// The Meridian theme has to be applied to `ui`'s context, for the key
-    /// chips' tokens and the faces. The row under the cursor wears a bar in the
-    /// channel's hue, [`control::ROW_BAR_WIDTH`] wide, and the foot prints `/`
+    /// chips' tokens and the faces. The row under the cursor wears a bar in
+    /// `rows.cursor_bar`, [`control::ROW_BAR_WIDTH`] wide, and the foot prints `/`
     /// while the rows have the keys and not while the query has them:
     /// `the_foot_prints_slash_while_the_rows_have_the_keys_and_not_while_the_query_has_them`.
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
@@ -972,7 +972,7 @@ impl ColumnList {
     }
 
     /// The tab strip: *columns · settings · set N*, the open tab's word in the
-    /// text ink over a bar in the channel's hue, the others in a quieter ink,
+    /// text ink over a bar in `tabs.active_bar`, the others in a quieter ink,
     /// all over one rule. A click on a word turns the list to it, and the word
     /// under the pointer is in the text ink. The words take clicks and never the
     /// keyboard's focus, so the list keeps its keys after one. While a row's
@@ -1125,8 +1125,8 @@ impl ColumnList {
     /// **On [`ListTab::Set`] the chart's set rows are grouped under their
     /// channels' names, the open channel's first**
     /// (`set_rows_are_grouped_under_channel_names_with_open_channel_first`),
-    /// each row rendered as it reads in its own channel's list and wearing its
-    /// channel's hue. With an empty set list, the view reads [`NOTHING_SET`]
+    /// each row rendered as it reads in its own channel's list and wearing
+    /// `rows.cursor_bar` under the cursor. With an empty set list, the view reads [`NOTHING_SET`]
     /// (`empty_chart_shows_set_0_and_nothing_set_on_this_chart`).
     ///
     /// **A row that does not apply to the axis is in muted ink throughout**, set

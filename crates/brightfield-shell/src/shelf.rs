@@ -1331,13 +1331,24 @@ fn paint_words(
     let mut drawn_mark = None;
     if let Some(mark) = column_mark {
         let chip_room = (room - kept).max(0.0);
+        let min_chip = ColumnMark::min_chip_width(painter, &value_font, control::ICON_XS);
+        if let Some((said, galley)) = &mut summary {
+            if chip_room < min_chip {
+                *galley = fit(said.trim_start_matches(", "), room);
+                painter.galley(egui::pos2(text_left, value_top), galley.clone(), value_ink);
+                return (warning, None);
+            }
+        }
         let row_h = value_h.max(control::ICON_XS) + 2.0;
         let slot = egui::Rect::from_min_size(
             egui::pos2(text_left, value_top + value_h / 2.0 - row_h / 2.0),
             egui::vec2(chip_room, row_h),
         );
-        let paint_params =
+        let mut paint_params =
             MarkPaint::new(value_font.clone(), control::ICON_XS, MarkShape::Chip, mode);
+        if words.previewed {
+            paint_params.text_override = Some(value_ink);
+        }
         let rendered = mark.paint(painter, slot, &paint_params);
         let summary_left = rendered.rect.right();
         drawn_mark = Some(rendered);
@@ -1590,66 +1601,17 @@ mod paint_words_tests {
     /// what is cut where the cell has no room for both.
     #[test]
     fn a_long_column_name_is_cut_and_its_summary_is_not() {
-        let ctx = egui::Context::default();
-        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(170.0, 40.0));
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let painter = ui.painter().clone();
-            let summary = ", average";
-            let words = CellWords {
-                word: "y",
-                value: format!("a_very_long_column_name_that_never_fits{summary}"),
-                tail: summary.len(),
-                previewed: false,
-                empty: false,
-                set: false,
-                warns: false,
-                scale: None,
-            };
-            let _ = paint_words(
-                ui,
-                &painter,
-                cell,
-                ShelfChannel::Y,
-                &words,
-                None,
-                Mode::Dark,
-            );
-        });
-        let drawn = |start: &str| {
-            out.shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
-                        Some((text.galley.elided, text.pos.x, text.galley.size().x))
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{start} is not drawn"))
-        };
-        let (name_cut, name_left, name_width) = drawn("a_very");
-        let (summary_cut, left, width) = drawn(", average");
-        assert!(name_cut, "the name fits, so this tests nothing");
-        assert!(!summary_cut, "the summary is cut");
-        assert!(name_left + name_width <= left + 0.5, "they overlap");
-        assert!(
-            left + width <= cell.right(),
-            "the summary runs off the cell"
-        );
-    }
-
-    /// However narrow the cell, neither the name nor the summary leaves it, and
-    /// the summary is there.
-    #[test]
-    fn a_summary_stays_inside_a_cell_too_narrow_for_the_name() {
-        for width in (100..240).step_by(4) {
+        let col_mark =
+            ColumnMark::from_storage("a_very_long_column_name_that_never_fits", "DOUBLE");
+        for mark_opt in [None, Some(&col_mark)] {
             let ctx = egui::Context::default();
-            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0));
-            let summary = ", average";
+            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(170.0, 40.0));
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let painter = ui.painter().clone();
+                let summary = ", average";
                 let words = CellWords {
                     word: "y",
-                    value: format!("wind{summary}"),
+                    value: format!("a_very_long_column_name_that_never_fits{summary}"),
                     tail: summary.len(),
                     previewed: false,
                     empty: false,
@@ -1663,23 +1625,129 @@ mod paint_words_tests {
                     cell,
                     ShelfChannel::Y,
                     &words,
-                    None,
+                    mark_opt,
                     Mode::Dark,
                 );
             });
-            let mut said = String::new();
-            for clipped in &out.shapes {
-                if let egui::Shape::Text(text) = &clipped.shape {
-                    let right = text.pos.x + text.galley.size().x;
-                    assert!(
-                        right <= cell.right() - PAD + 0.5 || text.galley.text().is_empty(),
-                        "{:?} runs to {right} in a cell {width} wide",
-                        text.galley.text()
-                    );
-                    said.push_str(text.galley.text());
-                }
-            }
-            assert!(said.contains("average"), "{width}: {said}");
+            let drawn = |start: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                            Some((text.galley.elided, text.pos.x, text.galley.size().x))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{start} is not drawn"))
+            };
+            let (name_cut, name_left, name_width) = drawn("a_very");
+            let (summary_cut, left, width) = drawn(", average");
+            assert!(name_cut, "the name fits, so this tests nothing");
+            assert!(!summary_cut, "the summary is cut");
+            assert!(name_left + name_width <= left + 0.5, "they overlap");
+            assert!(
+                left + width <= cell.right(),
+                "the summary runs off the cell"
+            );
         }
+    }
+
+    /// However narrow the cell, neither the name nor the summary leaves it, and
+    /// the summary is there without an orphan leading comma.
+    #[test]
+    fn a_summary_stays_inside_a_cell_too_narrow_for_the_name() {
+        let col_mark = ColumnMark::from_storage("wind", "DOUBLE");
+        for mark_opt in [None, Some(&col_mark)] {
+            for width in (100..240).step_by(4) {
+                let ctx = egui::Context::default();
+                let cell =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0));
+                let summary = ", average";
+                let mut drawn_mark = None;
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let painter = ui.painter().clone();
+                    let words = CellWords {
+                        word: "y",
+                        value: format!("wind{summary}"),
+                        tail: summary.len(),
+                        previewed: false,
+                        empty: false,
+                        set: false,
+                        warns: false,
+                        scale: None,
+                    };
+                    let (_, mark) = paint_words(
+                        ui,
+                        &painter,
+                        cell,
+                        ShelfChannel::Y,
+                        &words,
+                        mark_opt,
+                        Mode::Dark,
+                    );
+                    drawn_mark = mark;
+                });
+                let mut said = String::new();
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let right = text.pos.x + text.galley.size().x;
+                        assert!(
+                            right <= cell.right() - PAD + 0.5 || text.galley.text().is_empty(),
+                            "{:?} runs to {right} in a cell {width} wide",
+                            text.galley.text()
+                        );
+                        if drawn_mark.is_none() && mark_opt.is_some() {
+                            assert!(
+                                !text.galley.text().starts_with(", "),
+                                "orphan leading comma when chip omitted at width {width}: {:?}",
+                                text.galley.text()
+                            );
+                        }
+                        said.push_str(text.galley.text());
+                    }
+                }
+                assert!(said.contains("average"), "{width}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_previewed_column_chip_uses_muted_label_ink() {
+        let col_mark = ColumnMark::from_storage("wind", "DOUBLE");
+        let ctx = egui::Context::default();
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 40.0));
+        let mut drawn_mark = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let words = CellWords {
+                word: "y",
+                value: "wind".to_owned(),
+                tail: 0,
+                previewed: true,
+                empty: false,
+                set: false,
+                warns: false,
+                scale: None,
+            };
+            drawn_mark = paint_words(
+                ui,
+                &painter,
+                cell,
+                ShelfChannel::Y,
+                &words,
+                Some(&col_mark),
+                Mode::Light,
+            )
+            .1;
+        });
+        let drawn = drawn_mark.expect("previewed column draws a chip");
+        assert_eq!(
+            drawn.text_colour,
+            chrome::colour(semantic(false).text.secondary)
+        );
+        assert_eq!(
+            drawn.glyph_colour,
+            chrome::colour(col_mark.inks(Mode::Light).bar)
+        );
     }
 }

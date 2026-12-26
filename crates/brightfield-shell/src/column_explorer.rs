@@ -3220,9 +3220,8 @@ mod tests {
                 "chip {} name overflowed chip rect",
                 chip.column
             );
-            if let Some(g) = chip.glyph_rect {
-                assert!((g.width() - control::ICON_XS).abs() < 0.1);
-            }
+            let g = chip.glyph_rect.expect("chip glyph");
+            assert!((g.width() - control::ICON_XS).abs() < 0.1);
         }
 
         // Loading and chart-selection fallback keep column_marks empty.
@@ -3257,7 +3256,8 @@ mod tests {
             );
         }
 
-        // Narrow rail width truncates cleanly without squishing icons or overflowing chip rects.
+        // At MIN_WIDTH (220 pt) `"Filtered by "` plus one chip does not fit beside
+        // the two buttons, so the filter bar falls back cleanly to plain text.
         let narrow = Bench::new(MIN_WIDTH, 400.0);
         for column in ["city", "latitude", "longitude", "balance"] {
             narrow
@@ -3267,20 +3267,39 @@ mod tests {
         }
         let narrow_drawn = narrow.settle(&cols, &mut state, Vec::new());
         let narrow_bar = narrow_drawn.filter_bar.as_ref().expect("narrow filter bar");
-        for chip in &narrow_bar.column_marks {
+        assert!(
+            narrow_bar.column_marks.is_empty(),
+            "at MIN_WIDTH the filter bar falls back to plain text without squished chips"
+        );
+
+        // At a mid-narrow width where `"Filtered by "` plus 1..3 chips fit but
+        // all 4 do not, painted chips keep full icon size and stay inside their rects.
+        let mid = Bench::new(340.0, 400.0);
+        for column in ["city", "latitude", "longitude", "balance"] {
+            mid.filter
+                .borrow_mut()
+                .toggle_value(column, Some("1".to_owned()));
+        }
+        let mid_drawn = mid.settle(&cols, &mut state, Vec::new());
+        let mid_bar = mid_drawn.filter_bar.as_ref().expect("mid filter bar");
+        assert!(
+            !mid_bar.column_marks.is_empty() && mid_bar.column_marks.len() < 4,
+            "mid-narrow width must exercise partial chip truncation, got {}",
+            mid_bar.column_marks.len()
+        );
+        for chip in &mid_bar.column_marks {
             assert!(
                 chip.name_rect.right() <= chip.rect.right() + 0.5,
-                "narrow chip {} name overflowed chip rect",
+                "mid chip {} name overflowed chip rect",
                 chip.column
             );
-            if let Some(g) = chip.glyph_rect {
-                assert!(
-                    (g.width() - control::ICON_XS).abs() < 0.1,
-                    "narrow chip {} icon squished: {}",
-                    chip.column,
-                    g.width()
-                );
-            }
+            let g = chip.glyph_rect.expect("mid chip glyph");
+            assert!(
+                (g.width() - control::ICON_XS).abs() < 0.1,
+                "mid chip {} icon squished: {}",
+                chip.column,
+                g.width()
+            );
         }
     }
 }
