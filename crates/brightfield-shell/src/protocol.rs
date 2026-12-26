@@ -983,8 +983,8 @@ pub struct ProtocolDoc {
     /// Whether the canvas scheduled a follow-up animation repaint on the last
     /// frame. Cleared at the top of each frame.
     pub last_motion_requested_repaint: bool,
-    /// Monotonic counter incremented each time [`Self::present`] re-encodes
-    /// the Vello node texture rather than reusing the cached slot.
+    /// Monotonic counter incremented each time `ProtocolDoc::present`
+    /// re-encodes the Vello node texture rather than reusing the cached slot.
     pub canvas_present_count: u64,
 }
 
