@@ -506,7 +506,7 @@ pub struct ColumnExplorerDrawn {
 /// the contrast test reads the pairs the painting uses.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
-    /// Theme mode for resolving [`ColumnInks`] per column kind.
+    /// Theme mode for resolving [`crate::column_mark::ColumnInks`] per column kind.
     pub mode: Mode,
     /// The rail's ground.
     pub ground: Rgba,

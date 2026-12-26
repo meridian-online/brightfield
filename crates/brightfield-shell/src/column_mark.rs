@@ -747,7 +747,7 @@ impl ColumnMarkIndex {
     }
 
     /// Build an index from profiles, optional [`ColumnBandFacts`], and optional
-    /// [`SchemaCatalogue`]. Computes [`coordinate_pair`] over `profiles` so
+    /// [`SchemaCatalogue`]. Computes `coordinate_pair` over `profiles` so
     /// unlabelled latitude/longitude pairs resolve to `Place` even when
     /// `facts` is absent.
     #[must_use]
