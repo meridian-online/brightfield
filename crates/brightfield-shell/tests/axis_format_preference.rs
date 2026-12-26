@@ -1674,7 +1674,7 @@ fn derived_source_querying_another_table_offers_nothing() {
     assert_eq!(win.app.shelf_layers().len(), 2);
 
     // Layer 1 (`california_housing_sample_derived` reading `opened` instead of the held table)
-    // must offer nothing.
+    // yields `None` for `prefer_offer`.
     win.app.select_shelf_layer(1);
     win.settle();
     open_axis_format_row(&mut win, ShelfChannel::X, None);
