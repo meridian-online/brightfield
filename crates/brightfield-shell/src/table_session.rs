@@ -115,6 +115,11 @@ impl Default for TableSessions {
 
 impl Drop for TableSessions {
     fn drop(&mut self) {
+        // Drop parked LiveDashboards (stopping and joining their dense-region
+        // workers) before removing the Parquet snapshot directory they may
+        // read from
+        // (`dropping_table_sessions_joins_parked_region_worker_before_deleting_snapshots`).
+        self.entries.clear();
         self.clear_temp_snapshots();
     }
 }
@@ -145,6 +150,16 @@ impl TableSessions {
             #[cfg(test)]
             manifest_loads: Cell::new(0),
             export_calls: Cell::new(0),
+        }
+    }
+
+    /// Signal dense-region workers on parked table sessions to stop without
+    /// waiting for their threads.
+    pub(crate) fn stop_regions(&mut self) {
+        for entry in &mut self.entries {
+            if let Some(live) = &mut entry.live {
+                live.regions_mut().stop_all();
+            }
         }
     }
 
@@ -1433,6 +1448,90 @@ mod tests {
             !gen1_dir.exists(),
             "superseded generation folder {} should be pruned after replacement",
             gen1_dir.display()
+        );
+    }
+
+    #[test]
+    fn dropping_table_sessions_joins_parked_region_worker_before_deleting_snapshots() {
+        let dir = TempDir::new("parked_regions_drop");
+        let protocol = dir.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+        let housing_file = dir.path().join("housing.parquet");
+        write_housing(&housing_file);
+        let db_path = protocol.join("local.duckdb");
+        let conn = duckdb::Connection::open(&db_path).unwrap();
+        conn.execute(
+            &format!(
+                "CREATE TABLE housing AS SELECT * FROM read_parquet('{}')",
+                housing_file.display()
+            ),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut sessions = TableSessions::new();
+        let NodeRows::Ready { tables, .. } = sessions
+            .snapshot_for(&protocol, "housing", false, None)
+            .expect("snapshot exports")
+        else {
+            panic!("expected Ready snapshot");
+        };
+        let snapshot = tables[0].1.clone();
+        let snapshot_dir = snapshot.parent().unwrap().to_path_buf();
+        assert!(snapshot.is_file(), "snapshot exists before drop");
+
+        let key = test_key("housing", &snapshot);
+        let mut checked = sessions
+            .checkout_for(&key, &snapshot)
+            .expect("checkout housing");
+        let probe = Arc::new(());
+        let wake_probe = Arc::clone(&probe);
+        checked.live.regions_mut().set_wake(move || {
+            let _keep = &wake_probe;
+        });
+        checked.live.request_regions(&checked.composed.plots);
+        assert!(
+            checked.live.regions().started() >= 1,
+            "housing point map started a region run"
+        );
+        sessions.park_live(&key, checked.live, Some(checked.composed), Vec::new());
+
+        // `stop_regions` signals parked workers without waiting.
+        sessions.stop_regions();
+        assert!(
+            !sessions
+                .entries
+                .iter()
+                .filter_map(|e| e.live.as_ref())
+                .any(|live| live.regions().pending()),
+            "stop_regions cleared in-flight region runs on parked sessions"
+        );
+
+        // Start a fresh region run on the parked session, then drop
+        // `TableSessions` directly: dropping entries joins the worker thread
+        // before the temp snapshot directory is deleted.
+        let mut checked = sessions
+            .checkout_for(&key, &snapshot)
+            .expect("re-checkout housing");
+        checked.live.request_regions(&checked.composed.plots);
+        assert!(checked.live.regions().pending());
+        sessions.park_live(&key, checked.live, Some(checked.composed), Vec::new());
+
+        drop(sessions);
+        assert_eq!(
+            Arc::strong_count(&probe),
+            1,
+            "parked region worker thread exited and was joined on TableSessions drop"
+        );
+        assert!(
+            !snapshot_dir.exists(),
+            "temp snapshot directory was removed after parked workers were joined"
         );
     }
 }

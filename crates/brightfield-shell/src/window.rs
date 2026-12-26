@@ -1415,6 +1415,7 @@ impl Drop for MeridianApp {
         if let Some(stash) = &mut self.charts.draft_stash {
             stash.stop_regions();
         }
+        self.table_sessions.stop_regions();
         self.charts.column_profiles.stop_all();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();
