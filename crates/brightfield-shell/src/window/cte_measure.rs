@@ -553,7 +553,7 @@ fn extract_local_reader_specs(
 
 /// Stamp confined local files (including glob patterns) referenced by `read_*`
 /// calls in expanded CTEs so adding, removing, or editing a matched file
-/// without modifying the DuckDB file invalidates [`CteMeasureKey`]
+/// without modifying the DuckDB file invalidates [`CteMeasureSettled`]
 /// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`,
 /// `modifying_glob_files_read_by_cte_invalidates_measurement_cache`,
 /// `glob_base_replaced_with_outside_symlink_is_not_traversed`).
