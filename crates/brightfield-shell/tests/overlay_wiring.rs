@@ -1219,6 +1219,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(
                     win.app.making_operator().is_some()
                         || win.app.spine_pick().is_some()
+                        || win.app.open_overlay() == Some("destination")
                         || win.app.operation_said().is_some(),
                     "{verb} started no operator and said nothing"
                 );

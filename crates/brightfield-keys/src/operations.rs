@@ -1171,7 +1171,7 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
 const OP_HTTP_FETCH_BUILT: bool = true;
-const OP_OPENDAL_FETCH_BUILT: bool = false;
+const OP_OPENDAL_FETCH_BUILT: bool = true;
 const OP_DLT_BUILT: bool = true;
 const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
@@ -1188,7 +1188,7 @@ const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = false;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
-const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
@@ -1197,7 +1197,7 @@ const OP_UVR_BUILT: bool = false;
 const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
-const OP_OPENDAL_PUT_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = false;
 const OP_STATA_WRITE_BUILT: bool = false;
 const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;

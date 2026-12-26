@@ -15,6 +15,9 @@ pub mod encrypt_column;
 pub mod evtx_read;
 pub mod html_link_discover;
 pub mod http_fetch;
+pub mod opendal_fetch;
+pub mod opendal_list;
+pub mod opendal_put;
 pub mod pdf_read;
 pub mod statistics_read;
 pub mod web_creds;
@@ -250,6 +253,9 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("http_fetch", http_fetch::slot),
     ("dlt", dlt::slot),
     ("html_link_discover", html_link_discover::slot),
+    ("opendal_fetch", opendal_fetch::slot),
+    ("opendal_list", opendal_list::slot),
+    ("opendal_put", opendal_put::slot),
     ("archive_extract", archive_extract::slot),
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
@@ -516,6 +522,9 @@ mod tests {
                 "http_fetch",
                 "dlt",
                 "html_link_discover",
+                "opendal_fetch",
+                "opendal_list",
+                "opendal_put",
                 "archive_extract",
                 "convert_charset",
                 "encrypt_column",

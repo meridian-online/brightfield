@@ -969,6 +969,9 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "http_fetch",
             "dlt",
             "html_link_discover",
+            "opendal_fetch",
+            "opendal_list",
+            "opendal_put",
             "archive_extract",
             "convert_charset",
             "encrypt_column",
@@ -1011,6 +1014,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         ("http_fetch", "op-http-fetch"),
         ("dlt", "op-dlt"),
         ("html_link_discover", "op-html-link-discover"),
+        ("opendal_fetch", "op-opendal-fetch"),
+        ("opendal_list", "op-opendal-list"),
         ("archive_extract", "op-archive-extract"),
         ("statistics_read", "op-statistics-read"),
         ("pdf_read", "op-pdf-read"),
@@ -1027,6 +1032,17 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "{long_name}"
         );
     }
+    prod.update_query("");
+    let publish_rows = rows_under_heading(&prod, "Publish");
+    assert!(
+        publish_rows.contains(&"op-opendal-put"),
+        "opendal_put should sit under Publish: {publish_rows:?}"
+    );
+    prod.update_query("opendal_put");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-opendal-put")
+    );
     // `html_link_discover` (not yet in arc's operations.json) renders its
     // plain-English title on empty queries and matches "Discover links".
     prod.update_query("");
