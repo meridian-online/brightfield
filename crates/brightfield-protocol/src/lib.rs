@@ -48,6 +48,7 @@ pub mod panel;
 pub mod preview;
 pub mod protocol_history;
 pub mod report_file;
+pub mod selector;
 pub mod sheet;
 pub mod silver;
 pub mod sql_assets;
@@ -92,6 +93,9 @@ pub use nav::{Dir, FoldOutcome, ProtocolNav};
 pub use panel::{
     inspector_for, kind_label, outline_order, outline_rows, step_facts_for, InspectorFacts,
     OutlineRow, StepFacts,
+};
+pub use selector::{
+    parse_query, HopBound, QueryExpr, SelectorAtom, SelectorClause, SelectorIssue, StatusFilter,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
 pub use stage::{
