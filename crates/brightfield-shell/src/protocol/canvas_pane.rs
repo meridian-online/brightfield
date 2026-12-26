@@ -5,6 +5,11 @@ use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::layout::{Flow, Layout, Rect};
 use brightfield_render::asset_scene::detail::{GraphDetail, StageHull};
+use brightfield_render::asset_scene::motion::{
+    ambient_field_opacity, ambient_field_segments, edge_dot_radius, edge_dots_at_time,
+    AMBIENT_LINE_WIDTH, AMBIENT_STATIC_TIME_MS,
+};
+use brightfield_render::asset_scene::AssetInk;
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::spacing;
 
@@ -65,7 +70,8 @@ impl Item<ProtocolDoc> for CanvasPane {
         // Recorded *before* the texture check and *outside* the scroll area, so
         // a headless document still reports the box the dock gave this pane.
         // See `ProtocolDoc::viewport`.
-        let before = doc.viewport.replace(ui.max_rect());
+        let viewport = ui.max_rect();
+        let before = doc.viewport.replace(viewport);
         // The raster was made for the box of the frame before. While the graph
         // is fitted, a new box is a new scale, which the next frame rasters.
         if doc.model.fits_graph() && before != doc.viewport {
@@ -73,6 +79,71 @@ impl Item<ProtocolDoc> for CanvasPane {
         }
         let scale = doc.graph_scale();
         let detail = GraphDetail::for_scale(scale);
+        let dark = ui.visuals().dark_mode;
+        let palette = AssetInk::for_mode(dark);
+        let motion_enabled = doc.window_focused && !doc.reduce_motion;
+        let motion_running = motion_enabled && !doc.overlay_open;
+        let raw_secs = ui.input(|i| i.time);
+        let now_secs = if let Some(forced) = doc.motion_time_override {
+            forced
+        } else if motion_running || (motion_enabled && !doc.was_overlay_open) {
+            doc.last_active_motion_secs = raw_secs;
+            raw_secs
+        } else {
+            doc.last_active_motion_secs
+        };
+        doc.was_overlay_open = doc.overlay_open;
+
+        // Reset per-frame motion stats before painting this frame's layers.
+        doc.last_flow_dots_drawn = 0;
+        doc.last_ambient_segments_drawn = 0;
+        doc.last_motion_requested_repaint = false;
+
+        // Layer 0 (behind the cached node texture): optional ambient vector
+        // field, off by default until enabled in Preferences. Painted on the
+        // canvas ground across the pane viewport before ScrollArea paints the
+        // transparent graph texture so the node scene is never re-encoded per
+        // frame.
+        if doc.ambient_field && viewport.width() > 0.0 && viewport.height() > 0.0 {
+            let bg_painter = ui.painter().with_clip_rect(viewport);
+            bg_painter.rect_filled(viewport, 0.0, peniko_to_color32(palette.canvas, 1.0));
+            let t_ms = if doc.reduce_motion {
+                AMBIENT_STATIC_TIME_MS
+            } else if doc.window_focused {
+                let ms = now_secs * 1000.0;
+                doc.ambient_state.last_time_ms = ms;
+                ms
+            } else {
+                doc.ambient_state.last_time_ms
+            };
+            let segments = ambient_field_segments(
+                &mut doc.ambient_state,
+                viewport.width(),
+                viewport.height(),
+                t_ms,
+                motion_running,
+            );
+            let stroke = egui::Stroke::new(
+                AMBIENT_LINE_WIDTH,
+                peniko_to_color32(palette.ambient_field, ambient_field_opacity(dark)),
+            );
+            let origin = viewport.min;
+            let shapes: Vec<egui::Shape> = segments
+                .iter()
+                .map(|seg| {
+                    egui::Shape::line_segment(
+                        [
+                            origin + egui::vec2(seg.a[0], seg.a[1]),
+                            origin + egui::vec2(seg.b[0], seg.b[1]),
+                        ],
+                        stroke,
+                    )
+                })
+                .collect();
+            doc.last_ambient_segments_drawn = shapes.len();
+            bg_painter.extend(shapes);
+        }
+
         // No device behind this document draws no image, and that is the whole
         // of what a missing device costs: a headless document is a test
         // fixture, and its pane is blank rather than apologetic because a
@@ -90,6 +161,7 @@ impl Item<ProtocolDoc> for CanvasPane {
         let mut hit: Option<CanvasHit> = None;
         let mut stage: Option<StageHull> = None;
         let mut double_clicked = false;
+        let mut flow_dots_drawn = 0usize;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -99,6 +171,43 @@ impl Item<ProtocolDoc> for CanvasPane {
                     egui::Image::new((texture, rect.size()))
                         .tint(egui::Color32::WHITE)
                         .paint_at(ui, rect);
+                }
+                // Layer 2 (over the cached edges): idle flow-direction dots.
+                // Drawn only while the window has focus and reduced motion is
+                // off, leaving the static arrowheads as the still frame
+                // otherwise. Dot ink comes from chrome tokens (`AssetInk`).
+                if motion_enabled && detail != GraphDetail::Stages {
+                    let filter_matches = doc
+                        .model
+                        .filter_matches
+                        .active
+                        .then_some(&doc.model.filter_matches);
+                    let dots = edge_dots_at_time(
+                        doc.model.layout(),
+                        doc.model.picked_step(),
+                        filter_matches,
+                        scale,
+                        now_secs,
+                    );
+                    let radius = edge_dot_radius(scale);
+                    let clip = ui.clip_rect().expand(radius + 2.0);
+                    let painter = ui.painter();
+                    for dot in dots {
+                        if dot.alpha <= 0.01 {
+                            continue;
+                        }
+                        let pos = rect.min + egui::vec2(dot.x as f32, dot.y as f32) * scale;
+                        if !clip.contains(pos) {
+                            continue;
+                        }
+                        let base_ink = if dot.picked {
+                            palette.pick_edge()
+                        } else {
+                            palette.flow_dot
+                        };
+                        painter.circle_filled(pos, radius, peniko_to_color32(base_ink, dot.alpha));
+                        flow_dots_drawn += 1;
+                    }
                 }
                 // Where the raster's chips landed on screen, recorded from the
                 // origin this frame gave the image — so a scrolled canvas
@@ -207,6 +316,9 @@ impl Item<ProtocolDoc> for CanvasPane {
             });
         doc.canvas_chips = chips;
         doc.canvas_drawers = drawers;
+        doc.last_flow_dots_drawn = flow_dots_drawn;
+        doc.last_motion_requested_repaint =
+            motion_running && (doc.ambient_field || flow_dots_drawn > 0);
         // A stage's shape has no node of its own to select, so a click on it
         // goes in: full size, at the stage's first node.
         if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {
@@ -312,6 +424,14 @@ fn node_rect(origin: egui::Pos2, r: &Rect, scale: f32) -> egui::Rect {
         origin + egui::vec2(r.x as f32, r.y as f32) * scale,
         egui::vec2(r.width as f32, r.height as f32) * scale,
     )
+}
+
+/// Convert a straight-alpha Vello `peniko::Color` into an `egui::Color32`,
+/// scaling its alpha channel by `alpha_scale`.
+fn peniko_to_color32(c: peniko::Color, alpha_scale: f32) -> egui::Color32 {
+    let [r, g, b, a] = c.components;
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(to_u8(r), to_u8(g), to_u8(b), to_u8(a * alpha_scale))
 }
 
 /// What the pointer over `(lx, ly)` is on, by its full name: the drawings below

@@ -17,8 +17,8 @@ use brightfield_protocol::layout::{EdgeRoute, Layout, Rect as LayoutRect};
 use meridian_design::marks::{glyph, StepMark};
 
 use super::{
-    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks, AssetInk, GraphMarks,
-    FILTER_DIM_ALPHA, STATUS_FAILED,
+    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks_and_background,
+    AssetInk, CanvasBackground, GraphMarks, FILTER_DIM_ALPHA, STATUS_FAILED,
 };
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 
@@ -148,22 +148,50 @@ pub fn render_asset_graph_at_scale(
     scale: f32,
     dark: bool,
 ) {
+    render_asset_graph_at_scale_with_background(
+        scene,
+        layout,
+        graph,
+        marks,
+        hulls,
+        scale,
+        dark,
+        CanvasBackground::Opaque,
+    );
+}
+
+/// Draw the graph into `scene` at `scale` with an explicit [`CanvasBackground`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_asset_graph_at_scale_with_background(
+    scene: &mut Scene,
+    layout: &Layout,
+    graph: &AssetGraph,
+    marks: &GraphMarks<'_>,
+    hulls: &[StageHull],
+    scale: f32,
+    dark: bool,
+    background: CanvasBackground,
+) {
     let s = f64::from(scale);
     let detail = GraphDetail::for_scale(scale);
     if detail == GraphDetail::Cards {
         let mut full = Scene::new();
-        render_asset_graph_with_marks(&mut full, layout, graph, marks, dark);
+        render_asset_graph_with_marks_and_background(
+            &mut full, layout, graph, marks, dark, background,
+        );
         scene.append(&full, Some(Affine::scale(s)));
         return;
     }
     let palette = AssetInk::for_mode(dark);
-    scene.fill(
-        Fill::NonZero,
-        Affine::IDENTITY,
-        palette.canvas,
-        None,
-        &Rect::new(0.0, 0.0, layout.width * s, layout.height * s),
-    );
+    if background == CanvasBackground::Opaque {
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette.canvas,
+            None,
+            &Rect::new(0.0, 0.0, layout.width * s, layout.height * s),
+        );
+    }
     let in_part = picked_part_nodes(layout, graph, marks.picked_step);
     let picked = |route: &EdgeRoute| {
         marks

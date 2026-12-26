@@ -1,0 +1,668 @@
+//! Idle flow-direction dots and optional ambient vector field for the Protocol
+//! canvas.
+//!
+//! Both layers sit outside the cached Vello node texture so the node scene is
+//! never re-encoded per frame:
+//!
+//! - [`edge_dots_at_time`] samples one dot per routed edge strictly along the
+//!   exact orthogonal polyline returned by [`orthogonal_polyline`], travelling
+//!   in the direction data flows.
+//! - [`ambient_field_segments`] evaluates the curl of a layered sinusoidal
+//!   scalar potential on a regular viewport grid, yielding batched arrow
+//!   segments painted behind the graph when the ambient-field preference is on.
+//!
+//! Neither layer owns window focus, OS reduced-motion state, or repaint
+//! scheduling: the shell checks those and calls into these pure helpers.
+
+use brightfield_protocol::filter::FilterMatches;
+use brightfield_protocol::graph::StepId;
+use brightfield_protocol::layout::{EdgeRoute, Flow, Layout};
+
+use super::FILTER_DIM_ALPHA;
+
+/// Dot radius in logical points at full (`1.0`) graph scale.
+pub const EDGE_DOT_RADIUS: f32 = 2.2;
+
+/// Minimum scaled dot radius in logical points when the graph is fitted down.
+const EDGE_DOT_MIN_RADIUS: f32 = 1.4;
+
+/// Minimum edge length in screen points before a flow dot is drawn on it.
+const EDGE_DOT_MIN_SCREEN_LENGTH: f64 = 8.0;
+
+/// Nominal flow-dot speed in layout points per second along medium/long edges.
+const EDGE_DOT_SPEED_PTS_PER_SEC: f64 = 55.0;
+
+/// Minimum full-edge travel cycle in seconds so short adjacent-rank edges stay
+/// calm rather than strobing.
+const EDGE_DOT_MIN_PERIOD_SECS: f64 = 2.2;
+
+/// Maximum full-edge travel cycle in seconds so very long edges still read as
+/// moving at a glance.
+const EDGE_DOT_MAX_PERIOD_SECS: f64 = 5.5;
+
+/// Normalised fade-in window at the start of an edge (`[0, FADE_IN]`).
+const EDGE_DOT_FADE_IN: f64 = 0.08;
+
+/// Normalised fade-out start near the target arrowhead (`[FADE_OUT, 1]`).
+const EDGE_DOT_FADE_OUT: f64 = 0.90;
+
+/// Logical grid spacing in points for the ambient background vector field.
+pub const AMBIENT_SPACING: f32 = 45.0;
+
+/// Maximum shaft length in logical points at full curl speed.
+pub const AMBIENT_MAX_LENGTH: f32 = 22.0;
+
+/// Maximum arrowhead leg length in logical points.
+pub const AMBIENT_HEAD_SIZE: f32 = 2.0;
+
+/// Stroke width in logical points for ambient vector field marks.
+pub const AMBIENT_LINE_WIDTH: f32 = 1.1;
+
+/// Fixed seed timestamp in milliseconds used when drawing a static ambient
+/// field snapshot (for example while Reduce motion is active).
+pub const AMBIENT_STATIC_TIME_MS: f64 = 50_000.0;
+
+/// Reference curl speed that maps to [`AMBIENT_MAX_LENGTH`].
+const AMBIENT_MAX_SPEED: f64 = 1.5;
+
+/// Curl speed threshold below which arrowheads fade out to dots.
+const AMBIENT_HEAD_FADE_SPEED: f64 = 0.35;
+
+/// Curl speed threshold below which angle updates damp down to avoid flipping
+/// through calm zones.
+const AMBIENT_ANGLE_STABLE_SPEED: f64 = 0.4;
+
+/// Opacity applied to the ambient vector field strokes so they stay subtle
+/// behind node cards and edges in each theme.
+#[must_use]
+pub const fn ambient_field_opacity(dark: bool) -> f32 {
+    if dark {
+        0.16
+    } else {
+        0.18
+    }
+}
+
+/// Radius of a flow dot in logical screen points at graph `scale`.
+#[must_use]
+pub fn edge_dot_radius(scale: f32) -> f32 {
+    (EDGE_DOT_RADIUS * scale).clamp(EDGE_DOT_MIN_RADIUS, EDGE_DOT_RADIUS)
+}
+
+/// Expand `points` into the exact orthogonal polyline vertices drawn for `flow`.
+///
+/// Horizontal flow runs each row-changing hop H-V-H (out to the rounded
+/// midpoint, across to the next row, in); vertical flow transposes to V-H-V.
+/// Both `asset_scene::orthogonal_path` and [`edge_dots_at_time`] consume this
+/// helper so dots never drift off their edge strokes.
+#[must_use]
+pub fn orthogonal_polyline(points: &[(f64, f64)], flow: Flow) -> Vec<(f64, f64)> {
+    let Some(&(x0, y0)) = points.first() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(points.len() * 3);
+    out.push((x0, y0));
+    let mut prev = (x0, y0);
+    for &(x, y) in &points[1..] {
+        match flow {
+            Flow::Horizontal => {
+                if (y - prev.1).abs() < 0.5 {
+                    out.push((x, y));
+                } else {
+                    let mid_x = ((prev.0 + x) / 2.0).round();
+                    out.push((mid_x, prev.1));
+                    out.push((mid_x, y));
+                    out.push((x, y));
+                }
+            }
+            Flow::Vertical => {
+                if (x - prev.0).abs() < 0.5 {
+                    out.push((x, y));
+                } else {
+                    let mid_y = ((prev.1 + y) / 2.0).round();
+                    out.push((prev.0, mid_y));
+                    out.push((x, mid_y));
+                    out.push((x, y));
+                }
+            }
+        }
+        prev = (x, y);
+    }
+    out
+}
+
+/// Total Euclidean length of `polyline`.
+#[must_use]
+pub fn polyline_length(polyline: &[(f64, f64)]) -> f64 {
+    polyline
+        .windows(2)
+        .map(|seg| {
+            let dx = seg[1].0 - seg[0].0;
+            let dy = seg[1].1 - seg[0].1;
+            dx.hypot(dy)
+        })
+        .sum()
+}
+
+/// Sample the point at arc-length `distance` along `polyline` from start to end,
+/// clamped to `[0, total_length]`.
+#[must_use]
+pub fn sample_polyline(polyline: &[(f64, f64)], distance: f64) -> Option<(f64, f64)> {
+    let &first = polyline.first()?;
+    if polyline.len() == 1 || distance <= 0.0 {
+        return Some(first);
+    }
+    let mut remaining = distance;
+    for seg in polyline.windows(2) {
+        let (ax, ay) = seg[0];
+        let (bx, by) = seg[1];
+        let len = (bx - ax).hypot(by - ay);
+        if len <= f64::EPSILON {
+            continue;
+        }
+        if remaining <= len {
+            let frac = remaining / len;
+            return Some((ax + (bx - ax) * frac, ay + (by - ay) * frac));
+        }
+        remaining -= len;
+    }
+    polyline.last().copied()
+}
+
+/// Deterministic base phase in `[0.18, 0.82]` keyed by an edge's endpoints so
+/// sibling edges move organically and every edge shows a mid-flight dot at `t = 0`.
+#[must_use]
+pub fn edge_phase_offset(from: &str, to: &str) -> f64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = OFFSET_BASIS;
+    for b in from.as_bytes().iter().chain([&0xff]).chain(to.as_bytes()) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(PRIME);
+    }
+    let unit = (h & 0xffff) as f64 / 65_535.0;
+    0.18 + unit * 0.64
+}
+
+/// Full travel period in seconds for an edge of `length` layout points.
+#[must_use]
+pub fn edge_period_secs(length: f64) -> f64 {
+    (length / EDGE_DOT_SPEED_PTS_PER_SEC).clamp(EDGE_DOT_MIN_PERIOD_SECS, EDGE_DOT_MAX_PERIOD_SECS)
+}
+
+/// Smoothstep alpha envelope in `[0, 1]` that fades dots in leaving the source
+/// card and out arriving at the target arrowhead.
+#[must_use]
+fn edge_dot_envelope(u: f64) -> f32 {
+    let smooth = |t: f64| {
+        let x = t.clamp(0.0, 1.0);
+        (x * x * (3.0 - 2.0 * x)) as f32
+    };
+    if u < EDGE_DOT_FADE_IN {
+        smooth(u / EDGE_DOT_FADE_IN)
+    } else if u > EDGE_DOT_FADE_OUT {
+        smooth((1.0 - u) / (1.0 - EDGE_DOT_FADE_OUT))
+    } else {
+        1.0
+    }
+}
+
+/// One sampled flow dot in layout coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeDot {
+    /// Layout x coordinate.
+    pub x: f64,
+    /// Layout y coordinate.
+    pub y: f64,
+    /// Effective opacity in `[0, 1]`, including end fades and filter dimming.
+    pub alpha: f32,
+    /// Whether this dot sits on an edge belonging to the currently picked step.
+    pub picked: bool,
+    /// Whether this dot's edge is dimmed by an active graph filter.
+    pub dimmed: bool,
+}
+
+/// Sample one flow dot for a single `route` at `time_secs`, returning `None` if
+/// the route is shorter than the minimum visible screen length at `scale`.
+#[must_use]
+pub fn sample_edge_dot(
+    route: &EdgeRoute,
+    flow: Flow,
+    picked: bool,
+    dimmed: bool,
+    scale: f32,
+    time_secs: f64,
+) -> Option<EdgeDot> {
+    let polyline = orthogonal_polyline(&route.points, flow);
+    let length = polyline_length(&polyline);
+    let scale = f64::from(scale.max(0.0));
+    if length * scale < EDGE_DOT_MIN_SCREEN_LENGTH {
+        return None;
+    }
+    let t = if time_secs.is_finite() {
+        time_secs
+    } else {
+        0.0
+    };
+    let period = edge_period_secs(length);
+    let phase = edge_phase_offset(&route.from, &route.to);
+    let u = (t / period + phase).rem_euclid(1.0);
+    let (x, y) = sample_polyline(&polyline, u * length)?;
+    let mut alpha = edge_dot_envelope(u);
+    if dimmed {
+        alpha *= FILTER_DIM_ALPHA;
+    }
+    Some(EdgeDot {
+        x,
+        y,
+        alpha,
+        picked,
+        dimmed,
+    })
+}
+
+/// Sample one flow dot per visible edge in `layout.lanes` at `time_secs`.
+///
+/// Unpicked edges come first and picked-step edges last, matching the draw
+/// order of `asset_scene::render_asset_graph_with_marks`.
+#[must_use]
+pub fn edge_dots_at_time(
+    layout: &Layout,
+    picked_step: Option<&StepId>,
+    filter_matches: Option<&FilterMatches>,
+    scale: f32,
+    time_secs: f64,
+) -> Vec<EdgeDot> {
+    let is_picked =
+        |route: &EdgeRoute| picked_step.is_some_and(|step| route.vias.iter().any(|s| s == step));
+    let is_dimmed = |route: &EdgeRoute| {
+        filter_matches.is_some_and(|m| {
+            m.active
+                && (!m.visible_matches.contains(&route.from)
+                    || !m.visible_matches.contains(&route.to))
+        })
+    };
+    let mut dots = Vec::with_capacity(layout.lanes.len());
+    for on_top in [false, true] {
+        for route in layout.lanes.iter().filter(|r| is_picked(r) == on_top) {
+            if let Some(dot) = sample_edge_dot(
+                route,
+                layout.flow,
+                on_top,
+                is_dimmed(route),
+                scale,
+                time_secs,
+            ) {
+                dots.push(dot);
+            }
+        }
+    }
+    dots
+}
+
+// ---------------------------------------------------------------------------
+// Ambient background vector field (curl of layered sinusoidal potential)
+// ---------------------------------------------------------------------------
+
+/// Layered sinusoidal scalar potential whose curl produces divergence-free wind
+/// flow without artificial vortex centres.
+fn potential(x: f64, y: f64, t_ms: f64) -> f64 {
+    let ts = 0.001;
+    let l1 = (x * 0.004 + y * 0.003 + t_ms * ts * 0.3).sin()
+        * (y * 0.005 - x * 0.002 + t_ms * ts * 0.25).cos()
+        * 200.0;
+    let l2 = (x * 0.008 + y * 0.006 + t_ms * ts * 0.6).sin()
+        * (y * 0.009 - x * 0.005 + t_ms * ts * 0.45).cos()
+        * 60.0;
+    let l3 = (x * 0.015 - y * 0.012 + t_ms * ts * 1.0).sin()
+        * (x * 0.013 + y * 0.018 + t_ms * ts * 0.8).cos()
+        * 15.0;
+    let l4 = (x * 0.03 + y * 0.025 + t_ms * ts * 1.4).sin()
+        * (y * 0.035 - x * 0.02 + t_ms * ts * 1.1).cos()
+        * 4.0;
+    l1 + l2 + l3 + l4
+}
+
+/// Curl of [`potential`] at `(x, y)` in logical points at `t_ms` milliseconds.
+fn flow_field(x: f64, y: f64, t_ms: f64) -> (f64, f64) {
+    let eps = 1.0;
+    let dp_dy = (potential(x, y + eps, t_ms) - potential(x, y - eps, t_ms)) / (2.0 * eps);
+    let dp_dx = (potential(x + eps, y, t_ms) - potential(x - eps, y, t_ms)) / (2.0 * eps);
+    (dp_dy, -dp_dx)
+}
+
+/// Shortest angular delta in `[-pi, pi]`.
+fn angle_delta(from: f64, to: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let mut d = (to - from) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+/// Persistent per-grid-point angle smoothing state for the ambient vector field.
+///
+/// Held on the Protocol document across frames so arrows glide through calm
+/// zones without abrupt flips, and reset whenever the viewport grid dimensions
+/// change or the document swaps.
+#[derive(Clone, Debug)]
+pub struct AmbientFieldState {
+    cols: usize,
+    rows: usize,
+    smooth_angles: Vec<f64>,
+    /// Last animated timestamp in milliseconds, preserved when the window loses
+    /// focus so the background freezes calmly in place without jumping.
+    pub last_time_ms: f64,
+}
+
+impl Default for AmbientFieldState {
+    fn default() -> Self {
+        Self {
+            cols: 0,
+            rows: 0,
+            smooth_angles: Vec::new(),
+            last_time_ms: AMBIENT_STATIC_TIME_MS,
+        }
+    }
+}
+
+impl AmbientFieldState {
+    /// Reset smoothed angles and frozen timestamp (for example on document swap).
+    pub fn reset(&mut self) {
+        self.cols = 0;
+        self.rows = 0;
+        self.smooth_angles.clear();
+        self.last_time_ms = AMBIENT_STATIC_TIME_MS;
+    }
+}
+
+/// One line segment of the ambient vector field in pane-local logical points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbientSegment {
+    /// Start point `(x, y)` in logical points relative to the viewport origin.
+    pub a: [f32; 2],
+    /// End point `(x, y)` in logical points relative to the viewport origin.
+    pub b: [f32; 2],
+}
+
+/// Build the ambient vector field line segments for a viewport of `width` by
+/// `height` logical points at `time_ms` milliseconds.
+///
+/// When `advance_smoothing` is `true`, each grid point smoothly interpolates
+/// from its previous angle in `state`. When `false` (for example while Reduce
+/// motion is active or the window is unfocused), the field evaluates purely
+/// from `(x, y, time_ms)` without advancing state so repeated frames produce
+/// identical geometry.
+#[must_use]
+pub fn ambient_field_segments(
+    state: &mut AmbientFieldState,
+    width: f32,
+    height: f32,
+    time_ms: f64,
+    advance_smoothing: bool,
+) -> Vec<AmbientSegment> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    let spacing = f64::from(AMBIENT_SPACING);
+    let w = f64::from(width);
+    let h = f64::from(height);
+    let cols = (w / spacing).ceil().max(1.0) as usize;
+    let rows = (h / spacing).ceil().max(1.0) as usize;
+    let offset_x = (w - (cols - 1) as f64 * spacing) / 2.0;
+    let offset_y = (h - (rows - 1) as f64 * spacing) / 2.0;
+    let count = cols.saturating_mul(rows);
+    let t_ms = if time_ms.is_finite() {
+        time_ms
+    } else {
+        AMBIENT_STATIC_TIME_MS
+    };
+
+    let init_angles = advance_smoothing
+        && (state.cols != cols || state.rows != rows || state.smooth_angles.len() != count);
+    if init_angles {
+        state.cols = cols;
+        state.rows = rows;
+        state.smooth_angles.clear();
+        state.smooth_angles.reserve(count);
+        for row in 0..rows {
+            let y = offset_y + row as f64 * spacing;
+            for col in 0..cols {
+                let x = offset_x + col as f64 * spacing;
+                let (vx, vy) = flow_field(x, y, t_ms);
+                state.smooth_angles.push(vy.atan2(vx));
+            }
+        }
+    }
+
+    let mut segments = Vec::with_capacity(count * 3);
+    let max_len = f64::from(AMBIENT_MAX_LENGTH);
+    let head_max = f64::from(AMBIENT_HEAD_SIZE);
+
+    for row in 0..rows {
+        let y = offset_y + row as f64 * spacing;
+        for col in 0..cols {
+            let x = offset_x + col as f64 * spacing;
+            let idx = row * cols + col;
+            let (vx, vy) = flow_field(x, y, t_ms);
+            let speed = vx.hypot(vy);
+            let raw_angle = vy.atan2(vx);
+
+            let angle = if advance_smoothing {
+                let prev = state.smooth_angles[idx];
+                let speed_blend = (speed / AMBIENT_ANGLE_STABLE_SPEED).min(1.0);
+                let lerp = 0.02 + 0.18 * speed_blend;
+                let next = prev + angle_delta(prev, raw_angle) * lerp;
+                state.smooth_angles[idx] = next;
+                next
+            } else {
+                raw_angle
+            };
+
+            let speed_norm = (speed / AMBIENT_MAX_SPEED).min(1.0);
+            let len = max_len * speed_norm * speed_norm;
+            let half_len = len / 2.0;
+            let (sin, cos) = angle.sin_cos();
+
+            let x1 = x - half_len * cos;
+            let y1 = y - half_len * sin;
+            let x2 = x + half_len * cos;
+            let y2 = y + half_len * sin;
+
+            segments.push(AmbientSegment {
+                a: [x1 as f32, y1 as f32],
+                b: [x2 as f32, y2 as f32],
+            });
+
+            if speed > AMBIENT_HEAD_FADE_SPEED * 0.5 {
+                let head_blend = ((speed - AMBIENT_HEAD_FADE_SPEED * 0.5)
+                    / (AMBIENT_HEAD_FADE_SPEED * 0.5))
+                    .min(1.0);
+                let head_s = head_max * head_blend;
+                if head_s > 0.5 {
+                    let hx = x2 - head_s * cos;
+                    let hy = y2 - head_s * sin;
+                    let px = -sin * head_s * 0.6;
+                    let py = cos * head_s * 0.6;
+                    segments.push(AmbientSegment {
+                        a: [(hx + px) as f32, (hy + py) as f32],
+                        b: [x2 as f32, y2 as f32],
+                    });
+                    segments.push(AmbientSegment {
+                        a: [(hx - px) as f32, (hy - py) as f32],
+                        b: [x2 as f32, y2 as f32],
+                    });
+                }
+            }
+        }
+    }
+
+    segments
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use brightfield_protocol::filter::FilterMatches;
+    use brightfield_protocol::layout::{EdgeRoute, Flow, Layout};
+
+    use super::*;
+    use crate::asset_scene::AssetInk;
+    use crate::ink::ink;
+
+    fn sample_route(points: Vec<(f64, f64)>) -> EdgeRoute {
+        EdgeRoute {
+            from: "src".to_string(),
+            to: "dst".to_string(),
+            via: Some("step_a".to_string()),
+            vias: vec!["step_a".to_string()],
+            shield: false,
+            points,
+        }
+    }
+
+    /// Distance from `(px, py)` to the closest segment on `polyline`.
+    fn distance_to_polyline(polyline: &[(f64, f64)], px: f64, py: f64) -> f64 {
+        polyline
+            .windows(2)
+            .map(|seg| {
+                let (ax, ay) = seg[0];
+                let (bx, by) = seg[1];
+                let dx = bx - ax;
+                let dy = by - ay;
+                let len_sq = dx * dx + dy * dy;
+                let t = if len_sq <= f64::EPSILON {
+                    0.0
+                } else {
+                    (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0)
+                };
+                let cx = ax + dx * t;
+                let cy = ay + dy * t;
+                (px - cx).hypot(py - cy)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn flow_dot_travels_in_flow_direction_along_horizontal_and_vertical_edges() {
+        let h_route = sample_route(vec![(10.0, 20.0), (130.0, 20.0)]);
+        let d0 = sample_edge_dot(&h_route, Flow::Horizontal, false, false, 1.0, 0.0).unwrap();
+        let d1 = sample_edge_dot(&h_route, Flow::Horizontal, false, false, 1.0, 0.25).unwrap();
+        assert!(
+            d1.x > d0.x,
+            "horizontal dot must advance left-to-right: d0.x={}, d1.x={}",
+            d0.x,
+            d1.x
+        );
+        assert!((d0.y - 20.0).abs() < 1e-6 && (d1.y - 20.0).abs() < 1e-6);
+
+        let v_route = sample_route(vec![(50.0, 10.0), (50.0, 150.0)]);
+        let v0 = sample_edge_dot(&v_route, Flow::Vertical, false, false, 1.0, 0.0).unwrap();
+        let v1 = sample_edge_dot(&v_route, Flow::Vertical, false, false, 1.0, 0.25).unwrap();
+        assert!(
+            v1.y > v0.y,
+            "vertical dot must advance top-to-bottom: v0.y={}, v1.y={}",
+            v0.y,
+            v1.y
+        );
+        assert!((v0.x - 50.0).abs() < 1e-6 && (v1.x - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flow_dot_stays_on_orthogonal_dogleg_polyline() {
+        let route = sample_route(vec![(0.0, 0.0), (100.0, 60.0), (220.0, 20.0)]);
+        for flow in [Flow::Horizontal, Flow::Vertical] {
+            let poly = orthogonal_polyline(&route.points, flow);
+            for step in 0..20 {
+                let t = step as f64 * 0.23;
+                let dot = sample_edge_dot(&route, flow, false, false, 1.0, t).unwrap();
+                let dist = distance_to_polyline(&poly, dot.x, dot.y);
+                assert!(
+                    dist < 1e-6,
+                    "dot ({}, {}) drifted {dist} away from {flow:?} polyline at t={t}",
+                    dot.x,
+                    dot.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dot_ink_comes_from_chrome_tokens_not_series_palette() {
+        for dark in [false, true] {
+            let palette = AssetInk::for_mode(dark);
+            let sem = meridian_design::semantic(dark);
+            assert_eq!(palette.flow_dot, ink(sem.text.muted));
+            assert_eq!(palette.ambient_field, ink(sem.borders.focus));
+            let series_palette = if dark {
+                meridian_design::viz::CATEGORICAL_DARK
+            } else {
+                meridian_design::viz::CATEGORICAL_LIGHT
+            };
+            for series in series_palette {
+                assert_ne!(
+                    palette.flow_dot,
+                    ink(series),
+                    "flow_dot in dark={dark} must not use a series palette swatch"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edge_dots_respect_picked_step_and_filter_dimming() {
+        let route_a = sample_route(vec![(0.0, 0.0), (120.0, 0.0)]);
+        let route_b = EdgeRoute {
+            from: "dst".to_string(),
+            to: "sink".to_string(),
+            via: Some("step_b".to_string()),
+            vias: vec!["step_b".to_string()],
+            shield: false,
+            points: vec![(120.0, 0.0), (240.0, 0.0)],
+        };
+        let layout = Layout {
+            width: 260.0,
+            height: 60.0,
+            positions: BTreeMap::new(),
+            lanes: vec![route_a, route_b],
+            flow: Flow::Horizontal,
+            view_chips: BTreeMap::new(),
+            drawer_rects: BTreeMap::new(),
+        };
+        let filter = FilterMatches {
+            active: true,
+            visible_matches: BTreeSet::from(["src".to_string(), "dst".to_string()]),
+            hidden_match_counts: BTreeMap::new(),
+            matched_full_nodes: BTreeSet::new(),
+            lineage_nodes: None,
+        };
+        let picked = "step_a".to_string();
+        let dots = edge_dots_at_time(&layout, Some(&picked), Some(&filter), 1.0, 0.5);
+        assert_eq!(dots.len(), 2);
+        // Unpicked route_b comes first and is dimmed; picked route_a comes last.
+        assert!(!dots[0].picked && dots[0].dimmed);
+        assert!(dots[0].alpha <= FILTER_DIM_ALPHA + 1e-6);
+        assert!(dots[1].picked && !dots[1].dimmed);
+        assert!(dots[1].alpha > FILTER_DIM_ALPHA);
+    }
+
+    #[test]
+    fn ambient_field_evolves_when_animated_and_is_identical_when_static() {
+        let mut state = AmbientFieldState::default();
+        let static_a =
+            ambient_field_segments(&mut state, 450.0, 300.0, AMBIENT_STATIC_TIME_MS, false);
+        let static_b =
+            ambient_field_segments(&mut state, 450.0, 300.0, AMBIENT_STATIC_TIME_MS, false);
+        assert!(!static_a.is_empty());
+        assert_eq!(static_a, static_b, "static snapshot must be deterministic");
+
+        let t0 = ambient_field_segments(&mut state, 450.0, 300.0, 0.0, true);
+        let t1 = ambient_field_segments(&mut state, 450.0, 300.0, 4_000.0, true);
+        assert!(!t0.is_empty() && !t1.is_empty());
+        assert_ne!(t0, t1, "animated ambient field must evolve over time");
+    }
+}

@@ -947,6 +947,45 @@ pub struct ProtocolDoc {
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
+    /// Whether the optional ambient vector field sits behind the Protocol
+    /// canvas (off by default). Mirrored from the window before `present()` and
+    /// pane drawing.
+    pub ambient_field: bool,
+    /// Whether reduced motion is active for this frame. Mirrored from the
+    /// window before pane drawing; stops both edge-dot and ambient-field motion.
+    pub reduce_motion: bool,
+    /// Whether the native window has keyboard focus this frame. Mirrored from
+    /// the window before pane drawing; motion runs only while focused.
+    pub window_focused: bool,
+    /// Whether a modal overlay currently covers the window. Mirrored from the
+    /// window before pane drawing; pauses canvas motion in place behind the
+    /// modal scrim without advancing time or scheduling repaints.
+    pub overlay_open: bool,
+    /// Whether [`Self::overlay_open`] was already true on the previous frame,
+    /// so the opening frame latches its clock before subsequent modal frames
+    /// stay frozen at that exact timestamp.
+    pub(crate) was_overlay_open: bool,
+    /// Last motion timestamp in seconds observed before a modal overlay froze
+    /// the canvas.
+    pub(crate) last_active_motion_secs: f64,
+    /// Optional deterministic motion clock in seconds for tests and captures
+    /// (`None` uses egui's frame clock).
+    pub motion_time_override: Option<f64>,
+    /// Smoothed per-grid-point angles and frozen timestamp for the ambient
+    /// vector field layer behind the canvas.
+    pub(crate) ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState,
+    /// Number of moving flow dots painted on the canvas in the last frame.
+    /// Cleared at the top of each frame.
+    pub last_flow_dots_drawn: usize,
+    /// Number of ambient-field segments painted behind the canvas in the last
+    /// frame. Cleared at the top of each frame.
+    pub last_ambient_segments_drawn: usize,
+    /// Whether the canvas scheduled a follow-up animation repaint on the last
+    /// frame. Cleared at the top of each frame.
+    pub last_motion_requested_repaint: bool,
+    /// Monotonic counter incremented each time [`Self::present`] re-encodes
+    /// the Vello node texture rather than reusing the cached slot.
+    pub canvas_present_count: u64,
 }
 
 /// Which visual mark variant a [`ThinMarkDrawn`] represents in
@@ -1326,6 +1365,10 @@ pub struct CanvasKey {
     dev_width: u32,
     dev_height: u32,
     dark: bool,
+    /// Whether the node raster omits its opaque canvas backdrop so the optional
+    /// ambient field layer can show through behind the nodes. Contains no time
+    /// term: animating the ambient field never invalidates the node texture.
+    transparent_canvas: bool,
     /// Which of the graph's three drawings the raster holds.
     detail: GraphDetail,
     /// Which view chip draws filled — a raster input like the others, because
@@ -1640,6 +1683,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1700,6 +1755,18 @@ impl ProtocolDoc {
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
+            ambient_field: false,
+            reduce_motion: false,
+            window_focused: true,
+            overlay_open: false,
+            was_overlay_open: false,
+            last_active_motion_secs: 0.0,
+            motion_time_override: None,
+            ambient_state: brightfield_render::asset_scene::motion::AmbientFieldState::default(),
+            last_flow_dots_drawn: 0,
+            last_ambient_segments_drawn: 0,
+            last_motion_requested_repaint: false,
+            canvas_present_count: 0,
         }
     }
 
@@ -1865,6 +1932,12 @@ impl ProtocolDoc {
         self.sink_output = None;
         self.reveal_output_ask = None;
         self.copy_uri_ask = None;
+        self.ambient_state.reset();
+        self.was_overlay_open = false;
+        self.last_active_motion_secs = 0.0;
+        self.last_flow_dots_drawn = 0;
+        self.last_ambient_segments_drawn = 0;
+        self.last_motion_requested_repaint = false;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
@@ -2342,6 +2415,7 @@ impl ProtocolDoc {
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
+                transparent_canvas: self.ambient_field,
                 detail: GraphDetail::for_scale(scale),
                 showing: match &self.returns_to {
                     Some(crate::window::CanvasHolds::View { node, view }) => self
@@ -2393,13 +2467,17 @@ impl ProtocolDoc {
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
-        // The raster's own page tone. The asset scene paints its own canvas
-        // rectangle over this, so it is only ever seen through the scene's
-        // antialiased edges — but it is a token either way, and resolved for
-        // the mode like every other colour this file paints. It has to be in
-        // the presented key for that to mean anything: a raster held over a
-        // mode switch would keep the tone it was baked at.
-        let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
+        let (background, base) = if self.ambient_field {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Transparent,
+                Color::TRANSPARENT,
+            )
+        } else {
+            (
+                brightfield_render::asset_scene::CanvasBackground::Opaque,
+                Color::from_token(semantic(mode.is_dark()).surfaces.raised),
+            )
+        };
         // Build the scene under an immutable borrow, then present (mutable host).
         let scene = {
             let mut s = vello::Scene::new();
@@ -2420,7 +2498,7 @@ impl ProtocolDoc {
                 row_counts: Some(&row_counts),
                 warning_badges: Some(&warning_badges),
             };
-            brightfield_render::asset_scene::detail::render_asset_graph_at_scale(
+            brightfield_render::asset_scene::detail::render_asset_graph_at_scale_with_background(
                 &mut s,
                 self.model.layout(),
                 self.model.displayed_graph(),
@@ -2428,12 +2506,14 @@ impl ProtocolDoc {
                 &self.model.stage_hulls(),
                 scale,
                 mode.is_dark(),
+                background,
             );
             let mut scaled = vello::Scene::new();
             scaled.append(&s, Some(kurbo::Affine::scale(f64::from(ppp))));
             scaled
         };
         let id = host.present_keyed(CANVAS_PANE, &scene, dev, base);
+        self.canvas_present_count = self.canvas_present_count.saturating_add(1);
         self.canvas.record(key, id);
     }
 }

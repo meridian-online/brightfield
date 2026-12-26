@@ -12,6 +12,60 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_workbench::chrome;
+use serde_json::{Map, Value};
+
+use crate::protocols_dir::{preferences_path, read_preferences, write_preferences};
+
+/// JSON key in `preferences.json` storing whether the Protocol canvas draws the
+/// optional ambient vector field behind the graph.
+pub const AMBIENT_FIELD_KEY: &str = "protocol_canvas_ambient_field";
+
+/// Read the ambient-field preference from `path`, defaulting to `false` when
+/// the file is missing, unreadable, or omits the key.
+#[must_use]
+pub fn load_ambient_field_from(path: &Path) -> bool {
+    let Ok(fields) = read_preferences(path) else {
+        return false;
+    };
+    fields
+        .get(AMBIENT_FIELD_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Read the ambient-field preference from this machine's `preferences.json`,
+/// defaulting to `false`.
+#[must_use]
+pub fn load_ambient_field() -> bool {
+    preferences_path().is_some_and(|path| load_ambient_field_from(&path))
+}
+
+/// Persist `enabled` under [`AMBIENT_FIELD_KEY`] in `path`, keeping every other
+/// key in the file.
+///
+/// # Errors
+/// Returns a message if an existing file cannot be read or parsed, or if
+/// writing the updated file fails.
+pub fn save_ambient_field_to(path: &Path, enabled: bool) -> Result<(), String> {
+    let mut fields = if path.exists() {
+        read_preferences(path)?
+    } else {
+        Map::new()
+    };
+    fields.insert(AMBIENT_FIELD_KEY.to_string(), Value::Bool(enabled));
+    write_preferences(path, fields)
+}
+
+/// Persist `enabled` to this machine's `preferences.json`.
+///
+/// # Errors
+/// Returns a message if no config directory exists or the file cannot be read
+/// or written.
+pub fn save_ambient_field(enabled: bool) -> Result<(), String> {
+    let path = preferences_path()
+        .ok_or_else(|| "This machine has no folder to keep Preferences in.".to_owned())?;
+    save_ambient_field_to(&path, enabled)
+}
 
 /// The Preferences sheet's state: the offer to move, while one is waiting for an answer.
 #[derive(Debug, Default)]
@@ -49,6 +103,8 @@ pub struct TelemetryPreference {
 pub enum PreferencesAction {
     /// Switch the window's appearance preference (`System`, `Light`, or `Dark`).
     SetAppearance(crate::appearance::Appearance),
+    /// Toggle the optional ambient background vector field behind the Protocol graph.
+    SetAmbientField(bool),
     /// Choose another Protocols folder with the system's folder picker.
     Choose,
     /// Move the old folder's Protocols into the new one.
@@ -124,6 +180,7 @@ pub const NONE_CHOSEN: &str = "None chosen yet";
 pub struct PreferencesInputs<'a> {
     pub sheet: &'a PreferencesSheet,
     pub appearance: crate::appearance::Appearance,
+    pub ambient_field: bool,
     pub folder: Option<&'a Path>,
     pub overridden: Option<&'a str>,
     pub default_app: Option<&'a Result<(), String>>,
@@ -144,6 +201,7 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
     let PreferencesInputs {
         sheet,
         appearance,
+        ambient_field,
         folder,
         overridden,
         default_app,
@@ -154,256 +212,309 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
     let mut action = None;
-    ui.label(egui::RichText::new("Appearance").strong());
-    ui.label(
+    // Bounded scroll region so Preferences never overflows short viewports
+    // (such as a 580 px chart window or the 640 px minimum height) or starves
+    // ModalLayer's footer.
+    let viewport_h = ui.ctx().content_rect().height();
+    let max_h = (viewport_h - 160.0).clamp(220.0, 620.0);
+    egui::ScrollArea::vertical()
+        .id_salt("preferences-body")
+        .max_height(max_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("Appearance").strong());
+            ui.label(
+                egui::RichText::new(
+                    "Follow your system appearance, or keep Brightfield in Light or Dark mode.",
+                )
+                .color(chrome::colour(sem.text.secondary)),
+            );
+            ui.add_space(meridian_design::spacing::SPACE_2);
+            let appearance_options = [
+                SegmentedOption::new(Appearance::System.label()),
+                SegmentedOption::new(Appearance::Light.label()),
+                SegmentedOption::new(Appearance::Dark.label()),
+            ];
+            let appearance_response = segmented(
+                ui,
+                Segmented::new(&appearance_options, appearance.index())
+                    .accessible_name("Appearance"),
+            );
+            if let Some(chosen) = appearance_response.clicked.and_then(Appearance::from_index) {
+                action = Some(PreferencesAction::SetAppearance(chosen));
+            }
+            ui.add_space(gap);
+            ui.label(egui::RichText::new("Protocol canvas").strong());
+            ui.label(
         egui::RichText::new(
-            "Follow your system appearance, or keep Brightfield in Light or Dark mode.",
+            "Show a moving vector field behind the Protocol graph (off when unfocused or under \
+             Reduce motion).",
         )
         .color(chrome::colour(sem.text.secondary)),
     );
-    ui.add_space(meridian_design::spacing::SPACE_2);
-    let appearance_options = [
-        SegmentedOption::new(Appearance::System.label()),
-        SegmentedOption::new(Appearance::Light.label()),
-        SegmentedOption::new(Appearance::Dark.label()),
-    ];
-    let appearance_response = segmented(
-        ui,
-        Segmented::new(&appearance_options, appearance.index()).accessible_name("Appearance"),
-    );
-    if let Some(chosen) = appearance_response.clicked.and_then(Appearance::from_index) {
-        action = Some(PreferencesAction::SetAppearance(chosen));
-    }
-    ui.add_space(gap);
-    ui.label(egui::RichText::new("Protocols folder").strong());
-    ui.label(
-        egui::RichText::new("New Protocols are made here, and the front door lists what it holds.")
-            .color(chrome::colour(sem.text.secondary)),
-    );
-    ui.add_space(gap);
-    ui.horizontal(|ui| {
-        // Room for Choose… beside the path, so a long path gives up its middle rather than
-        // widening the card past its rung.
-        let room = if overridden.is_none() {
-            (ui.available_width() - CHOOSE_ROOM).max(0.0)
-        } else {
-            ui.available_width()
-        };
-        match folder {
-            Some(folder) => {
-                let font = egui::TextStyle::Monospace.resolve(ui.style());
-                ui.label(egui::RichText::new(elide_path(ui, folder, &font, room)).monospace())
-                    .on_hover_text(folder.display().to_string());
+            ui.add_space(meridian_design::spacing::SPACE_2);
+            let ambient_options = [SegmentedOption::new("Off"), SegmentedOption::new("On")];
+            let ambient_response = segmented(
+                ui,
+                Segmented::new(&ambient_options, usize::from(ambient_field))
+                    .accessible_name("Ambient background field"),
+            );
+            if let Some(chosen) = ambient_response.clicked {
+                action = Some(PreferencesAction::SetAmbientField(chosen == 1));
             }
-            None => {
+            ui.add_space(gap);
+            ui.label(egui::RichText::new("Protocols folder").strong());
+            ui.label(
+                egui::RichText::new(
+                    "New Protocols are made here, and the front door lists what it holds.",
+                )
+                .color(chrome::colour(sem.text.secondary)),
+            );
+            ui.add_space(gap);
+            ui.horizontal(|ui| {
+                // Room for Choose… beside the path, so a long path gives up its middle rather than
+                // widening the card past its rung.
+                let room = if overridden.is_none() {
+                    (ui.available_width() - CHOOSE_ROOM).max(0.0)
+                } else {
+                    ui.available_width()
+                };
+                match folder {
+                    Some(folder) => {
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        ui.label(
+                            egui::RichText::new(elide_path(ui, folder, &font, room)).monospace(),
+                        )
+                        .on_hover_text(folder.display().to_string());
+                    }
+                    None => {
+                        ui.label(
+                            egui::RichText::new(NONE_CHOSEN)
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
+                }
+                // The variable is for tests and portable installs, and wins over the setting, so the
+                // sheet does not offer to change a setting that would not be used.
+                if overridden.is_none() && ui.button("Choose\u{2026}").clicked() {
+                    action = Some(PreferencesAction::Choose);
+                }
+            });
+            if let Some(var) = overridden {
                 ui.label(
-                    egui::RichText::new(NONE_CHOSEN).color(chrome::colour(sem.text.secondary)),
-                );
-            }
-        }
-        // The variable is for tests and portable installs, and wins over the setting, so the
-        // sheet does not offer to change a setting that would not be used.
-        if overridden.is_none() && ui.button("Choose\u{2026}").clicked() {
-            action = Some(PreferencesAction::Choose);
-        }
-    });
-    if let Some(var) = overridden {
-        ui.label(
-            egui::RichText::new(format!(
+                    egui::RichText::new(format!(
                 "{var} sets the Protocols folder for this launch, so it cannot be changed here."
             ))
-            .color(chrome::colour(sem.text.secondary)),
-        );
-    }
-    if let Some(offer) = &sheet.offer {
-        ui.add_space(gap);
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let room = ui.available_width() * 0.4;
-        ui.label(move_offer_question(
-            offer.count,
-            &elide_path(ui, &offer.from, &font, room),
-            &elide_path(ui, &offer.to, &font, room),
-        ))
-        .on_hover_text(format!(
-            "{} to {}",
-            offer.from.display(),
-            offer.to.display()
-        ));
-        ui.horizontal(|ui| {
-            if ui.button("Move them").clicked() {
-                action = Some(PreferencesAction::Move);
+                    .color(chrome::colour(sem.text.secondary)),
+                );
             }
-            if ui.button("Leave them").clicked() {
-                action = Some(PreferencesAction::Leave);
+            if let Some(offer) = &sheet.offer {
+                ui.add_space(gap);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let room = ui.available_width() * 0.4;
+                ui.label(move_offer_question(
+                    offer.count,
+                    &elide_path(ui, &offer.from, &font, room),
+                    &elide_path(ui, &offer.to, &font, room),
+                ))
+                .on_hover_text(format!(
+                    "{} to {}",
+                    offer.from.display(),
+                    offer.to.display()
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Move them").clicked() {
+                        action = Some(PreferencesAction::Move);
+                    }
+                    if ui.button("Leave them").clicked() {
+                        action = Some(PreferencesAction::Leave);
+                    }
+                });
             }
-        });
-    }
-    if let Some(can) = default_app {
-        ui.add_space(gap);
-        ui.label(egui::RichText::new("Default app").strong());
-        ui.label(
+            if let Some(can) = default_app {
+                ui.add_space(gap);
+                ui.label(egui::RichText::new("Default app").strong());
+                ui.label(
             egui::RichText::new(
                 "Make Brightfield the default app for CSV, Parquet and DuckDB files, so they open \
                  here when you double-click them. macOS asks you to confirm each kind of file.",
             )
             .color(chrome::colour(sem.text.secondary)),
         );
-        let button = ui.add_enabled(can.is_ok(), egui::Button::new(MAKE_DEFAULT));
-        let button = match can {
-            Ok(()) => button.on_hover_text("macOS asks about each kind. Choose Use, not Keep."),
-            Err(why) => button.on_disabled_hover_text(why.as_str()),
-        };
-        if button.clicked() {
-            action = Some(PreferencesAction::MakeDefault);
-        }
-    }
-    ui.add_space(gap);
-    ui.label(egui::RichText::new(crate::downloaded_assets::TITLE).strong());
-    let assets_summary = match sheet.assets_total_bytes {
-        Some(bytes) => format!(
-            "{} used across operator packs, cached datasets and runtime artefacts.",
-            crate::protocol::human_bytes(bytes)
-        ),
-        None => "Operator packs, cached datasets and runtime artefacts stored on this computer."
-            .to_string(),
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(assets_summary).color(chrome::colour(sem.text.secondary)));
-        if ui
-            .button(crate::downloaded_assets::PREFERENCES_MANAGE_LABEL)
-            .clicked()
-        {
-            action = Some(PreferencesAction::OpenDownloadedAssets);
-        }
-    });
-    ui.add_space(gap);
-    ui.label(egui::RichText::new(crate::credentials_sheet::TITLE).strong());
-    let credentials_summary = match credentials_count {
-        0 => "No saved credentials.".to_string(),
-        1 => "1 saved credential.".to_string(),
-        n => format!("{n} saved credentials."),
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new(credentials_summary).color(chrome::colour(sem.text.secondary)),
-        );
-        if ui
-            .button(crate::credentials_sheet::PREFERENCES_MANAGE_LABEL)
-            .clicked()
-        {
-            action = Some(PreferencesAction::OpenCredentials);
-        }
-    });
-    if let Some(pref) = telemetry {
-        use crate::telemetry::ui::{
-            equal_consent_button, CARD_BODY, DONT_SEND_LABEL, MANAGED_OFF_NOTE, OPEN_LOG_LABEL,
-            SEE_WHATS_SENT_LABEL, SEND_USAGE_LABEL,
-        };
-        use crate::telemetry::ConsentState;
-
-        ui.add_space(gap);
-        ui.label(egui::RichText::new("Usage").strong());
-        ui.label(egui::RichText::new(CARD_BODY).color(chrome::colour(sem.text.secondary)));
-        ui.add_space(meridian_design::spacing::SPACE_2);
-        match pref.consent {
-            ConsentState::ManagedOff => {
-                ui.label(
-                    egui::RichText::new(MANAGED_OFF_NOTE).color(chrome::colour(sem.text.secondary)),
-                );
-                ui.add_space(meridian_design::spacing::SPACE_2);
-                ui.horizontal(|ui| {
-                    let _ = equal_consent_button(ui, SEND_USAGE_LABEL, false, false);
-                    let _ = equal_consent_button(ui, DONT_SEND_LABEL, false, true);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(SEE_WHATS_SENT_LABEL)
-                                        .color(chrome::colour(sem.text.secondary)),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            action = Some(PreferencesAction::OpenTelemetryDocs);
-                        }
-                    });
-                });
-            }
-            ConsentState::Enabled | ConsentState::Disabled | ConsentState::Undecided => {
-                let is_on = pref.consent == ConsentState::Enabled;
-                let is_undecided = pref.consent == ConsentState::Undecided;
-                let status = if is_on {
-                    "Currently sending usage under a random install ID."
-                } else {
-                    "Not sending usage."
+                let button = ui.add_enabled(can.is_ok(), egui::Button::new(MAKE_DEFAULT));
+                let button = match can {
+                    Ok(()) => {
+                        button.on_hover_text("macOS asks about each kind. Choose Use, not Keep.")
+                    }
+                    Err(why) => button.on_disabled_hover_text(why.as_str()),
                 };
-                ui.label(egui::RichText::new(status).color(chrome::colour(sem.text.secondary)));
-                ui.add_space(meridian_design::spacing::SPACE_2);
-                ui.horizontal(|ui| {
-                    if equal_consent_button(ui, SEND_USAGE_LABEL, !is_on, is_on).clicked() {
-                        action = Some(PreferencesAction::EnableTelemetry);
-                    }
-                    if equal_consent_button(
-                        ui,
-                        DONT_SEND_LABEL,
-                        is_on || is_undecided,
-                        !is_on && !is_undecided,
-                    )
+                if button.clicked() {
+                    action = Some(PreferencesAction::MakeDefault);
+                }
+            }
+            ui.add_space(gap);
+            ui.label(egui::RichText::new(crate::downloaded_assets::TITLE).strong());
+            let assets_summary = match sheet.assets_total_bytes {
+                Some(bytes) => format!(
+                    "{} used across operator packs, cached datasets and runtime artefacts.",
+                    crate::protocol::human_bytes(bytes)
+                ),
+                None => {
+                    "Operator packs, cached datasets and runtime artefacts stored on this computer."
+                        .to_string()
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(assets_summary).color(chrome::colour(sem.text.secondary)),
+                );
+                if ui
+                    .button(crate::downloaded_assets::PREFERENCES_MANAGE_LABEL)
                     .clicked()
-                    {
-                        action = Some(PreferencesAction::DisableTelemetry);
+                {
+                    action = Some(PreferencesAction::OpenDownloadedAssets);
+                }
+            });
+            ui.add_space(gap);
+            ui.label(egui::RichText::new(crate::credentials_sheet::TITLE).strong());
+            let credentials_summary = match credentials_count {
+                0 => "No saved credentials.".to_string(),
+                1 => "1 saved credential.".to_string(),
+                n => format!("{n} saved credentials."),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(credentials_summary)
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+                if ui
+                    .button(crate::credentials_sheet::PREFERENCES_MANAGE_LABEL)
+                    .clicked()
+                {
+                    action = Some(PreferencesAction::OpenCredentials);
+                }
+            });
+            if let Some(pref) = telemetry {
+                use crate::telemetry::ui::{
+                    equal_consent_button, CARD_BODY, DONT_SEND_LABEL, MANAGED_OFF_NOTE,
+                    OPEN_LOG_LABEL, SEE_WHATS_SENT_LABEL, SEND_USAGE_LABEL,
+                };
+                use crate::telemetry::ConsentState;
+
+                ui.add_space(gap);
+                ui.label(egui::RichText::new("Usage").strong());
+                ui.label(egui::RichText::new(CARD_BODY).color(chrome::colour(sem.text.secondary)));
+                ui.add_space(meridian_design::spacing::SPACE_2);
+                match pref.consent {
+                    ConsentState::ManagedOff => {
+                        ui.label(
+                            egui::RichText::new(MANAGED_OFF_NOTE)
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                        ui.add_space(meridian_design::spacing::SPACE_2);
+                        ui.horizontal(|ui| {
+                            let _ = equal_consent_button(ui, SEND_USAGE_LABEL, false, false);
+                            let _ = equal_consent_button(ui, DONT_SEND_LABEL, false, true);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(SEE_WHATS_SENT_LABEL)
+                                                    .color(chrome::colour(sem.text.secondary)),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(PreferencesAction::OpenTelemetryDocs);
+                                    }
+                                },
+                            );
+                        });
                     }
-                    if pref.has_log && ui.button(OPEN_LOG_LABEL).clicked() {
-                        action = Some(PreferencesAction::OpenTelemetryLog);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(SEE_WHATS_SENT_LABEL)
-                                        .color(chrome::colour(sem.text.secondary)),
-                                )
-                                .frame(false),
+                    ConsentState::Enabled | ConsentState::Disabled | ConsentState::Undecided => {
+                        let is_on = pref.consent == ConsentState::Enabled;
+                        let is_undecided = pref.consent == ConsentState::Undecided;
+                        let status = if is_on {
+                            "Currently sending usage under a random install ID."
+                        } else {
+                            "Not sending usage."
+                        };
+                        ui.label(
+                            egui::RichText::new(status).color(chrome::colour(sem.text.secondary)),
+                        );
+                        ui.add_space(meridian_design::spacing::SPACE_2);
+                        ui.horizontal(|ui| {
+                            if equal_consent_button(ui, SEND_USAGE_LABEL, !is_on, is_on).clicked() {
+                                action = Some(PreferencesAction::EnableTelemetry);
+                            }
+                            if equal_consent_button(
+                                ui,
+                                DONT_SEND_LABEL,
+                                is_on || is_undecided,
+                                !is_on && !is_undecided,
                             )
                             .clicked()
-                        {
-                            action = Some(PreferencesAction::OpenTelemetryDocs);
-                        }
-                    });
-                });
+                            {
+                                action = Some(PreferencesAction::DisableTelemetry);
+                            }
+                            if pref.has_log && ui.button(OPEN_LOG_LABEL).clicked() {
+                                action = Some(PreferencesAction::OpenTelemetryLog);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(SEE_WHATS_SENT_LABEL)
+                                                    .color(chrome::colour(sem.text.secondary)),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(PreferencesAction::OpenTelemetryDocs);
+                                    }
+                                },
+                            );
+                        });
+                    }
+                }
             }
-        }
-    }
-    if !trusted.is_empty() {
-        ui.add_space(gap);
-        ui.label(egui::RichText::new("Trusted folders").strong());
-        ui.label(
+            if !trusted.is_empty() {
+                ui.add_space(gap);
+                ui.label(egui::RichText::new("Trusted folders").strong());
+                ui.label(
             egui::RichText::new(
                 "Protocols in these folders run when they open, including ones added later.",
             )
             .color(chrome::colour(sem.text.secondary)),
         );
-        egui::ScrollArea::vertical()
-            .id_salt("preferences-trusted-folders")
-            .max_height(160.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (index, trusted) in trusted.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let font = egui::TextStyle::Monospace.resolve(ui.style());
-                        let room = (ui.available_width() - CHOOSE_ROOM).max(0.0);
-                        ui.label(
-                            egui::RichText::new(elide_path(ui, trusted, &font, room)).monospace(),
-                        )
-                        .on_hover_text(trusted.display().to_string());
-                        if ui.button("Remove").clicked() {
-                            action = Some(PreferencesAction::Untrust(index));
+                egui::ScrollArea::vertical()
+                    .id_salt("preferences-trusted-folders")
+                    .max_height(160.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (index, trusted) in trusted.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                                let room = (ui.available_width() - CHOOSE_ROOM).max(0.0);
+                                ui.label(
+                                    egui::RichText::new(elide_path(ui, trusted, &font, room))
+                                        .monospace(),
+                                )
+                                .on_hover_text(trusted.display().to_string());
+                                if ui.button("Remove").clicked() {
+                                    action = Some(PreferencesAction::Untrust(index));
+                                }
+                            });
                         }
                     });
-                }
-            });
-    }
+            }
+        });
     action
 }
 
@@ -423,7 +534,9 @@ pub fn move_offer_question(count: usize, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::move_offer_question;
+    use super::{
+        load_ambient_field_from, move_offer_question, save_ambient_field_to, AMBIENT_FIELD_KEY,
+    };
 
     /// One Protocol is asked about on its own, and several with how the move goes.
     #[test]
@@ -437,5 +550,39 @@ mod tests {
             "Move the 3 Protocols in ~/Old to ~/New? Brightfield will move each Protocol one by \
              one and stop if a folder cannot be moved."
         );
+    }
+
+    #[test]
+    fn ambient_field_defaults_off_and_preserves_other_preference_keys() {
+        let dir = std::env::temp_dir().join(format!("bf-ambient-pref-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("preferences.json");
+
+        assert!(!load_ambient_field_from(&path));
+
+        std::fs::write(&path, r#"{"appearance":"dark"}"#).expect("seed prefs");
+        assert!(!load_ambient_field_from(&path));
+
+        save_ambient_field_to(&path, true).expect("save on");
+        assert!(load_ambient_field_from(&path));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read"))
+                .expect("valid json");
+        assert_eq!(parsed["appearance"], "dark");
+        assert_eq!(parsed[AMBIENT_FIELD_KEY], true);
+
+        save_ambient_field_to(&path, false).expect("save off");
+        assert!(!load_ambient_field_from(&path));
+
+        std::fs::write(&path, "{corrupt").expect("corrupt prefs");
+        assert!(!load_ambient_field_from(&path));
+        assert!(save_ambient_field_to(&path, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("corrupt preserved"),
+            "{corrupt"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

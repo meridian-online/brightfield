@@ -290,6 +290,9 @@ fn capture_window(
     // The shelf band is authoring chrome: a picture of the dashboard derives
     // from the spec alone, so the capture draws none.
     app.set_shelf_band_drawn(false);
+    // Keep captures hermetic against the host machine's Reduce motion setting;
+    // tests photographing reduced motion override this inside `prepare`.
+    app.set_reduce_motion_override(Some(false));
     prepare(&mut app);
 
     let ctx = egui::Context::default();

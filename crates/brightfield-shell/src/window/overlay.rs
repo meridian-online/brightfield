@@ -1042,6 +1042,7 @@ impl MeridianApp {
                 let inputs = crate::preferences::PreferencesInputs {
                     sheet,
                     appearance: self.appearance,
+                    ambient_field: self.ambient_field,
                     folder: folder.as_deref(),
                     overridden,
                     default_app: default_app.as_ref(),
