@@ -1231,10 +1231,38 @@ impl MeridianApp {
     /// not write.
     pub(super) fn versions_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let clicked = self.charts.doc.versions_mut().take_step_back_click();
+        // Drain `take_press()` before inspecting `graph_on_canvas` so a click
+        // inside the panel over the Graph never leaves `pressed_in` pending to
+        // steal focus after switching to Grid or another view.
+        let focused = self.versions_has_focus();
         // The Protocol's versions need no chart on the canvas, so the keys act
         // over the graph too.
         let of_protocol = self.charts.doc.versions().lists_protocol();
-        if (graph_on_canvas && !of_protocol) || !self.versions_has_focus() {
+        if graph_on_canvas && !of_protocol {
+            if self.charts.doc.return_to_now() {
+                self.rebind_shelf();
+                ctx.request_repaint();
+            }
+            if !focused {
+                self.versions_hold = false;
+                return;
+            }
+            // Chart version cursor previews do not act over the Graph, but `p`
+            // still switches back to the Protocol's versions while the panel
+            // holds focus.
+            if self.overlay.is_none() && !ctx.egui_wants_keyboard_input() {
+                for (token, longname) in versions_bindings() {
+                    if longname == crate::versions::OPEN_PROTOCOL_VERSIONS
+                        && self.took(ctx, token, longname)
+                    {
+                        self.open_protocol_versions(ctx);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if !focused {
             self.versions_hold = false;
             if self.charts.doc.return_to_now() {
                 self.rebind_shelf();

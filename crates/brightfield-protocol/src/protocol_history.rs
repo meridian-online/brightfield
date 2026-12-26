@@ -669,14 +669,15 @@ impl HistoryStore {
         write_protocol_state(&key_dir, version_id, state)
     }
 
-    /// **Refresh the recorded `model.ossie.yaml`** of the newest version of
-    /// `dir` when that version already has a recorded [`ProtocolState`] and its
-    /// manifest matches `dir/arcform.yaml`.
+    /// **Refresh the recorded [`ProtocolState`] (step SQL and `model.ossie.yaml`)**
+    /// of the newest version of `dir` when that version already has a recorded
+    /// state and its manifest matches `dir/arcform.yaml`.
     ///
     /// Called after a join materialisation, rewrite, or drop finishes updating
-    /// `model.ossie.yaml` following its `arc` manifest mutation, so the version
-    /// recorded by that action holds the matching model file. Versions without
-    /// an existing [`ProtocolState`] are left untouched.
+    /// step SQL and `model.ossie.yaml` following its `arc` manifest mutation, so
+    /// the version recorded by that action keeps step SQL and model metadata in
+    /// lockstep. Versions without an existing [`ProtocolState`] are left
+    /// untouched.
     pub fn refresh_latest_model(&self, dir: &Path) {
         let Ok(history) = self.open() else {
             return;
@@ -698,13 +699,12 @@ impl HistoryStore {
             return;
         };
         let key_dir = store_key_dir(history.root(), &canonical);
-        let Ok(Some(mut state)) = read_state_in(&key_dir, &last.id) else {
+        let Ok(Some(state)) = read_state_in(&key_dir, &last.id) else {
             return;
         };
-        let model_now = read_model_file(dir);
-        if state.model != model_now {
-            state.model = model_now;
-            let _ = write_protocol_state(&key_dir, &last.id, &state);
+        let state_now = capture_protocol_state(dir, &manifest_now);
+        if state != state_now {
+            let _ = write_protocol_state(&key_dir, &last.id, &state_now);
         }
     }
 
@@ -729,8 +729,9 @@ impl HistoryStore {
             return Err("This version's text is not kept on this machine.".to_owned());
         }
         let target_manifest = history.read(dir, id).map_err(said)?;
-        crate::parse_manifest_str(&target_manifest)
-            .map_err(|e| format!("This version's steps can no longer be read: {e}"))?;
+        if step_names(&target_manifest).is_none() {
+            return Err("This version's steps can no longer be read.".to_owned());
+        }
 
         let manifest_path = dir.join(MANIFEST_FILENAME);
         let target_state = read_protocol_state(history.root(), &manifest_path, id)?
@@ -1243,5 +1244,56 @@ mod tests {
         staged.rollback().unwrap();
         assert_eq!(read(s.dir().join("models/02_silver_a.sql")), "SELECT 1");
         assert!(!created.exists());
+    }
+
+    #[test]
+    fn rewrite_committed_join_adding_clean_step_keeps_model_and_sql_in_lockstep() {
+        let s = Scratch::new();
+        std::fs::write(s.sql("load"), "SELECT 1").unwrap();
+        std::fs::write(s.sql("joined"), "SELECT * FROM load -- plain join").unwrap();
+        std::fs::write(s.model_path(), "version: 0.2.0.dev0\n# plain model\n").unwrap();
+        let v1_plain = s.save(&["load", "joined"]);
+
+        // Simulate `rewrite_committed_join` adding key cleaning:
+        // 1) `prepare_clean_side` records `clean_l` and reorders it before
+        //    `joined` while `joined.sql` still holds the pre-rewrite plain SQL.
+        let v2_cleaned = s.edit_via_arc(&["load", "clean_l", "joined"], || {
+            std::fs::write(s.sql("clean_l"), "SELECT trim(id) AS id FROM load").unwrap();
+        });
+        // 2) `rewrite_sql` updates `joined.sql` without changing `arcform.yaml`,
+        //    then `write_updated_model` updates `model.ossie.yaml` and calls
+        //    `refresh_latest_model`.
+        std::fs::write(s.sql("joined"), "SELECT * FROM clean_l -- cleaned join").unwrap();
+        std::fs::write(
+            s.model_path(),
+            "version: 0.2.0.dev0\n# cleaned model: clean_l\n",
+        )
+        .unwrap();
+        s.store().refresh_latest_model(&s.dir());
+
+        // 3) A later manifest edit moves HEAD past `v2_cleaned`.
+        let _v3_extra = s.edit_via_arc(&["load", "clean_l", "joined", "extra"], || {
+            std::fs::write(s.sql("extra"), "SELECT * FROM joined").unwrap();
+        });
+
+        // Stepping back to `v2_cleaned` restores BOTH the cleaned model AND the
+        // rewritten join SQL referencing `clean_l`.
+        s.store().step_protocol_back(&s.dir(), &v2_cleaned).unwrap();
+        assert_eq!(
+            read(s.sql("joined")),
+            "SELECT * FROM clean_l -- cleaned join"
+        );
+        assert_eq!(
+            read(s.model_path()),
+            "version: 0.2.0.dev0\n# cleaned model: clean_l\n"
+        );
+        assert!(!s.sql("extra").exists());
+
+        // Stepping back further to `v1_plain` restores the plain join SQL and
+        // plain model and removes `clean_l`.
+        s.store().step_protocol_back(&s.dir(), &v1_plain).unwrap();
+        assert_eq!(read(s.sql("joined")), "SELECT * FROM load -- plain join");
+        assert_eq!(read(s.model_path()), "version: 0.2.0.dev0\n# plain model\n");
+        assert!(!s.sql("clean_l").exists());
     }
 }

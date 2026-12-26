@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::support::{hand_written, operations, scenes};
+use crate::support::{hand_written, scenes};
 use brightfield_engine::join_profile::JoinKind;
 use brightfield_engine::RowsView;
 use brightfield_ossie::{KeyCleaning, KeyNormalise};
@@ -214,7 +214,7 @@ fn step_back_and_forward_across_more_than_fifty_rewrites_gives_same_sql() {
     let (mut win, step_a) = with_a_step();
     let dir = folder(&win);
     let table = win.table.clone().expect("the scene's table");
-    let runner = operations::runner();
+    let runner = scenes::runner();
     let sql_a = sql_file_for(&dir, &step_a);
     let initial_a = std::fs::read_to_string(&sql_a).expect("initial SQL of step_a");
 
@@ -284,7 +284,7 @@ fn external_arc_version_without_recorded_sql_is_refused_and_says_why() {
     let (mut win, step) = with_a_step();
     let dir = folder(&win);
     let table = win.table.clone().expect("the scene's table");
-    let runner = operations::runner();
+    let runner = scenes::runner();
 
     // Record a version using `arc` directly outside Brightfield's recording
     // path so it has NO recorded step SQL bundle.
@@ -351,7 +351,7 @@ fn external_arc_version_without_recorded_sql_is_refused_and_says_why() {
 fn failed_preview_run_rolls_back_folder_and_shows_no_success_toast() {
     let (mut win, step) = with_a_step();
     let dir = folder(&win);
-    let runner = operations::runner();
+    let runner = scenes::runner();
 
     // Record a version whose SQL step is syntactically valid for `arc sql
     // record` but fails DuckDB's preview run (references a non-existent column).
@@ -555,7 +555,7 @@ fn step_back_and_forward_across_join_and_dropped_join_restores_model_ossie_yaml(
     std::fs::write(&orders_csv, "order_id,cust_id,amount\n1, C1 ,10\n2,c2,20\n").unwrap();
     std::fs::write(&customers_csv, "cust_id,name\nc1,Ada\nc2,Bob\n").unwrap();
 
-    let runner = operations::runner();
+    let runner = scenes::runner();
     let mut win = scenes::Window::open(Boot::empty());
     win.app.set_history(Some(HistoryStore::Arcform));
     win.app.set_runner(Some(runner.clone()));
@@ -889,7 +889,7 @@ fn returning_to_model_view_releases_versions_focus_for_model_shortcuts() {
     )
     .unwrap();
 
-    let runner = operations::runner();
+    let runner = scenes::runner();
     let mut win = scenes::Window::open(Boot::empty());
     win.app.set_history(Some(HistoryStore::Arcform));
     win.app.set_runner(Some(runner));
@@ -922,5 +922,289 @@ fn returning_to_model_view_releases_versions_focus_for_model_shortcuts() {
         win.answered,
         ["cycle-model-view"],
         "Model view shortcuts must remain active after returning from Protocol versions"
+    );
+}
+
+#[test]
+fn saving_a_step_on_a_hand_written_protocol_refreshes_open_versions_panel() {
+    scenes::scratch();
+    let folder = hand_written::fixture("several_statements");
+    brightfield_shell::trust::Store::current()
+        .trust(folder.path())
+        .expect("trust several_statements");
+    let mut win = scenes::Window::open(Boot::empty());
+    let ctx = win.ctx.clone();
+    win.app.set_history(Some(HistoryStore::Arcform));
+    win.app.set_runner(Some(scenes::runner()));
+    win.app
+        .open_protocol_path(&ctx, &folder.path().to_string_lossy());
+    win.settle();
+
+    // Open Protocol versions and keep it open across a real Step settings save
+    // on a hand-written Protocol (which saves no chart beside it).
+    win.choose("open-protocol-versions");
+    win.settle();
+    assert!(
+        matches!(win.app.chart_doc().versions().listing(), Listing::Empty),
+        "fresh fixture starts with no recorded versions: {:?}",
+        win.app.chart_doc().versions().listing()
+    );
+
+    assert!(win.app.start_step_settings("load_customers", &ctx));
+    win.app.making_settings_mut().expect("settings open").limit = "8".to_owned();
+    assert!(win.app.save_step_settings(&ctx));
+    win.settle();
+
+    let rows_after = listed(&win).len();
+    assert!(
+        rows_after >= 1,
+        "open Versions panel should refresh after hand-written Protocol save (got {rows_after}); said: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus() {
+    let (mut win, _) = with_a_step();
+    // Switch the single-source Protocol to Graph view (`has_both() == true`).
+    win.expand_spine();
+    let graph_chip = win
+        .drawn
+        .iter()
+        .find(|(_, text)| text == "graph")
+        .expect("graph chip drawn in expanded spine")
+        .0
+        .center();
+    win.click(graph_chip);
+    win.settle();
+    assert!(win.app.graph_on_canvas());
+
+    // Open Protocol versions over Graph, then press `p` twice: must toggle to
+    // chart versions and right back to Protocol versions.
+    win.choose("open-protocol-versions");
+    win.settle();
+    assert!(win.app.chart_doc().versions().lists_protocol());
+    assert!(win.app.chart_doc().versions().has_both());
+
+    win.press("p");
+    assert!(
+        !win.app.chart_doc().versions().lists_protocol(),
+        "first p over Graph should switch to chart versions"
+    );
+    win.press("p");
+    assert!(
+        win.app.chart_doc().versions().lists_protocol(),
+        "second p over Graph should switch back to Protocol versions"
+    );
+
+    // Switch back to chart versions over Graph, click inside the Versions
+    // panel, then open Grid with `g`: the drained click must not steal focus
+    // from Grid (`j` moves the Grid cursor).
+    win.press("p");
+    assert!(!win.app.chart_doc().versions().lists_protocol());
+    let click_at = win
+        .app
+        .chart_doc()
+        .versions()
+        .switch_drawn()
+        .map(|r| egui::pos2(r.left() + 2.0, r.bottom() + 20.0))
+        .expect("Versions panel drawn over Graph");
+    win.click(click_at);
+    win.settle();
+
+    win.press("cmd-alt-g");
+    win.settle();
+    assert!(
+        !win.app.graph_on_canvas(),
+        "cmd-alt-g (show-grid) should open Grid from Graph"
+    );
+    assert_ne!(
+        win.app.dispatch_context(),
+        brightfield_keys::DispatchContext::VersionsFocused,
+        "opening Grid after clicking Versions over Graph must not keep Versions focused"
+    );
+    win.press("j");
+    assert_eq!(
+        win.app.chart_doc().versions().cursor(),
+        None,
+        "j after opening Grid must not move the Versions cursor"
+    );
+    assert!(
+        !win.answered.contains(&"move-version-cursor-down"),
+        "Versions must not steal j after switching to Grid: {:?}",
+        win.answered
+    );
+}
+
+#[test]
+fn beyond_edition_step_back_rolls_back_on_read_error_and_omits_duplicate_open_toast() {
+    let (mut win, _) = with_a_step();
+    let dir = folder(&win);
+    let manifest_path = dir.join("arcform.yaml");
+    let manifest_before = std::fs::read_to_string(&manifest_path).unwrap();
+
+    // Capture the existing SQL files so seeded versions keep the source step
+    // and reach `reopen_stepped_back_inner`'s beyond-edition branch.
+    let base_state =
+        brightfield_protocol::protocol_history::capture_protocol_state(&dir, &manifest_before);
+    let base_sql = base_state.sql;
+
+    // Seed two earlier versions with an unknown operator (which is beyond every
+    // edition): one with a `check:` step holding two statements (which passes
+    // `of_folder`'s manifest load so it enters `try_open_restricted`, where
+    // `read_protocol` fails), and one valid so restricted load succeeds.
+    let history = HistoryStore::Arcform.open().unwrap();
+    let append_steps = |base: &str, extra: &[serde_yaml::Value]| -> String {
+        let mut doc: serde_yaml::Value = serde_yaml::from_str(base).unwrap();
+        let steps = doc
+            .as_mapping_mut()
+            .unwrap()
+            .get_mut(serde_yaml::Value::String("steps".to_owned()))
+            .unwrap()
+            .as_sequence_mut()
+            .unwrap();
+        steps.extend(extra.iter().cloned());
+        serde_yaml::to_string(&doc).unwrap()
+    };
+    let broken_manifest = append_steps(
+        &manifest_before,
+        &[
+            serde_yaml::from_str(
+                "name: broken_check\ncheck: models/broken_check.sql\nseverity: error\n",
+            )
+            .unwrap(),
+            serde_yaml::from_str("name: future_step\nop: future_unknown_op@99\n").unwrap(),
+        ],
+    );
+    let valid_beyond_manifest = append_steps(
+        &manifest_before,
+        &[
+            serde_yaml::from_str("name: ok_sql\nsql: models/ok_sql.sql\n").unwrap(),
+            serde_yaml::from_str("name: future_step\nop: future_unknown_op@99\n").unwrap(),
+        ],
+    );
+
+    let v_broken = history
+        .record_save_unmerged(&dir, &broken_manifest)
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut broken_sql = base_sql.clone();
+    broken_sql.insert(
+        "models/broken_check.sql".to_owned(),
+        "SELECT 1; SELECT 2;".to_owned(),
+    );
+    HistoryStore::Arcform
+        .record_protocol_state_for(
+            &dir,
+            &v_broken,
+            &brightfield_protocol::protocol_history::ProtocolState {
+                sql: broken_sql,
+                model: None,
+            },
+        )
+        .unwrap();
+
+    let v_valid = history
+        .record_save_unmerged(&dir, &valid_beyond_manifest)
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut valid_sql = base_sql.clone();
+    valid_sql.insert(
+        "models/ok_sql.sql".to_owned(),
+        "CREATE TABLE ok_sql AS SELECT 1 AS n;".to_owned(),
+    );
+    HistoryStore::Arcform
+        .record_protocol_state_for(
+            &dir,
+            &v_valid,
+            &brightfield_protocol::protocol_history::ProtocolState {
+                sql: valid_sql,
+                model: None,
+            },
+        )
+        .unwrap();
+
+    // Re-save the current working manifest as newest with its current SQL.
+    let v_head = history
+        .record_save_unmerged(&dir, &manifest_before)
+        .unwrap()
+        .unwrap()
+        .id;
+    HistoryStore::Arcform
+        .record_protocol_state_for(
+            &dir,
+            &v_head,
+            &brightfield_protocol::protocol_history::ProtocolState {
+                sql: base_sql,
+                model: None,
+            },
+        )
+        .unwrap();
+
+    win.choose("open-protocol-versions");
+    win.settle();
+    win.wait(10.0);
+
+    // 1. Step back to the broken beyond-edition version:
+    //    restricted load fails, so the folder must roll back with no success toast.
+    let broken_row = listed(&win)
+        .iter()
+        .position(|r| r.id == v_broken)
+        .expect("broken beyond-edition row listed");
+    cursor_on(&mut win, broken_row);
+    let toasts_before = win.app.toasts().len();
+    win.press("enter");
+    win.settle();
+    assert_eq!(
+        std::fs::read_to_string(&manifest_path).unwrap(),
+        manifest_before,
+        "broken beyond-edition version must roll back arcform.yaml"
+    );
+    assert!(
+        !dir.join("models/broken_check.sql").exists(),
+        "broken check SQL file must be removed on rollback"
+    );
+    assert!(
+        win.said().contains("put back as it was"),
+        "expected rollback banner, got: {}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.toasts().len(),
+        toasts_before,
+        "must not emit a success toast when beyond-edition reopen fails"
+    );
+
+    // 2. Step back to the valid beyond-edition version (the Versions panel is
+    //    still open on Protocol versions): reopens restricted and emits only
+    //    the step-back toast (not "Opened ...").
+    win.wait(10.0);
+    let valid_row = listed(&win)
+        .iter()
+        .position(|r| r.id == v_valid)
+        .expect("valid beyond-edition row listed");
+    cursor_on(&mut win, valid_row);
+    let toasts_before_ok = win.app.toasts().len();
+    win.press("enter");
+    win.settle();
+    assert_eq!(
+        std::fs::read_to_string(&manifest_path).unwrap(),
+        valid_beyond_manifest,
+        "valid beyond-edition version should stay written after restricted reopen"
+    );
+    assert_eq!(
+        win.app.toasts().len(),
+        toasts_before_ok + 1,
+        "restricted step-back must emit only the step-back toast, not an extra Opened toast"
+    );
+    assert!(
+        drew_text(&win, "Stepped back to the version of"),
+        "expected step-back success toast"
+    );
+    assert!(
+        !drew_text(&win, "Opened housing_3, restricted"),
+        "must not emit duplicate Opened restricted toast during step back"
     );
 }

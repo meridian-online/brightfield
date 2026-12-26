@@ -1387,7 +1387,7 @@ impl MeridianApp {
         self.drop_opening();
         self.join_workbench.worker.drain_dir(dir);
         if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
-            self.open_restricted(ctx, dir, Some(beyond));
+            self.try_open_restricted(ctx, dir, Some(beyond))?;
             self.join_workbench.invalidate_dir(dir);
             return Ok(());
         }

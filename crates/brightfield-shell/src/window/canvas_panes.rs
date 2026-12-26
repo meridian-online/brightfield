@@ -1802,6 +1802,7 @@ impl MeridianApp {
             _ => false,
         };
         if taken {
+            self.versions_hold = false;
             ctx.request_repaint();
         }
         taken

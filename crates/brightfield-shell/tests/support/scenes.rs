@@ -71,7 +71,7 @@ fn unique(stem: &str) -> String {
 /// single-window tests that do not invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
-fn runner() -> Runner {
+pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 

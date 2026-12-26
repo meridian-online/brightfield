@@ -2424,6 +2424,7 @@ impl MeridianApp {
                                         let _ = model_doc.doc.adopt_model_update(updated);
                                     }
                                     model_doc.invalidate_spine();
+                                    self.charts.doc.versions_mut().invalidate();
                                     self.join_workbench.invalidate_dir(&dir);
                                     self.open_model_in_grid(
                                         ctx,
@@ -2547,6 +2548,7 @@ impl MeridianApp {
                         ctx.request_repaint();
                         return;
                     }
+                    self.charts.doc.versions_mut().invalidate();
                     self.join_workbench.invalidate_dir(dir);
                 }
                 if let (Some(model_doc), Some(updated)) = (self.model.as_mut(), updated) {
@@ -3237,6 +3239,7 @@ impl MeridianApp {
                     let _ = model_doc.doc.adopt_model_update(updated);
                     model_doc.invalidate_spine();
                 }
+                self.charts.doc.versions_mut().invalidate();
                 self.join_workbench.invalidate_dir(&dir);
                 self.join_workbench.committed_initial_cfg = Some(next_initial_cfg);
                 if let Some(JoinWorkbenchMode::GridCommitted {
