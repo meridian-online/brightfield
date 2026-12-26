@@ -1913,6 +1913,26 @@ fn declared_param_table(panel: &Value, param: &str) -> Option<String> {
         .then(|| name.to_string())
 }
 
+/// Inline row array of a `data:` entry, matching `brightfield-spec`'s
+/// `walk_data_source`: either a bare YAML sequence or a mapping carrying
+/// `data: [...]` with no `file`/`query` and `type:` absent or `"json"`.
+fn inline_data_rows(entry: &Value) -> Option<&Vec<Value>> {
+    if let Some(rows) = entry.as_sequence() {
+        return Some(rows);
+    }
+    let map = entry.as_mapping()?;
+    if map.contains_key("file") || map.contains_key("query") {
+        return None;
+    }
+    let type_ok = match map.get("type") {
+        None => true,
+        Some(value) => value.as_str() == Some("json"),
+    };
+    type_ok
+        .then(|| map.get("data").and_then(Value::as_sequence))
+        .flatten()
+}
+
 /// Distinct plain table names from an inline `data:` table backing a derived
 /// menu (`from:` + `column:`), ordered and capped at
 /// [`brightfield_model::menu_resolve::MENU_OPTIONS_CAP`].
@@ -1924,10 +1944,7 @@ fn derived_inline_menu_tables(panel: &Value, source: &str, column: &str) -> Vec<
     else {
         return Vec::new();
     };
-    let Some(rows) = entry
-        .as_sequence()
-        .or_else(|| entry.as_mapping()?.get("values")?.as_sequence())
-    else {
+    let Some(rows) = inline_data_rows(entry) else {
         return Vec::new();
     };
     let distinct: BTreeSet<String> = rows
@@ -2873,6 +2890,76 @@ vconcat:
         y: b
 ";
         assert_eq!(protocol_tables(derived_inline), ["orders", "returns"]);
+
+        // Mapping-form inline rows (`{ data: [...] }` and `{ type: json, data: [...] }`)
+        // match `walk_data_source`, while non-json or file/query mappings are ignored.
+        let derived_json_mapping = "\
+data:
+  choices:
+    type: json
+    data:
+      - { tbl: orders }
+      - { tbl: returns }
+params:
+  data: orders
+vconcat:
+  - input: menu
+    as: $data
+    from: choices
+    column: tbl
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(derived_json_mapping), ["orders", "returns"]);
+
+        let derived_plain_mapping = "\
+data:
+  choices:
+    data:
+      - { tbl: orders }
+      - { tbl: returns }
+params:
+  data: orders
+vconcat:
+  - input: menu
+    as: $data
+    from: choices
+    column: tbl
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(
+            protocol_tables(derived_plain_mapping),
+            ["orders", "returns"]
+        );
+
+        let derived_non_json = "\
+data:
+  choices:
+    type: csv
+    data:
+      - { tbl: orders }
+      - { tbl: returns }
+params:
+  data: orders
+vconcat:
+  - input: menu
+    as: $data
+    from: choices
+    column: tbl
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(derived_non_json), ["orders"]);
 
         // An inline table named by the param stays inline; only database tables are listed.
         let mixed = "\
