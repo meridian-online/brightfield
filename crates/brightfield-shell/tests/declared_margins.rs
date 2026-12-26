@@ -227,3 +227,92 @@ fn the_ranked_bars_tile_is_laid_out_at_the_margin_its_kind_declares() {
         assert_eq!(plot.layout.margins().left, DEFAULT_LEFT + TITLE_BAND);
     }
 }
+
+/// **Reflowing a multi-tile dashboard or an inset plot into a narrow viewport
+/// keeps every tile's plot span, scale range, and x-axis ticks ordered and
+/// inside the tile.**
+#[test]
+fn narrow_reflowed_tiles_keep_non_inverted_ranges_and_ticks_inside_their_tile() {
+    use brightfield_render::axis::compute_ticks;
+    use brightfield_render::channel::Channel;
+    use brightfield_shell::pipeline::LiveDashboard;
+    use brightfield_spec::layout::Rect;
+
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/site_readings_sample.csv");
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    let opened = data_file::open(chosen).unwrap_or_else(|e| panic!("open {chosen}: {e}"));
+    let spec_path = opened.spec_file.expect("the generated spec was written");
+    let yaml = std::fs::read_to_string(&spec_path).expect("read generated spec");
+    let parsed_spec =
+        brightfield_spec::parse::parse_spec(&yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("generated spec parses")
+            .spec;
+    let mut live =
+        LiveDashboard::load(parsed_spec, spec_path.parent()).expect("generated spec loads");
+
+    for vw in [754.0, 704.0, 160.0, 120.0, 80.0, 45.0] {
+        live.set_viewport(Rect::new(0.0, 0.0, vw, 400.0));
+        let composed = live.present().expect("reflowed dashboard composes");
+        assert!(
+            !composed.plots.is_empty(),
+            "viewport {vw}: expected composed plots"
+        );
+        for plot in &composed.plots {
+            let l = plot.layout;
+            assert!(
+                l.width > 0.0,
+                "viewport {vw} plot {}: expected positive tile width, got {}",
+                plot.path,
+                l.width
+            );
+            let (px0, px1) = (l.plot_x_start(), l.plot_x_end());
+            let (rx0, rx1) = l.x_range();
+            assert!(
+                0.0 <= px0 && px0 < px1 && px1 <= l.width,
+                "viewport {vw} plot {}: plot_x=({px0}, {px1}) outside [0, {}]",
+                plot.path,
+                l.width
+            );
+            assert!(
+                px0 <= rx0 && rx0 < rx1 && rx1 <= px1,
+                "viewport {vw} plot {}: x_range=({rx0}, {rx1}) inverted or outside plot_x=({px0}, {px1})",
+                plot.path
+            );
+            if let Some(scale) = plot.scales.get(Channel::X) {
+                for tick in compute_ticks(scale, 5) {
+                    assert!(
+                        0.0 <= tick.position && tick.position <= l.width,
+                        "viewport {vw} plot {}: x tick {:?} at {} fell outside [0, {}]",
+                        plot.path,
+                        tick.label,
+                        tick.position,
+                        l.width
+                    );
+                }
+            }
+        }
+    }
+
+    // An authored plot with explicit xInset: 20 reflowed into an 80pt viewport
+    // (where 20 + 20 = 40 exceeds the 36pt fitted plot width) keeps a positive,
+    // non-inverted x_range inside its tile.
+    let inset_spec = brightfield_spec::parse::parse_spec(
+        &spec(&[plot(&["xInset: 20"])]),
+        brightfield_spec::parse::Format::Yaml,
+    )
+    .expect("inset spec parses")
+    .spec;
+    let mut inset_live = LiveDashboard::load(inset_spec, None).expect("inset spec loads");
+    inset_live.set_viewport(Rect::new(0.0, 0.0, 80.0, 200.0));
+    let composed = inset_live.present().expect("inset spec composes");
+    assert_eq!(composed.plots.len(), 1);
+    let l = composed.plots[0].layout;
+    let (rx0, rx1) = l.x_range();
+    assert!(
+        l.plot_x_start() <= rx0 && rx0 < rx1 && rx1 <= l.plot_x_end(),
+        "narrow inset plot x_range=({rx0}, {rx1}) inverted or outside ({}, {})",
+        l.plot_x_start(),
+        l.plot_x_end()
+    );
+}
