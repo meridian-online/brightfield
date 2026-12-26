@@ -320,3 +320,119 @@ fn a_refused_run_teaches_nothing() {
     assert_eq!(win.applied, Vec::<&str>::new());
     assert_eq!(win.app.teaching(), None);
 }
+
+#[test]
+fn clicking_add_sources_over_a_one_table_grid_or_canvas_teaches_shift_a() {
+    let key = keys_label("shift-a", KeyPlatform::host());
+    let expected_sentence = format!("Add sources \u{b7} next time, press {key}");
+
+    // One-table grid: `with_nulls.csv` has no map backdrop table, so the
+    // Protocol holds a single table and Shift+A opens the sources browser.
+    // Clicking Add sources on the Connect tab shows its reminder even though
+    // the click opens the SourcesBrowser overlay.
+    let mut grid = scenes::data_file_with_nulls();
+    grid.app.set_clock(Instant::now());
+    if grid.app.ribbon().collapsed {
+        grid.press("alt-r");
+    }
+    grid.press("cmd-alt-g");
+    scenes::hold_keys(&mut grid, BindingContext::Grid, "filter-rows-at-cursor");
+    grid.press("alt-c");
+    assert_eq!(
+        grid.app.dispatch_context(),
+        brightfield_keys::DispatchContext::GridFocused
+    );
+    assert!(
+        grid.app.add_sources_takes_the_key(),
+        "expected one-table grid to give Shift+A to Add sources"
+    );
+    assert_eq!(grid.app.teaching(), None);
+    let add_sources = ribbon_command(&grid, "open-sources-browser");
+    grid.click(add_sources.center());
+    assert_eq!(grid.app.open_overlay(), Some("sources-browser"));
+    assert_eq!(
+        grid.app.teaching(),
+        Some(("Add sources".to_string(), key.clone()))
+    );
+    assert_eq!(
+        status_band_teaching_sentence(&grid).as_deref(),
+        Some(expected_sentence.as_str())
+    );
+
+    // One-table canvas: Shift+A opens the sources browser here too.
+    let mut canvas = scenes::data_file_with_nulls();
+    canvas.app.set_clock(Instant::now());
+    if canvas.app.ribbon().collapsed {
+        canvas.press("alt-r");
+    }
+    canvas.press("cmd-alt-c");
+    canvas.press("alt-c");
+    assert_eq!(
+        canvas.app.dispatch_context(),
+        brightfield_keys::DispatchContext::CanvasFocused
+    );
+    assert!(canvas.app.add_sources_takes_the_key());
+    assert_eq!(canvas.app.teaching(), None);
+    let add_sources = ribbon_command(&canvas, "open-sources-browser");
+    canvas.click(add_sources.center());
+    assert_eq!(canvas.app.open_overlay(), Some("sources-browser"));
+    assert_eq!(
+        canvas.app.teaching(),
+        Some(("Add sources".to_string(), key.clone()))
+    );
+    assert_eq!(
+        status_band_teaching_sentence(&canvas).as_deref(),
+        Some(expected_sentence.as_str())
+    );
+}
+
+#[test]
+fn clicking_add_sources_over_two_tables_teaches_nothing() {
+    // Two-table model pane: Shift+A is Add join's, not Add sources'.
+    let mut model = scenes::own_files();
+    model.app.set_clock(Instant::now());
+    if model.app.ribbon().collapsed {
+        model.press("alt-r");
+    }
+    model.press("alt-c");
+    assert!(model.app.model_pane().is_some());
+    assert!(!model.app.add_sources_takes_the_key());
+    assert_eq!(model.app.teaching(), None);
+    let add_sources = ribbon_command(&model, "open-sources-browser");
+    model.click(add_sources.center());
+    assert_eq!(model.app.open_overlay(), Some("sources-browser"));
+    assert_eq!(model.app.teaching(), None);
+    assert_eq!(status_band_teaching_sentence(&model), None);
+
+    // Two-table grid: Shift+A is Append rows', not Add sources'.
+    let mut grid = scenes::own_files();
+    grid.app.set_clock(Instant::now());
+    let dataset = grid
+        .app
+        .model_pane_mut()
+        .and_then(|pane| pane.layout().cards.first().map(|card| card.dataset.clone()))
+        .expect("the model lists a table");
+    let ctx = grid.ctx.clone();
+    assert!(grid.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset(dataset)
+    ));
+    grid.settle();
+    assert!(grid.app.is_model_behind_grid());
+    if grid.app.ribbon().collapsed {
+        grid.press("alt-r");
+    }
+    scenes::hold_keys(&mut grid, BindingContext::Grid, "filter-rows-at-cursor");
+    grid.press("alt-c");
+    assert_eq!(
+        grid.app.dispatch_context(),
+        brightfield_keys::DispatchContext::GridFocused
+    );
+    assert!(!grid.app.add_sources_takes_the_key());
+    assert_eq!(grid.app.teaching(), None);
+    let add_sources = ribbon_command(&grid, "open-sources-browser");
+    grid.click(add_sources.center());
+    assert_eq!(grid.app.open_overlay(), Some("sources-browser"));
+    assert_eq!(grid.app.teaching(), None);
+    assert_eq!(status_band_teaching_sentence(&grid), None);
+}
