@@ -1451,6 +1451,16 @@ impl MeridianApp {
                 );
                 return;
             }
+            crate::model_pane::Dispatched::AcceptReferenceJoin(req) => {
+                if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                    self.request_reference_join(ctx, dir, *req);
+                }
+                return;
+            }
+            crate::model_pane::Dispatched::UndoReferenceJoin => {
+                self.undo_last_reference_join(ctx);
+                return;
+            }
         };
         self.toasts.push(Toast::new(severity, said));
         ctx.request_repaint();

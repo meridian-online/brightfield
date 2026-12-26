@@ -44,6 +44,20 @@ pub struct TelemetryPreference {
     pub has_log: bool,
 }
 
+/// Current reference-dataset index download setting rendered in Preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceIndexPreference {
+    /// Whether Brightfield refreshes the compact reference index automatically
+    /// when online.
+    pub online: bool,
+    /// Number of datasets in the active discovery index.
+    pub dataset_count: usize,
+    /// Source label (`"bundled offline copy"` or `"cached from open lake"`).
+    pub source_label: &'static str,
+    /// True while a conditional HTTP refresh is currently running.
+    pub refreshing: bool,
+}
+
 /// What a control on the sheet asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesAction {
@@ -71,6 +85,10 @@ pub enum PreferencesAction {
     OpenDownloadedAssets,
     /// Open the Credentials sheet.
     OpenCredentials,
+    /// Switch automatic online downloads of the reference-dataset discovery index on or off.
+    SetReferenceIndexOnline(bool),
+    /// Trigger an immediate refresh of the reference-dataset discovery index.
+    RefreshReferenceIndex,
 }
 
 /// The button that asks macOS to make Brightfield the default app, on the first launch's question
@@ -130,6 +148,7 @@ pub struct PreferencesInputs<'a> {
     pub trusted: &'a [PathBuf],
     pub telemetry: Option<TelemetryPreference>,
     pub credentials_count: usize,
+    pub reference_index: Option<ReferenceIndexPreference>,
 }
 
 /// Draw the sheet's body: the Appearance selector, the Protocols folder
@@ -150,6 +169,7 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
         trusted,
         telemetry,
         credentials_count,
+        reference_index,
     } = *inputs;
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
@@ -294,6 +314,49 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
             action = Some(PreferencesAction::OpenCredentials);
         }
     });
+    if let Some(ref_pref) = reference_index {
+        ui.add_space(gap);
+        ui.label(egui::RichText::new("Reference datasets").strong());
+        ui.label(
+            egui::RichText::new(
+                "Download the small index of Meridian reference datasets automatically when \
+                 online so Brightfield can suggest joins. Matching runs on your computer; your \
+                 values are never sent anywhere. A dataset downloads only when you accept a join.",
+            )
+            .color(chrome::colour(sem.text.secondary)),
+        );
+        ui.add_space(meridian_design::spacing::SPACE_2);
+        let ref_options = [
+            SegmentedOption::new("Online"),
+            SegmentedOption::new("Offline only"),
+        ];
+        let ref_selected = usize::from(!ref_pref.online);
+        let ref_response = segmented(
+            ui,
+            Segmented::new(&ref_options, ref_selected).accessible_name("Reference datasets"),
+        );
+        if let Some(idx) = ref_response.clicked {
+            let want_online = idx == 0;
+            if want_online != ref_pref.online {
+                action = Some(PreferencesAction::SetReferenceIndexOnline(want_online));
+            }
+        }
+        ui.add_space(meridian_design::spacing::SPACE_1);
+        let status_text = if ref_pref.refreshing {
+            "Refreshing reference dataset index\u{2026}".to_string()
+        } else {
+            format!(
+                "{} datasets indexed \u{b7} {}.",
+                ref_pref.dataset_count, ref_pref.source_label
+            )
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(status_text).color(chrome::colour(sem.text.secondary)));
+            if ref_pref.online && !ref_pref.refreshing && ui.button("Refresh now").clicked() {
+                action = Some(PreferencesAction::RefreshReferenceIndex);
+            }
+        });
+    }
     if let Some(pref) = telemetry {
         use crate::telemetry::ui::{
             equal_consent_button, CARD_BODY, DONT_SEND_LABEL, MANAGED_OFF_NOTE, OPEN_LOG_LABEL,
