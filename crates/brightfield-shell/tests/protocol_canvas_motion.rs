@@ -242,3 +242,71 @@ fn steps_sheet_clears_canvas_motion_and_stops_repaints() {
     assert!(!app.canvas_motion_requested_repaint());
     assert_eq!(repaint_delay(&settled), std::time::Duration::MAX);
 }
+
+/// On a single-edge Protocol graph, the animation repaint loop stays alive even
+/// on a frame where that sole edge's dot passes through its `alpha <= 0.01`
+/// wrap-around fade-out zone and paints zero circles.
+#[test]
+fn single_edge_protocol_keeps_repainting_across_dot_fade_dead_zone() {
+    use brightfield_render::asset_scene::motion::{
+        edge_period_secs, edge_phase_offset, orthogonal_polyline, polyline_length,
+    };
+
+    let dir = std::env::temp_dir().join(format!("bf-one-edge-motion-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).expect("models dir");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "\
+name: one_edge
+steps:
+  - name: build
+    sql: models/out.sql
+",
+    )
+    .expect("write manifest");
+    std::fs::write(
+        dir.join("models/out.sql"),
+        "CREATE OR REPLACE TABLE out_tbl AS SELECT * FROM read_csv('in.csv');\n",
+    )
+    .expect("write sql");
+    let manifest_path = dir.join("arcform.yaml");
+    let inputs = load_protocol_offline(manifest_path.to_str().expect("utf-8 path"))
+        .expect("load one-edge protocol");
+    let mut app = MeridianApp::headless(Boot::protocol(inputs, Flow::Vertical, None), Mode::Light);
+    app.set_reduce_motion_override(Some(false));
+    let ctx = egui::Context::default();
+
+    let _ = settle_frame(&ctx, &mut app, true, 0.0);
+    let layout = app.protocol_model().layout().clone();
+    assert_eq!(
+        layout.lanes.len(),
+        1,
+        "fixture should have exactly one edge"
+    );
+    let route = &layout.lanes[0];
+    let length = polyline_length(&orthogonal_polyline(&route.points, layout.flow));
+    let period = edge_period_secs(length);
+    let phase = edge_phase_offset(&route.from, &route.to);
+    // Choose the exact wrap-around timestamp where `u = 0.0`, so `alpha = 0.0`
+    // and zero dots are painted on this frame.
+    let dead_zone_t = (1.0 - phase) * period;
+
+    app.set_canvas_motion_time(Some(dead_zone_t));
+    let out = run_frame(&ctx, &mut app, true, dead_zone_t, Vec::new());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        app.canvas_flow_dots_drawn(),
+        0,
+        "at wrap-around u=0.0 the sole dot is faded out and paints zero circles"
+    );
+    assert!(
+        app.canvas_motion_requested_repaint(),
+        "animation repaint loop must stay armed across the fade-out dead zone"
+    );
+    assert!(
+        repaint_delay(&out) < std::time::Duration::from_millis(100),
+        "expected active delayed repaint across dead zone, got {:?}",
+        repaint_delay(&out)
+    );
+}

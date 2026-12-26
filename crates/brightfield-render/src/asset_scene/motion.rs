@@ -262,7 +262,33 @@ pub fn sample_edge_dot(
     })
 }
 
-/// Sample one flow dot per visible edge in `layout.lanes` at `time_secs`.
+/// Whether any edge in `layout.lanes` is long enough at `scale` to animate a
+/// flow dot, independent of instantaneous endpoint fade-out, viewport clip, or
+/// intermediate node-card occlusion.
+#[must_use]
+pub fn has_animatable_edges(layout: &Layout, scale: f32) -> bool {
+    let scale = f64::from(scale.max(0.0));
+    layout.lanes.iter().any(|route| {
+        let polyline = orthogonal_polyline(&route.points, layout.flow);
+        polyline_length(&polyline) * scale >= EDGE_DOT_MIN_SCREEN_LENGTH
+    })
+}
+
+/// Whether `(x, y)` lies strictly inside any node card's interior in `layout`,
+/// so a flow dot on a multi-rank dogleg passing behind an intermediate card is
+/// occluded just as Vello hides the edge stroke behind the card.
+fn occluded_by_node(layout: &Layout, x: f64, y: f64) -> bool {
+    const BORDER_EPS: f64 = 0.5;
+    layout.positions.values().any(|r| {
+        x > r.x + BORDER_EPS
+            && x < r.x + r.width - BORDER_EPS
+            && y > r.y + BORDER_EPS
+            && y < r.y + r.height - BORDER_EPS
+    })
+}
+
+/// Sample one flow dot per visible edge in `layout.lanes` at `time_secs`,
+/// omitting dots whose position lies strictly inside an intermediate node card.
 ///
 /// Unpicked edges come first and picked-step edges last, matching the draw
 /// order of `asset_scene::render_asset_graph_with_marks`.
@@ -294,7 +320,9 @@ pub fn edge_dots_at_time(
                 scale,
                 time_secs,
             ) {
-                dots.push(dot);
+                if !occluded_by_node(layout, dot.x, dot.y) {
+                    dots.push(dot);
+                }
             }
         }
     }
@@ -389,21 +417,29 @@ pub struct AmbientSegment {
     pub b: [f32; 2],
 }
 
+/// How [`ambient_field_segments`] evaluates arrow angles on one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmbientFieldMode {
+    /// Advance per-grid-point angle smoothing toward the live curl field.
+    Animated,
+    /// Hold the last smoothed orientation without advancing (used when the
+    /// window loses focus or a modal overlay pauses the canvas so arrows stay
+    /// steady without snapping).
+    Frozen,
+    /// Evaluate a deterministic, state-free snapshot from `(x, y, time_ms)`
+    /// (used under Reduce motion at [`AMBIENT_STATIC_TIME_MS`]).
+    StaticSnapshot,
+}
+
 /// Build the ambient vector field line segments for a viewport of `width` by
-/// `height` logical points at `time_ms` milliseconds.
-///
-/// When `advance_smoothing` is `true`, each grid point smoothly interpolates
-/// from its previous angle in `state`. When `false` (for example while Reduce
-/// motion is active or the window is unfocused), the field evaluates purely
-/// from `(x, y, time_ms)` without advancing state so repeated frames produce
-/// identical geometry.
+/// `height` logical points at `time_ms` milliseconds under `mode`.
 #[must_use]
 pub fn ambient_field_segments(
     state: &mut AmbientFieldState,
     width: f32,
     height: f32,
     time_ms: f64,
-    advance_smoothing: bool,
+    mode: AmbientFieldMode,
 ) -> Vec<AmbientSegment> {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Vec::new();
@@ -422,9 +458,9 @@ pub fn ambient_field_segments(
         AMBIENT_STATIC_TIME_MS
     };
 
-    let init_angles = advance_smoothing
-        && (state.cols != cols || state.rows != rows || state.smooth_angles.len() != count);
-    if init_angles {
+    let grid_matches =
+        state.cols == cols && state.rows == rows && state.smooth_angles.len() == count;
+    if mode == AmbientFieldMode::Animated && !grid_matches {
         state.cols = cols;
         state.rows = rows;
         state.smooth_angles.clear();
@@ -438,6 +474,7 @@ pub fn ambient_field_segments(
             }
         }
     }
+    let use_frozen_angles = mode == AmbientFieldMode::Frozen && grid_matches;
 
     let mut segments = Vec::with_capacity(count * 3);
     let max_len = f64::from(AMBIENT_MAX_LENGTH);
@@ -452,15 +489,17 @@ pub fn ambient_field_segments(
             let speed = vx.hypot(vy);
             let raw_angle = vy.atan2(vx);
 
-            let angle = if advance_smoothing {
-                let prev = state.smooth_angles[idx];
-                let speed_blend = (speed / AMBIENT_ANGLE_STABLE_SPEED).min(1.0);
-                let lerp = 0.02 + 0.18 * speed_blend;
-                let next = prev + angle_delta(prev, raw_angle) * lerp;
-                state.smooth_angles[idx] = next;
-                next
-            } else {
-                raw_angle
+            let angle = match mode {
+                AmbientFieldMode::Animated => {
+                    let prev = state.smooth_angles[idx];
+                    let speed_blend = (speed / AMBIENT_ANGLE_STABLE_SPEED).min(1.0);
+                    let lerp = 0.02 + 0.18 * speed_blend;
+                    let next = prev + angle_delta(prev, raw_angle) * lerp;
+                    state.smooth_angles[idx] = next;
+                    next
+                }
+                AmbientFieldMode::Frozen if use_frozen_angles => state.smooth_angles[idx],
+                AmbientFieldMode::Frozen | AmbientFieldMode::StaticSnapshot => raw_angle,
             };
 
             let speed_norm = (speed / AMBIENT_MAX_SPEED).min(1.0);
@@ -652,18 +691,97 @@ mod tests {
     }
 
     #[test]
-    fn ambient_field_evolves_when_animated_and_is_identical_when_static() {
+    fn ambient_field_evolves_when_animated_freezes_without_snap_and_is_identical_when_static() {
         let mut state = AmbientFieldState::default();
-        let static_a =
-            ambient_field_segments(&mut state, 450.0, 300.0, AMBIENT_STATIC_TIME_MS, false);
-        let static_b =
-            ambient_field_segments(&mut state, 450.0, 300.0, AMBIENT_STATIC_TIME_MS, false);
+        let static_a = ambient_field_segments(
+            &mut state,
+            450.0,
+            300.0,
+            AMBIENT_STATIC_TIME_MS,
+            AmbientFieldMode::StaticSnapshot,
+        );
+        let static_b = ambient_field_segments(
+            &mut state,
+            450.0,
+            300.0,
+            AMBIENT_STATIC_TIME_MS,
+            AmbientFieldMode::StaticSnapshot,
+        );
         assert!(!static_a.is_empty());
         assert_eq!(static_a, static_b, "static snapshot must be deterministic");
 
-        let t0 = ambient_field_segments(&mut state, 450.0, 300.0, 0.0, true);
-        let t1 = ambient_field_segments(&mut state, 450.0, 300.0, 4_000.0, true);
+        let t0 = ambient_field_segments(&mut state, 450.0, 300.0, 0.0, AmbientFieldMode::Animated);
+        let t1 = ambient_field_segments(
+            &mut state,
+            450.0,
+            300.0,
+            4_000.0,
+            AmbientFieldMode::Animated,
+        );
         assert!(!t0.is_empty() && !t1.is_empty());
         assert_ne!(t0, t1, "animated ambient field must evolve over time");
+
+        let frozen_a =
+            ambient_field_segments(&mut state, 450.0, 300.0, 4_000.0, AmbientFieldMode::Frozen);
+        let frozen_b =
+            ambient_field_segments(&mut state, 450.0, 300.0, 4_000.0, AmbientFieldMode::Frozen);
+        assert_eq!(
+            t1, frozen_a,
+            "freezing on focus loss or modal open must preserve the exact smoothed orientation"
+        );
+        assert_eq!(
+            frozen_a, frozen_b,
+            "repeated frozen frames must remain byte-identical"
+        );
+    }
+
+    #[test]
+    fn flow_dot_is_occluded_when_orthogonal_dogleg_crosses_behind_an_intermediate_card() {
+        use brightfield_protocol::layout::Rect as LayoutRect;
+        let route = sample_route(vec![(0.0, 20.0), (200.0, 120.0)]);
+        // Horizontal dogleg runs (0,20) -> (100,20) -> (100,120) -> (200,120).
+        // Place an intermediate card directly over the vertical crossbar at x=100.
+        let card = LayoutRect {
+            x: 70.0,
+            y: 40.0,
+            width: 60.0,
+            height: 60.0,
+        };
+        let layout = Layout {
+            width: 240.0,
+            height: 160.0,
+            positions: BTreeMap::from([("mid".to_string(), card.clone())]),
+            lanes: vec![route],
+            flow: Flow::Horizontal,
+            view_chips: BTreeMap::new(),
+            drawer_rects: BTreeMap::new(),
+        };
+        assert!(has_animatable_edges(&layout, 1.0));
+        let mut saw_visible = false;
+        let mut saw_occluded = false;
+        for step in 0..40 {
+            let t = step as f64 * 0.15;
+            let dots = edge_dots_at_time(&layout, None, None, 1.0, t);
+            if dots.is_empty() {
+                saw_occluded = true;
+            } else {
+                saw_visible = true;
+                for dot in dots {
+                    let inside = dot.x > card.x + 0.5
+                        && dot.x < card.x + card.width - 0.5
+                        && dot.y > card.y + 0.5
+                        && dot.y < card.y + card.height - 0.5;
+                    assert!(
+                        !inside,
+                        "dot ({}, {}) must be occluded behind intermediate card {card:?}",
+                        dot.x, dot.y
+                    );
+                }
+            }
+        }
+        assert!(
+            saw_visible && saw_occluded,
+            "expected dot to be visible on exposed spans and occluded behind the intermediate card"
+        );
     }
 }

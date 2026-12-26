@@ -247,8 +247,8 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
             ui.label(egui::RichText::new("Protocol canvas").strong());
             ui.label(
         egui::RichText::new(
-            "Show a moving vector field behind the Protocol graph (off when unfocused or under \
-             Reduce motion).",
+            "Show a moving vector field behind the Protocol graph (holds still when unfocused or \
+             under Reduce motion).",
         )
         .color(chrome::colour(sem.text.secondary)),
     );

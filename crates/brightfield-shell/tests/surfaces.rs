@@ -1103,9 +1103,8 @@ impl OverlayCase {
     /// the rect the card was given.
     fn open(&self, mode: Mode) -> OpenOverlay {
         let script = vec![self.opening_keystroke()];
-        let capture_pinned =
-            |state: &str, script: Vec<Vec<egui::Event>>, prepare: Option<fn(&mut MeridianApp)>| {
-                std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
+        let (open, closed) = if let Some(prepare) = self.prepare {
+            let capture = |state: &str, prepare: fn(&mut MeridianApp)| {
                 let boot = self.boot(mode);
                 let size = boot.window_size();
                 let out = scratch(&self.tag(mode, state));
@@ -1117,31 +1116,18 @@ impl OverlayCase {
                         scale: SCALE,
                         size,
                         out: &out,
-                        script,
+                        script: Vec::new(),
                     },
-                    |app| {
-                        // Pin the Protocol canvas flow-dot clock across the open
-                        // and closed captures so scrim verification checks the
-                        // backdrop over the same live dots rather than 1-frame
-                        // clock drift between 1-frame and 2-frame modal openers.
-                        app.set_canvas_motion_time(Some(0.0));
-                        if let Some(p) = prepare {
-                            p(app);
-                        }
-                    },
+                    prepare,
                 )
                 .unwrap_or_else(|e| panic!("capture {}: {e}", self.what));
                 read_rgba(&out)
             };
-        let (open, closed) = if let Some(prepare) = self.prepare {
-            (
-                capture_pinned("open", Vec::new(), Some(prepare)),
-                capture_pinned("closed", Vec::new(), None),
-            )
+            (capture("open", prepare), capture("closed", |_| {}))
         } else if self.protocol {
             (
-                capture_pinned("open", script, None),
-                capture_pinned("closed", Vec::new(), None),
+                protocol_capture(mode, &self.tag(mode, "open"), script),
+                protocol_capture(mode, &self.tag(mode, "closed"), Vec::new()),
             )
         } else {
             (

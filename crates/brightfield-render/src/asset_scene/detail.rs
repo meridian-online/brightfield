@@ -134,6 +134,26 @@ pub fn stage_hulls(
     hulls
 }
 
+/// Inputs to [`render_asset_graph_at_scale_with_background`], bundled into a
+/// struct so the renderer stays free of long positional parameter lists.
+#[derive(Clone, Copy, Debug)]
+pub struct ScaledGraphRender<'a> {
+    /// Laid-out node rectangles and edge lanes.
+    pub layout: &'a Layout,
+    /// Displayed asset graph.
+    pub graph: &'a AssetGraph,
+    /// Per-step status, step marks, picked step, filter matches, and badges.
+    pub marks: &'a GraphMarks<'a>,
+    /// Stage hulls from [`stage_hulls`], read at [`GraphDetail::Stages`].
+    pub hulls: &'a [StageHull],
+    /// Graph scale (`1.0` being full size).
+    pub scale: f32,
+    /// Whether to resolve tokens for dark mode.
+    pub dark: bool,
+    /// Opaque canvas fill or transparent backdrop for an independent layer behind the graph.
+    pub background: CanvasBackground,
+}
+
 /// Draw the graph into `scene` at `scale`, in the drawing
 /// [`GraphDetail::for_scale`] gives it. One scene unit is one point on screen.
 ///
@@ -150,28 +170,33 @@ pub fn render_asset_graph_at_scale(
 ) {
     render_asset_graph_at_scale_with_background(
         scene,
+        &ScaledGraphRender {
+            layout,
+            graph,
+            marks,
+            hulls,
+            scale,
+            dark,
+            background: CanvasBackground::Opaque,
+        },
+    );
+}
+
+/// Draw the graph into `scene` with explicit scale and [`CanvasBackground`]
+/// options.
+pub fn render_asset_graph_at_scale_with_background(
+    scene: &mut Scene,
+    render: &ScaledGraphRender<'_>,
+) {
+    let ScaledGraphRender {
         layout,
         graph,
         marks,
         hulls,
         scale,
         dark,
-        CanvasBackground::Opaque,
-    );
-}
-
-/// Draw the graph into `scene` at `scale` with an explicit [`CanvasBackground`].
-#[allow(clippy::too_many_arguments)]
-pub fn render_asset_graph_at_scale_with_background(
-    scene: &mut Scene,
-    layout: &Layout,
-    graph: &AssetGraph,
-    marks: &GraphMarks<'_>,
-    hulls: &[StageHull],
-    scale: f32,
-    dark: bool,
-    background: CanvasBackground,
-) {
+        background,
+    } = *render;
     let s = f64::from(scale);
     let detail = GraphDetail::for_scale(scale);
     if detail == GraphDetail::Cards {

@@ -7,7 +7,7 @@ use brightfield_protocol::layout::{Flow, Layout, Rect};
 use brightfield_render::asset_scene::detail::{GraphDetail, StageHull};
 use brightfield_render::asset_scene::motion::{
     ambient_field_opacity, ambient_field_segments, edge_dot_radius, edge_dots_at_time,
-    AMBIENT_LINE_WIDTH, AMBIENT_STATIC_TIME_MS,
+    has_animatable_edges, AmbientFieldMode, AMBIENT_LINE_WIDTH, AMBIENT_STATIC_TIME_MS,
 };
 use brightfield_render::asset_scene::AssetInk;
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
@@ -107,21 +107,21 @@ impl Item<ProtocolDoc> for CanvasPane {
         if doc.ambient_field && viewport.width() > 0.0 && viewport.height() > 0.0 {
             let bg_painter = ui.painter().with_clip_rect(viewport);
             bg_painter.rect_filled(viewport, 0.0, peniko_to_color32(palette.canvas, 1.0));
-            let t_ms = if doc.reduce_motion {
-                AMBIENT_STATIC_TIME_MS
-            } else if doc.window_focused {
+            let (t_ms, field_mode) = if doc.reduce_motion {
+                (AMBIENT_STATIC_TIME_MS, AmbientFieldMode::StaticSnapshot)
+            } else if motion_running {
                 let ms = now_secs * 1000.0;
                 doc.ambient_state.last_time_ms = ms;
-                ms
+                (ms, AmbientFieldMode::Animated)
             } else {
-                doc.ambient_state.last_time_ms
+                (doc.ambient_state.last_time_ms, AmbientFieldMode::Frozen)
             };
             let segments = ambient_field_segments(
                 &mut doc.ambient_state,
                 viewport.width(),
                 viewport.height(),
                 t_ms,
-                motion_running,
+                field_mode,
             );
             let stroke = egui::Stroke::new(
                 AMBIENT_LINE_WIDTH,
@@ -162,6 +162,7 @@ impl Item<ProtocolDoc> for CanvasPane {
         let mut stage: Option<StageHull> = None;
         let mut double_clicked = false;
         let mut flow_dots_drawn = 0usize;
+        let mut has_animated_edges = false;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -182,6 +183,7 @@ impl Item<ProtocolDoc> for CanvasPane {
                         .filter_matches
                         .active
                         .then_some(&doc.model.filter_matches);
+                    has_animated_edges = has_animatable_edges(doc.model.layout(), scale);
                     let dots = edge_dots_at_time(
                         doc.model.layout(),
                         doc.model.picked_step(),
@@ -317,8 +319,12 @@ impl Item<ProtocolDoc> for CanvasPane {
         doc.canvas_chips = chips;
         doc.canvas_drawers = drawers;
         doc.last_flow_dots_drawn = flow_dots_drawn;
+        // Gate repaint scheduling on edge eligibility (`has_animated_edges`)
+        // rather than `flow_dots_drawn > 0` so a single-edge or scrolled graph
+        // never permanently stalls when its dot briefly passes through the
+        // `alpha <= 0.01` fade-out dead zone at an edge endpoint.
         doc.last_motion_requested_repaint =
-            motion_running && (doc.ambient_field || flow_dots_drawn > 0);
+            motion_running && (doc.ambient_field || has_animated_edges);
         // A stage's shape has no node of its own to select, so a click on it
         // goes in: full size, at the stage's first node.
         if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {

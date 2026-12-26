@@ -68,31 +68,10 @@ fn capture_at_time(
 fn animating_dots_and_ambient_field_never_re_encodes_node_texture() {
     let mut presents_off = 0u64;
     let mut presents_on = 0u64;
-    let out = scratch("cache_key_invariance");
-    // Drive 6 frames with ambient off, then toggle ambient on via script-free
-    // capture verification using `capture_png_prepared` + direct multi-frame
-    // assertions. Here we verify across two captures and also drive an
-    // offscreen GPU host directly across 10 timestamps.
-    let _ = capture_png_prepared(
-        WindowCapture {
-            boot: edgar_boot(),
-            layout: brightfield_shell::startup::default_layout(),
-            mode: Mode::Light,
-            scale: 1.0,
-            size: (1280.0, 960.0),
-            out: &out,
-            script: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
-        },
-        |app| {
-            app.set_ambient_field(false);
-            app.set_reduce_motion_override(Some(false));
-        },
-    )
-    .expect("capture off");
 
-    // Verify directly with a real GPU `EguiCanvasHost` that `present_count`
-    // stays constant as `time` advances across multiple frames with ambient
-    // off and then with ambient on.
+    // Drive a real GPU `EguiCanvasHost` directly across multiple timestamps
+    // with the ambient field off and then on, asserting `present_count` stays
+    // constant across animation frames.
     let instance = vello::wgpu::Instance::default();
     let adapter = pollster::block_on(
         instance.request_adapter(&vello::wgpu::RequestAdapterOptions::default()),

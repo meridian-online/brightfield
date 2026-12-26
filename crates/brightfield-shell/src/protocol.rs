@@ -2498,15 +2498,18 @@ impl ProtocolDoc {
                 row_counts: Some(&row_counts),
                 warning_badges: Some(&warning_badges),
             };
+            let hulls = self.model.stage_hulls();
             brightfield_render::asset_scene::detail::render_asset_graph_at_scale_with_background(
                 &mut s,
-                self.model.layout(),
-                self.model.displayed_graph(),
-                &graph_marks,
-                &self.model.stage_hulls(),
-                scale,
-                mode.is_dark(),
-                background,
+                &brightfield_render::asset_scene::detail::ScaledGraphRender {
+                    layout: self.model.layout(),
+                    graph: self.model.displayed_graph(),
+                    marks: &graph_marks,
+                    hulls: &hulls,
+                    scale,
+                    dark: mode.is_dark(),
+                    background,
+                },
             );
             let mut scaled = vello::Scene::new();
             scaled.append(&s, Some(kurbo::Affine::scale(f64::from(ppp))));
