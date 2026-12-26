@@ -1809,3 +1809,84 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
         );
     });
 }
+
+/// A toast painted at the bottom-right corner lets pointer clicks pass through
+/// to the control beneath it: clicking on a live toast's drawn text lands on
+/// the underlying Columns row and opens its card while the toast is still
+/// showing.
+#[test]
+fn clicking_a_control_under_a_toast_lands_on_the_control() {
+    let csv =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut win = scenes::Window::open_with_runner(boot, None);
+    // Size the window so the Columns tab in the right rail extends behind the
+    // bottom-right corner where a toast paints.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 530.0));
+    win.settle();
+
+    // Trigger a real confirmation toast through the window.
+    win.choose(brightfield_shell::grid_copy::COPY_ROWS);
+    assert_eq!(
+        win.app.toasts().len(),
+        1,
+        "expected one live toast after copy-rows"
+    );
+
+    let (toast_rect, toast_text) = win
+        .drawn
+        .iter()
+        .find(|(_, text)| text.starts_with("Copied "))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a drawn toast starting with 'Copied '; drew {:?}",
+                win.drawn
+            )
+        });
+
+    let (column, row_rect, overlap) = win
+        .app
+        .column_explorer_drawn()
+        .expect("Columns tab drew in the right rail")
+        .rows
+        .iter()
+        .find_map(|row| {
+            let overlap = row.rect.intersect(toast_rect);
+            (overlap.width() > 2.0 && overlap.height() > 2.0)
+                .then(|| (row.column.clone(), row.rect, overlap))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no Columns row overlapped toast {toast_text:?} at {toast_rect:?}; rows: {:?}",
+                win.app.column_explorer_drawn().map(|d| {
+                    d.rows
+                        .iter()
+                        .map(|r| (&r.column, r.rect))
+                        .collect::<Vec<_>>()
+                })
+            )
+        });
+    assert!(
+        !win.app.column_explorer_state().open.contains(&column),
+        "{column} started open before clicking"
+    );
+
+    let click_at = overlap.center();
+    assert!(
+        toast_rect.contains(click_at) && row_rect.contains(click_at),
+        "click point {click_at:?} must lie inside both toast {toast_rect:?} and row {row_rect:?}"
+    );
+    win.click(click_at);
+
+    assert_eq!(
+        win.app.toasts().len(),
+        1,
+        "the toast must still be alive when the click lands"
+    );
+    assert!(
+        win.app.column_explorer_state().open.contains(&column),
+        "clicking {click_at:?} through toast {toast_text:?} ({toast_rect:?}) did not open \
+         Columns row {column:?} ({row_rect:?})"
+    );
+}
