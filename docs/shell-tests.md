@@ -258,9 +258,9 @@ Things the audit saw and left alone:
 | `shelf_band_marked_dark` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_band_marked_light` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_light_matches_its_baseline` | keep | The set-value dot after "x axis · log" and after "y axis": its size, antialiasing and place on the mono line. |
 | `shelf_band_preview_dark` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_dark_matches_its_baseline` | keep | The same in dark. |
-| `shelf_band_preview_light` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_light_matches_its_baseline` | keep | The open x cell: the bar in its hue along the foot, the previewed name muted, the word "preview". |
+| `shelf_band_preview_light` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_light_matches_its_baseline` | keep | The open x cell: the active tab bar along the foot, the previewed name muted, the word "preview". |
 | `shelf_band_rest_dark` | `shelf_band.rs::the_band_at_rest_dark_matches_its_baseline` | keep | The same in dark. |
-| `shelf_band_rest_light` | `shelf_band.rs::the_band_at_rest_light_matches_its_baseline` | keep | The whole shelf band: four cells tinted in their channel hues, key caps, words, chevrons, dividers. |
+| `shelf_band_rest_light` | `shelf_band.rs::the_band_at_rest_light_matches_its_baseline` | keep | The whole shelf band on the neutral header ground: four cells, key caps, words, chevrons, dividers. |
 | `shelf_fallback_card_dark` | `shelf_fallback.rs::the_card_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_fallback_card_light` | `shelf_fallback.rs::the_card_light_matches_its_baseline` | keep | The floating card hung from the cell: one-pixel rule, hard shadow, the column list with its distribution strips. |
 | `shelf_fallback_settings_card_dark` | `shelf_fallback.rs::the_settings_card_dark_matches_its_baseline` | keep | The same in dark. |
@@ -274,7 +274,7 @@ Things the audit saw and left alone:
 | `shelf_settings_colour_scheme_dark` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_dark_matches_its_baseline` | keep | The same panel in dark. |
 | `shelf_settings_colour_scheme_diverging_strip_dark` | `shelf_settings_colour.rs::colours_scheme_row_diverging_strip_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_settings_colour_scheme_diverging_strip_light` | `shelf_settings_colour.rs::colours_scheme_row_diverging_strip_light_matches_its_baseline` | keep | Scheme row on a diverging scale: the blue-red pair and rdbu ramps, the pair ringed, the value cut to "blue-..." beside auto and the chips. |
-| `shelf_settings_colour_scheme_light` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_light_matches_its_baseline` | keep | Colour's settings panel with the cursor on scheme: the blues ramp, the strip of four gradient ramps and the ring in colour's hue. |
+| `shelf_settings_colour_scheme_light` | `shelf_settings_colour.rs::colours_scheme_row_with_its_strip_light_matches_its_baseline` | keep | Colour's settings panel with the cursor on scheme: the blues ramp, the strip of four gradient ramps and the focus ring. |
 | `shelf_settings_format_custom_file_dark` | `shelf_settings_format.rs::the_format_row_on_a_files_custom_dark_matches_its_baseline` | replaced by assertions, PNG removed | The same in dark. |
 | `shelf_settings_format_custom_file_light` | `shelf_settings_format.rs::the_format_row_on_a_files_custom_light_matches_its_baseline` | replaced by assertions, PNG removed | The format row reading "custom" with the sample "$35,000.00", no chips, and an eight-line foot. |
 | `shelf_settings_format_custom_open_dark` | `shelf_settings_format.rs::the_format_custom_field_open_dark_matches_its_baseline` | replace, kept: the open field's foot sentence is not asserted yet | The same in dark. |

@@ -75,6 +75,7 @@ mod colours_repeat_note;
 mod column_explorer;
 mod column_format;
 mod column_header_band;
+mod column_mark_consistency;
 mod column_record_prune;
 mod columns_order_remembered;
 mod committed_brush_move;

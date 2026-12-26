@@ -14,14 +14,24 @@ Under `ColumnWidths::Natural`, each column sizes to the wider of its header and 
 
 A layout file written when the grid had other layouts still loads: `grid_layout: list`, `charts` or `columns` opens on rows, a saved `grid_scale` is ignored, and a `grid_sort.field` of `median`, `range` or a word this build does not know reads as source order (`docs/column-explorer.md`, "What it replaced").
 
-## Layered column shading
+## Shared column mark and layered shading
 
-Every grid column resolves its colours from `meridian_design`'s `ColumnShading` semantic tokens (`grid_shading.rs`, wired into `data_grid.rs` and `column_header.rs`), clearing 4.5:1 text contrast in both Light and Dark modes with zero raw colour literals:
+Every place a column appears - the grid header band and cells, the Column Explorer rows, card headers and filter bar, the chart shelf band and column list, SQL editors and the statement card, and the grid's `where` / `order by` filter line - resolves its kind, glyph and semantic colours through one shared component (`column_mark.rs`, `ColumnMark` and `ColumnMarkIndex`) over `meridian_design`'s `ColumnKind` and `ColumnShading` tokens, clearing 4.5:1 text contrast in both Light and Dark modes with zero raw colour literals:
 
-- **Storage-type cell ink (`CellInk`)**: numeric columns draw in `numeric_ink`, text and boolean columns in `text_ink`, temporal columns in `temporal_ink`, and untyped or nested columns in neutral `text.primary`. SQL `NULL` renders in muted italic (`CellInk::Muted`), while known literal missing-value tokens (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`) render in monospace `sentinel_ink` inside a rounded `sentinel_fill` pill (`is_known_sentinel`) without changing underlying values.
-- **Resting vertical column washes and top accent rules**: numeric, text and temporal columns carry faint resting vertical background washes (`numeric_wash`, `text_wash`, `temporal_wash`) paired with a 2-point header top accent rule (`numeric_accent`, `text_accent`, `temporal_accent`). Odd (striped) rows flatten a subtle `rows.hover_background` tint over the column wash (`resolve_column_wash_for_row`) so zebra striping stays visible while row selection, hover and cursor row highlights remain intact. Synthetic chrome tables without a storage type (such as the Steps sheet) resolve to `ColumnTypeFamily::Other` and stay neutral.
+- **Four semantic kinds plus neutral (`Option<ColumnKind>`)**:
+  - `Number` (emerald): `representation.numeric.*`, `finance.*`, `measurement.*`, or numeric storage (`INTEGER`, `BIGINT`, `DOUBLE`, `DECIMAL`, etc.).
+  - `Words` (blue): text, boolean, categorical, `UUID`, `ENUM`, or other semantic text labels.
+  - `DateTime` (violet): `datetime.*` FineType labels (even when stored as `VARCHAR`) or temporal storage (`DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`).
+  - `Place` (crimson): unlabelled coordinate pairs detected by `dashboard::coordinate_pair` (`ColumnFacts::coordinate`) and `geography.*` FineType labels (except non-place codes `geohash`, `calling_code`, `hs_code`, and `iso6346`).
+  - `None` (neutral `text.primary`, no resting wash): nested, binary, or synthetic chrome columns (such as the Steps sheet).
+  - Unusable FineType labels (`SemanticType::Unusable`) are ignored and fall back to the storage type for both kind and glyph.
+- **One mark in two shapes**: `MarkShape::Inline` paints `<glyph> <name>` without a pill fill (grid headers, Column Explorer rows and card headers, shelf column list, SQL column completions); `MarkShape::Chip` adds a kind-washed rounded pill (shelf band cells, SQL referenced-column strip, grid filter line at rest, Column Explorer filter bar).
+- **Kind-coloured cell ink (`CellInk`)**: numeric cells draw in `numeric_ink`, text and boolean cells in `text_ink`, temporal cells in `temporal_ink`, place cells in `place_ink`, and neutral columns in `text.primary`. Semantic `Place` and `DateTime` labels upgrade non-null, non-sentinel cell ink to match the column's kind. SQL `NULL` renders in muted italic (`CellInk::Muted`), while known literal missing-value tokens (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`) render in monospace `sentinel_ink` inside a rounded `sentinel_fill` pill (`is_known_sentinel`) without changing underlying values.
+- **Resting vertical column washes and 3-point top accent rules**: `Number`, `Words`, `DateTime`, and `Place` columns carry faint resting vertical background washes (`numeric_wash`, `text_wash`, `temporal_wash`, `place_wash`) paired with a 3-point header top accent rule (`HEADER_BAR_HEIGHT`, using `numeric_accent`, `text_accent`, `temporal_accent`, `place_accent`). Odd (striped) rows flatten a subtle `rows.hover_background` tint over the column wash (`resolve_column_wash_for_row`) so zebra striping stays visible while row selection, hover and cursor row highlights remain intact.
 - **Active role overrides (`ColumnRoleWash`)**: columns targeted by an active grid `where` condition (`Filtered`) or an open operation form (`Source`) override resting washes with `source_wash` and header `source_bar`. Newly derived or transformed columns in a draft operation preview (`Preview`) override resting washes with `preview_wash` and header `preview_bar`.
 - **Invalid cell tints**: cells failing their column's FineType JSON Schema constraint (checked via `CellValidatorCache` only on columns whose profile reports `invalid > 0`, normalising Arrow timestamp spellings to DuckDB's `CAST(... AS VARCHAR)` form and matching string enums case-insensitively, or via `CellText::invalid`) paint `invalid_wash` over their resting wash.
+
+`tests/column_mark_consistency.rs` draws the same table in all five places in Light and Dark mode and holds identical kind, glyph, and colour across a place, a date, a number, words, an unusable label, an unlabelled latitude/longitude pair, and unlabelled `UUID`/`ENUM` columns.
 
 ## The compact band names each type
 
@@ -81,7 +91,7 @@ Every place the window names a column by its type - the compact and full column 
 1. **Paired or marked coordinate** (`ColumnFacts::coordinate`): always `current-location`, whatever the label.
 2. **Catalogue icon override** (`SemanticType::Labelled`): when `SchemaCatalogue::icon(label)` names an icon present in `meridian_egui::icons::Icon::by_name`, that icon wins.
 3. **FineType family table** (`SemanticType::Labelled`): the label's first two dot-separated segments (`domain.family`, covering all 45 families in the vendored taxonomy).
-4. **Storage fallback** (`Unlabelled`, `NotAsked`, `Unanswered`, or `Unusable`, since the generator distrusts unusable labels): numeric -> `hash`, temporal -> `clock`, text -> `letter-case`, boolean -> `toggle-left`, array/list (checked on the raw storage string's trailing `]` before stripping type parameters) and all other types -> `question-mark`.
+4. **Storage fallback** (`Unlabelled`, `NotAsked`, `Unanswered`, or `Unusable`, since the generator distrusts unusable labels): numeric -> `hash`, temporal -> `clock`, text, `UUID`, and `ENUM` -> `letter-case`, boolean -> `toggle-left`, array/list (checked on the raw storage string's trailing `]` before stripping type parameters) and all other types -> `question-mark`.
 
 ## Any table and wide tables
 

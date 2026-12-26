@@ -417,6 +417,12 @@ impl FootState {
         self.asking.as_ref().map(|a| (a.field, a.text.as_str()))
     }
 
+    /// What the band drew on its most recent frame.
+    #[must_use]
+    pub const fn drawn(&self) -> Option<&FootDrawn> {
+        self.drawn.as_ref()
+    }
+
     /// Start editing `field` with `text` in it.
     pub(crate) fn ask(&mut self, field: FootField, text: String) {
         self.begin(field, text, None);
