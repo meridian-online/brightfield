@@ -567,7 +567,7 @@ fn draw_auth_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
                     .show(ui);
             });
             if scope != before_scope {
-                set_auth_str(cx.draft, "scope", scope.trim(), true);
+                set_auth_str(cx.draft, "scope", &scope, true);
                 cx.changed = true;
             }
             draw_auth_group_picker(

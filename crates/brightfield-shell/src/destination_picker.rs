@@ -1023,7 +1023,7 @@ impl DestinationModal {
 
     /// List the folder the address names.
     pub fn browse_remote(&mut self, vault: &CredentialsVault, ctx: &egui::Context) {
-        if is_direct_remote_address(&self.remote.address) {
+        if self.allow_file_servers && is_direct_remote_address(&self.remote.address) {
             self.remote.forget_listing();
             self.remote.failure = Some((DIRECT_URI_ONLY.to_string(), String::new()));
             return;
@@ -1065,7 +1065,7 @@ impl DestinationModal {
         if self.layer == StorageLayer::Remote
             && on_address
             && !self.names_whole_file()
-            && !is_direct_remote_address(&self.remote.address)
+            && !(self.allow_file_servers && is_direct_remote_address(&self.remote.address))
         {
             "browse"
         } else {
@@ -1345,7 +1345,7 @@ impl DestinationModal {
                 },
             );
             let typed = text_field(ui, remote_name_id(), &mut self.remote.name);
-            enter = entered(ui, &typed);
+            enter |= entered(ui, &typed);
         }
         if let Ok(address) = compose_remote_with(
             self.remote.service,
@@ -1674,11 +1674,10 @@ pub fn operator_remote_field(
     note(ui, key);
     let id = crate::operator_form::field_id(key);
     if text_field(ui, id, &mut text).changed() {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if text.trim().is_empty() {
             cx.draft.with.remove(key);
         } else {
-            cx.draft.with.insert(key.to_string(), trimmed.into());
+            cx.draft.with.insert(key.to_string(), text.into());
         }
         cx.changed = true;
     }

@@ -236,14 +236,12 @@ fn draw_body_file_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
         }
     }
     if text != before {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if text.trim().is_empty() {
             cx.draft.with.remove("body_file");
         } else {
-            cx.draft.with.insert(
-                "body_file".to_string(),
-                serde_json::Value::String(trimmed.to_string()),
-            );
+            cx.draft
+                .with
+                .insert("body_file".to_string(), serde_json::Value::String(text));
             // Enforce x-at-most-one-of with `body`.
             cx.draft.with.remove("body");
         }

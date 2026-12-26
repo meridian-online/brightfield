@@ -475,6 +475,8 @@ pub struct MakingOperator {
     pub number_buffers: BTreeMap<String, String>,
     /// Ordered key-value rows for string-map fields, keyed by path.
     pub map_rows: BTreeMap<String, Vec<(String, String)>>,
+    /// Persistent per-row UI buffer for `headers_env` widgets.
+    pub headers_env_rows: Option<Vec<operator_ui::web_creds::HeaderEnvRow>>,
     /// Client-side parse errors (invalid YAML, non-mapping YAML, invalid number,
     /// duplicate/empty map keys), keyed by `"with.<path>"`.
     pub parse_errors: BTreeMap<String, String>,
@@ -555,6 +557,7 @@ impl MakingOperator {
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
             map_rows: BTreeMap::new(),
+            headers_env_rows: None,
             parse_errors: BTreeMap::new(),
             check: Err("not validated yet".to_string()),
             optional_expanded: false,
@@ -598,12 +601,28 @@ impl MakingOperator {
         making
     }
 
+    /// Update any `follow` target and auto-derived `draft.step_name` from the
+    /// slot's `name_rule` when the analyst has not edited or locked the name.
+    fn refresh_derived_names(&mut self) {
+        self.apply_follow();
+        if !self.step_name_locked() && !self.step_name_edited {
+            if let Some(slot) = self.slot {
+                let proposed = (slot.name_rule)(&self.draft);
+                if !proposed.is_empty() {
+                    self.draft.step_name =
+                        operator_ui::unique_step_name(&proposed, &self.existing_step_names);
+                }
+            }
+        }
+    }
+
     /// Set the top-level field `key` to the destination `path` the Destination
-    /// modal gave, and check the form again.
+    /// modal gave, refresh derived names, and check the form again.
     pub fn take_destination(&mut self, key: &str, path: &str) {
         self.draft
             .with
             .insert(key.to_string(), serde_json::Value::String(path.to_string()));
+        self.refresh_derived_names();
         self.event = OperatorFormEvent::Changed;
         self.revalidate();
     }
@@ -611,7 +630,10 @@ impl MakingOperator {
     /// Apply a remote destination chosen in the Destination modal: writes
     /// `chosen.path` into `key`, wires `with.credential` and staged
     /// `secret_picks` when `chosen.credential` names a saved credential group,
-    /// and revalidates. Reads only vault metadata, never Keychain values.
+    /// clears stale credentials when "No saved credentials" is chosen or the
+    /// scheme changes incompatibly, refreshes derived names, and revalidates.
+    /// Reads vault metadata without reading Keychain values
+    /// (`take_remote_destination_clears_stale_credentials_and_refreshes_step_name`).
     pub fn take_remote_destination(
         &mut self,
         key: &str,
@@ -622,10 +644,8 @@ impl MakingOperator {
             key.to_string(),
             serde_json::Value::String(chosen.path.clone()),
         );
-        if let (Some(entry_id), Some(service)) = (
-            chosen.credential.as_deref(),
-            crate::destination_picker::RemoteService::of_address(&chosen.path),
-        ) {
+        let remote_service = crate::destination_picker::RemoteService::of_address(&chosen.path);
+        if let (Some(entry_id), Some(service)) = (chosen.credential.as_deref(), remote_service) {
             if let Some(entry) = vault.entry(entry_id) {
                 if let crate::secrets::CredentialKind::Group { template, slots } = &entry.kind {
                     let group = operator_ui::GroupCandidate {
@@ -642,7 +662,24 @@ impl MakingOperator {
                     );
                 }
             }
+        } else {
+            let allow_http = self.draft.op_name == "opendal_fetch";
+            let scheme_kind =
+                operator_ui::web_creds::scheme_to_credential_type(&chosen.path, allow_http);
+            let existing_kind = self
+                .draft
+                .with
+                .get("credential")
+                .and_then(|c| c.get("type"))
+                .and_then(serde_json::Value::as_str);
+            let mismatch = existing_kind.is_some() && existing_kind != scheme_kind;
+            if remote_service.is_some() || mismatch {
+                self.draft.with.remove("credential");
+                self.secret_picks
+                    .retain(|k, _| !k.starts_with("credential.env."));
+            }
         }
+        self.refresh_derived_names();
         self.event = OperatorFormEvent::Changed;
         self.revalidate();
     }
@@ -1555,16 +1592,7 @@ pub fn draw_operator_form(
     }
 
     if changed {
-        making.apply_follow();
-        if !making.step_name_locked() && !making.step_name_edited {
-            if let Some(slot) = making.slot {
-                let proposed = (slot.name_rule)(&making.draft);
-                if !proposed.is_empty() {
-                    making.draft.step_name =
-                        operator_ui::unique_step_name(&proposed, &making.existing_step_names);
-                }
-            }
-        }
+        making.refresh_derived_names();
         making.revalidate();
     }
 
@@ -1710,6 +1738,8 @@ fn draw_top_level_field(
             picker_action: &mut making.picker_action,
             destination_ask: &mut making.destination_ask,
             multiline_ids: &mut making.multiline_ids,
+            headers_env_rows: &mut making.headers_env_rows,
+            parse_errors: &mut making.parse_errors,
             refused: None,
             changed: false,
             mode: style.mode,

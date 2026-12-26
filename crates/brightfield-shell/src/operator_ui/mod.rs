@@ -184,6 +184,11 @@ pub struct OperatorFieldCx<'a> {
     /// Widget IDs of multiline textareas rendered by this widget, so keyboard
     /// routing lets bare `Enter` insert newlines while focused.
     pub multiline_ids: &'a mut Vec<egui::Id>,
+    /// Persistent per-row buffer for `headers_env` editors so blank or
+    /// duplicate header names stay visible with a fault instead of being dropped.
+    pub headers_env_rows: &'a mut Option<Vec<web_creds::HeaderEnvRow>>,
+    /// Client-side parse errors owned by the form, keyed by `"with.<path>"`.
+    pub parse_errors: &'a mut BTreeMap<String, String>,
     /// Why the widget will not let the form keep its value, when it will not
     /// (`an_operators_destination_is_browsed_for_and_stays_on_this_computer`).
     pub refused: Option<&'static str>,

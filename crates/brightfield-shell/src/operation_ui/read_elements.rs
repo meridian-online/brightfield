@@ -236,32 +236,32 @@ fn draw_namespaces_editor(ui: &mut egui::Ui, cx: &FormCx<'_>, draft: &mut Draft)
                                     .font(font.clone())
                                     .text_color(primary)
                                     .hint_text("prefix")
-                                    .desired_width(60.0),
+                                    .desired_width(84.0),
                             )
                             .changed()
                         {
                             entry.prefix = prefix;
                             changed = true;
                         }
-                        let mut uri = entry.uri.clone();
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut uri)
-                                    .id(egui::Id::new(format!("read-elements-ns-uri-{idx}")))
-                                    .font(font.clone())
-                                    .text_color(primary)
-                                    .hint_text("https://example.org/ns")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
-                            entry.uri = uri;
-                            changed = true;
-                        }
                         if ui.small_button("\u{00d7}").clicked() {
                             remove_at = Some(idx);
                         }
                     });
+                    let mut uri = entry.uri.clone();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut uri)
+                                .id(egui::Id::new(format!("read-elements-ns-uri-{idx}")))
+                                .font(font.clone())
+                                .text_color(primary)
+                                .hint_text("https://example.org/ns")
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        entry.uri = uri;
+                        changed = true;
+                    }
                     ui.add_space(spacing::SPACE_1);
                 }
             });

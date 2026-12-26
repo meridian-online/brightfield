@@ -537,12 +537,21 @@ pub fn draw_single_secret_chips(
     (chosen, action)
 }
 
-#[derive(Clone, Debug)]
-struct HeaderEnvRow {
-    header: String,
-    env: String,
-    prefix: String,
-    suffix: Option<String>,
+/// One buffered row in a `headers_env` editor, kept with a stable `id` so
+/// clearing, renaming, or duplicating a header name stays visible with an
+/// inline fault rather than dropping focus or overwriting another row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderEnvRow {
+    /// Stable widget ID counter for this row while the form stays open.
+    pub id: u64,
+    /// HTTP header name (for example `"Authorization"` or `"X-API-Key"`).
+    pub header: String,
+    /// Logical environment-variable name holding the secret.
+    pub env: String,
+    /// Optional prefix prepended to the resolved secret (for example `"Bearer "`).
+    pub prefix: String,
+    /// Optional suffix preserved from saved steps.
+    pub suffix: Option<String>,
 }
 
 fn read_headers_env_rows(draft: &OperatorDraft) -> Vec<HeaderEnvRow> {
@@ -554,14 +563,17 @@ fn read_headers_env_rows(draft: &OperatorDraft) -> Vec<HeaderEnvRow> {
         return Vec::new();
     };
     obj.iter()
-        .map(|(header, val)| match val {
+        .enumerate()
+        .map(|(idx, (header, val))| match val {
             serde_json::Value::String(env) => HeaderEnvRow {
+                id: (idx as u64) + 1,
                 header: header.clone(),
                 env: env.clone(),
                 prefix: String::new(),
                 suffix: None,
             },
             serde_json::Value::Object(map) => HeaderEnvRow {
+                id: (idx as u64) + 1,
                 header: header.clone(),
                 env: map
                     .get("env")
@@ -579,6 +591,7 @@ fn read_headers_env_rows(draft: &OperatorDraft) -> Vec<HeaderEnvRow> {
                     .map(str::to_string),
             },
             _ => HeaderEnvRow {
+                id: (idx as u64) + 1,
                 header: header.clone(),
                 env: String::new(),
                 prefix: String::new(),
@@ -588,14 +601,38 @@ fn read_headers_env_rows(draft: &OperatorDraft) -> Vec<HeaderEnvRow> {
         .collect()
 }
 
-fn write_headers_env_rows(draft: &mut OperatorDraft, rows: &[HeaderEnvRow]) {
+/// Synchronise buffered `headers_env` rows into `draft.with["headers_env"]`
+/// and `parse_errors["with.headers_env"]`, preserving blank or duplicate rows
+/// in the buffer with an inline fault rather than dropping or clobbering them
+/// (`headers_env_buffer_preserves_blank_and_duplicate_rows_with_fault`).
+pub fn sync_headers_env_rows(
+    draft: &mut OperatorDraft,
+    parse_errors: &mut BTreeMap<String, String>,
+    rows: &[HeaderEnvRow],
+) {
     if rows.is_empty() {
         draft.with.remove("headers_env");
+        parse_errors.remove("with.headers_env");
         return;
     }
+
+    let mut seen_lower = BTreeSet::new();
     let mut map = serde_json::Map::new();
+    let mut fault: Option<String> = None;
+
     for row in rows {
-        if row.header.trim().is_empty() {
+        let header = row.header.trim();
+        if header.is_empty() {
+            if fault.is_none() {
+                fault = Some("Name every secret header or remove blank rows.".to_string());
+            }
+            continue;
+        }
+        let lower = header.to_ascii_lowercase();
+        if !seen_lower.insert(lower) {
+            if fault.is_none() {
+                fault = Some(format!("Duplicate secret header `{header}`."));
+            }
             continue;
         }
         let value = if row.prefix.is_empty() && row.suffix.is_none() {
@@ -622,14 +659,29 @@ fn write_headers_env_rows(draft: &mut OperatorDraft, rows: &[HeaderEnvRow]) {
             }
             serde_json::Value::Object(obj)
         };
-        map.insert(row.header.clone(), value);
+        map.insert(header.to_string(), value);
     }
+
+    if let Some(msg) = fault {
+        parse_errors.insert("with.headers_env".to_string(), msg);
+    } else {
+        parse_errors.remove("with.headers_env");
+    }
+
     if map.is_empty() {
         draft.with.remove("headers_env");
     } else {
         draft
             .with
             .insert("headers_env".to_string(), serde_json::Value::Object(map));
+    }
+}
+
+fn default_env_for_header(header: &str) -> &'static str {
+    if header.trim().eq_ignore_ascii_case("Authorization") {
+        "API_TOKEN"
+    } else {
+        "API_KEY"
     }
 }
 
@@ -657,7 +709,10 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
         .color(muted),
     );
 
-    let mut rows = read_headers_env_rows(cx.draft);
+    let mut rows = cx
+        .headers_env_rows
+        .take()
+        .unwrap_or_else(|| read_headers_env_rows(cx.draft));
     let mut mutated = false;
     let mut remove_idx: Option<usize> = None;
     let mut secret_pick_updates: Vec<(String, SecretPick)> = Vec::new();
@@ -671,44 +726,31 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for (idx, row) in rows.iter_mut().enumerate() {
-                    let pick_key = format!("headers_env.{}", row.header);
+                    let row_id = row.id;
+                    let pick_key = format!("headers_env.{}", row.header.trim());
+                    let default_env = default_env_for_header(&row.header);
+
+                    // Line 1: header name + remove button sized from available width.
+                    let header_w = (ui.available_width() - spacing::SPACE_6).max(80.0);
                     ui.horizontal(|ui| {
                         let before_h = row.header.clone();
                         egui::TextEdit::singleline(&mut row.header)
-                            .id(field_id(&format!("headers_env[{idx}].header")))
+                            .id(field_id(&format!("headers_env[{row_id}].header")))
                             .font(code_font.clone())
                             .text_color(primary)
                             .hint_text("Authorization")
-                            .desired_width(112.0)
+                            .desired_width(header_w)
                             .show(ui);
                         if row.header != before_h {
                             mutated = true;
-                            secret_pick_removals.push(format!("headers_env.{before_h}"));
-                        }
-
-                        let before_e = row.env.clone();
-                        egui::TextEdit::singleline(&mut row.env)
-                            .id(field_id(&format!("headers_env[{idx}].env")))
-                            .font(code_font.clone())
-                            .text_color(primary)
-                            .hint_text("API_TOKEN")
-                            .desired_width(116.0)
-                            .show(ui);
-                        if row.env != before_e {
-                            mutated = true;
-                            secret_pick_removals.push(pick_key.clone());
-                        }
-
-                        let before_p = row.prefix.clone();
-                        egui::TextEdit::singleline(&mut row.prefix)
-                            .id(field_id(&format!("headers_env[{idx}].prefix")))
-                            .font(code_font.clone())
-                            .text_color(primary)
-                            .hint_text("prefix (e.g. Bearer )")
-                            .desired_width(104.0)
-                            .show(ui);
-                        if row.prefix != before_p {
-                            mutated = true;
+                            let old_key = format!("headers_env.{}", before_h.trim());
+                            let new_key = format!("headers_env.{}", row.header.trim());
+                            if let Some(existing) = cx.secret_picks.get(&old_key).cloned() {
+                                secret_pick_removals.push(old_key);
+                                if !row.header.trim().is_empty() {
+                                    secret_pick_updates.push((new_key, existing));
+                                }
+                            }
                         }
 
                         if ui.small_button("\u{00d7}").clicked() {
@@ -717,25 +759,57 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
                         }
                     });
 
-                    draw_env_binding_status(ui, cx, &pick_key, &row.env);
+                    // Line 2: env var name + optional prefix, split proportionally to fit rail width.
+                    let half_w = ((ui.available_width() - spacing::SPACE_2) * 0.5).max(60.0);
+                    ui.horizontal(|ui| {
+                        let before_e = row.env.clone();
+                        egui::TextEdit::singleline(&mut row.env)
+                            .id(field_id(&format!("headers_env[{row_id}].env")))
+                            .font(code_font.clone())
+                            .text_color(primary)
+                            .hint_text(default_env)
+                            .desired_width(half_w)
+                            .show(ui);
+                        if row.env != before_e {
+                            mutated = true;
+                            secret_pick_removals.push(pick_key.clone());
+                        }
+
+                        let before_p = row.prefix.clone();
+                        egui::TextEdit::singleline(&mut row.prefix)
+                            .id(field_id(&format!("headers_env[{row_id}].prefix")))
+                            .font(code_font.clone())
+                            .text_color(primary)
+                            .hint_text("prefix (e.g. Bearer )")
+                            .desired_width(half_w)
+                            .show(ui);
+                        if row.prefix != before_p {
+                            mutated = true;
+                        }
+                    });
+
+                    let current_pick_key = format!("headers_env.{}", row.header.trim());
+                    draw_env_binding_status(ui, cx, &current_pick_key, &row.env);
                     let (chosen, action) = draw_single_secret_chips(
                         ui,
                         cx,
-                        &format!("headers-env-chips-{idx}"),
-                        &pick_key,
+                        &format!("headers-env-chips-{row_id}"),
+                        &current_pick_key,
                         &row.env,
-                        "API_TOKEN",
+                        default_env,
                     );
                     if let Some((env_var, entry_id)) = chosen {
                         row.env = env_var.clone();
-                        secret_pick_updates.push((
-                            format!("headers_env.{}", row.header),
-                            SecretPick {
-                                env_var,
-                                entry_id,
-                                slot: None,
-                            },
-                        ));
+                        if !row.header.trim().is_empty() {
+                            secret_pick_updates.push((
+                                current_pick_key,
+                                SecretPick {
+                                    env_var,
+                                    entry_id,
+                                    slot: None,
+                                },
+                            ));
+                        }
                         mutated = true;
                     }
                     if action.is_some() {
@@ -759,9 +833,10 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
     )
     .clicked
     {
+        let next_id = rows.iter().map(|r| r.id).max().unwrap_or(0) + 1;
         let next_header = if rows
             .iter()
-            .any(|r| r.header.eq_ignore_ascii_case("Authorization"))
+            .any(|r| r.header.trim().eq_ignore_ascii_case("Authorization"))
         {
             format!("X-Api-Key-{}", rows.len() + 1)
         } else {
@@ -773,6 +848,7 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
             ("API_KEY".to_string(), String::new())
         };
         rows.push(HeaderEnvRow {
+            id: next_id,
             header: next_header,
             env,
             prefix,
@@ -791,12 +867,45 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
         *cx.picker_action = Some(action);
     }
     if mutated {
-        write_headers_env_rows(cx.draft, &rows);
+        sync_headers_env_rows(cx.draft, cx.parse_errors, &rows);
         cx.changed = true;
     }
+    *cx.headers_env_rows = Some(rows);
 
     for (_, msg) in &cx.nested_faults {
         ui.label(egui::RichText::new(msg).font(font.clone()).color(critical));
+    }
+}
+
+/// Set or clear one slot inside `draft.with["credential"]["env"]`, creating
+/// the `"env"` map on demand when a saved step held only non-secret settings
+/// (`set_store_credential_env_slot_creates_missing_env_map`).
+pub fn set_store_credential_env_slot(draft: &mut OperatorDraft, slot: &str, value: &str) {
+    let Some(cred_obj) = draft
+        .with
+        .get_mut("credential")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        if let Some(env_obj) = cred_obj
+            .get_mut("env")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            env_obj.remove(slot);
+        }
+    } else {
+        let env_obj = cred_obj
+            .entry("env".to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(map) = env_obj.as_object_mut() {
+            map.insert(
+                slot.to_string(),
+                serde_json::Value::String(trimmed.to_string()),
+            );
+        }
     }
 }
 
@@ -1084,22 +1193,7 @@ pub fn draw_store_credential_widget(
                     .show(ui);
             });
             if env_text != before {
-                if let Some(env_obj) = cx
-                    .draft
-                    .with
-                    .get_mut("credential")
-                    .and_then(|c| c.get_mut("env"))
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    if env_text.trim().is_empty() {
-                        env_obj.remove(slot);
-                    } else {
-                        env_obj.insert(
-                            slot.to_string(),
-                            serde_json::Value::String(env_text.trim().to_string()),
-                        );
-                    }
-                }
+                set_store_credential_env_slot(cx.draft, slot, &env_text);
                 if cx
                     .secret_picks
                     .get(&pick_key)
@@ -1317,7 +1411,6 @@ mod tests {
     fn making_operator_sync_vault_retains_group_picks_and_reads_zero_keychain_values() {
         use std::sync::Arc;
 
-        use crate::operation::OperatorDescription;
         use crate::operator_form::{MakingOperator, OperatorFormInit, OperatorFormMode};
         use crate::secrets::{CredentialsVault, MemorySecretStore};
 
@@ -1334,7 +1427,7 @@ mod tests {
             .expect("add group");
         store.reset_get_count();
 
-        let desc = OperatorDescription {
+        let desc = crate::operation::OperatorDescription {
             long_name: "opendal_fetch".to_string(),
             kind: "operator".to_string(),
             stage: "connect".to_string(),
@@ -1399,5 +1492,177 @@ mod tests {
                 slot: Some("key_id".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn headers_env_buffer_preserves_blank_and_duplicate_rows_with_fault() {
+        let mut draft = OperatorDraft::empty("http_fetch", "http_fetch@1");
+        let mut parse_errors = BTreeMap::new();
+        let rows = vec![
+            HeaderEnvRow {
+                id: 1,
+                header: String::new(),
+                env: "API_TOKEN".to_string(),
+                prefix: "Bearer ".to_string(),
+                suffix: None,
+            },
+            HeaderEnvRow {
+                id: 2,
+                header: "X-Key".to_string(),
+                env: "KEY_ONE".to_string(),
+                prefix: String::new(),
+                suffix: None,
+            },
+        ];
+        sync_headers_env_rows(&mut draft, &mut parse_errors, &rows);
+        assert!(parse_errors.contains_key("with.headers_env"));
+        assert_eq!(
+            draft
+                .with
+                .get("headers_env")
+                .and_then(|h| h.get("X-Key"))
+                .and_then(serde_json::Value::as_str),
+            Some("KEY_ONE")
+        );
+
+        let dup_rows = vec![
+            HeaderEnvRow {
+                id: 1,
+                header: "X-Key".to_string(),
+                env: "KEY_ONE".to_string(),
+                prefix: String::new(),
+                suffix: None,
+            },
+            HeaderEnvRow {
+                id: 2,
+                header: "x-key".to_string(),
+                env: "KEY_TWO".to_string(),
+                prefix: String::new(),
+                suffix: None,
+            },
+        ];
+        sync_headers_env_rows(&mut draft, &mut parse_errors, &dup_rows);
+        assert!(parse_errors
+            .get("with.headers_env")
+            .is_some_and(|m| m.contains("Duplicate")));
+
+        assert_eq!(default_env_for_header("Authorization"), "API_TOKEN");
+        assert_eq!(default_env_for_header("X-Api-Key-2"), "API_KEY");
+    }
+
+    #[test]
+    fn set_store_credential_env_slot_creates_missing_env_map() {
+        let mut draft = OperatorDraft::empty("opendal_fetch", "opendal_fetch@1");
+        draft.with.insert(
+            "credential".to_string(),
+            serde_json::json!({ "type": "s3", "region": "ap-southeast-2" }),
+        );
+        set_store_credential_env_slot(&mut draft, "key_id", "MY_S3_KEY");
+        assert_eq!(
+            draft
+                .with
+                .get("credential")
+                .and_then(|c| c.get("env"))
+                .and_then(|e| e.get("key_id"))
+                .and_then(serde_json::Value::as_str),
+            Some("MY_S3_KEY")
+        );
+        assert_eq!(
+            draft
+                .with
+                .get("credential")
+                .and_then(|c| c.get("region"))
+                .and_then(serde_json::Value::as_str),
+            Some("ap-southeast-2")
+        );
+    }
+
+    #[test]
+    fn take_remote_destination_clears_stale_credentials_and_refreshes_step_name() {
+        use crate::operator_form::{MakingOperator, OperatorFormInit, OperatorFormMode};
+        use crate::secrets::{CredentialsVault, MemorySecretStore};
+        use std::sync::Arc;
+
+        let store = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::in_memory(store);
+        let entry = vault
+            .add_group(
+                "Prod S3",
+                GroupTemplate::S3R2,
+                &BTreeMap::from([
+                    ("key_id".to_string(), "AKIA".to_string()),
+                    ("secret".to_string(), "SEC".to_string()),
+                ]),
+            )
+            .expect("add group");
+
+        let slot = crate::operator_ui::opendal_fetch::slot().expect("opendal_fetch slot");
+        let desc = crate::operation::OperatorDescription {
+            long_name: "opendal_fetch".to_string(),
+            kind: "operator".to_string(),
+            stage: "connect".to_string(),
+            version: "1".to_string(),
+            title: "Fetch from a store or file server".to_string(),
+            sentence: String::new(),
+            aliases: Vec::new(),
+            summary: String::new(),
+            example: String::new(),
+            reads: Vec::new(),
+            writes: Vec::new(),
+            with_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "credential": { "type": "object" }
+                },
+                "required": ["from", "to"]
+            }),
+            wraps: Vec::new(),
+        };
+        let mut draft = OperatorDraft::empty("opendal_fetch", "opendal_fetch@1");
+        draft.step_name = "fetch_store".to_string();
+        draft
+            .with
+            .insert("to".to_string(), serde_json::json!("raw/fetched"));
+
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(slot),
+            description: desc,
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        });
+
+        making.take_remote_destination(
+            "from",
+            &crate::destination_picker::ChosenDestination {
+                path: "s3://bucket/raw/orders.parquet".to_string(),
+                credential: Some(entry.id.clone()),
+            },
+            &vault,
+        );
+        assert_eq!(making.draft.step_name, "fetch_orders");
+        assert!(making.draft.with.contains_key("credential"));
+        assert_eq!(making.secret_picks.len(), 2);
+
+        // Choosing "No saved credentials" clears the previous credential block and picks.
+        making.take_remote_destination(
+            "from",
+            &crate::destination_picker::ChosenDestination {
+                path: "s3://bucket/raw/prices.parquet".to_string(),
+                credential: None,
+            },
+            &vault,
+        );
+        assert_eq!(making.draft.step_name, "fetch_prices");
+        assert!(!making.draft.with.contains_key("credential"));
+        assert!(making.secret_picks.is_empty());
     }
 }

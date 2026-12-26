@@ -91,14 +91,12 @@ fn draw_from_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) {
         .desired_width(f32::INFINITY)
         .show(ui);
     if text != before {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if text.trim().is_empty() {
             cx.draft.with.remove("from");
         } else {
-            cx.draft.with.insert(
-                "from".to_string(),
-                serde_json::Value::String(trimmed.to_string()),
-            );
+            cx.draft
+                .with
+                .insert("from".to_string(), serde_json::Value::String(text));
         }
         cx.changed = true;
     }
