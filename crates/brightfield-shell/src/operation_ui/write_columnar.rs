@@ -102,7 +102,8 @@ fn format_note(format: &str) -> &'static str {
 }
 
 /// Switch `format`, clearing `partition_by` off `delta` and updating `path`
-/// only when it still holds one of the auto-generated default destinations.
+/// only when it still holds one of the auto-generated default destinations
+/// (`set_format_clears_partition_by_off_delta_and_updates_auto_default_paths_only`).
 fn set_format(draft: &mut Draft, table: Option<&str>, next: &'static str) {
     draft.set("format", next.to_string());
     if next != "delta" {
