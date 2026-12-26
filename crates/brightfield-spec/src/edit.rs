@@ -108,9 +108,11 @@ pub enum ChartEdit {
     /// Put `mark` into the focused plot so it is the plot's mark at
     /// `mark_ordinal`, ahead of the mark that held that ordinal, or at the end
     /// of the plot's items when the ordinal is the mark count (after any
-    /// existing brush or other interactor, so an appended layer never redirects
-    /// an earlier interactor onto the new layer's columns). Count-CHANGING. The
-    /// edit that puts back a mark [`ChartEdit::RemoveMark`] took out.
+    /// existing brush or other interactor, so an appended layer leaves earlier
+    /// interactors on their marks:
+    /// `appending_a_mark_leaves_an_existing_brush_on_the_earlier_mark`).
+    /// Count-CHANGING. The edit that puts back a mark [`ChartEdit::RemoveMark`]
+    /// took out.
     InsertMark {
         /// Plot-node path of the focused plot.
         plot: ComponentPath,
