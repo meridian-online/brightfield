@@ -1091,6 +1091,7 @@ pub(super) fn compose_from_results(
                     bottom: 4.0,
                     left: 4.0,
                 }
+                .fit_in(rect.width, rect.height, 0.0, 0.0)
             } else {
                 sample_band_margins(
                     {
@@ -1110,8 +1111,8 @@ pub(super) fn compose_from_results(
                     base_bottom_floor,
                 )
             };
-            let base_layout =
-                ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
+            let mut base_layout = ChartLayout::with_margins(rect.width, rect.height, base_margins);
+            base_layout.insets = insets.fit_in(base_layout.plot_width(), base_layout.plot_height());
             for d in &mut chart_data {
                 d.layout = base_layout;
             }
@@ -1156,8 +1157,9 @@ pub(super) fn compose_from_results(
             let layout = if pre_pinned.is_some() || !untitled_fixed {
                 base_layout
             } else {
-                let grown_layout =
-                    ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+                let mut grown_layout = ChartLayout::with_margins(rect.width, rect.height, margins);
+                grown_layout.insets =
+                    insets.fit_in(grown_layout.plot_width(), grown_layout.plot_height());
                 for d in &mut chart_data {
                     d.layout = grown_layout;
                 }

@@ -3931,4 +3931,136 @@ mod tests {
             "fixture check: some height crowds each scale's labels, got {thinned:?}"
         );
     }
+
+    /// **A tile narrower than its horizontal margins keeps its axis line,
+    /// tick marks, target rect, and any drawn labels inside `[0, width]` and
+    /// never draws the axis line right to left.**
+    #[test]
+    fn a_tile_narrower_than_its_horizontal_margins_keeps_axis_and_ticks_inside_itself() {
+        let cases = [
+            (
+                "60+20 margins in 44.84pt tile",
+                ChartLayout::with_margins(
+                    44.84,
+                    300.0,
+                    Margins {
+                        left: 60.0,
+                        right: 20.0,
+                        ..Margins::default()
+                    },
+                ),
+            ),
+            (
+                "default 40+20 margins in 45pt tile",
+                ChartLayout::new(45.0, 300.0),
+            ),
+            (
+                "insets wider than plot width in 64pt tile",
+                ChartLayout::with_margins_and_insets(
+                    64.0,
+                    300.0,
+                    Margins::default(),
+                    Insets {
+                        left: 10.0,
+                        right: 10.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    },
+                ),
+            ),
+        ];
+
+        for (label, layout) in cases {
+            let (rx0, rx1) = layout.x_range();
+            assert!(
+                0.0 <= rx0 && rx0 <= rx1 && rx1 <= layout.width,
+                "{label}: x_range ({rx0}, {rx1}) inverted or outside [0, {}]",
+                layout.width
+            );
+
+            let scale = fixture_day_scale(&layout);
+            let ticks = compute_ticks(&scale, 5);
+            assert_eq!(ticks.len(), FIXTURE_DAYS.len(), "{label}: six day ticks");
+            for tick in &ticks {
+                assert!(
+                    0.0 <= tick.position && tick.position <= layout.width,
+                    "{label}: tick {:?} at {} fell outside [0, {}]",
+                    tick.label,
+                    tick.position,
+                    layout.width
+                );
+            }
+
+            let mut scene = Scene::new();
+            let targets = render_x_axis(&mut scene, &layout, &ticks, None, ChartInk::LIGHT);
+
+            assert!(
+                0.0 <= targets.line.x0
+                    && targets.line.x0 <= targets.line.x1
+                    && targets.line.x1 <= layout.width,
+                "{label}: AxisTargets::line {:?} inverted or outside [0, {}]",
+                targets.line,
+                layout.width
+            );
+            if let Some(labels_rect) = targets.labels {
+                assert!(
+                    labels_rect.x0 >= -0.01 && labels_rect.x1 <= layout.width + 0.01,
+                    "{label}: drawn tick labels {labels_rect:?} left [0, {}]",
+                    layout.width
+                );
+            }
+
+            // Decode every encoded stroked path point from vello's path stream.
+            // Measure how many points vello spends on a single stroked line
+            // rather than assuming 2 (vello emits 4 points per stroked segment
+            // and elides zero-length lines).
+            let mut probe = Scene::new();
+            probe.stroke(
+                &kurbo::Stroke::new(1.0),
+                Affine::IDENTITY,
+                ChartInk::LIGHT.axis,
+                None,
+                &Line::new(Point::new(0.0, 0.0), Point::new(10.0, 0.0)),
+            );
+            let points_per_line = probe.encoding().path_data.len() / 2;
+            assert!(points_per_line >= 2, "fixture check: stroked line points");
+
+            let points: Vec<(f64, f64)> = scene
+                .encoding()
+                .path_data
+                .chunks_exact(2)
+                .map(|pair| {
+                    (
+                        f64::from(f32::from_bits(pair[0])),
+                        f64::from(f32::from_bits(pair[1])),
+                    )
+                })
+                .collect();
+            let expected_lines = usize::from(layout.plot_width() > 0.0) + ticks.len();
+            assert_eq!(
+                points.len(),
+                expected_lines * points_per_line,
+                "{label}: expected {expected_lines} stroked line(s) ({} points), got {} points",
+                expected_lines * points_per_line,
+                points.len()
+            );
+
+            if layout.plot_width() > 0.0 {
+                let axis_pts = &points[..points_per_line];
+                assert!(
+                    axis_pts[0].0 <= axis_pts[1].0 + 1e-4,
+                    "{label}: axis line ran right to left ({:?} -> {:?})",
+                    axis_pts[0],
+                    axis_pts[1]
+                );
+            }
+            for &(x, _) in &points {
+                assert!(
+                    x >= -1e-4 && x <= layout.width + 1e-4,
+                    "{label}: axis or tick mark drew at x={x}, outside [0, {}]",
+                    layout.width
+                );
+            }
+        }
+    }
 }
