@@ -1579,20 +1579,19 @@ impl LiveDashboard {
                         .then(|| AxisExtent::new(col.clone(), lo, hi))
                 }),
             };
-            let (x_pinned, y_pinned) = plot_at_path(&self.spec, &plot_path)
+            let (x_written, y_written) = plot_at_path(&self.spec, &plot_path)
                 .map(|node| {
                     let domains =
                         brightfield_spec::layout::read_domains_in(node, &self.spec.params);
-                    let fixed = resolve_fixed_domains(node);
                     (
                         matches!(
                             domains.x,
                             brightfield_spec::layout::DomainReading::Ends { .. }
-                        ) || fixed.x,
+                        ),
                         matches!(
                             domains.y,
                             brightfield_spec::layout::DomainReading::Ends { .. }
-                        ) || fixed.y,
+                        ),
                     )
                 })
                 .unwrap_or((false, false));
@@ -1601,8 +1600,8 @@ impl LiveDashboard {
             } else {
                 let base = self.pan_zoom_base.get(&plot_path);
                 ViewExtent {
-                    x: x_ext.or_else(|| (!x_pinned).then(|| base.and_then(|b| b.x)).flatten()),
-                    y: y_ext.or_else(|| (!y_pinned).then(|| base.and_then(|b| b.y)).flatten()),
+                    x: x_ext.or_else(|| (!x_written).then(|| base.and_then(|b| b.x)).flatten()),
+                    y: y_ext.or_else(|| (!y_written).then(|| base.and_then(|b| b.y)).flatten()),
                 }
             };
             self.set_view_extent(&plot_path, view);

@@ -755,3 +755,44 @@ fn zero_delta_pan_along_undeclared_axis_does_not_publish_or_navigate() {
     assert!(!stage.app.chart_doc().navigated());
     assert!(stage.held("xs").is_empty());
 }
+
+#[test]
+fn fixed_domain_axis_keeps_its_scale_when_single_axis_pan_leaves_the_data() {
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 5, b: 5 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 300
+    height: 240
+    yDomain: Fixed
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+";
+    let mut stage = Stage::open(SPEC);
+    let y0 = domain(&stage, 0, Channel::Y);
+
+    // Pan plot 0 far past its data along x so it enters the empty-under-navigation fallback.
+    let from = stage.at(0, On::Number(10.0), On::Number(5.0));
+    let to = egui::pos2(from.x - 400.0, from.y);
+    stage.drag(from, to);
+
+    let y_scale = stage.app.chart_doc().composed.plots[0]
+        .scales
+        .get(Channel::Y);
+    assert!(
+        y_scale.is_some(),
+        "yDomain: Fixed axis must retain its scale when panned past all data"
+    );
+    assert!(
+        close(domain(&stage, 0, Channel::Y), y0),
+        "yDomain: Fixed axis must keep its initial domain"
+    );
+}
