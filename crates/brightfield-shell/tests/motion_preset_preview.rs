@@ -449,6 +449,84 @@ fn rolling_count_snaps_without_carryover_on_document_swap() {
     assert_eq!(displayed[4].as_deref(), Some("36 rows"));
 }
 
+#[test]
+fn re_enabling_motion_after_reduced_motion_brush_clear_does_not_replay_stale_count() {
+    // Brush from 36 to 10 rows with motion on, enable reduced motion, clear the
+    // brush to 36 rows, then re-enable motion: the epoch reset on MotionSettings
+    // transitions must prevent replaying a stale 10 -> 36 roll.
+    let times = [
+        0.00, 0.05, 0.10, 0.15, 0.50, 0.90, 1.00, 1.10, 1.20, 1.30, 1.40, 1.50,
+    ];
+    let mut binding = None;
+    let mut has_watch = false;
+    let mut displayed = Vec::new();
+    let mut samples_seen = Vec::new();
+
+    bench_frames_with_clock(
+        BenchFrameConfig {
+            boot: open_ghost_histogram(),
+            mode: Mode::Light,
+            scale: SCALE,
+            size: SIZE,
+            frames: times.len(),
+        },
+        |app| {
+            app.set_motion_preset(PreviewPreset::Candidate);
+            app.set_reduced_motion_override(Some(false));
+            has_watch = app.chart_doc().watch.has_watches();
+        },
+        |i| Some(times[i]),
+        |app, i| match i {
+            4 => {
+                let (selection, contributor) = brush_selection_and_contributor(app);
+                binding = Some((selection.clone(), contributor.clone()));
+                assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+                    name: selection,
+                    contributor,
+                    predicate: SqlPredicate::Interval {
+                        column: "temp".to_string(),
+                        lo: ScalarValue::Float(6.0),
+                        hi: ScalarValue::Float(15.0),
+                        meta: None,
+                    },
+                }));
+            }
+            7 => {
+                app.set_reduced_motion_override(Some(true));
+            }
+            8 => {
+                let (selection, contributor) =
+                    binding.clone().expect("binding recorded at frame 4");
+                assert!(app
+                    .chart_doc_mut()
+                    .apply_interaction(Interaction::ClearSelect {
+                        name: selection,
+                        contributor,
+                    }));
+            }
+            10 => {
+                app.set_reduced_motion_override(Some(false));
+            }
+            _ => {}
+        },
+        |_, _| Vec::new(),
+        |app, _, sample| {
+            displayed.push(app.displayed_status_count_words().map(str::to_owned));
+            samples_seen.push(*sample);
+        },
+    )
+    .expect("motion toggle snap check");
+
+    assert_eq!(displayed[6].as_deref(), Some("10 of 36 rows"));
+    assert_eq!(displayed[8].as_deref(), Some("36 rows"));
+    // Re-enabling motion at frame 10 must keep "36 rows" immediately with zero
+    // animation repaints (never rolling back through 10 -> 36).
+    assert_eq!(displayed[10].as_deref(), Some("36 rows"));
+    assert_eq!(displayed[11].as_deref(), Some("36 rows"));
+    assert_no_animation_repaint(samples_seen[10], has_watch, "re-enabled motion frame 10");
+    assert_no_animation_repaint(samples_seen[11], has_watch, "re-enabled motion frame 11");
+}
+
 #[derive(Debug, Clone, Copy)]
 struct FrameSummary {
     p50_ms: f64,

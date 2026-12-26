@@ -638,6 +638,7 @@ impl MeridianApp {
             self.charts.doc.unstash(stash);
             self.charts.doc.put_protocol_work(work);
             self.wire_chart_columns();
+            self.reset_status_count_transition();
         }
     }
 
@@ -890,5 +891,29 @@ impl MeridianApp {
             .as_ref()
             .map_or_else(String::new, |d| d.name.clone());
         vec![label, name]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Boot, MeridianApp};
+    use crate::design::Mode;
+
+    #[test]
+    fn put_back_the_stashed_chart_resets_status_count_transition() {
+        let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+        let stash = app.charts.doc.stash();
+        app.charts.draft_stash = Some(stash);
+        app.last_status_count_displayed = Some("10 of 36 rows".to_string());
+        let epoch_before = app.status_count_epoch;
+
+        app.put_back_the_stashed_chart();
+
+        assert_eq!(
+            app.status_count_epoch,
+            epoch_before.wrapping_add(1),
+            "restoring a stashed chart must advance status_count_epoch so counts snap"
+        );
+        assert_eq!(app.last_status_count_displayed, None);
     }
 }

@@ -3295,4 +3295,102 @@ mod tests {
             "struck drawer step row must paint a horizontal strikethrough rule across its name"
         );
     }
+
+    #[test]
+    fn places_ui_candidate_preset_records_inset_rows_and_settles_idle_repaints() {
+        for reduced_motion in [false, true] {
+            let ctx = egui::Context::default();
+            crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+            meridian_egui::set_motion_settings(
+                &ctx,
+                meridian_egui::MotionSettings {
+                    preset: meridian_egui::PreviewPreset::Candidate,
+                    reduced_motion,
+                },
+            );
+
+            let places_for = |current_idx: usize| -> Vec<PlaceTab> {
+                vec![
+                    PlaceTab {
+                        node: "orders".to_string(),
+                        activity: "Grid",
+                        current: current_idx == 0,
+                        dirty: false,
+                    },
+                    PlaceTab {
+                        node: "revenue".to_string(),
+                        activity: "Chart",
+                        current: current_idx == 1,
+                        dirty: true,
+                    },
+                    PlaceTab {
+                        node: "summary".to_string(),
+                        activity: "Report",
+                        current: current_idx == 2,
+                        dirty: false,
+                    },
+                ]
+            };
+
+            let step = |time: f64, current_idx: usize, event: Option<egui::Event>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(248.0, 320.0),
+                    )),
+                    ..Default::default()
+                };
+                input.time = Some(time);
+                if let Some(ev) = event {
+                    input.events.push(ev);
+                }
+                let places = places_for(current_idx);
+                let mut drawn_this_frame = Vec::new();
+                let out = ctx.run_ui(input, |ui| {
+                    ui.allocate_ui(egui::vec2(248.0, 320.0), |ui| {
+                        let (drawn, _) = places_ui(ui, &places);
+                        drawn_this_frame = drawn;
+                    });
+                });
+                (drawn_this_frame, out)
+            };
+
+            // Warm up layout and capture row rects inside the concentric inset frame.
+            let _ = step(0.00, 0, None);
+            let (last_drawn, _) = step(0.05, 0, None);
+            assert_eq!(last_drawn.len(), 3);
+            assert!(last_drawn[0].current);
+            assert!(!last_drawn[1].current);
+            assert!(
+                last_drawn[0].rect.left() >= meridian_egui::motion::CANDIDATE_LIST_INSET - 0.5,
+                "candidate open-places row should sit inside the concentric inset margin, got {:?}",
+                last_drawn[0].rect
+            );
+
+            // Hover row 0, glide to row 1 while switching active place, then leave.
+            let row0_center = last_drawn[0].rect.center();
+            let row1_center = last_drawn[1].rect.center();
+            let _ = step(0.10, 0, Some(egui::Event::PointerMoved(row0_center)));
+            let (switched, _) = step(0.16, 1, Some(egui::Event::PointerMoved(row1_center)));
+            assert!(switched[1].current);
+            let _ = step(0.24, 1, Some(egui::Event::PointerGone));
+            // Step past both highlight fade (120 ms) and spatial glide (180 ms) with no input.
+            let _ = step(0.60, 1, None);
+            let (_, settled) = step(0.80, 1, None);
+            assert!(
+                settled
+                    .viewport_output
+                    .values()
+                    .all(|v| !v.repaint_delay.is_zero()),
+                "reduced_motion={reduced_motion}: settled places_ui must stop requesting immediate repaints"
+            );
+            let (_, idle) = step(5.80, 1, None);
+            assert!(
+                idle.viewport_output
+                    .values()
+                    .all(|v| v.repaint_delay == std::time::Duration::MAX),
+                "reduced_motion={reduced_motion}: idle places_ui must hold repaint_delay == Duration::MAX"
+            );
+        }
+    }
 }

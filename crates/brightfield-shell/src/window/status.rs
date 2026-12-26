@@ -281,7 +281,7 @@ fn animated_selected_rows(ctx: &egui::Context, epoch: u64, rows: crate::pipeline
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let rounded = value.round().clamp(0.0, rows.total as f32) as u64;
+        let rounded = (value.round().clamp(0.0, rows.total as f32) as u64).min(rows.total);
         rounded
     } else {
         rows.selected
@@ -1137,5 +1137,44 @@ plot:
             !lead.contains("column x"),
             "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
         );
+    }
+
+    #[test]
+    fn animated_selected_rows_never_exceeds_total_above_f32_exact_integer_range() {
+        // 16_777_219u64 rounds upward to 16_777_220.0 in f32; clamping in u64
+        // space guarantees displayed selected rows never exceed total.
+        let total: u64 = 16_777_219;
+        let ctx = egui::Context::default();
+        meridian_egui::set_motion_settings(
+            &ctx,
+            meridian_egui::MotionSettings {
+                preset: meridian_egui::PreviewPreset::Candidate,
+                reduced_motion: false,
+            },
+        );
+        let step = |time: f64, selected: u64| -> u64 {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = 0;
+            let _ = ctx.run_ui(input, |ui| {
+                out = super::animated_selected_rows(
+                    ui.ctx(),
+                    1,
+                    crate::pipeline::RowCount { selected, total },
+                );
+            });
+            out
+        };
+        assert_eq!(step(0.0, 10_000_000), 10_000_000);
+        for t in [0.05, 0.10, 0.20, 0.30, 0.319, 0.40] {
+            let displayed = step(t, total);
+            assert!(
+                displayed <= total,
+                "at t={t}, displayed count {displayed} exceeded total {total}"
+            );
+        }
+        assert_eq!(step(0.50, total), total);
     }
 }
