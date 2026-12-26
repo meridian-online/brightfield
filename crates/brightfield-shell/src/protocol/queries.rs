@@ -1791,6 +1791,27 @@ impl ProtocolModel {
         }
     }
 
+    /// The adopted run's id, when a run record is loaded on this Protocol.
+    #[must_use]
+    pub fn adopted_run_id(&self) -> Option<&str> {
+        self.run.as_ref().map(|r| r.run_id.as_str())
+    }
+
+    /// Steps currently marked edited in `EditOverlay`.
+    #[must_use]
+    pub fn edited_steps(&self) -> Vec<String> {
+        self.edits.edited_steps().map(str::to_owned).collect()
+    }
+
+    /// Whether `step` has a recorded outcome in the adopted run (succeeded,
+    /// skipped as current, or failed rather than `NeverRun`).
+    #[must_use]
+    pub fn step_in_adopted_run(&self, step: &str) -> bool {
+        self.steps.get(step).is_some_and(|s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind()) != RunState::NeverRun
+        })
+    }
+
     /// Labels of assets read and written by `step` on the full graph.
     #[must_use]
     pub fn step_reads_and_writes(&self, step: &str) -> (Vec<String>, Vec<String>) {

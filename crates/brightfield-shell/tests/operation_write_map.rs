@@ -193,9 +193,29 @@ fn write_map_palette_preview_keep_save_run_and_edit_formats() {
     );
     assert!(reopened.texts.iter().any(|t| t == REVEAL_IN_FINDER));
 
-    // Edit step in place: switch to FileGDB to verify `geometry_type` seeding,
+    // Edit step in place: verify target derived table columns and GEOMETRY facts
+    // are populated even when opened from the sink step's Inspector, then switch
+    // to FileGDB (verifying `geometry_type` seeding and save-panel Browse…),
     // then switch to GeoPackage (`.gpkg`), save, check StaleOwnEdit, and run.
     open_edit_step(&mut reopened);
+    {
+        let making = reopened.app.making().expect("edit making");
+        assert_eq!(
+            making.with.columns,
+            vec!["name".to_string(), "geom".to_string()],
+            "Edit step on derived GEOMETRY table must populate columns"
+        );
+        assert!(
+            making
+                .with
+                .facts
+                .iter()
+                .any(|f| f.column == "geom"
+                    && f.storage.to_ascii_uppercase().starts_with("GEOMETRY")),
+            "Edit step must populate GEOMETRY facts: {:?}",
+            making.with.facts
+        );
+    }
     reopened.click_text("FileGDB (.gdb)");
     reopened.settle();
     {
@@ -203,6 +223,30 @@ fn write_map_palette_preview_keep_save_run_and_edit_formats() {
         assert_eq!(draft.value("path"), Some("exports/sites_geo.gdb"));
         assert_eq!(draft.value("geometry_type"), Some("POINT"));
     }
+    // Browse… on a `.gdb` destination proposes `sites_geo.gdb` as a save path
+    // rather than picking a bare directory that drops the `.gdb` suffix.
+    reopened.click_text(brightfield_shell::destination_picker::BROWSE);
+    reopened.settle();
+    assert_eq!(reopened.app.open_overlay(), Some("destination"));
+    let dir = reopened.dir().to_path_buf();
+    {
+        let modal = reopened
+            .app
+            .destination_modal_mut()
+            .expect("destination modal");
+        assert_eq!(modal.proposed_name(), "sites_geo.gdb");
+        assert_eq!(
+            modal.destination(Some(&dir)).map(|chosen| chosen.path),
+            Ok("exports/sites_geo.gdb".to_string())
+        );
+    }
+    reopened.click_text(brightfield_shell::destination_picker::CONTINUE);
+    reopened.settle();
+    assert_eq!(reopened.app.open_overlay(), None);
+    assert_eq!(
+        reopened.making().expect("edit draft").value("path"),
+        Some("exports/sites_geo.gdb")
+    );
     reopened.click_text("GeoPackage");
     reopened.settle();
     assert_eq!(

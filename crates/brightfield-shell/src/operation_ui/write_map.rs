@@ -152,13 +152,17 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
         ui.add_space(spacing::SPACE_3);
         caption(ui, cx, "DESTINATION");
+        // Every map format, including `.gdb` geodatabase folders, names an
+        // output path ending in its extension (such as `exports/sites.gdb`),
+        // so the save panel proposes `<slug>.<ext>` rather than picking a bare
+        // directory that cannot name a new `.gdb` bundle.
         let options = DestinationOptions {
             default_ext: ext,
-            allow_directory: is_gdb,
+            allow_directory: false,
             allow_remote: false,
             inside_only: false,
         };
-        let dest_ev = draft_field(ui, draft, "path", is_gdb, options, cx.protocol_dir);
+        let dest_ev = draft_field(ui, draft, "path", false, options, cx.protocol_dir);
         if dest_ev != FormEvent::None {
             event = dest_ev;
         }
@@ -234,7 +238,7 @@ pub static UI: OperationUi = OperationUi {
     icon: "map",
     starts: &[Start::DestinationModal {
         default_ext: "geojson",
-        allow_directory: true,
+        allow_directory: false,
         allow_remote: false,
     }],
     begin,

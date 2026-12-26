@@ -1145,6 +1145,33 @@ pub(crate) fn query_arrow_batches(
     conn: &Connection,
     sql: &str,
 ) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
+    with_read_transaction(conn, || {
+        let mut stmt = conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        let schema = arrow.get_schema();
+        let batches: Vec<RecordBatch> = arrow.collect();
+        Ok((schema, batches))
+    })
+}
+
+/// Run a read-only SQL query and return its Arrow schema without collecting
+/// data chunks, under the same autocommit read-transaction guard as
+/// [`query_arrow_batches`].
+pub(crate) fn query_arrow_schema(
+    conn: &Connection,
+    sql: &str,
+) -> Result<duckdb::arrow::datatypes::SchemaRef, duckdb::Error> {
+    with_read_transaction(conn, || {
+        let mut stmt = conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        Ok(arrow.get_schema())
+    })
+}
+
+fn with_read_transaction<T>(
+    conn: &Connection,
+    f: impl FnOnce() -> Result<T, duckdb::Error>,
+) -> Result<T, duckdb::Error> {
     struct RollbackOnDrop<'a>(&'a Connection);
     impl Drop for RollbackOnDrop<'_> {
         fn drop(&mut self) {
@@ -1158,11 +1185,7 @@ pub(crate) fn query_arrow_batches(
     } else {
         None
     };
-    let mut stmt = conn.prepare(sql)?;
-    let arrow = stmt.query_arrow(duckdb::params![])?;
-    let schema = arrow.get_schema();
-    let batches: Vec<RecordBatch> = arrow.collect();
-    Ok((schema, batches))
+    f()
 }
 
 #[cfg(test)]

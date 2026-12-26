@@ -355,3 +355,140 @@ fn stata_write_palette_browse_save_run_summary_and_edit() {
     let v2 = std::fs::read(folder.join("exports/survey_v2.dta")).expect("revised .dta written");
     assert!(v2.starts_with(b"<stata_dta>") && v2.ends_with(b"</stata_dta>"));
 }
+
+#[test]
+fn stata_write_unrun_edit_stays_never_run_and_sequential_edits_preserve_stale_state() {
+    let (_held, root) = isolate("stata_write_stale_edges");
+    let folder = root.join("survey");
+    std::fs::create_dir_all(&folder).expect("data dir");
+    let csv = folder.join("orders.csv");
+    std::fs::write(&csv, "id,amount\n1,10.5\n2,20.0\n").expect("orders.csv");
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
+    let mut win = Window::over(boot, &root.join("history"), runner());
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 0 });
+    win.settle();
+
+    // Record step 1 without running the Protocol yet.
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-stata-write", &ctx));
+    win.wait_for_operator_form();
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    win.cmd_s();
+
+    // Editing an unrun operator step must leave it NeverRun (not StaleOwnEdit).
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .start_edit_operator_step("export_orders_stata", &ctx));
+    win.wait_for_operator_form();
+    {
+        let making = win.app.making_operator_mut().expect("edit form open");
+        making
+            .draft
+            .with
+            .insert("dest".to_string(), serde_json::json!("exports/first_a.dta"));
+        making.revalidate();
+    }
+    win.settle();
+    win.cmd_s();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata"),
+        RunState::NeverRun,
+        "editing an unrun operator step must not mark it StaleOwnEdit"
+    );
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_stale_state("export_orders_stata"),
+        None
+    );
+
+    // Record a second stata_write step, then Run both so both are Fresh.
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-stata-write", &ctx));
+    win.wait_for_operator_form();
+    {
+        let making = win.app.making_operator_mut().expect("second form open");
+        making.draft.with.insert(
+            "dest".to_string(),
+            serde_json::json!("exports/second_a.dta"),
+        );
+        making.revalidate();
+    }
+    win.settle();
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    win.cmd_s();
+
+    let ctx = win.ctx.clone();
+    win.app.run_protocol(&ctx);
+    win.wait_for_run();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata"),
+        RunState::Fresh
+    );
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata_2"),
+        RunState::Fresh
+    );
+
+    // Edit step 1 -> StaleOwnEdit, then edit step 2 -> BOTH stay StaleOwnEdit.
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .start_edit_operator_step("export_orders_stata", &ctx));
+    win.wait_for_operator_form();
+    {
+        let making = win.app.making_operator_mut().expect("edit 1 open");
+        making
+            .draft
+            .with
+            .insert("dest".to_string(), serde_json::json!("exports/first_b.dta"));
+        making.revalidate();
+    }
+    win.settle();
+    win.cmd_s();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata"),
+        RunState::StaleOwnEdit
+    );
+
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .start_edit_operator_step("export_orders_stata_2", &ctx));
+    win.wait_for_operator_form();
+    {
+        let making = win.app.making_operator_mut().expect("edit 2 open");
+        making.draft.with.insert(
+            "dest".to_string(),
+            serde_json::json!("exports/second_b.dta"),
+        );
+        making.revalidate();
+    }
+    win.settle();
+    win.cmd_s();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata"),
+        RunState::StaleOwnEdit,
+        "editing step 2 must preserve step 1's StaleOwnEdit marker"
+    );
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .step_run_state("export_orders_stata_2"),
+        RunState::StaleOwnEdit
+    );
+}

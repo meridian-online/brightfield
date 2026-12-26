@@ -1539,10 +1539,22 @@ plot:
             pq.file_name().unwrap().to_string_lossy()
         );
         let (spec, analysis) = parse_and_analyse(&yaml);
-        let session = Engine::new()
+        let mut session = Engine::new()
             .load_spec(spec, analysis, Some(dir.path()))
             .expect("session loads GEOMETRY parquet")
             .session;
+
+        let schema = session
+            .mark_schema(0)
+            .expect("mark_schema succeeds on GEOMETRY column");
+        assert_eq!(schema.fields().len(), 2);
+
+        let all_rows = session
+            .execute_step_rows(0, RowsAudience::Reader)
+            .expect("execute_step_rows succeeds on GEOMETRY column");
+        assert_eq!(all_rows.len(), 1);
+        assert_eq!(all_rows[0].num_columns(), 2);
+        assert_eq!(all_rows[0].num_rows(), 1);
 
         let view = RowsView::default();
         let batches = session

@@ -178,10 +178,28 @@ fn write_feed_palette_rss_preview_run_summary_and_edit_to_atom() {
     );
     assert!(reopened.texts.iter().any(|t| t == REVEAL_IN_FINDER));
 
-    // Edit step in place to Atom mode, set author/item_date/item_link, save, and re-run.
+    // Edit step in place to Atom mode: switching to Atom auto-proposes the
+    // table's temporal column (`published`) even when Edit step was opened from
+    // the sink step's Inspector. Then set author/item_link, save, and re-run.
     open_edit_step(&mut reopened);
+    assert!(
+        reopened
+            .app
+            .making()
+            .expect("edit making")
+            .with
+            .columns
+            .iter()
+            .any(|c| c == "published"),
+        "Edit step must populate target table columns"
+    );
     reopened.click_text("Atom");
     reopened.settle();
+    assert_eq!(
+        reopened.making().expect("edit draft").value("item_date"),
+        Some("published"),
+        "switching to Atom in Edit step must auto-propose the temporal column"
+    );
     focus(&mut reopened, AUTHOR_FIELD);
     reopened.type_text("Meridian News");
     leave(&mut reopened, AUTHOR_FIELD);
@@ -191,7 +209,6 @@ fn write_feed_palette_rss_preview_run_summary_and_edit_to_atom() {
             .chart_doc_mut()
             .making_mut()
             .expect("edit draft");
-        making.draft.set("item_date", "published".to_string());
         making.draft.set("item_link", "url".to_string());
     }
     reopened.settle_reads();
