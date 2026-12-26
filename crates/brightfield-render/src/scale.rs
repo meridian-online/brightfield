@@ -1342,6 +1342,7 @@ pub struct ScaleSet {
     projection: Option<crate::mark::Projection>,
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
+    plot_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
     split: bool,
     hex_lattice: Option<HexLattice>,
@@ -1426,6 +1427,7 @@ impl ScaleSet {
             projection: None,
             geo_extent: None,
             shape_frame: None,
+            plot_frame: None,
             navigated: false,
             split: false,
             hex_lattice: None,
@@ -1480,6 +1482,20 @@ impl ScaleSet {
             None => (u0, u1, v0, v1),
             Some((a0, a1, b0, b1)) => (a0.min(u0), a1.max(u1), b0.min(v0), b1.max(v1)),
         });
+    }
+
+    /// The plot's inner frame `(left, right, top, bottom)` in plot-local logical
+    /// pixels, set when scales are inferred from a layout. Used by marks anchored
+    /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale.
+    #[must_use]
+    pub fn plot_frame(&self) -> Option<(f64, f64, f64, f64)> {
+        self.plot_frame
+    }
+
+    /// Record the plot's inner frame `(left, right, top, bottom)` in plot-local
+    /// logical pixels ([`Self::plot_frame`]).
+    pub fn set_plot_frame(&mut self, frame: (f64, f64, f64, f64)) {
+        self.plot_frame = Some(frame);
     }
 
     /// Record the plot's projection and the geographic extent its projected

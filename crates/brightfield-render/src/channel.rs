@@ -11,8 +11,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::layout::{
     plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
-    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
-    StackOffset,
+    resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets, PlotAxis, PlotScales,
+    ScaleType, StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -211,6 +211,7 @@ pub struct ChannelMap {
     dx: Option<f64>,
     dy: Option<f64>,
     font_size: Option<f32>,
+    frame_anchor: Option<FrameAnchor>,
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
@@ -284,31 +285,39 @@ fn spec_number(val: &SpecValue) -> Option<f64> {
     }
 }
 
+/// Parse a CSS font-size string (`12`, `12px`, `9pt`, `1.2em`) into logical
+/// pixels, using the default text mark size (`11.0` px) for `em`.
+#[must_use]
+pub fn parse_font_size_str(s: &str) -> Option<f32> {
+    const DEFAULT_EM_PX: f64 = 11.0;
+    const PX_PER_PT: f64 = 96.0 / 72.0;
+    let trimmed = s.trim();
+    let px = if let Some(num) = trimmed.strip_suffix("px") {
+        num.trim().parse::<f64>().ok()
+    } else if let Some(num) = trimmed.strip_suffix("pt") {
+        num.trim().parse::<f64>().ok().map(|v| v * PX_PER_PT)
+    } else if let Some(num) = trimmed.strip_suffix("em") {
+        num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
+    } else {
+        trimmed.parse::<f64>().ok()
+    };
+    px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+}
+
 /// Parse a `fontSize` option value into logical pixels: a positive finite
 /// number, a plain numeric string, a `<n>px` string, a `<n>pt` string
 /// (`4/3 px` per CSS point), or a `<n>em` string scaled against the default
 /// text mark size (`11.0` px).
 fn parse_font_size(val: &SpecValue) -> Option<f32> {
-    const DEFAULT_EM_PX: f64 = 11.0;
-    const PX_PER_PT: f64 = 96.0 / 72.0;
-    let px = match val {
-        SpecValue::Integer(i) => Some(*i as f64),
-        SpecValue::Float(f) => Some(*f),
-        SpecValue::String(s) => {
-            let trimmed = s.trim();
-            if let Some(num) = trimmed.strip_suffix("px") {
-                num.trim().parse::<f64>().ok()
-            } else if let Some(num) = trimmed.strip_suffix("pt") {
-                num.trim().parse::<f64>().ok().map(|v| v * PX_PER_PT)
-            } else if let Some(num) = trimmed.strip_suffix("em") {
-                num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
+    match val {
+        SpecValue::Integer(i) => {
+            let v = *i as f64;
+            (v.is_finite() && v > 0.0).then_some(v as f32)
         }
+        SpecValue::Float(f) => (f.is_finite() && *f > 0.0).then_some(*f as f32),
+        SpecValue::String(s) => parse_font_size_str(s),
         _ => None,
-    };
-    px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+    }
 }
 
 /// Resolve a mark option to a `SpecValue`, dereferencing a `$param` through
@@ -624,6 +633,17 @@ impl ChannelMap {
     #[must_use]
     pub fn font_size(&self) -> Option<f32> {
         self.font_size
+    }
+
+    /// Set the plot frame anchor (`frameAnchor:` mark option).
+    pub fn set_frame_anchor(&mut self, anchor: FrameAnchor) {
+        self.frame_anchor = Some(anchor);
+    }
+
+    /// Plot frame anchor (`frameAnchor:`), read by `crate::mark::TextRenderer`.
+    #[must_use]
+    pub fn frame_anchor(&self) -> Option<FrameAnchor> {
+        self.frame_anchor
     }
 
     /// Set the rectangle inset in pixels (`inset:` mark option).
@@ -1040,6 +1060,13 @@ impl ChannelMap {
                 cm.set_font_size(size);
             }
         }
+        // `frameAnchor:` plot frame anchor (read by TextRenderer).
+        if let Some(ValueOrParamRef::Value(SpecValue::String(s))) = mark.options.get("frameAnchor")
+        {
+            if let Some(anchor) = FrameAnchor::from_wire(s) {
+                cm.set_frame_anchor(anchor);
+            }
+        }
         // `inset:` in pixels (read by BarRenderer, RectRenderer, CellRenderer).
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("inset") {
             if let Some(inset) = spec_number(v) {
@@ -1255,6 +1282,13 @@ impl ChannelMap {
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("fontSize") {
             if let Some(size) = resolve_option_value(opt, params).and_then(parse_font_size) {
                 cm.set_font_size(size);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("frameAnchor") {
+            if let Some(SpecValue::String(s)) = resolve_option_value(opt, params) {
+                if let Some(anchor) = FrameAnchor::from_wire(s) {
+                    cm.set_frame_anchor(anchor);
+                }
             }
         }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("inset") {

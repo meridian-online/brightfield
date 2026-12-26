@@ -16,7 +16,7 @@
 - layer: 3
   at: plot 1, mark 2 (raster), y cells
   mosaic: 19.999 wide
-  brightfield: 98.0334 wide
+  brightfield: 99.995 wide
   cause: cell-size
 - layer: 3
   at: plot 1, x scale

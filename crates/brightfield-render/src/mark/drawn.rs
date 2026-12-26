@@ -13,11 +13,11 @@ use kurbo::{BezPath, Circle, Point, Rect};
 use crate::channel::{Channel, ChannelMap};
 use crate::pick::{Element, Outline};
 use crate::scale::{Scale, ScaleSet};
-use crate::text::measure_width;
+use crate::text::{measure_width, TextAnchor};
 
 use super::bar::bar_spans;
 use super::dot::{dot_position, DotRadius};
-use super::text::{column_as_labels, printed, TEXT_MARK_SIZE};
+use super::text::{column_as_labels, placed_labels, TEXT_MARK_SIZE};
 use super::{
     column_as_f64, inset_rect, position_keys, resolve_position, BarAxis, GeoFeatures, LineAxis,
     RectKind, RectRenderer, RuleAxis, LINE_STROKE_WIDTH,
@@ -442,21 +442,22 @@ fn rules(
 /// A label is picked by the box of its line of text, which stands on the
 /// baseline the label is drawn at.
 fn labels(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let labels = printed(batch, map.get(Channel::Text)?)?;
-    let (dx, dy) = (map.dx().unwrap_or(0.0), map.dy().unwrap_or(0.0));
+    let placed = placed_labels(batch, map, scales)?;
     let size = map.font_size().unwrap_or(TEXT_MARK_SIZE);
     Some(
-        labels
-            .iter()
-            .enumerate()
-            .filter_map(|(row, label)| {
-                let half = measure_width(label.as_deref()?, size) / 2.0;
-                let (cx, base) = (x.at(xs, row)? + dx, y.at(ys, row)? + dy);
-                Some(boxed(
-                    row,
-                    Rect::new(cx - half, base - f64::from(size), cx + half, base),
-                ))
+        placed
+            .into_iter()
+            .map(|item| {
+                let width = measure_width(&item.text, size);
+                let (left, right) = match item.anchor {
+                    TextAnchor::Start => (item.x, item.x + width),
+                    TextAnchor::Middle => (item.x - width / 2.0, item.x + width / 2.0),
+                    TextAnchor::End => (item.x - width, item.x),
+                };
+                boxed(
+                    item.row,
+                    Rect::new(left, item.baseline - f64::from(size), right, item.baseline),
+                )
             })
             .collect(),
     )

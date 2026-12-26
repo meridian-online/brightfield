@@ -376,6 +376,56 @@ fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotSc
     out
 }
 
+/// The explicit positional domains (`xDomain`, `yDomain`, `xyDomain`) the
+/// mark's enclosing plot declared, or absent on both axes for a mark with no
+/// enclosing plot.
+fn enclosing_plot_domains(
+    spec: &Spec,
+    mark_index: usize,
+) -> brightfield_spec::layout::DomainReadings {
+    collect_mark_plot_domains(spec)
+        .get(mark_index)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// [`brightfield_spec::layout::read_domains_in`] for each mark, in depth-first
+/// mark order — mirroring [`collect_mark_plot_scales`].
+fn collect_mark_plot_domains(spec: &Spec) -> Vec<brightfield_spec::layout::DomainReadings> {
+    fn walk(
+        component: &Component,
+        spec: &Spec,
+        current: &brightfield_spec::layout::DomainReadings,
+        out: &mut Vec<brightfield_spec::layout::DomainReadings>,
+    ) {
+        match component {
+            Component::Plot(plot) => {
+                let here = brightfield_spec::layout::read_domains_in(plot, &spec.params);
+                for item in &plot.items {
+                    walk(item, spec, &here, out);
+                }
+            }
+            Component::HConcat(concat) | Component::VConcat(concat) => {
+                for item in &concat.items {
+                    walk(item, spec, current, out);
+                }
+            }
+            Component::Mark(_) => out.push(current.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = &spec.root {
+        walk(
+            root,
+            spec,
+            &brightfield_spec::layout::DomainReadings::default(),
+            &mut out,
+        );
+    }
+    out
+}
+
 /// The stack offset the mark's enclosing plot declared, or
 /// [`brightfield_spec::layout::StackOffset::None`] for a mark with no
 /// enclosing plot.
@@ -804,6 +854,7 @@ pub fn lower_mark_plan_keyed(
         params: &spec.params,
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
+        domains: enclosing_plot_domains(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
         facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys: &facts.geometry_keys,
@@ -1811,7 +1862,9 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Limit { input, .. }
         | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
-        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
+        QueryPlan::Source { .. } | QueryPlan::Singleton { .. } | QueryPlan::InlineRows { .. } => {
+            false
+        }
     }
 }
 
@@ -1832,6 +1885,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
         | QueryPlan::Singleton { .. }
+        | QueryPlan::InlineRows { .. }
         | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
@@ -1931,6 +1985,7 @@ mod query_tests {
             params: &spec.params,
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
+            domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,

@@ -373,3 +373,111 @@ fn empty_or_missing_filter_overlay_falls_back_to_visible_hover_layer() {
         );
     }
 }
+
+/// A raster in a plot with explicit `xDomain` and `yDomain` bins over those
+/// bounds and excludes rows outside them, while a sibling `text` mark carrying
+/// inline rows (`data: [{ label: ... }]`) and `frameAnchor: top-left` draws
+/// without `x`/`y` and without unread-option advisories.
+#[test]
+fn raster_keeps_to_plot_domains_and_inline_frame_anchored_text_draws() {
+    use arrow::array::Float64Array;
+    use brightfield_render::channel::ChannelMap;
+    use brightfield_render::mark::elements;
+    use brightfield_shell::pipeline::LiveDashboard;
+    use brightfield_spec::vocab::MarkKind;
+    use brightfield_sql::emit::{collect_marks, plot_of_each_mark};
+
+    let yaml = r#"
+data:
+  pts:
+    - { px: 10.0, py: 20.0 }
+    - { px: 50.0, py: 50.0 }
+    - { px: 90.0, py: 80.0 }
+    - { px: 100000.0, py: 50.0 }
+    - { px: 50.0, py: -50000.0 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+  - mark: text
+    data: [{ label: Taxi Pickups }]
+    dx: 10
+    dy: 10
+    text: label
+    fill: black
+    fontSize: 1.2em
+    frameAnchor: top-left
+width: 335
+height: 550
+margin: 0
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+
+    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
+    dash.set_sample(None);
+    let composed = dash.present().expect("composes");
+    assert!(
+        composed.mark_faults.is_empty(),
+        "both raster and inline text must draw cleanly: {:?}",
+        composed.mark_faults
+    );
+    assert!(
+        !composed
+            .diagnostics
+            .advisory()
+            .iter()
+            .any(|d| d.message.contains("frameAnchor")),
+        "frameAnchor on text must not be reported unread: {:?}",
+        composed.diagnostics.advisory()
+    );
+
+    // Raster counted only the 3 in-domain rows, excluding both outliers, and
+    // every bin centre lies strictly inside [0, 100].
+    let raster_batches = dash.coordinator().chart_rows(0).expect("raster rows");
+    let mut total_count = 0.0_f64;
+    for batch in &raster_batches {
+        let xs = batch
+            .column_by_name("px")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        let ys = batch
+            .column_by_name("py")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        let cs = batch
+            .column_by_name("__bf_count")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        for i in 0..batch.num_rows() {
+            assert!(
+                (0.0..=100.0).contains(&xs.value(i)) && (0.0..=100.0).contains(&ys.value(i)),
+                "bin centre ({}, {}) outside [0, 100]",
+                xs.value(i),
+                ys.value(i)
+            );
+            total_count += cs.value(i);
+        }
+    }
+    assert_eq!(total_count, 3.0, "only the 3 in-domain rows are counted");
+
+    // Inline text mark produced its 1 row and placed 1 drawn label element.
+    let text_batches = dash.coordinator().chart_rows(1).expect("text rows");
+    let text_rows: usize = text_batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(text_rows, 1);
+    let marks = collect_marks(dash.spec());
+    let plots = plot_of_each_mark(dash.spec());
+    let cm = ChannelMap::from_mark_in_spec(marks[1], plots[1], &dash.spec().params);
+    let drawn: usize = text_batches
+        .iter()
+        .map(|b| elements(MarkKind::Text, b, &cm, &composed.plots[0].scales).len())
+        .sum();
+    assert_eq!(drawn, 1, "frame-anchored inline text label must be drawn");
+}
