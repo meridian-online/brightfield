@@ -2674,12 +2674,15 @@ pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
 }
 
 /// Whether `mark` could draw a summary on its `value` channel (`x` or `y`) as
-/// its other options stand, whatever that channel holds now.
+/// its options stand.
 ///
 /// The conditions are the parser's for lifting `value: {avg: col}`
 /// (`parse::transforms::banded_aggregate`), asked of a parsed mark, so an
 /// editor can tell before it writes one that the file will read back as a
-/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`).
+/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`). A non-count
+/// aggregate (or plain column) on `value` naming the group column or a mark
+/// facet (`fx`/`fy`) is refused because its output alias would collide with the
+/// group key.
 #[must_use]
 pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
@@ -2689,6 +2692,27 @@ pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
     else {
         return false;
     };
+    let facets = crate::layout::named_mark_facets(mark);
+    let is_grouped_col = |col: &str| col == group_column || facets.columns().contains(&col);
+    let names_group = match mark.options.get(value) {
+        Some(ValueOrParamRef::Value(SpecValue::String(col))) => is_grouped_col(col),
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
+            *func != AggregateFunc::Count && column.as_deref().is_some_and(is_grouped_col)
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Object(map))) if map.len() == 1 => {
+            map.iter().next().is_some_and(|(k, v)| {
+                matches!(
+                    (AggregateFunc::from_wire(k), v),
+                    (Some(func), SpecValue::String(col))
+                        if func != AggregateFunc::Count && is_grouped_col(col)
+                )
+            })
+        }
+        _ => false,
+    };
+    if names_group {
+        return false;
+    }
     if ["x1", "x2", "y1", "y2"]
         .iter()
         .any(|end| mark.options.contains_key(*end))

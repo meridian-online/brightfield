@@ -2049,6 +2049,14 @@ fn grouped_plan(
     let aggregate = hex_aggregate_expr(agg);
     let value_alias = aggregate_output_column(&aggregate);
     let facets = ctx.facet_keys(&[&band_key]);
+    if agg.0 != AggregateFunc::Count && (value_alias == band_key || facets.contains(&value_alias)) {
+        return Err(EmitError::UnsupportedMark {
+            kind: format!(
+                "{} (cannot summarise a column it groups by)",
+                mark.kind.wire_name()
+            ),
+        });
+    }
     let label = (mark.kind == MarkKind::Text)
         .then(|| opt_aggregate(&mark.options, "text"))
         .flatten()
@@ -4372,5 +4380,138 @@ mod tests {
             log_sql.contains("\"py\" >= CAST(0.5 AS DOUBLE) AND \"py\" <= CAST(100.0 AS DOUBLE)"),
             "positive log yDomain must still apply: {log_sql}"
         );
+    }
+
+    #[test]
+    fn same_column_summary_refuses_duplicate_output_alias() {
+        // Through the parser, `x: wind, y: { sum: wind }` is refused at lift
+        // time so it keeps its uncomputed-transform warning and never emits a
+        // GROUP BY with two `"wind"` output columns.
+        let parsed = brightfield_spec::parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: weather }\n    x: wind\n    y: { sum: wind }\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses");
+        assert!(
+            parsed.warnings.iter().any(|w| matches!(
+                w,
+                brightfield_spec::ParseWarning::UnconsumedChannelTransform { channel, transform }
+                    if channel == "y" && transform == "sum"
+            )),
+            "expected UnconsumedChannelTransform for y:sum, got {:?}",
+            parsed.warnings
+        );
+        let sql = crate::emit::emit_query(&parsed.spec, 0, None, None)
+            .expect("uncomputed transform falls through to SimpleLowerer")
+            .sql;
+        assert!(
+            !sql.contains("GROUP BY"),
+            "refused summary must not emit a duplicate-column GROUP BY: {sql}"
+        );
+
+        // `y: { count: wind }` aliases to `__bf_count` and stays distinct from
+        // the `"wind"` group key.
+        let counted = brightfield_spec::parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: weather }\n    x: wind\n    y: { count: wind }\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses");
+        assert!(
+            !counted.warnings.iter().any(|w| matches!(
+                w,
+                brightfield_spec::ParseWarning::UnconsumedChannelTransform { .. }
+            )),
+            "count over the group column should still lift: {:?}",
+            counted.warnings
+        );
+        let count_sql = crate::emit::emit_query(&counted.spec, 0, None, None)
+            .expect("emits count over group column")
+            .sql;
+        assert!(
+            count_sql.contains("CAST(COUNT(\"wind\") AS DOUBLE) AS __bf_count"),
+            "count must alias to __bf_count beside the group key: {count_sql}"
+        );
+
+        // Programmatic ASTs that bypass the parser are also refused by
+        // `grouped_plan` rather than emitting two `"wind"` columns.
+        let mut dot_opts = IndexMap::new();
+        dot_opts.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("wind".to_string())),
+        );
+        dot_opts.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Sum,
+                column: Some("wind".to_string()),
+            }),
+        );
+        let dot = Mark {
+            kind: MarkKind::Dot,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: Some(MarkData::From {
+                source: "weather".to_string(),
+                filter_by: None,
+                extras: IndexMap::new(),
+            }),
+            options: dot_opts.clone(),
+        };
+        let empty_sources = IndexMap::new();
+        let empty_params = IndexMap::new();
+        let empty_keys = IndexMap::new();
+        let empty_dates = std::collections::BTreeSet::new();
+        let ctx = LowerCtx {
+            data_sources: &empty_sources,
+            params: &empty_params,
+            plot_px: None,
+            scales: PlotScales::default(),
+            domains: DomainReadings::default(),
+            stack_offset: StackOffset::None,
+            facets: MarkFacets::default(),
+            geometry_keys: &empty_keys,
+            dates: &empty_dates,
+            zoned: &empty_dates,
+        };
+        assert!(matches!(
+            SummaryLowerer.lower(&dot, &ctx),
+            Err(EmitError::UnsupportedMark { .. })
+        ));
+        let bar = Mark {
+            kind: MarkKind::BarY,
+            ..dot.clone()
+        };
+        assert!(matches!(
+            BarLowerer.lower(&bar, &ctx),
+            Err(EmitError::UnsupportedMark { .. })
+        ));
+
+        // Same guard when the aggregate column collides with a facet key.
+        let mut faceted_opts = IndexMap::new();
+        faceted_opts.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("weather".to_string())),
+        );
+        faceted_opts.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Sum,
+                column: Some("wind".to_string()),
+            }),
+        );
+        let faceted_dot = Mark {
+            options: faceted_opts,
+            ..dot
+        };
+        let faceted_ctx = LowerCtx {
+            facets: MarkFacets {
+                fx: Some("wind".to_string()),
+                fy: None,
+            },
+            ..ctx
+        };
+        assert!(matches!(
+            SummaryLowerer.lower(&faceted_dot, &faceted_ctx),
+            Err(EmitError::UnsupportedMark { .. })
+        ));
     }
 }

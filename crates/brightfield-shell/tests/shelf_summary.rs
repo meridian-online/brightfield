@@ -948,3 +948,28 @@ plot:
         assert!(!said.contains("range"), "the {row} edit said {said}");
     }
 }
+
+#[test]
+fn shelf_does_not_step_a_count_of_a_grouped_column_into_a_non_count_summary() {
+    for mark in [
+        "- mark: dot\n  data: { from: days }\n  x: wind\n  y: { count: wind }\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: { count: wind }\n  fx: wind\n",
+    ] {
+        let mut spec = parsed(&chart("", mark));
+        assert!(
+            brightfield_shell::shelf_edit::axis_summary(plot_of(&spec), 0, PlotAxis::Y).is_none(),
+            "a summary row on a grouped column could step count into a colliding summary: {mark}"
+        );
+        let edits = put_summary(
+            &mut spec,
+            &ComponentPath("root".to_string()),
+            0,
+            PlotAxis::Y,
+            Some(AggregateFunc::Sum),
+            &RuleWritten::default(),
+            &[],
+        )
+        .expect("put_summary succeeds with no edits");
+        assert!(edits.is_empty(), "{mark}: {edits:?}");
+    }
+}
