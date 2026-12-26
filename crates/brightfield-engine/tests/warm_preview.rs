@@ -2369,3 +2369,210 @@ fn a_database_load_step_says_why_it_has_no_preview() {
         );
     }
 }
+
+#[test]
+fn step_preview_treats_accented_table_names_like_ascii_names() {
+    let dir = TempDir::new("accented-table-names");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(
+        &db_path,
+        "CREATE TABLE cafe (x INTEGER); INSERT INTO cafe VALUES (10), (20); \
+         CREATE TABLE café (x INTEGER); INSERT INTO café VALUES (10), (20); \
+         CREATE TABLE größe (x INTEGER); INSERT INTO größe VALUES (10), (20); \
+         CREATE TABLE été (x INTEGER); INSERT INTO été VALUES (10), (20);",
+    );
+
+    let names = ["cafe", "café", "größe", "été"];
+    let all_tables: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+    let all_later: BTreeSet<String> = names.iter().map(|s| (*s).to_owned()).collect();
+    let gate = ProtocolDbGate::new();
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+
+    let mut fresh_warm = open_protocol(None, &[], &empty_set, None, &empty_params, "", &gate)
+        .expect("empty protocol preview opens");
+    let mut base_warm = open_protocol(
+        Some(&db_path),
+        &all_tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens over base tables");
+    let mut later_warm = open_protocol(
+        Some(&db_path),
+        &all_tables,
+        &all_later,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens with later_in_place_tables");
+
+    for name in names {
+        // 1. Freshly creating a table, replacing it from itself, and reading it
+        //    must succeed and stay stable across repeated previews.
+        let fresh_script = format!(
+            "CREATE TABLE {name} AS SELECT unnest([1, 2, 3]) AS x;\n\
+             CREATE OR REPLACE TABLE {name} AS SELECT x + 1 AS x FROM {name};\n\
+             SELECT sum(x) AS total FROM {name};"
+        );
+        let cursor = fresh_script.rfind("SELECT").expect("final SELECT");
+        let first = preview_at(&mut fresh_warm, &fresh_script, cursor)
+            .unwrap_or_else(|why| panic!("{name}: fresh create+replace+read failed: {why:?}"));
+        let second = preview_at(&mut fresh_warm, &fresh_script, cursor)
+            .unwrap_or_else(|why| panic!("{name}: repeated preview failed: {why:?}"));
+        assert_eq!(scalar_i64(&first.page.batches, "total"), 9, "{name}");
+        assert_eq!(scalar_i64(&second.page.batches, "total"), 9, "{name}");
+
+        // 2. Existing base table: self-referential replace refuses in-place,
+        //    and non-self-referential prefix replace shadows and restores base.
+        let self_ref = format!("CREATE OR REPLACE TABLE {name} AS SELECT x + 1 AS x FROM {name};");
+        let refused_single = preview_at(&mut base_warm, &self_ref, self_ref.len())
+            .expect_err("self-referential replace must refuse");
+        assert_eq!(
+            refused_single,
+            PreviewRefusal::InPlaceMutation {
+                table: name.to_owned()
+            },
+            "{name}: single self-referential replace"
+        );
+
+        let prefix_self_ref = format!(
+            "CREATE OR REPLACE TABLE {name} AS SELECT x + 1 AS x FROM {name};\n\
+             SELECT sum(x) AS total FROM {name};"
+        );
+        let refused_prefix = preview_at(
+            &mut base_warm,
+            &prefix_self_ref,
+            prefix_self_ref.rfind("SELECT").expect("final SELECT"),
+        )
+        .expect_err("prefix self-referential replace must refuse");
+        assert_eq!(
+            refused_prefix,
+            PreviewRefusal::InPlaceMutation {
+                table: name.to_owned()
+            },
+            "{name}: prefix self-referential replace"
+        );
+
+        let shadow_script = format!(
+            "CREATE OR REPLACE TABLE {name} AS SELECT 100 AS x;\n\
+             SELECT sum(x) AS total FROM {name};"
+        );
+        let shadowed = preview_at(
+            &mut base_warm,
+            &shadow_script,
+            shadow_script.rfind("SELECT").expect("final SELECT"),
+        )
+        .unwrap_or_else(|why| panic!("{name}: shadowing prefix failed: {why:?}"));
+        assert_eq!(scalar_i64(&shadowed.page.batches, "total"), 100, "{name}");
+
+        let restore_query = format!("SELECT sum(x) AS total FROM {name};");
+        let restored = preview_at(&mut base_warm, &restore_query, restore_query.len())
+            .unwrap_or_else(|why| panic!("{name}: restore read failed: {why:?}"));
+        assert_eq!(
+            scalar_i64(&restored.page.batches, "total"),
+            30,
+            "{name}: pristine base table must be restored after prefix teardown"
+        );
+
+        // 3. When a later step mutates `name` in place, reading the existing
+        //    table refuses, IF NOT EXISTS / TEMP do not bypass the refusal,
+        //    and a fresh CREATE OR REPLACE TABLE in the prefix overrides it.
+        let read_existing = format!("SELECT sum(x) AS total FROM {name};");
+        assert_eq!(
+            preview_at(&mut later_warm, &read_existing, read_existing.len()).expect_err("refuses"),
+            PreviewRefusal::InPlaceMutation {
+                table: name.to_owned()
+            },
+            "{name}: later_in_place_tables read"
+        );
+
+        let ine_script = format!(
+            "CREATE TABLE IF NOT EXISTS {name} AS SELECT 999 AS x;\n\
+             SELECT sum(x) AS total FROM {name};"
+        );
+        assert_eq!(
+            preview_at(
+                &mut later_warm,
+                &ine_script,
+                ine_script.rfind("SELECT").expect("final SELECT"),
+            )
+            .expect_err("IF NOT EXISTS must not bypass guard"),
+            PreviewRefusal::InPlaceMutation {
+                table: name.to_owned()
+            },
+            "{name}: IF NOT EXISTS guard"
+        );
+
+        let temp_script = format!(
+            "CREATE TEMP TABLE {name} AS SELECT 999 AS x;\n\
+             SELECT sum(x) AS total FROM main.{name};"
+        );
+        assert_eq!(
+            preview_at(
+                &mut later_warm,
+                &temp_script,
+                temp_script.rfind("SELECT").expect("final SELECT"),
+            )
+            .expect_err("CREATE TEMP TABLE must not bypass guard"),
+            PreviewRefusal::InPlaceMutation {
+                table: name.to_owned()
+            },
+            "{name}: CREATE TEMP guard"
+        );
+
+        let fresh_override = format!(
+            "CREATE OR REPLACE TABLE {name} AS SELECT 7 AS x;\n\
+             SELECT sum(x) AS total FROM {name};"
+        );
+        let overridden = preview_at(
+            &mut later_warm,
+            &fresh_override,
+            fresh_override.rfind("SELECT").expect("final SELECT"),
+        )
+        .unwrap_or_else(|why| panic!("{name}: fresh create override failed: {why:?}"));
+        assert_eq!(scalar_i64(&overridden.page.batches, "total"), 7, "{name}");
+    }
+}
+
+#[test]
+fn step_preview_handles_comments_colon_equals_keyword_options_escape_strings_and_backticks() {
+    let dir = TempDir::new("lexer-edge-cases");
+    let proto_dir = dir.path().join("proto");
+    std::fs::create_dir_all(proto_dir.join("data")).expect("data dir");
+    std::fs::write(proto_dir.join("data/in.csv"), "id,val\n1,10\n2,20\n3,30\n")
+        .expect("write local csv");
+
+    // Exercises: block/line comments, `E'...'` escape strings in `read_csv` and
+    // `getenv`, grouped `:=` assignment operator, SQL-keyword option name
+    // (`columns`), and backtick-quoted accented table name (`` `café` ``).
+    let step_sql = "\
+        /* lead */ CREATE OR REPLACE TABLE `café` AS\n\
+        SELECT id, val\n\
+        FROM read_csv(/* path */ E'data/in.csv', header := true, columns = {'id': 'INTEGER', 'val': 'INTEGER'})\n\
+        ORDER BY id\n\
+        LIMIT CAST(getenv(E'ARC_PARAM_LIMIT') AS INTEGER); -- end\n\
+        SELECT sum(val) AS total FROM `café`;";
+    let params = BTreeMap::from([("LIMIT".to_owned(), "2".to_owned())]);
+    let gate = ProtocolDbGate::new();
+    let mut warm = open_protocol(
+        None,
+        &[],
+        &BTreeSet::from(["café".to_owned()]),
+        Some(&proto_dir),
+        &params,
+        step_sql,
+        &gate,
+    )
+    .expect("protocol preview opens with escape string and := options");
+
+    let cursor = step_sql.rfind("SELECT").expect("final SELECT");
+    let shown = preview_at(&mut warm, step_sql, cursor)
+        .expect("backtick-quoted accented table and escape-string reader preview cleanly");
+    assert_eq!(scalar_i64(&shown.page.batches, "total"), 30);
+}

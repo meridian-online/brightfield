@@ -999,30 +999,30 @@ fn is_sql_keyword(word: &str) -> bool {
     )
 }
 
-fn is_code(tok: &SqlToken) -> bool {
+pub(crate) fn is_code(tok: &SqlToken) -> bool {
     !matches!(
         tok.kind,
         SqlTokenKind::LineComment | SqlTokenKind::BlockComment
     )
 }
 
-fn is_word(sql: &str, tok: &SqlToken, word: &str) -> bool {
+pub(crate) fn is_word(sql: &str, tok: &SqlToken, word: &str) -> bool {
     matches!(tok.kind, SqlTokenKind::Keyword | SqlTokenKind::Identifier)
         && sql[tok.span.clone()].eq_ignore_ascii_case(word)
 }
 
-fn is_ident_like(tok: &SqlToken) -> bool {
+pub(crate) fn is_ident_like(tok: &SqlToken) -> bool {
     matches!(
         tok.kind,
         SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier | SqlTokenKind::Keyword
     )
 }
 
-fn is_punct(sql: &str, tok: &SqlToken, punct: &str) -> bool {
+pub(crate) fn is_punct(sql: &str, tok: &SqlToken, punct: &str) -> bool {
     tok.kind == SqlTokenKind::Punct && &sql[tok.span.clone()] == punct
 }
 
-fn unquote_ident(sql: &str, tok: &SqlToken) -> String {
+pub(crate) fn unquote_ident(sql: &str, tok: &SqlToken) -> String {
     let raw = &sql[tok.span.clone()];
     match tok.kind {
         SqlTokenKind::QuotedIdentifier => {
@@ -1059,7 +1059,7 @@ fn slice_code_tokens(tokens: &[SqlToken], range: &Range<usize>) -> Vec<SqlToken>
         .collect()
 }
 
-fn matching_rparen(sql: &str, tokens: &[SqlToken], lparen_idx: usize) -> Option<usize> {
+pub(crate) fn matching_rparen(sql: &str, tokens: &[SqlToken], lparen_idx: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (idx, tok) in tokens.iter().enumerate().skip(lparen_idx) {
         if is_punct(sql, tok, "(") {
@@ -1973,6 +1973,29 @@ mod tests {
                 (SqlTokenKind::Operator, "->>"),
                 (SqlTokenKind::Operator, "!="),
                 (SqlTokenKind::Operator, "<>"),
+            ]
+        );
+    }
+
+    #[test]
+    fn lex_sql_keeps_accented_identifiers_whole() {
+        let sql = "CREATE OR REPLACE TABLE café AS SELECT größe, été FROM `café`";
+        let pairs = tok_pairs(sql);
+        assert_eq!(
+            pairs,
+            vec![
+                (SqlTokenKind::Keyword, "CREATE"),
+                (SqlTokenKind::Keyword, "OR"),
+                (SqlTokenKind::Keyword, "REPLACE"),
+                (SqlTokenKind::Keyword, "TABLE"),
+                (SqlTokenKind::Identifier, "café"),
+                (SqlTokenKind::Keyword, "AS"),
+                (SqlTokenKind::Keyword, "SELECT"),
+                (SqlTokenKind::Identifier, "größe"),
+                (SqlTokenKind::Punct, ","),
+                (SqlTokenKind::Identifier, "été"),
+                (SqlTokenKind::Keyword, "FROM"),
+                (SqlTokenKind::QuotedIdentifier, "`café`"),
             ]
         );
     }
