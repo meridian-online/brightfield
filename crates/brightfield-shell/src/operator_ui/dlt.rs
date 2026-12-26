@@ -335,10 +335,28 @@ fn draw_auth_group_picker(
         })
         .cloned()
         .collect();
-    let active_id = cx
-        .secret_picks
-        .get(&format!("auth.{}_env", req_slots.0))
-        .map(|p| p.entry_id.as_str());
+    let resolve_slot = |slot_name: &str| -> Option<&str> {
+        let field = format!("{slot_name}_env");
+        let env_var = cx
+            .draft
+            .with
+            .get("auth")
+            .and_then(|a| a.get(&field))
+            .and_then(serde_json::Value::as_str)?;
+        if env_var.trim().is_empty() {
+            return None;
+        }
+        let pick_key = format!("auth.{field}");
+        cx.secret_picks
+            .get(&pick_key)
+            .filter(|p| p.env_var == env_var)
+            .map(|p| p.entry_id.as_str())
+            .or_else(|| cx.protocol_bindings.get(env_var).map(|(id, _)| id.as_str()))
+    };
+    let active_id = match (resolve_slot(req_slots.0), resolve_slot(req_slots.1)) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        _ => None,
+    };
     let mut clicked: Option<GroupCandidate> = None;
 
     if !groups.is_empty() {
@@ -347,20 +365,31 @@ fn draw_auth_group_picker(
                 .font(font.clone())
                 .color(muted),
         );
-        ui.horizontal_wrapped(|ui| {
-            for group in &groups {
-                let selected = active_id == Some(group.id.as_str());
-                if chrome::selectable_row(
-                    ui,
-                    selected,
-                    egui::RichText::new(&group.label).font(font.clone()),
-                )
-                .clicked()
-                {
-                    clicked = Some(group.clone());
+        let mut draw_groups = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                for group in &groups {
+                    let selected = active_id == Some(group.id.as_str());
+                    if chrome::selectable_row(
+                        ui,
+                        selected,
+                        egui::RichText::new(&group.label).font(font.clone()),
+                    )
+                    .clicked()
+                    {
+                        clicked = Some(group.clone());
+                    }
                 }
-            }
-        });
+            });
+        };
+        if groups.len() > 6 {
+            egui::ScrollArea::vertical()
+                .id_salt(("dlt-auth-groups", auth_type))
+                .max_height(super::web_creds::CHIPS_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, draw_groups);
+        } else {
+            draw_groups(ui);
+        }
     }
     if let Some(group) = clicked {
         apply_auth_group(cx.draft, cx.secret_picks, auth_type, &group);

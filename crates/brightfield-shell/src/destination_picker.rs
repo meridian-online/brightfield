@@ -1030,6 +1030,14 @@ impl DestinationModal {
         }
         self.remote.keep_fitting_credential(vault);
         let uri = listed_folder(self.remote.service, &self.remote.address);
+        if RemoteService::of_address(&uri).is_none() {
+            self.remote.forget_listing();
+            self.remote.failure = Some((
+                "Enter an address that starts with s3://, r2://, gcs:// or az://.".to_string(),
+                String::new(),
+            ));
+            return;
+        }
         if !names_a_bucket(&uri) {
             self.remote.forget_listing();
             self.remote.failure = Some(("Enter a bucket to browse.".to_string(), String::new()));
