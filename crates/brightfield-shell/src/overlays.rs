@@ -458,10 +458,14 @@ impl PickerDelegate for CommandPalette {
             self.matches = eligible
                 .into_iter()
                 .map(|mut c| {
-                    if let Some(words) = catalogue_name_of_verb(c.longname).and_then(arc::words::of)
-                    {
-                        c.title = Some(words.title.clone());
-                        c.detail = Some(words.sentence.clone());
+                    if let Some(cat_name) = catalogue_name_of_verb(c.longname) {
+                        if let Some(words) = arc::words::of(cat_name) {
+                            c.title = Some(words.title.clone());
+                            c.detail = Some(words.sentence.clone());
+                        } else if crate::operator_ui::by_verb(c.longname).is_some() {
+                            c.title = Some(crate::operator_ui::title(cat_name));
+                            c.detail = Some(c.help.to_string());
+                        }
                     }
                     c
                 })
@@ -526,6 +530,35 @@ impl PickerDelegate for CommandPalette {
                         c.score = rank.score;
                         c.title = Some(words.title.clone());
                         c.detail = Some(c.help.to_string());
+                        Some(c)
+                    } else if let Some(op_name) = catalogue_name_of_verb(c.longname)
+                        .filter(|_| crate::operator_ui::by_verb(c.longname).is_some())
+                    {
+                        let title = crate::operator_ui::title(op_name);
+                        let rank = arc::words::rank(
+                            query,
+                            &arc::words::Candidate {
+                                title: Some(&title),
+                                long_name: op_name,
+                                aliases: &[],
+                                sentence: c.help,
+                            },
+                        )
+                        .or_else(|| {
+                            arc::words::rank(
+                                query,
+                                &arc::words::Candidate {
+                                    title: Some(&title),
+                                    long_name: c.longname,
+                                    aliases: &[],
+                                    sentence: c.help,
+                                },
+                            )
+                        })?;
+                        c.tier = rank.tier;
+                        c.score = rank.score;
+                        c.title = Some(title);
+                        c.detail = Some(operation_detail(&rank.matched, op_name, c.help));
                         Some(c)
                     } else {
                         let rank = arc::words::rank(

@@ -933,13 +933,13 @@ static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
         follow: None,
     };
 
-static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
+static TEST_UV_SLOT: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
-        op_name: "http_fetch",
-        op_ref: "http_fetch@1",
-        verb: "op-http-fetch",
-        stage: brightfield_keys::ribbon::Stage::Connect,
-        icon: "download",
+        op_name: "uv",
+        op_ref: "uv@1",
+        verb: "op-uv",
+        stage: brightfield_keys::ribbon::Stage::Shape,
+        icon: "code",
         start: brightfield_shell::operator_ui::OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_op_defaults,
@@ -957,8 +957,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Built production slots are present; unbuilt slots (parquet_export,
-    // http_fetch) stay off until registered.
+    // Built production slots are present; unbuilt slots (parquet_export, uv)
+    // stay off until registered.
     let baseline: Vec<&str> = operator_ui::built()
         .into_iter()
         .map(|u| u.op_name)
@@ -966,6 +966,9 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     assert_eq!(
         baseline,
         vec![
+            "http_fetch",
+            "dlt",
+            "html_link_discover",
             "archive_extract",
             "convert_charset",
             "encrypt_column",
@@ -975,7 +978,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("uv").is_none());
 
     // Production Shape operators appear under Shape and match by title, long name, and aliases.
     let mut prod = chart_palette();
@@ -1000,11 +1003,14 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         Some("op-encrypt-column")
     );
 
-    // The file readers and the archive step sit under Connect, and each is
-    // found by its long name.
+    // The web, API, reader, and archive steps sit under Connect, and each is
+    // found by its long name and title.
     prod.update_query("");
     let connect_rows = rows_under_heading(&prod, "Connect");
     for (long_name, verb) in [
+        ("http_fetch", "op-http-fetch"),
+        ("dlt", "op-dlt"),
+        ("html_link_discover", "op-html-link-discover"),
         ("archive_extract", "op-archive-extract"),
         ("statistics_read", "op-statistics-read"),
         ("pdf_read", "op-pdf-read"),
@@ -1021,8 +1027,21 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "{long_name}"
         );
     }
+    // `html_link_discover` (not yet in arc's operations.json) renders its
+    // plain-English title on empty queries and matches "Discover links".
+    prod.update_query("");
+    let discover_idx = (0..prod.match_count())
+        .find(|&i| prod.candidate(i).unwrap().longname == "op-html-link-discover")
+        .expect("html_link_discover row on empty query");
+    assert_eq!(prod.row(discover_idx).label, "Discover links on a web page");
+    prod.update_query("Discover links");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-html-link-discover")
+    );
+    assert_eq!(prod.row(0).label, "Discover links on a web page");
 
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_UV_SLOT];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
         let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
@@ -1154,7 +1173,7 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         .collect();
     assert_eq!(after, baseline);
     assert!(operator_ui::by_op_name("parquet_export").is_none());
-    assert!(operator_ui::by_op_name("http_fetch").is_none());
+    assert!(operator_ui::by_op_name("uv").is_none());
 }
 
 #[test]

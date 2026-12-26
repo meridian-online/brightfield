@@ -10,8 +10,11 @@
 
 pub mod archive_extract;
 pub mod convert_charset;
+pub mod dlt;
 pub mod encrypt_column;
 pub mod evtx_read;
+pub mod html_link_discover;
+pub mod http_fetch;
 pub mod pdf_read;
 pub mod statistics_read;
 pub mod web_creds;
@@ -244,6 +247,9 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 
 /// Production operator slots registered in Brightfield's window.
 pub const OPERATORS: &[(&str, Slot)] = &[
+    ("http_fetch", http_fetch::slot),
+    ("dlt", dlt::slot),
+    ("html_link_discover", html_link_discover::slot),
     ("archive_extract", archive_extract::slot),
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
@@ -369,13 +375,22 @@ pub fn by_op_name(op_name: &str) -> Option<&'static OperatorUi> {
     built().into_iter().find(|ui| ui.op_name == bare)
 }
 
-/// An operator's title from the catalogue (`arc::words::of`), or its bare name
-/// in words when the catalogue has no entry (such as internal operators).
+/// An operator's title from the catalogue (`arc::words::of`), falling back to
+/// its declared key-registry label (for operators arc describes without an
+/// `operations.json` entry, such as `html_link_discover`) or its bare name in
+/// words.
 #[must_use]
 pub fn title(op_name: &str) -> String {
     let bare = op_name.split('@').next().unwrap_or(op_name);
     if let Some(words) = arc::words::of(bare) {
         return words.title.clone();
+    }
+    let verb = format!("op-{}", bare.replace('_', "-"));
+    if let Some((_, _, entry)) = brightfield_keys::operations::all_operator_entries()
+        .into_iter()
+        .find(|(_, _, e)| e.longname == verb)
+    {
+        return entry.label.to_string();
     }
     let words = bare.replace(['_', '-'], " ");
     let mut chars = words.chars();
@@ -498,6 +513,9 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "http_fetch",
+                "dlt",
+                "html_link_discover",
                 "archive_extract",
                 "convert_charset",
                 "encrypt_column",

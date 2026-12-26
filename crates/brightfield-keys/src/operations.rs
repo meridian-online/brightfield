@@ -1170,9 +1170,10 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // Production slots flip on when their reviewed window slot lands in
 // `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
-const OP_HTTP_FETCH_BUILT: bool = false;
+const OP_HTTP_FETCH_BUILT: bool = true;
 const OP_OPENDAL_FETCH_BUILT: bool = false;
-const OP_DLT_BUILT: bool = false;
+const OP_DLT_BUILT: bool = true;
+const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
 const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
@@ -1230,6 +1231,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
+            ),
+        ),
+        (
+            OP_HTML_LINK_DISCOVER_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-html-link-discover",
+                "Discover links on a web page",
+                "Fetch an index page and list links matching a pattern, one address per line",
             ),
         ),
         (

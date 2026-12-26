@@ -144,7 +144,17 @@ fn every_explorer_operator_arc_holds_has_a_keys_entry_and_catalogue_words() {
         .iter()
         .map(|(_, _, entry)| entry.longname.to_string())
         .collect();
-    let expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    // `html_link_discover` is described, checked, recorded, and run by the
+    // pinned arc even though arc keeps `explorer_facing: false` until a later
+    // catalogue bump; verify arc describes it and allow it beside the listing.
+    let mut expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    if declared_verbs.contains("op-html-link-discover")
+        && !expected_verbs.contains("op-html-link-discover")
+    {
+        operation::describe_operator(&runner(), "html_link_discover")
+            .expect("arc describes html_link_discover");
+        expected_verbs.insert("op-html-link-discover".to_string());
+    }
     assert_eq!(
         declared_verbs, expected_verbs,
         "brightfield-keys operator entries must match arc's explorer-facing operators"
