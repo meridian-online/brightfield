@@ -1049,10 +1049,10 @@ fn beyond_edition_step_back_rolls_back_on_read_error_and_omits_duplicate_open_to
         brightfield_protocol::protocol_history::capture_protocol_state(&dir, &manifest_before);
     let base_sql = base_state.sql;
 
-    // Seed two earlier versions with an unknown operator (which is beyond every
-    // edition): one with a `check:` step holding two statements (which passes
-    // `of_folder`'s manifest load so it enters `try_open_restricted`, where
-    // `read_protocol` fails), and one valid so restricted load succeeds.
+    // Seed two earlier versions with an unknown operator (beyond both full and
+    // managed editions): one with a `check:` step holding two statements (which
+    // passes `of_folder`'s manifest load so it enters `try_open_restricted`,
+    // where `read_protocol` fails), and one valid so restricted load succeeds.
     let history = HistoryStore::Arcform.open().unwrap();
     let append_steps = |base: &str, extra: &[serde_yaml::Value]| -> String {
         let mut doc: serde_yaml::Value = serde_yaml::from_str(base).unwrap();

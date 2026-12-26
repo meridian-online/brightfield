@@ -1232,8 +1232,9 @@ impl MeridianApp {
     pub(super) fn versions_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let clicked = self.charts.doc.versions_mut().take_step_back_click();
         // Drain `take_press()` before inspecting `graph_on_canvas` so a click
-        // inside the panel over the Graph never leaves `pressed_in` pending to
-        // steal focus after switching to Grid or another view.
+        // inside the panel over the Graph does not leave `pressed_in` pending
+        // to steal focus after switching to Grid
+        // (`graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus`).
         let focused = self.versions_has_focus();
         // The Protocol's versions need no chart on the canvas, so the keys act
         // over the graph too.
