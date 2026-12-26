@@ -944,6 +944,17 @@ fn read_columnar() -> VerbEntry {
     )
 }
 
+// ---- read-elements ----
+const READ_ELEMENTS_BUILT: bool = true;
+fn read_elements() -> VerbEntry {
+    unbound_entry(
+        "read-elements",
+        "Read HTML or XML elements",
+        NEEDS_PROTOCOL,
+        "Extract rows by XPath from saved HTML or XML files into a table",
+    )
+}
+
 // ---- parse-xml ----
 const PARSE_XML_BUILT: bool = true;
 fn parse_xml() -> VerbEntry {
@@ -1159,6 +1170,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (GENERATE_ROWS_BUILT, generate_rows()),
         (MANAGE_DDL_BUILT, manage_ddl()),
         (READ_COLUMNAR_BUILT, read_columnar()),
+        (READ_ELEMENTS_BUILT, read_elements()),
         (PARSE_XML_BUILT, parse_xml()),
         (TOKENISE_TEXT_BUILT, tokenise_text()),
         (WRITE_FILE_BUILT, write_file()),
@@ -1190,10 +1202,9 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
-        | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
-            Some(Stage::Connect)
-        }
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-elements"
+        | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
+        | "read-html-table" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1235,6 +1246,15 @@ pub fn is_operation_verb(longname: &str) -> bool {
         .any(|(_, entry)| entry.longname == longname)
 }
 
+/// Whether `longname` is an intentionally unbound operation verb (reached via
+/// palette, ribbon, and menu bar rather than a Grid key).
+#[must_use]
+pub fn is_unbound_operation(longname: &str) -> bool {
+    all_operation_entries()
+        .iter()
+        .any(|(_, entry)| entry.longname == longname && entry.binding_specs.is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Packaged operators (`op:` steps)
 // ---------------------------------------------------------------------------
@@ -1242,9 +1262,10 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // Production slots flip on when their reviewed window slot lands in
 // `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
-const OP_HTTP_FETCH_BUILT: bool = false;
-const OP_OPENDAL_FETCH_BUILT: bool = false;
-const OP_DLT_BUILT: bool = false;
+const OP_HTTP_FETCH_BUILT: bool = true;
+const OP_OPENDAL_FETCH_BUILT: bool = true;
+const OP_DLT_BUILT: bool = true;
+const OP_HTML_LINK_DISCOVER_BUILT: bool = true;
 const OP_ARCHIVE_EXTRACT_BUILT: bool = true;
 const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
@@ -1259,7 +1280,7 @@ const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = true;
 const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
 const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
-const OP_OPENDAL_LIST_BUILT: bool = false;
+const OP_OPENDAL_LIST_BUILT: bool = true;
 const OP_STATISTICS_READ_BUILT: bool = true;
 const OP_PDF_READ_BUILT: bool = true;
 const OP_EVTX_READ_BUILT: bool = true;
@@ -1268,7 +1289,7 @@ const OP_UVR_BUILT: bool = false;
 const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
-const OP_OPENDAL_PUT_BUILT: bool = false;
+const OP_OPENDAL_PUT_BUILT: bool = true;
 const OP_ARCHIVE_CREATE_BUILT: bool = false;
 const OP_STATA_WRITE_BUILT: bool = false;
 const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
@@ -1302,6 +1323,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-dlt",
                 "Fetch from a REST API",
                 "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
+            ),
+        ),
+        (
+            OP_HTML_LINK_DISCOVER_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-html-link-discover",
+                "Discover links on a web page",
+                "Fetch an index page and list links matching a pattern, one address per line",
             ),
         ),
         (
@@ -1746,6 +1776,7 @@ mod tests {
             "generate-rows",
             "manage-ddl",
             "read-columnar",
+            "read-elements",
             "parse-xml",
             "tokenise-text",
             "write-file",

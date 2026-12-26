@@ -700,7 +700,7 @@ fn starting_same_operator_over_its_kept_step_reopens_for_correction() {
                 .as_ref()
                 .and_then(|o| o.with.get("out"))
                 .and_then(serde_json::Value::as_str),
-            Some("build/items.jsonl")
+            Some(brightfield_shell::operator_ui::dlt::DEFAULT_OUT)
         );
 
         // Starting the same operator while its kept step is selected reopens

@@ -10,11 +10,18 @@
 
 pub mod archive_extract;
 pub mod convert_charset;
+pub mod dlt;
 pub mod encrypt_column;
 pub mod evtx_read;
+pub mod html_link_discover;
+pub mod http_fetch;
+pub mod opendal_fetch;
+pub mod opendal_list;
+pub mod opendal_put;
 pub mod parquet_export;
 pub mod pdf_read;
 pub mod statistics_read;
+pub mod web_creds;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -44,6 +51,15 @@ pub enum OperatorStart {
     /// Reads no table in front (such as fetchers); available on any editable
     /// trusted Protocol on the graph or a grid.
     Protocol,
+    /// Starts in the shared Destination modal on its Remote tab before opening
+    /// the operator form (such as `opendal_put`), pre-filling `uri_role` and
+    /// any selected store credential set.
+    RemoteDestination {
+        /// The `with:` URI field filled from the Destination modal (e.g. `"to"`).
+        uri_role: &'static str,
+        /// Whether the modal allows selecting a folder rather than a file.
+        allow_directory: bool,
+    },
 }
 
 /// Context handed to an operator slot's [`OperatorUi::defaults`] function when
@@ -118,6 +134,20 @@ pub struct SecretCandidate {
     pub suggested_env: Option<String>,
 }
 
+/// Non-secret metadata for a saved grouped credential set offered by an
+/// operator form's credential picker (never carries Keychain secret values).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCandidate {
+    /// Opaque credential entry id in `credentials.json`.
+    pub id: String,
+    /// Human-readable credential set label.
+    pub label: String,
+    /// Template kind (`S3R2`, `Gcs`, `AzureBlob`, `HttpBasic`, `OAuth2ClientCredentials`, `Custom`).
+    pub template: crate::secrets::GroupTemplate,
+    /// Logical slot names present on this credential set.
+    pub slots: Vec<String>,
+}
+
 /// Context handed to an operator slot's optional [`OperatorUi::field_widget`]
 /// override hook.
 pub struct OperatorFieldCx<'a> {
@@ -129,6 +159,9 @@ pub struct OperatorFieldCx<'a> {
     pub required: bool,
     /// Current live validation fault for this field, if any.
     pub fault: Option<&'a str>,
+    /// All live validation and parse faults at or nested under this field
+    /// (`with.<key>`, `with.<key>.*`, `with.<key>[*]`).
+    pub nested_faults: Vec<(Option<String>, String)>,
     /// The editable Protocol directory, when known (for folder-bounded pickers).
     pub protocol_dir: Option<&'a Path>,
     /// Available table names in the Protocol.
@@ -139,14 +172,24 @@ pub struct OperatorFieldCx<'a> {
     pub assets: &'a [String],
     /// Saved single credentials from the local Credentials vault (metadata only).
     pub secret_candidates: &'a [SecretCandidate],
+    /// Saved grouped credential sets from the local Credentials vault (metadata only).
+    pub group_candidates: &'a [GroupCandidate],
     /// Existing explicit bindings for the open Protocol (`env_var -> (entry_id, label)`).
     pub protocol_bindings: &'a BTreeMap<String, (String, String)>,
-    /// Pending explicit secret bindings staged by this form (keyed by field name).
+    /// Pending explicit secret bindings staged by this form (keyed by field/slot path).
     pub secret_picks: &'a mut BTreeMap<String, crate::secrets_picker::SecretPick>,
-    /// Credentials sheet action raised this frame (`New secret…`, `Manage credentials…`).
+    /// Credentials sheet action raised this frame (`New secret…`, `New credential set…`, `Manage credentials…`).
     pub picker_action: &'a mut Option<crate::secrets_picker::PickerAction>,
     /// The Destination modal asked for this frame, with the field it is for.
     pub destination_ask: &'a mut Option<(String, crate::destination_picker::DestinationAsk)>,
+    /// Widget IDs of multiline textareas rendered by this widget, so keyboard
+    /// routing lets bare `Enter` insert newlines while focused.
+    pub multiline_ids: &'a mut Vec<egui::Id>,
+    /// Persistent per-row buffer for `headers_env` editors so blank or
+    /// duplicate header names stay visible with a fault instead of being dropped.
+    pub headers_env_rows: &'a mut Option<Vec<web_creds::HeaderEnvRow>>,
+    /// Client-side parse errors owned by the form, keyed by `"with.<path>"`.
+    pub parse_errors: &'a mut BTreeMap<String, String>,
     /// Why the widget will not let the form keep its value, when it will not
     /// (`an_operators_destination_is_browsed_for_and_stays_on_this_computer`).
     pub refused: Option<&'static str>,
@@ -168,7 +211,7 @@ pub struct OperatorUi {
     pub stage: Stage,
     /// Tabler icon name for the ribbon.
     pub icon: &'static str,
-    /// Where this operator starts (`Table`, `Spine`, or `Protocol`).
+    /// Where this operator starts (`Table`, `Spine`, `Protocol`, or `RemoteDestination`).
     pub start: OperatorStart,
     /// Optional keystroke bindings; empty by default (palette/ribbon/menu-first).
     pub binding_specs: &'static [(&'static str, BindingContext)],
@@ -213,6 +256,12 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 
 /// Production operator slots registered in Brightfield's window.
 pub const OPERATORS: &[(&str, Slot)] = &[
+    ("http_fetch", http_fetch::slot),
+    ("dlt", dlt::slot),
+    ("html_link_discover", html_link_discover::slot),
+    ("opendal_fetch", opendal_fetch::slot),
+    ("opendal_list", opendal_list::slot),
+    ("opendal_put", opendal_put::slot),
     ("archive_extract", archive_extract::slot),
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
@@ -240,7 +289,7 @@ pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
         .as_ref()
         .map_or("Configure and record an operator step", |entry| entry.help);
     let (needs, scope_applicability) = match ui.start {
-        OperatorStart::Protocol => (
+        OperatorStart::Protocol | OperatorStart::RemoteDestination { .. } => (
             brightfield_keys::operations::OPERATOR_NEEDS_PROTOCOL,
             vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
         ),
@@ -339,13 +388,22 @@ pub fn by_op_name(op_name: &str) -> Option<&'static OperatorUi> {
     built().into_iter().find(|ui| ui.op_name == bare)
 }
 
-/// An operator's title from the catalogue (`arc::words::of`), or its bare name
-/// in words when the catalogue has no entry (such as internal operators).
+/// An operator's title from the catalogue (`arc::words::of`), falling back to
+/// its declared key-registry label (for operators arc describes without an
+/// `operations.json` entry, such as `html_link_discover`) or its bare name in
+/// words.
 #[must_use]
 pub fn title(op_name: &str) -> String {
     let bare = op_name.split('@').next().unwrap_or(op_name);
     if let Some(words) = arc::words::of(bare) {
         return words.title.clone();
+    }
+    let verb = format!("op-{}", bare.replace('_', "-"));
+    if let Some((_, _, entry)) = brightfield_keys::operations::all_operator_entries()
+        .into_iter()
+        .find(|(_, _, e)| e.longname == verb)
+    {
+        return entry.label.to_string();
     }
     let words = bare.replace(['_', '-'], " ");
     let mut chars = words.chars();
@@ -463,6 +521,12 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "http_fetch",
+                "dlt",
+                "html_link_discover",
+                "opendal_fetch",
+                "opendal_list",
+                "opendal_put",
                 "archive_extract",
                 "convert_charset",
                 "encrypt_column",

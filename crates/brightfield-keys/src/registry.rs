@@ -4148,6 +4148,7 @@ mod tests {
                             "Parquet",
                             "PDF",
                             "XML",
+                            "HTML",
                             "YAML",
                             "Google",
                             "Sheet",
@@ -4155,7 +4156,10 @@ mod tests {
                             "SAS",
                             "SPSS",
                             "Stata",
-                            "Windows"
+                            "Windows",
+                            "HTTP",
+                            "REST",
+                            "API"
                         ]
                         .contains(&word),
                     "{}'s label {:?} is in title case",

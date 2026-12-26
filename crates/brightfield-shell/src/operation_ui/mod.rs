@@ -79,6 +79,7 @@ pub mod pivot_table;
 pub mod promote_headers;
 pub mod read_columnar;
 pub mod read_delimited;
+pub mod read_elements;
 pub mod read_file;
 pub mod read_google_sheet;
 pub mod read_html_table;
@@ -648,7 +649,7 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("generate-rows", generate_rows::ui),
     ("manage-ddl", manage_ddl::ui),
     ("read-columnar", read_columnar::ui),
-    ("read-elements", unbuilt),
+    ("read-elements", read_elements::ui),
     ("parse-xml", parse_xml::ui),
     ("tokenise-text", tokenise_text::ui),
     ("parse-address", unbuilt),
