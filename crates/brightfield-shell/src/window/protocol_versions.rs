@@ -76,7 +76,7 @@ impl MeridianApp {
     /// Model view, and empty Protocols draw no console).
     fn console_can_draw(&self) -> bool {
         !self.front_door_is_live()
-            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && self.empty_protocol.is_none()
     }
 

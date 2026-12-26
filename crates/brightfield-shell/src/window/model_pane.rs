@@ -844,7 +844,7 @@ impl MeridianApp {
     /// the model altitude, gated exactly as [`Self::home_key`] is. Only those keys are taken, so
     /// `h`, `j`, `k` and `l` go on to the window's own handlers.
     pub(super) fn model_keys(&mut self, ctx: &egui::Context) {
-        if !self.model.as_ref().is_some_and(ModelDoc::shown)
+        if !self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
         {
@@ -1074,7 +1074,7 @@ impl MeridianApp {
         };
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
-        self.model = Some(ModelDoc {
+        self.model = Some(Box::new(ModelDoc {
             doc,
             items: crate::model_pane::model_registry().instantiate(),
             in_grid: None,
@@ -1094,7 +1094,7 @@ impl MeridianApp {
             known_groups,
             join_warnings: std::collections::BTreeMap::new(),
             last_auto_expanded_run_id: None,
-        });
+        }));
         // The canvas shows the model, so the ribbon shows the Model stage's commands rather
         // than Shape's, which a model with no grid open cannot take.
         self.ribbon

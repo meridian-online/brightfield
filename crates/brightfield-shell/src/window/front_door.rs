@@ -659,7 +659,7 @@ impl MeridianApp {
         self.charts.doc.is_empty()
             && !self.protocol.doc.model.has_assets()
             && self.tiles.is_none()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
             // A restricted Protocol is open even with no steps or panels to draw: its band says
             // what it is and offers Trust.

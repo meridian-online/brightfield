@@ -1250,7 +1250,7 @@ impl Boot {
         protocol: crate::own_files::OwnProtocol,
         refused: Option<PathBuf>,
         mode: Mode,
-    ) -> Result<OneSourceRead, String> {
+    ) -> Result<Box<OneSourceRead>, String> {
         // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
         let source_path = protocol
             .sources
@@ -1258,12 +1258,12 @@ impl Boot {
             .first()
             .map(|t| t.file.clone())
             .unwrap_or_else(|| opened.protocol.data.clone());
-        Ok(OneSourceRead {
+        Ok(Box::new(OneSourceRead {
             boot: Self::with_saved_chart(opened, mode)?,
             protocol,
             source_path,
             refused,
-        })
+        }))
     }
 
     /// A new Protocol made in the Protocols folder of `paths`, what one gesture handed over, as
@@ -1283,10 +1283,7 @@ impl Boot {
             match crate::data_file::open_all_in_mode(paths, runner, mode)? {
                 crate::data_file::Opened::OneTable(opened, protocol) => {
                     let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                    MadeRead::OneTable(
-                        Box::new(Self::of_one_source(opened, protocol, None, mode)?),
-                        skipped,
-                    )
+                    MadeRead::OneTable(Self::of_one_source(opened, protocol, None, mode)?, skipped)
                 }
                 crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
             },
@@ -1311,10 +1308,7 @@ impl Boot {
             match crate::data_file::open_selected_in_mode(paths, joins, name_as, runner, mode)? {
                 crate::data_file::Opened::OneTable(opened, protocol) => {
                     let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                    MadeRead::OneTable(
-                        Box::new(Self::of_one_source(opened, protocol, None, mode)?),
-                        skipped,
-                    )
+                    MadeRead::OneTable(Self::of_one_source(opened, protocol, None, mode)?, skipped)
                 }
                 crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
             },
@@ -1333,7 +1327,7 @@ impl Boot {
         dir: &std::path::Path,
         runner: &crate::run::Runner,
         mode: Mode,
-    ) -> Result<OneSourceRead, String> {
+    ) -> Result<Box<OneSourceRead>, String> {
         let _reopening = crate::own_files::reopen_lock(dir);
         let reopened = crate::own_files::reopen_one_source(dir, runner)?;
         let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;

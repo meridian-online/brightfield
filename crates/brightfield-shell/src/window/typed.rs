@@ -127,7 +127,7 @@ impl MeridianApp {
         if let Some(left) = typed.pause_left(now) {
             ctx.request_repaint_after(left);
         }
-        self.typed = Some(typed);
+        self.typed = Some(Box::new(typed));
     }
 
     /// Extension preview policy for the open Protocol: manifest pins (when
@@ -321,7 +321,7 @@ impl MeridianApp {
         // A part at the caret that cannot be read on its own is said over the
         // whole statement's rows, which a filter's own grid has no line for.
         let part_refused = matches!(
-            self.typed.as_ref().and_then(TypedReads::part_view),
+            self.typed.as_deref().and_then(TypedReads::part_view),
             Some(PartView::Refused(..))
         );
         let faded = self.typed.as_ref()?.faded();
@@ -476,7 +476,7 @@ impl MeridianApp {
             self.charts.doc.set_typed_preview_statistics(&profile);
             self.typed_profile_in_grid = Some(profile);
         }
-        let faded = self.typed.as_ref().is_some_and(TypedReads::part_faded);
+        let faded = self.typed.as_deref().is_some_and(TypedReads::part_faded);
         self.charts.doc.set_typed_faded(faded);
         Some(step)
     }
@@ -1074,7 +1074,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_part_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::reading_part)
+        self.typed.as_deref().is_some_and(TypedReads::reading_part)
     }
 
     /// The statement form's text marked on the last frame, with the query
@@ -1093,7 +1093,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_names_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::names_pending)
+        self.typed.as_deref().is_some_and(TypedReads::names_pending)
     }
 
     /// How many reads of the statement form's text were stopped because the
@@ -1101,7 +1101,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_reads_superseded(&self) -> Option<usize> {
-        self.typed.as_ref().map(TypedReads::superseded)
+        self.typed.as_deref().map(TypedReads::superseded)
     }
 
     /// Whether the rows of the statement on the form are being profiled for
@@ -1109,7 +1109,7 @@ impl MeridianApp {
     #[doc(hidden)]
     #[must_use]
     pub fn typed_profile_pending(&self) -> bool {
-        self.typed.as_ref().is_some_and(TypedReads::profiling)
+        self.typed.as_deref().is_some_and(TypedReads::profiling)
     }
 
     /// How many counts of kept statements' rows are under way — a test hook.

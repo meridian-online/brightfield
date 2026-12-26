@@ -1192,7 +1192,7 @@ impl MeridianApp {
     /// draw no console rail).
     pub(super) fn versions_are_shown(&self) -> bool {
         if self.front_door_is_live()
-            || self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
             || self.empty_protocol.is_some()
         {
             return false;
