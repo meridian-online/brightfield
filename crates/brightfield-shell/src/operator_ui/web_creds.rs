@@ -2,12 +2,12 @@
 //! operator forms (`http_fetch`, `html_link_discover`, `dlt`, `opendal_fetch`,
 //! `opendal_list`, and `opendal_put`).
 //!
-//! All controls read only non-secret index metadata (`SecretCandidate`,
+//! These controls read non-secret index metadata (`SecretCandidate`,
 //! `GroupCandidate`, `protocol_bindings`) and never read macOS Keychain values
-//! while drawing. Logical environment-variable names are written into
-//! `draft.with`, and explicit per-Protocol bindings are staged in
-//! `secret_picks` to be persisted into `credentials.json` only after Save
-//! writes `arcform.yaml`.
+//! while drawing (`making_operator_sync_vault_retains_group_picks_and_reads_zero_keychain_values`).
+//! Logical environment-variable names are written into `draft.with`, and
+//! explicit per-Protocol bindings are staged in `secret_picks` to be persisted
+//! into `credentials.json` after Save writes `arcform.yaml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,10 +53,11 @@ pub fn slug_env_prefix(label: &str, fallback: &str) -> String {
     }
 }
 
-/// Collect every logical environment-variable name referenced anywhere in
-/// `with`: top-level string fields (such as `encrypt_column.key_env`),
-/// `auth.*_env` (`dlt`), `credential.env.*` (`opendal_*`), and `headers_env.*`
-/// (`http_fetch`, `opendal_fetch`, `html_link_discover`).
+/// Collect logical environment-variable names referenced in `with`: top-level
+/// string fields (such as `encrypt_column.key_env`), `auth.*_env` (`dlt`),
+/// `credential.env.*` (`opendal_*`), and `headers_env.*` (`http_fetch`,
+/// `opendal_fetch`, `html_link_discover`)
+/// (`referenced_env_vars_collects_nested_auth_credential_and_header_vars`).
 #[must_use]
 pub fn referenced_env_vars(with: &BTreeMap<String, serde_json::Value>) -> BTreeSet<String> {
     let mut vars = BTreeSet::new();

@@ -957,7 +957,7 @@ impl MakingOperator {
         collect_faults_for_path(path, &self.parse_errors, check_faults)
     }
 
-    /// Every validation and parse fault at or nested under `path`
+    /// Validation and parse faults at or nested under `path`
     /// (`with.<path>`, `with.<path>.*`, or `with.<path>[*]`), preserving each
     /// fault's path for bespoke nested widgets (`headers_env`, `credential`,
     /// `auth`).
