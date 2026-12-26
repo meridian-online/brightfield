@@ -180,10 +180,10 @@ fn a_hexbin_filled_by_a_column_aggregate_still_names_the_column() {
     assert_eq!(name_of(&band_text(&composed)), "z");
 }
 
-/// A hexbin tile and a raster tile whose bin counts run from 4 to 10 (never
-/// reaching zero) produce the exact same `LegendSpec::Sequential` ends and
-/// stops as a dot tile over `[4, 7, 10]`, and a hexbin averaged over `[40, 65,
-/// 90]` agrees with a dot over `[40, 65, 90]`.
+/// A hexbin tile and a raster tile whose bin counts run from 4 to 10 produce
+/// the same `LegendSpec::Sequential` ends and stops as a dot tile over
+/// `[4, 7, 10]`, and a hexbin averaged over `[40, 65, 90]` agrees with a dot
+/// over `[40, 65, 90]`.
 #[test]
 fn hexbin_and_raster_legends_start_at_the_lowest_drawn_value_like_a_dot() {
     // Three well-separated clusters holding 4, 7, and 10 points (and z values

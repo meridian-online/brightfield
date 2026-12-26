@@ -502,10 +502,10 @@ fn sequential_ramp(scales: &ScaleSet) -> (f64, f64, &[[f32; 4]]) {
 }
 
 /// **Hexbin parity with a dot's number fill.** For counts or column values
-/// starting well above zero (`[40, 65, 90]`), a hexbin builds the exact same
-/// `Sequential` fill scale (`[40, 90]`) and encodes the exact same colour per
-/// row as a dot over those values, across every scheme — both for a count fill
-/// (`__bf_count`) and for an aggregate column fill (`v`).
+/// starting above zero (`[40, 65, 90]`), a hexbin builds the same `Sequential`
+/// fill scale (`[40, 90]`) and encodes the same colour per row as a dot over
+/// those values, across `SCHEMES` (both for a count fill `__bf_count` and for
+/// an aggregate column fill `v`).
 #[test]
 fn hexbin_ramps_from_the_lowest_drawn_value_matching_dot_fill() {
     let values = [40.0, 65.0, 90.0];
@@ -576,11 +576,11 @@ fn hexbin_ramps_from_the_lowest_drawn_value_matching_dot_fill() {
     }
 }
 
-/// **Raster parity with a dot's number fill.** For bin counts starting well
-/// above zero (`[40, 65, 90]`), a raster builds the exact same `Sequential`
-/// fill scale (`[40, 90]`) and encodes the exact same colour per cell as a dot
-/// over those values, across every scheme — including when an un-drawn
-/// zero-count row sits in the batch.
+/// **Raster parity with a dot's number fill.** For bin counts starting above
+/// zero (`[40, 65, 90]`), a raster builds the same `Sequential` fill scale
+/// (`[40, 90]`) and encodes the same colour per cell as a dot over those
+/// values, across `SCHEMES`, including when an un-drawn zero-count row sits in
+/// the batch.
 #[test]
 fn raster_ramps_from_the_lowest_drawn_value_matching_dot_fill() {
     let values = [40.0, 65.0, 90.0];
