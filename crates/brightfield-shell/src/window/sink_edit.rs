@@ -161,21 +161,34 @@ impl MeridianApp {
         })?;
         let description = self.description_of(spec.long_name)?;
 
-        // The form's columns are those of the table the step writes out, whichever
-        // table is in front.
+        // The form's columns and column facts are those of the table the step
+        // writes out, whichever step or sink is in front.
         let cx = self.operation_context();
         let on = request.on.clone().unwrap_or_default();
-        let columns = cx
+        let mut facts = cx
+            .in_front
+            .filter(|front| front.table.eq_ignore_ascii_case(&on))
+            .map(|front| front.facts)
+            .filter(|facts| !facts.is_empty())
+            .or_else(|| {
+                (!on.is_empty())
+                    .then(|| self.column_facts_for(&on).map(<[_]>::to_vec))
+                    .flatten()
+            })
+            .unwrap_or_default();
+        if facts.is_empty() && !on.is_empty() {
+            facts = describe_protocol_table_facts(&dir, &on);
+        }
+        let mut columns = cx
             .tables
             .iter()
             .find(|(table, _)| table.eq_ignore_ascii_case(&on))
             .and_then(|(_, columns)| columns.clone())
+            .filter(|cols| !cols.is_empty())
             .unwrap_or_default();
-        let facts = cx
-            .in_front
-            .filter(|front| front.table.eq_ignore_ascii_case(&on))
-            .map(|front| front.facts)
-            .unwrap_or_default();
+        if columns.is_empty() && !facts.is_empty() {
+            columns = facts.iter().map(|fact| fact.column.clone()).collect();
+        }
         let mut names = columns.clone();
         names.push(on.clone());
         let start = spec.starts.first().copied().unwrap_or(Start::Cell);
@@ -361,4 +374,65 @@ impl MeridianApp {
     pub fn last_copied_uri(&self) -> Option<&str> {
         self.last_copied_uri.as_deref()
     }
+}
+
+/// Read `(column, storage_type)` pairs for `table` directly from the Protocol's
+/// run database when no cached profile is available yet (for example, opening
+/// Edit step on a sink that targets a derived table).
+fn describe_protocol_table_facts(
+    dir: &std::path::Path,
+    table: &str,
+) -> Vec<crate::one_step::ColumnFacts> {
+    let Some(db) = arc::spec::Manifest::load(dir)
+        .ok()
+        .and_then(|manifest| crate::node_rows::run_database(dir, &manifest))
+    else {
+        return Vec::new();
+    };
+    let Ok(conn) = duckdb::Connection::open_in_memory() else {
+        return Vec::new();
+    };
+    let esc = db.to_string_lossy().replace('\'', "''");
+    if conn
+        .execute_batch(&format!(
+            "ATTACH '{esc}' AS __sink_edit_cols (READ_ONLY); USE __sink_edit_cols;"
+        ))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let quoted = table
+        .split('.')
+        .map(|part| format!("\"{}\"", part.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(".");
+    let sql = format!("SELECT * FROM {quoted}");
+    let Ok(cols) = brightfield_engine::join_profile::describe_query_columns(&conn, &sql) else {
+        return Vec::new();
+    };
+    cols.into_iter()
+        .map(|(column, storage)| crate::one_step::ColumnFacts {
+            column,
+            label: None,
+            leaf: storage.clone(),
+            storage,
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 0,
+            nulls: 0,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        })
+        .collect()
 }

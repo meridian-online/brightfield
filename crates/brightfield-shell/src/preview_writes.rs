@@ -274,6 +274,14 @@ fn published_by(op: &str) -> Option<&'static [&'static str]> {
         .map(|(_, keys)| *keys)
 }
 
+/// Whether `op` (with or without `@version`) is one of [`PUBLISHERS`]: an
+/// operator that writes or publishes a file, archive, lake, or remote sheet
+/// whose output is summarised in the Inspector after Run.
+#[must_use]
+pub(crate) fn is_publisher_op(op: &str) -> bool {
+    published_by(op).is_some()
+}
+
 /// `path` without a leading `./`, nor the `ducklake:` a lake's catalogue may
 /// be named with.
 fn plain(path: &str) -> &str {

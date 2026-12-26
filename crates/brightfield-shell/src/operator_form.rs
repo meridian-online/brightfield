@@ -601,7 +601,23 @@ impl MakingOperator {
             .with
             .insert(key.to_string(), serde_json::Value::String(path.to_string()));
         self.event = OperatorFormEvent::Changed;
+        self.sync_derived_fields();
         self.revalidate();
+    }
+
+    /// Re-run the slot's `follow` hook and recompute `step_name` from its
+    /// `name_rule` unless locked or edited by hand.
+    fn sync_derived_fields(&mut self) {
+        self.apply_follow();
+        if !self.step_name_locked() && !self.step_name_edited {
+            if let Some(slot) = self.slot {
+                let proposed = (slot.name_rule)(&self.draft);
+                if !proposed.is_empty() {
+                    self.draft.step_name =
+                        operator_ui::unique_step_name(&proposed, &self.existing_step_names);
+                }
+            }
+        }
     }
 
     /// Populate YAML, numeric, and key-value buffers from the current values in
@@ -1453,16 +1469,7 @@ pub fn draw_operator_form(
     }
 
     if changed {
-        making.apply_follow();
-        if !making.step_name_locked() && !making.step_name_edited {
-            if let Some(slot) = making.slot {
-                let proposed = (slot.name_rule)(&making.draft);
-                if !proposed.is_empty() {
-                    making.draft.step_name =
-                        operator_ui::unique_step_name(&proposed, &making.existing_step_names);
-                }
-            }
-        }
+        making.sync_derived_fields();
         making.revalidate();
     }
 

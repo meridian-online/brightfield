@@ -1169,13 +1169,23 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     let _ = std::fs::remove_dir_all(&dir);
                     return;
                 }
-                confirm_chart_verb(&mut win, verb);
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
                 win.settle();
+                win.type_text(verb);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_ne!(
+                    win.app.open_overlay(),
+                    Some("palette"),
+                    "confirming {verb} did not close the palette"
+                );
                 let doc = win.app.chart_doc();
                 assert!(
                     doc.foot_asking().is_some()
                         || doc.making().is_some()
                         || doc.typed_steps().iter().any(|s| s.operation.is_some())
+                        || win.app.open_overlay() == Some("destination")
                         || win.app.operation_said().is_some(),
                     "{verb} started no operation and said nothing"
                 );

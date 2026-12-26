@@ -4132,8 +4132,8 @@ mod tests {
             );
             // Sentence case: after the first word, a capital opens a name
             // (Protocol, Brightfield, Ossie, Excel, CSV, JSON, Parquet, PDF, XML,
-            // YAML, a Google Sheet, OpenDocument, SAS, SPSS, Stata, Windows) and
-            // no other word.
+            // HTML, RSS, Atom, YAML, a Google Sheet / Google Sheets, OpenDocument,
+            // SAS, SPSS, Stata, Windows) and no other word.
             for word in v.label.split(' ').skip(1) {
                 let word = word.trim_end_matches(',');
                 assert!(
@@ -4148,9 +4148,13 @@ mod tests {
                             "Parquet",
                             "PDF",
                             "XML",
+                            "HTML",
+                            "RSS",
+                            "Atom",
                             "YAML",
                             "Google",
                             "Sheet",
+                            "Sheets",
                             "OpenDocument",
                             "SAS",
                             "SPSS",

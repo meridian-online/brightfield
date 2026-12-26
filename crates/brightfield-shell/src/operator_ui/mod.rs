@@ -8,12 +8,16 @@
 //! [`OperatorUi`] slot is registered in [`OPERATORS`]. End-to-end tests may
 //! also register scoped slots on the current thread via [`with_test_slots`].
 
+pub mod archive_create;
 pub mod archive_extract;
 pub mod convert_charset;
 pub mod encrypt_column;
 pub mod evtx_read;
+pub mod google_sheets_write;
 pub mod parquet_export;
 pub mod pdf_read;
+pub mod secret_env;
+pub mod stata_write;
 pub mod statistics_read;
 
 use std::cell::RefCell;
@@ -220,6 +224,9 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("statistics_read", statistics_read::slot),
     ("pdf_read", pdf_read::slot),
     ("evtx_read", evtx_read::slot),
+    ("archive_create", archive_create::slot),
+    ("stata_write", stata_write::slot),
+    ("google_sheets_write", google_sheets_write::slot),
 ];
 
 thread_local! {
@@ -470,6 +477,9 @@ mod tests {
                 "statistics_read",
                 "pdf_read",
                 "evtx_read",
+                "archive_create",
+                "stata_write",
+                "google_sheets_write",
             ]
         );
         for (name, _) in OPERATORS {

@@ -353,7 +353,8 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "classify-neighbours"
             | "resample-series"
             | "tokenise-text" => Stage::Model,
-            "write-file" | "write-delimited" | "write-json" | "write-columnar" => Stage::Publish,
+            "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
+            | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Stage::Publish,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);
@@ -575,6 +576,10 @@ fn every_place_names_an_operation_by_its_title() {
         let title = expected_title(ui.long_name);
         let start = ui.starts.first().copied().unwrap_or(Start::Cell);
         start_when_described(&mut win, ui, start, Some("house_age"));
+        if win.app.open_overlay() == Some("destination") {
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
         if win.app.spine_pick().is_some() {
             // Wait for the second table's columns, then take it to open the form.
             for _ in 0..200 {

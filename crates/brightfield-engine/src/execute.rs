@@ -152,14 +152,8 @@ impl Session {
         };
         let emitted = self.emit_for_mark(index, params, selections_ref)?;
         let mark_kind = self.mark_kind_at(index);
-        let mut stmt = self
-            .conn
-            .prepare(&emitted.sql)
-            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))?;
-        let arrow = stmt
-            .query_arrow(duckdb::params![])
-            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))?;
-        Ok(arrow.get_schema())
+        crate::query_arrow_schema(&self.conn, &emitted.sql)
+            .map_err(|e| self.classify_query_failure(index, &mark_kind, emitted.sql.clone(), e))
     }
 
     /// The one emit site every chart execution path goes through, so a re-query
@@ -771,10 +765,7 @@ impl Session {
             self.sql_cache.duckdb_execute_count += 1;
             self.preagg.log_sql(&cube_sql);
             self.record_scan(&cube_sql);
-            let served = self.conn.prepare(&cube_sql).and_then(|mut stmt| {
-                let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
-            });
+            let served = crate::query_arrow_batches(&self.conn, &cube_sql).map(|(_, b)| b);
             match served {
                 Ok(batches) => {
                     self.preagg.stats.cube_hits += 1;
@@ -798,13 +789,8 @@ impl Session {
         self.sql_cache.duckdb_execute_count += 1;
         self.preagg.log_sql(&sql);
         self.record_scan(&sql);
-        let batches = self
-            .conn
-            .prepare(&sql)
-            .and_then(|mut stmt| {
-                let arrow = stmt.query_arrow(duckdb::params![])?;
-                Ok(arrow.collect::<Vec<_>>())
-            })
+        let batches = crate::query_arrow_batches(&self.conn, &sql)
+            .map(|(_, batches)| batches)
             .map_err(|e| self.classify_query_failure(mark_index, mark_kind, sql.clone(), e))?;
 
         self.sql_cache.insert(sql, batches.clone());

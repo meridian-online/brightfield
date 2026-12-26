@@ -1784,7 +1784,7 @@ impl ProtocolDoc {
     /// `tests/remove_step.rs`). When `inputs` belongs to a different folder
     /// (or has no folder), reset these to defaults as [`Self::open`]
     /// does.
-    pub fn open_for_reload(&mut self, inputs: ProtocolInputs, auto_expand_failures: bool) {
+    pub fn open_for_reload(&mut self, mut inputs: ProtocolInputs, auto_expand_failures: bool) {
         let old_dir = self.model.protocol_dir().map(std::path::Path::to_path_buf);
         let new_dir = inputs
             .manifest_dir
@@ -1817,6 +1817,35 @@ impl ProtocolDoc {
         let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
         let saved_search_focused = same_dir && self.model.filter_search_focused;
         let saved_fit = same_dir && self.model.fit_graph;
+        let prev_run_id = same_dir
+            .then(|| self.model.adopted_run_id().map(str::to_owned))
+            .flatten();
+        let prev_edited = if prev_run_id.is_some() {
+            self.model.edited_steps()
+        } else {
+            Vec::new()
+        };
+        if prev_run_id.is_some()
+            && inputs.run.as_ref().map(|r| r.run_id.as_str()) == prev_run_id.as_deref()
+        {
+            // Carry forward in-memory edit markers that `mark_stale_edits` does
+            // not re-derive from disk SQL (saved operator steps whose adopted
+            // record has no `sql_text`, and `through_arc` or non-data-file
+            // reloads that bypass `mark_stale_edits`). Applied before
+            // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
+            // sheet as well as the Spine and Inspector.
+            let recomputes_sql = inputs.source.as_ref().is_some_and(|s| !s.through_arc);
+            for step in prev_edited {
+                let recorded = inputs.steps.get(&step).is_some_and(|view| {
+                    run_state_recorded(Some(view.state), view.skip_reason_kind())
+                        != brightfield_workbench::RunState::NeverRun
+                        && (!recomputes_sql || view.sql_text.is_none())
+                });
+                if recorded {
+                    inputs.edits.mark_edited(step, &inputs.graph_full);
+                }
+            }
+        }
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.model.fit_graph = saved_fit;
         if let Some(mut fold_state) = saved_fold {
@@ -2761,5 +2790,120 @@ mod tests {
             hash_graph(&open),
             "hash_graph must change when a nodeless publish drawer toggles open vs closed"
         );
+    }
+
+    #[test]
+    fn mark_steps_edited_and_open_for_reload_keep_steps_sheet_and_through_arc_edits_in_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv = dir.path().join("orders.csv");
+        std::fs::write(&csv, "id\n1\n").expect("orders.csv");
+        let contract = r#"{
+  "contract_version": "b5/1",
+  "run": {
+    "run_id": "run-sync-1",
+    "attempt_id": "run-sync-1",
+    "protocol": { "name": "sync_proto" },
+    "started_at": "2026-12-26T00:00:00Z",
+    "finished_at": "2026-12-26T00:00:01Z",
+    "outcome": "success"
+  },
+  "steps": [
+    {
+      "name": "build_orders",
+      "kind": "sql",
+      "sql": {
+        "model_path": "models/build_orders.sql",
+        "sql_text": "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;",
+        "statements": []
+      },
+      "status": { "state": "skipped", "skip_reason": "hash_clean" }
+    },
+    {
+      "name": "export_stata",
+      "kind": "op",
+      "op_ref": { "name": "stata_write", "version_resolved": "1.0.0" },
+      "status": { "state": "skipped", "skip_reason": "hash_clean" }
+    }
+  ],
+  "assets": [
+    {
+      "id": "table:orders",
+      "kind": "table",
+      "name": "orders",
+      "produced_by": "build_orders",
+      "consumed_by": ["export_stata"]
+    },
+    {
+      "id": "file:exports/orders.dta",
+      "kind": "file",
+      "name": "exports/orders.dta",
+      "path": "exports/orders.dta",
+      "produced_by": "export_stata",
+      "consumed_by": []
+    }
+  ]
+}"#;
+        let base_source = crate::data_file::open(&csv.to_string_lossy())
+            .expect("orders.csv opens")
+            .protocol;
+        let load = |through_arc: Option<bool>| {
+            let mut inputs = load_contract_str(contract.as_bytes()).expect("contract loads");
+            inputs.manifest_dir = Some(dir.path().to_path_buf());
+            if let Some(flag) = through_arc {
+                let mut src = base_source.clone();
+                src.through_arc = flag;
+                inputs.source = Some(src);
+            }
+            inputs
+        };
+        let row_status = |doc: &ProtocolDoc, name: &str| {
+            doc.model
+                .sheet()
+                .rows()
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.status)
+        };
+
+        // 1. `mark_steps_edited` immediately updates StepsSheet from UP_TO_DATE to "skipped".
+        let mut doc = ProtocolDoc::headless(ProtocolModel::new(load(Some(true)), Flow::Vertical));
+        assert_eq!(
+            row_status(&doc, "export_stata"),
+            Some(brightfield_protocol::sheet::UP_TO_DATE)
+        );
+        doc.model
+            .mark_steps_edited(&["build_orders".to_string(), "export_stata".to_string()]);
+        assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
+        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+
+        // 2. Reload on a `through_arc` Protocol preserves SQL + operator edits and updates StepsSheet.
+        doc.open_for_reload(load(Some(true)), false);
+        assert_eq!(
+            doc.model.step_run_state("build_orders"),
+            brightfield_workbench::RunState::StaleOwnEdit
+        );
+        assert_eq!(
+            doc.model.step_run_state("export_stata"),
+            brightfield_workbench::RunState::StaleOwnEdit
+        );
+        assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
+        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+
+        // 3. Reload on a data-file Protocol (`through_arc: false`) drops SQL edits
+        //    (deferring to `mark_stale_edits`) while keeping operator edits and StepsSheet sync.
+        doc.open_for_reload(load(Some(false)), false);
+        assert_eq!(
+            doc.model.step_run_state("build_orders"),
+            brightfield_workbench::RunState::Fresh
+        );
+        assert_eq!(
+            doc.model.step_run_state("export_stata"),
+            brightfield_workbench::RunState::StaleOwnEdit
+        );
+        assert_eq!(
+            row_status(&doc, "build_orders"),
+            Some(brightfield_protocol::sheet::UP_TO_DATE)
+        );
+        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
     }
 }

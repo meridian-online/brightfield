@@ -301,26 +301,21 @@ impl MeridianApp {
                         }
                         AddSingleTarget::StageOperatorPick => {
                             if let Some(making) = self.charts.doc.making_operator_mut() {
-                                if making.draft.op_name == "encrypt_column" {
-                                    let suggested_env = match &entry.kind {
-                                        crate::secrets::CredentialKind::Single {
-                                            suggested_env,
-                                            ..
-                                        } => suggested_env.clone(),
-                                        crate::secrets::CredentialKind::Group { .. } => None,
-                                    };
-                                    let candidate = crate::operator_ui::SecretCandidate {
-                                        id: entry.id.clone(),
-                                        label: entry.label.clone(),
+                                let suggested_env = match &entry.kind {
+                                    crate::secrets::CredentialKind::Single {
                                         suggested_env,
-                                    };
-                                    crate::operator_ui::encrypt_column::select_secret_candidate(
-                                        &mut making.draft,
-                                        &mut making.secret_picks,
-                                        &candidate,
-                                    );
-                                    making.revalidate();
-                                }
+                                        ..
+                                    } => suggested_env.clone(),
+                                    crate::secrets::CredentialKind::Group { .. } => None,
+                                };
+                                let candidate = crate::operator_ui::SecretCandidate {
+                                    id: entry.id.clone(),
+                                    label: entry.label.clone(),
+                                    suggested_env,
+                                };
+                                crate::operator_ui::secret_env::stage_new_secret_for_operator(
+                                    making, &candidate,
+                                );
                             }
                         }
                         AddSingleTarget::None => {}

@@ -682,6 +682,20 @@ pub(super) fn header_value(on: bool) -> String {
 }
 
 #[cfg(test)]
+pub(super) fn empty_description(long_name: &str) -> crate::operation::OperationDescription {
+    crate::operation::OperationDescription {
+        long_name: long_name.to_string(),
+        title: super::title(long_name),
+        sentence: String::new(),
+        aliases: Vec::new(),
+        summary: String::new(),
+        reads: Vec::new(),
+        parameters: Vec::new(),
+        needed_together: Vec::new(),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
     crate::one_step::ColumnFacts {
         column: column.to_string(),

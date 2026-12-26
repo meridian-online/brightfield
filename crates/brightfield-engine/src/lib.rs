@@ -963,9 +963,7 @@ impl Session {
     /// bypassing the caches so mark execution counts stay as they were.
     fn query_arrow_raw(&self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
         self.record_scan(sql);
-        let mut stmt = self.conn.prepare(sql)?;
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        Ok(arrow.collect())
+        query_arrow_batches(&self.conn, sql).map(|(_, batches)| batches)
     }
 
     /// Charge `sql` to the open tally, explaining it first, and do nothing at
@@ -1130,6 +1128,64 @@ fn collect_marks_with_path(
         }
         _ => {}
     }
+}
+
+/// Run a read-only SQL query and collect its Arrow schema and record batches.
+///
+/// DuckDB's Arrow schema export for extension types carrying CRS metadata
+/// (such as `GEOMETRY` read from GeoParquet) queries the connection's active
+/// transaction after `duckdb_execute_prepared` has already finished. On an
+/// autocommit connection that implicit transaction has already closed, so
+/// `stmt.query_arrow` fails with `TransactionContext::ActiveTransaction called
+/// without active transaction`. Opening an explicit transaction when the
+/// connection is in autocommit mode keeps the transaction open across schema
+/// export and chunk collection, and rolls it back via RAII on return or
+/// unwind (`geometry_column_reads_through_session_window_and_region_reader`).
+pub(crate) fn query_arrow_batches(
+    conn: &Connection,
+    sql: &str,
+) -> Result<(duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>), duckdb::Error> {
+    with_read_transaction(conn, || {
+        let mut stmt = conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        let schema = arrow.get_schema();
+        let batches: Vec<RecordBatch> = arrow.collect();
+        Ok((schema, batches))
+    })
+}
+
+/// Run a read-only SQL query and return its Arrow schema without collecting
+/// data chunks, under the same autocommit read-transaction guard as
+/// [`query_arrow_batches`].
+pub(crate) fn query_arrow_schema(
+    conn: &Connection,
+    sql: &str,
+) -> Result<duckdb::arrow::datatypes::SchemaRef, duckdb::Error> {
+    with_read_transaction(conn, || {
+        let mut stmt = conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        Ok(arrow.get_schema())
+    })
+}
+
+fn with_read_transaction<T>(
+    conn: &Connection,
+    f: impl FnOnce() -> Result<T, duckdb::Error>,
+) -> Result<T, duckdb::Error> {
+    struct RollbackOnDrop<'a>(&'a Connection);
+    impl Drop for RollbackOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.execute_batch("ROLLBACK;");
+        }
+    }
+
+    let _tx = if conn.is_autocommit() {
+        conn.execute_batch("BEGIN TRANSACTION;")?;
+        Some(RollbackOnDrop(conn))
+    } else {
+        None
+    };
+    f()
 }
 
 #[cfg(test)]

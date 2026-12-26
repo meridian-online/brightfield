@@ -240,9 +240,7 @@ impl RegionReader {
     ///
     /// DuckDB's, including the error an [`Self::interrupt`] causes.
     pub fn query(&self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
-        let mut stmt = self.conn.prepare(sql)?;
-        let arrow = stmt.query_arrow(duckdb::params![])?;
-        Ok(arrow.collect())
+        crate::query_arrow_batches(&self.conn, sql).map(|(_, batches)| batches)
     }
 
     /// [`Session::rebin_numeric_column`] on this reader's connection: the same
@@ -1519,5 +1517,62 @@ plot:
         let missing_read = session.nearest_row(2, &probe).expect("missing nearest");
         assert_eq!(missing_read.rows, 0);
         assert!(missing_read.cells.is_empty());
+    }
+
+    #[test]
+    fn geometry_column_reads_through_session_window_and_region_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pq = dir.path().join("geo.parquet");
+        {
+            let conn = duckdb::Connection::open_in_memory().unwrap();
+            conn.execute_batch("INSTALL spatial; LOAD spatial;")
+                .unwrap();
+            conn.execute_batch(&format!(
+                "COPY (SELECT 'Harbour' AS name, ST_Point(151.2093, -33.8688) AS geom) \
+                 TO '{}' (FORMAT parquet)",
+                pq.display()
+            ))
+            .unwrap();
+        }
+        let yaml = format!(
+            "data:\n  opened:\n    file: {}\nplot:\n  - mark: barX\n    data: {{ from: opened }}\n",
+            pq.file_name().unwrap().to_string_lossy()
+        );
+        let (spec, analysis) = parse_and_analyse(&yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, Some(dir.path()))
+            .expect("session loads GEOMETRY parquet")
+            .session;
+
+        let schema = session
+            .mark_schema(0)
+            .expect("mark_schema succeeds on GEOMETRY column");
+        assert_eq!(schema.fields().len(), 2);
+
+        let all_rows = session
+            .execute_step_rows(0, RowsAudience::Reader)
+            .expect("execute_step_rows succeeds on GEOMETRY column");
+        assert_eq!(all_rows.len(), 1);
+        assert_eq!(all_rows[0].num_columns(), 2);
+        assert_eq!(all_rows[0].num_rows(), 1);
+
+        let view = RowsView::default();
+        let batches = session
+            .execute_step_rows_window_view(0, 0, 10, RowsAudience::Reader, &view)
+            .expect("session window read succeeds on GEOMETRY column");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_columns(), 2);
+        assert_eq!(batches[0].num_rows(), 1);
+
+        let reader = session.region_reader().expect("region reader");
+        let sql = session
+            .step_rows_window_view_sql(0, 0, 10, RowsAudience::Reader, &view)
+            .expect("window sql");
+        let bg = reader
+            .query(&sql)
+            .expect("region reader succeeds on GEOMETRY column");
+        assert_eq!(bg.len(), 1);
+        assert_eq!(bg[0].num_columns(), 2);
+        assert_eq!(bg[0].num_rows(), 1);
     }
 }

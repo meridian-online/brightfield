@@ -4986,6 +4986,12 @@ impl MeridianApp {
         self.apply_operator_secret_picks(&dir, &op_step.secret_picks);
         self.drop_operator_form(ctx);
         self.adopt_edited_step();
+        if self.protocol.doc.model.step_in_adopted_run(&step) {
+            self.protocol
+                .doc
+                .model
+                .mark_steps_edited(std::slice::from_ref(&step));
+        }
         self.say_operation(
             ctx,
             format!("Saved {step} \u{b7} Run to see its new results"),

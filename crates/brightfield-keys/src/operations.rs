@@ -1100,6 +1100,61 @@ fn read_html_table() -> VerbEntry {
     )
 }
 
+// ---- write-xlsx ----
+const WRITE_XLSX_BUILT: bool = true;
+fn write_xlsx() -> VerbEntry {
+    unbound_entry(
+        "write-xlsx",
+        "Write an Excel workbook",
+        NEEDS_TABLE,
+        "Write a table to one sheet of a new Excel workbook",
+    )
+}
+
+// ---- write-xml ----
+const WRITE_XML_BUILT: bool = true;
+fn write_xml() -> VerbEntry {
+    unbound_entry(
+        "write-xml",
+        "Write an XML file",
+        NEEDS_TABLE,
+        "Write a table to an XML file, one element for each row",
+    )
+}
+
+// ---- write-html-table ----
+const WRITE_HTML_TABLE_BUILT: bool = true;
+fn write_html_table() -> VerbEntry {
+    unbound_entry(
+        "write-html-table",
+        "Write an HTML table",
+        NEEDS_TABLE,
+        "Write a table as an HTML table, in a web page of its own or as a fragment",
+    )
+}
+
+// ---- write-feed ----
+const WRITE_FEED_BUILT: bool = true;
+fn write_feed() -> VerbEntry {
+    unbound_entry(
+        "write-feed",
+        "Write an RSS or Atom feed",
+        NEEDS_TABLE,
+        "Write a table as an RSS or Atom feed, one item for each row",
+    )
+}
+
+// ---- write-map ----
+const WRITE_MAP_BUILT: bool = true;
+fn write_map() -> VerbEntry {
+    unbound_entry(
+        "write-map",
+        "Write a map file",
+        NEEDS_TABLE,
+        "Write a table with a geometry column to a map file, such as GeoJSON, GeoPackage or Shapefile",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -1171,6 +1226,11 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_GOOGLE_SHEET_BUILT, read_google_sheet()),
         (READ_XML_BUILT, read_xml()),
         (READ_HTML_TABLE_BUILT, read_html_table()),
+        (WRITE_XLSX_BUILT, write_xlsx()),
+        (WRITE_XML_BUILT, write_xml()),
+        (WRITE_HTML_TABLE_BUILT, write_html_table()),
+        (WRITE_FEED_BUILT, write_feed()),
+        (WRITE_MAP_BUILT, write_map()),
     ]
 }
 
@@ -1193,6 +1253,9 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         "read-delimited" | "list-files" | "generate-rows" | "read-columnar" | "read-yaml"
         | "read-log" | "read-ods" | "read-google-sheet" | "read-xml" | "read-html-table" => {
             Some(Stage::Connect)
+        }
+        "write-xlsx" | "write-xml" | "write-html-table" | "write-feed" | "write-map" => {
+            Some(Stage::Publish)
         }
         "join-tables"
         | "append-rows"
@@ -1269,9 +1332,9 @@ const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
 const OP_OPENDAL_PUT_BUILT: bool = false;
-const OP_ARCHIVE_CREATE_BUILT: bool = false;
-const OP_STATA_WRITE_BUILT: bool = false;
-const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
+const OP_ARCHIVE_CREATE_BUILT: bool = true;
+const OP_STATA_WRITE_BUILT: bool = true;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = true;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]
@@ -1532,7 +1595,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_STATA_WRITE_BUILT,
             Stage::Publish,
-            protocol_operator(
+            table_operator(
                 "op-stata-write",
                 "Write a Stata file",
                 "Write a table to a Stata data file",
@@ -1541,7 +1604,7 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
         (
             OP_GOOGLE_SHEETS_WRITE_BUILT,
             Stage::Publish,
-            protocol_operator(
+            table_operator(
                 "op-google-sheets-write",
                 "Write to Google Sheets",
                 "Replace what a sheet of a Google Sheets spreadsheet holds with a table",
@@ -1758,6 +1821,11 @@ mod tests {
             "read-google-sheet",
             "read-xml",
             "read-html-table",
+            "write-xlsx",
+            "write-xml",
+            "write-html-table",
+            "write-feed",
+            "write-map",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();
