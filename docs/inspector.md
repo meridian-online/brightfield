@@ -30,6 +30,8 @@ The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Ins
 
    When the node was made by an operator's step, such as the Parquet a UMAP projection writes, the node's facts are followed by that step's values; see "An operator step's values" below.
 
+   When the selected node is an expanded SQL CTE measured against the Protocol's DuckDB database (`brightfield_protocol::cte_measure`), the Step section shows **Estimated rows** (`~N rows (est.)`, from `EXPLAIN (FORMAT JSON)` without executing the CTE or forcing `AS MATERIALIZED`) and **Schema** (column count plus each column name and DuckDB type from `DESCRIBE`), keeping estimates separate from exact materialised row counts.
+
    Under the facts of a table the last run checked or measured come **Checks** and **Measures**; see "A table's checks and measures" below.
 
 One pane draws the Column, Reads and Parameters bodies, so the window tells it through `SectionHandle` which section it is drawing before each body, and reads back what the chart's sections drew. A chart drawn with no live session, as a still picture is, says so in Reads rather than claiming it has no table. The chart's encoding is read and edited on the shelf in the chart pane, and the table's columns are listed on the Columns tab.

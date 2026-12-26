@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contract::{SkipReason, StepState};
 use crate::contract_graph::{AssetMeta, SeamStatus, StepView};
+use crate::cte_measure::{CteColumn, CteMeasurement};
 use crate::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 
 /// One row of the outline tree — an asset placed in topological order, or a
@@ -106,6 +107,11 @@ pub struct InspectorFacts {
     pub skip_reason: Option<SkipReason>,
     /// Row count when a contract measured it.
     pub row_count: Option<u64>,
+    /// Estimated row count from DuckDB `EXPLAIN` for an expanded CTE node
+    /// (distinct from an exact materialised [`Self::row_count`]).
+    pub estimated_rows: Option<u64>,
+    /// Schema columns from DuckDB `DESCRIBE` for an expanded CTE node.
+    pub schema: Vec<CteColumn>,
     /// Whether the asset was actually materialised (`None` offline).
     pub materialized: Option<bool>,
     /// Size in bytes when measured.
@@ -130,6 +136,8 @@ impl InspectorFacts {
             step_state: None,
             skip_reason: None,
             row_count: None,
+            estimated_rows: None,
+            schema: Vec::new(),
             materialized: None,
             bytes: None,
             issue: None,
@@ -275,6 +283,21 @@ pub fn inspector_for(
     statuses: &BTreeMap<StepId, SeamStatus>,
     id: Option<&AssetId>,
 ) -> InspectorFacts {
+    inspector_for_with_cte(graph, assets, steps, statuses, None, id)
+}
+
+/// Like [`inspector_for`], additionally attaching DuckDB `DESCRIBE` schema
+/// columns and `EXPLAIN` estimated row counts for expanded CTE nodes when
+/// `cte_measurements` carries an entry for `id`.
+#[must_use]
+pub fn inspector_for_with_cte(
+    graph: &AssetGraph,
+    assets: &BTreeMap<AssetId, AssetMeta>,
+    steps: &BTreeMap<StepId, StepView>,
+    statuses: &BTreeMap<StepId, SeamStatus>,
+    cte_measurements: Option<&BTreeMap<AssetId, CteMeasurement>>,
+    id: Option<&AssetId>,
+) -> InspectorFacts {
     let Some(id) = id else {
         return InspectorFacts::empty();
     };
@@ -287,6 +310,7 @@ pub fn inspector_for(
             .or_else(|| s.sql_text.as_ref().map(|_| "SQL model".to_string()))
     });
     let meta = assets.get(id);
+    let cte = cte_measurements.and_then(|m| m.get(id));
     InspectorFacts {
         present: true,
         label: node.label.clone(),
@@ -303,6 +327,8 @@ pub fn inspector_for(
         step_state: step_view.map(|s| s.state),
         skip_reason: step_view.and_then(StepView::skip_reason_kind),
         row_count: meta.and_then(|m| m.row_count),
+        estimated_rows: cte.and_then(|c| c.estimated_rows),
+        schema: cte.map(|c| c.columns.clone()).unwrap_or_default(),
         materialized: meta.map(|m| m.materialized),
         bytes: meta.and_then(|m| m.bytes),
         issue: node.issue.clone(),

@@ -18,11 +18,10 @@
 //!
 //! **Framework-free by contract:** no UI framework, no vello — pure data + geometry,
 //! so `brightfield-render` can draw the result and the whole pipeline is
-//! unit-testable without pixels. (The `arc` dependency links DuckDB into the
-//! build — its private engine compiles into the library — but nothing on this
-//! crate's paths ever opens a database.) Everything on the graph/layout path is
-//! `BTreeMap`/`BTreeSet`/`Vec` — **no `HashMap` anywhere** — so the same input
-//! always yields the same coordinates.
+//! unit-testable without pixels. (The graph/layout path does not open a
+//! database; [`cte_measure`] is the opt-in read-only DuckDB probe for CTE
+//! `DESCRIBE` schemas and `EXPLAIN` row estimates.) The graph/layout path uses
+//! `BTreeMap`/`BTreeSet`/`Vec` (no `HashMap`) so coordinates stay deterministic.
 //!
 //! **Dependency chain:** `brightfield-sql` (statement parse) -> this crate ->
 //! `brightfield-render` (asset_scene) -> `brightfield-shell` (the Protocol
@@ -36,6 +35,7 @@ pub mod collapse;
 pub mod contract;
 pub mod contract_graph;
 pub mod cte;
+pub mod cte_measure;
 pub mod display;
 pub mod error;
 pub mod filter;
@@ -75,6 +75,11 @@ pub use contract_graph::{
     SeamStatus, StepView,
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
+pub use cte_measure::{
+    cte_probes, format_estimated_rows, measure_ctes_in_db, measure_ctes_in_db_cancellable,
+    measure_ctes_on_connection, CteColumn, CteMeasureOutcome, CteMeasurement, CteProbe,
+    DEFAULT_CTE_MEASURE_DEADLINE,
+};
 pub use error::Error;
 pub use filter::{
     evaluate_filter, step_matches_filter, FilterMatches, FilterSignals, FilterState,
@@ -90,8 +95,8 @@ pub use manifest::{
 };
 pub use nav::{Dir, FoldOutcome, ProtocolNav};
 pub use panel::{
-    inspector_for, kind_label, outline_order, outline_rows, step_facts_for, InspectorFacts,
-    OutlineRow, StepFacts,
+    inspector_for, inspector_for_with_cte, kind_label, outline_order, outline_rows, step_facts_for,
+    InspectorFacts, OutlineRow, StepFacts,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
 pub use stage::{

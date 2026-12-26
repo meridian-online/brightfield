@@ -303,6 +303,13 @@ impl PreviewStop {
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// Clone the underlying atomic flag so crates without a dependency on
+    /// `brightfield-engine` can observe cancellation.
+    #[must_use]
+    pub fn raw_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
 }
 
 /// Resource and cancellation bounds for a cold preview read: the file-size

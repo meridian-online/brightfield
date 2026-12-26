@@ -25,6 +25,7 @@ use vello::Scene;
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::FilterMatches;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{
@@ -253,6 +254,11 @@ pub struct GraphMarks<'a> {
     pub filter_matches: Option<&'a FilterMatches>,
     /// Optional row counts keyed by asset id, printed in open-card metadata rows.
     pub row_counts: Option<&'a BTreeMap<AssetId, u64>>,
+    /// Optional read-only DuckDB CTE measurements (`DESCRIBE` schema and
+    /// `EXPLAIN` estimated row counts) keyed by CTE node id. Kept separate from
+    /// [`Self::row_counts`] so estimates stay distinct from exact counts
+    /// (`cte_card_draws_estimated_row_count_and_schema_chip_on_separate_rows`).
+    pub cte_measurements: Option<&'a BTreeMap<AssetId, CteMeasurement>>,
     /// Optional amber warning badge labels keyed by asset id.
     pub warning_badges: Option<&'a BTreeMap<AssetId, String>>,
 }
@@ -264,6 +270,7 @@ struct NodeVisual<'a> {
     in_part: bool,
     drawer_rect: Option<&'a brightfield_protocol::layout::Rect>,
     row_count: Option<u64>,
+    cte_measurement: Option<&'a CteMeasurement>,
     warning_badge: Option<&'a str>,
     hidden_matches: usize,
 }
@@ -367,21 +374,24 @@ fn draw_issue_badge(scene: &mut Scene, cx: f64, cy: f64, palette: AssetInk) {
     );
 }
 
-fn draw_kind_and_warning_pills(
-    scene: &mut Scene,
+struct PillRow<'a> {
     start_x: f64,
     max_x: f64,
     y: f64,
-    kinds: &[KindBadge],
-    warning_badge: Option<&str>,
-    palette: AssetInk,
-) {
-    let available = (max_x - start_x).max(0.0);
-    let warning_layout = warning_badge
+    kinds: &'a [KindBadge],
+    schema_chip: Option<&'a str>,
+    warning_badge: Option<&'a str>,
+}
+
+fn draw_kind_and_warning_pills(scene: &mut Scene, row: PillRow<'_>, palette: AssetInk) {
+    let available = (row.max_x - row.start_x).max(0.0);
+    let schema_label = row.schema_chip.map(str::trim).filter(|s| !s.is_empty());
+    let warning_layout = row
+        .warning_badge
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|label| {
-            let max_warn = if kinds.is_empty() {
+            let max_warn = if row.kinds.is_empty() && schema_label.is_none() {
                 available
             } else {
                 (available * 0.55).max(36.0).min(available)
@@ -389,35 +399,48 @@ fn draw_kind_and_warning_pills(
             let w = pill_width(label).min(max_warn);
             (label, w)
         });
-    let kind_limit_x = warning_layout.map_or(max_x, |(_, warn_w)| {
-        (max_x - warn_w - PILL_GAP).max(start_x)
+    let right_limit_x = warning_layout.map_or(row.max_x, |(_, warn_w)| {
+        (row.max_x - warn_w - PILL_GAP).max(row.start_x)
     });
+    let schema_w = schema_label.map(pill_width);
+    let kind_limit_x = match schema_w {
+        Some(sw) => (right_limit_x - sw - PILL_GAP).max(row.start_x),
+        None => right_limit_x,
+    };
     let chip_style = PillStyle {
         fill: palette.chip_fill,
         border: Some(palette.chip_border),
         fg: palette.chip_label,
         radius: f64::from(meridian_design::radius::CHIP),
     };
-    let (drawn, overflow) = plan_kind_pills(kinds, start_x, kind_limit_x);
-    let mut cursor_x = start_x;
-    for kind in &kinds[..drawn] {
+    let (drawn, overflow) = plan_kind_pills(row.kinds, row.start_x, kind_limit_x);
+    let mut cursor_x = row.start_x;
+    for kind in &row.kinds[..drawn] {
         let label = kind.label();
         let w = pill_width(label);
-        draw_pill(scene, (cursor_x, y, w), label, chip_style);
+        draw_pill(scene, (cursor_x, row.y, w), label, chip_style);
         cursor_x += w + PILL_GAP;
     }
     if overflow > 0 {
         let label = format!("+{overflow}");
         let w = pill_width(&label);
         if cursor_x + w <= kind_limit_x + 0.5 {
-            draw_pill(scene, (cursor_x, y, w), &label, chip_style);
+            draw_pill(scene, (cursor_x, row.y, w), &label, chip_style);
+            cursor_x += w + PILL_GAP;
+        }
+    }
+    if let (Some(label), Some(sw)) = (schema_label, schema_w) {
+        let room = (right_limit_x - cursor_x).max(0.0);
+        if room >= 24.0 {
+            let w = sw.min(room);
+            draw_pill(scene, (cursor_x, row.y, w), label, chip_style);
         }
     }
     if let Some((label, warn_w)) = warning_layout {
-        let warn_x = max_x - warn_w;
+        let warn_x = row.max_x - warn_w;
         draw_pill(
             scene,
-            (warn_x, y, warn_w),
+            (warn_x, row.y, warn_w),
             label,
             PillStyle {
                 fill: palette.issue,
@@ -977,11 +1000,14 @@ fn draw_folded_tile(
     let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
     draw_kind_and_warning_pills(
         scene,
-        x + CARD_PAD_X,
-        x + fw - CARD_PAD_X,
-        pills_y,
-        &node.kinds,
-        visual.warning_badge,
+        PillRow {
+            start_x: x + CARD_PAD_X,
+            max_x: x + fw - CARD_PAD_X,
+            y: pills_y,
+            kinds: &node.kinds,
+            schema_chip: None,
+            warning_badge: visual.warning_badge,
+        },
         palette,
     );
 
@@ -1163,9 +1189,14 @@ fn draw_open_card(
         palette,
     )
     .map_or(x + w - CARD_PAD_X, |mx| (mx - PILL_GAP).max(x + CARD_PAD_X));
-    if let Some(rows) = visual.row_count {
+    let row_meta = visual.row_count.map(format_row_count).or_else(|| {
+        visual
+            .cte_measurement
+            .and_then(CteMeasurement::estimated_rows_label)
+    });
+    if let Some(meta_text) = row_meta {
         let meta = fit_text(
-            &format_row_count(rows),
+            &meta_text,
             (meta_max_x - (x + CARD_PAD_X) + 12.0).max(20.0),
             PILL_PX_PER_CHAR,
         );
@@ -1181,13 +1212,19 @@ fn draw_open_card(
     }
 
     let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
+    let schema_chip = visual
+        .cte_measurement
+        .and_then(CteMeasurement::schema_chip_label);
     draw_kind_and_warning_pills(
         scene,
-        x + CARD_PAD_X,
-        x + w - CARD_PAD_X,
-        pills_y,
-        &node.kinds,
-        visual.warning_badge,
+        PillRow {
+            start_x: x + CARD_PAD_X,
+            max_x: x + w - CARD_PAD_X,
+            y: pills_y,
+            kinds: &node.kinds,
+            schema_chip: schema_chip.as_deref(),
+            warning_badge: visual.warning_badge,
+        },
         palette,
     );
 
@@ -1764,6 +1801,7 @@ pub fn render_asset_graph_with_status(
         picked_step: None,
         filter_matches: None,
         row_counts: None,
+        cte_measurements: None,
         warning_badges: None,
     };
     render_asset_graph_with_marks(scene, layout, graph, &graph_marks, dark);
@@ -1864,6 +1902,7 @@ pub fn render_asset_graph_with_marks(
                 in_part: part_nodes.contains(id),
                 drawer_rect: layout.drawer_rects.get(id),
                 row_count: marks.row_counts.and_then(|m| m.get(id).copied()),
+                cte_measurement: marks.cte_measurements.and_then(|m| m.get(id)),
                 warning_badge: marks
                     .warning_badges
                     .and_then(|m| m.get(id).map(String::as_str)),
@@ -2731,6 +2770,7 @@ steps:
                     picked_step: None,
                     filter_matches: None,
                     row_counts: None,
+                    cte_measurements: None,
                     warning_badges: None,
                 };
                 render_asset_graph_with_marks(&mut scene, &l, &graph, &graph_marks, dark);
@@ -2966,6 +3006,7 @@ steps:
             picked_step: None,
             filter_matches: None,
             row_counts: None,
+            cte_measurements: None,
             warning_badges: None,
         };
         render_asset_graph_with_marks(&mut rest_scene, &layout, &graph, &rest_marks, false);
@@ -2993,6 +3034,7 @@ steps:
             picked_step: Some(&picked),
             filter_matches: None,
             row_counts: None,
+            cte_measurements: None,
             warning_badges: None,
         };
         render_asset_graph_with_marks(&mut picked_scene, &layout, &graph, &picked_marks, false);
@@ -3083,6 +3125,7 @@ steps:
             picked_step: Some(&check_step),
             filter_matches: None,
             row_counts: None,
+            cte_measurements: None,
             warning_badges: None,
         };
         render_asset_graph_with_marks(&mut check_scene, &layout, &graph, &check_marks, false);
@@ -3289,6 +3332,7 @@ steps:
                 picked_step: None,
                 filter_matches: None,
                 row_counts: Some(&row_counts),
+                cte_measurements: None,
                 warning_badges: Some(&warning_badges),
             };
             render_asset_graph_with_marks(
@@ -3307,6 +3351,7 @@ steps:
                 picked_step: None,
                 filter_matches: Some(&filter),
                 row_counts: Some(&row_counts),
+                cte_measurements: None,
                 warning_badges: Some(&warning_badges),
             };
             render_asset_graph_with_marks(&mut filtered, &layout, &graph, &filtered_marks, dark);
@@ -3448,6 +3493,7 @@ steps:
                 picked_step: None,
                 filter_matches: None,
                 row_counts: None,
+                cte_measurements: None,
                 warning_badges: None,
             },
             false,
@@ -3465,6 +3511,7 @@ steps:
                 picked_step: None,
                 filter_matches: Some(&filter),
                 row_counts: None,
+                cte_measurements: None,
                 warning_badges: None,
             },
             false,
@@ -3615,6 +3662,7 @@ steps:
                     picked_step: None,
                     filter_matches: Some(&filter),
                     row_counts: None,
+                    cte_measurements: None,
                     warning_badges: None,
                 },
                 dark,
@@ -3632,6 +3680,7 @@ steps:
                     picked_step: None,
                     filter_matches: Some(&filter),
                     row_counts: None,
+                    cte_measurements: None,
                     warning_badges: Some(&warning_badges),
                 },
                 dark,
@@ -3706,5 +3755,172 @@ steps:
             parquet_w + PILL_GAP + plus2_w <= narrow_limit + 0.5,
             "+2 pill fits inside kind_limit_x"
         );
+    }
+
+    #[test]
+    fn cte_card_draws_estimated_row_count_and_schema_chip_on_separate_rows() {
+        use brightfield_protocol::cte_measure::CteColumn;
+        use brightfield_protocol::{cte_id, fold_graph, ClassificationInput, FoldState};
+        use std::collections::BTreeSet;
+
+        let yaml = r"
+name: cte_render
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: shape
+    sql: models/shape.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "seed".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT 1 AS id, 'a' AS region;".to_string()),
+        );
+        sources.insert(
+            "shape".to_string(),
+            Ok("CREATE TABLE summary AS \
+                 WITH filtered AS (SELECT id, region FROM raw_orders) \
+                 SELECT * FROM filtered;"
+                .to_string()),
+        );
+        let graph_full = build_graph(&manifest, &sources);
+        let sql_sources = brightfield_protocol::manifest_sql(&sources);
+        let source_steps = BTreeSet::new();
+        let class_input = ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let mut fold_state = FoldState::default_for(&graph_full, &class_input);
+        fold_state.cte_expanded.insert("shape".to_string());
+        let folded = fold_graph(&graph_full, &class_input, &fold_state);
+        let cte_node_id = cte_id("cte_render", "summary", "filtered");
+        let cte_node = folded
+            .graph
+            .nodes
+            .get(&cte_node_id)
+            .expect("expanded CTE node present");
+        assert!(
+            is_open_card(cte_node),
+            "classified CTE renders as open card"
+        );
+
+        let layout = compute_layout(&folded.graph, &LayoutConfig::default());
+        let cte_rect = &layout.positions[&cte_node_id];
+
+        let mut cte_measurements = BTreeMap::new();
+        cte_measurements.insert(
+            cte_node_id.clone(),
+            CteMeasurement {
+                columns: vec![
+                    CteColumn {
+                        name: "id".to_string(),
+                        data_type: "BIGINT".to_string(),
+                    },
+                    CteColumn {
+                        name: "region".to_string(),
+                        data_type: "VARCHAR".to_string(),
+                    },
+                ],
+                estimated_rows: Some(20),
+            },
+        );
+        assert_ne!(
+            cte_measurements[&cte_node_id]
+                .estimated_rows_label()
+                .as_deref(),
+            Some(format_row_count(20).as_str()),
+            "estimated row count must be visibly marked as an estimate"
+        );
+
+        let status = BTreeMap::new();
+        let step_marks = BTreeMap::new();
+        let runs_in =
+            |scene: &Scene, bounds: &brightfield_protocol::layout::Rect| -> Vec<(f64, f64)> {
+                scene
+                    .encoding()
+                    .resources
+                    .glyph_runs
+                    .iter()
+                    .map(|run| {
+                        let t = run.transform.translation;
+                        (f64::from(t[0]), f64::from(t[1]))
+                    })
+                    .filter(|(x, y)| {
+                        *x >= bounds.x
+                            && *x <= bounds.x + bounds.width
+                            && *y >= bounds.y
+                            && *y <= bounds.y + bounds.height
+                    })
+                    .collect()
+            };
+
+        for dark in [false, true] {
+            let mut unmeasured = Scene::new();
+            render_asset_graph_with_marks(
+                &mut unmeasured,
+                &layout,
+                &folded.graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: None,
+                    row_counts: None,
+                    cte_measurements: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+
+            let mut measured = Scene::new();
+            render_asset_graph_with_marks(
+                &mut measured,
+                &layout,
+                &folded.graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: None,
+                    row_counts: None,
+                    cte_measurements: Some(&cte_measurements),
+                    warning_badges: None,
+                },
+                dark,
+            );
+
+            let plain_runs = runs_in(&unmeasured, cte_rect);
+            let measured_runs = runs_in(&measured, cte_rect);
+            assert_eq!(
+                measured_runs.len(),
+                plain_runs.len() + 2,
+                "dark={dark}: CTE measurement adds both estimated row count and schema chip glyph runs: plain={plain_runs:?}, measured={measured_runs:?}"
+            );
+            // Verify the two added runs sit on the meta row (above) and pills row (below)
+            // without overlapping horizontally or vertically.
+            let mut sorted = measured_runs;
+            sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
+            // Expected rows inside CTE open card:
+            // 0: stage pill, 1: title, 2: estimated row count, 3 & 4: SQL kind pill + schema chip
+            assert_eq!(
+                sorted.len(),
+                5,
+                "dark={dark}: unexpected run count {sorted:?}"
+            );
+            let (meta_run, kind_run, schema_run) = (sorted[2], sorted[3], sorted[4]);
+            assert!(
+                kind_run.1 - meta_run.1 >= CARD_META_HEIGHT,
+                "dark={dark}: schema/kind row ({}) sits strictly below estimated row count ({})",
+                kind_run.1,
+                meta_run.1
+            );
+            assert!(
+                (kind_run.1 - schema_run.1).abs() < 1.0 && schema_run.0 - kind_run.0 > 20.0,
+                "dark={dark}: schema chip sits to the right of the SQL pill on the same row: kind={kind_run:?}, schema={schema_run:?}"
+            );
+        }
     }
 }
