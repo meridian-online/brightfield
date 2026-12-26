@@ -205,6 +205,7 @@ impl ShelfWorker {
         let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
         let spawned = std::thread::Builder::new()
             .name("shelf-page".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || Self::serve(&next, &busy, &begun));
         match spawned {
             Ok(worker) => {
