@@ -27,7 +27,7 @@ pub const DEFAULT_WORDS: &str = "FineType's default";
 
 /// The number formats offered, each a d3-format specifier and its words.
 const NUMBER_FORMATS: [(&str, &str); 5] = [
-    (",~f", "grouped"),
+    (",", "grouped"),
     (",.2f", "two places"),
     ("d", "whole, ungrouped"),
     (".1%", "percentage"),
@@ -351,8 +351,28 @@ mod tests {
         handle.choose("amount", &offer.choices[1]);
         assert_eq!(
             handle.take_chosen(),
-            Some(("amount".into(), FormatKind::Number, Some(",~f".into())))
+            Some(("amount".into(), FormatKind::Number, Some(",".into())))
         );
         assert_eq!(handle.take_chosen(), None, "a choice is taken once");
+    }
+
+    #[test]
+    fn grouped_preserves_sub_micro_and_fine_decimals_and_matches_recorded_comma() {
+        let prefer = Prefer {
+            number_format: Some(",".into()),
+            date_format: None,
+        };
+        let offer = offer_for(&facts("DOUBLE", "0.12345678"), &prefer).unwrap();
+        assert_eq!(
+            offer.choices.len(),
+            1 + NUMBER_FORMATS.len(),
+            "recorded `,` must match grouped rather than adding a duplicate `your own` row"
+        );
+        assert!(offer.choices[1].current);
+        assert_eq!(offer.choices[1].words, "0.12345678 · grouped");
+        assert_eq!(
+            print(FormatKind::Number, ",", "0.0000001").as_deref(),
+            Some("1e-7")
+        );
     }
 }
