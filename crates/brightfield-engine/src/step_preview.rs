@@ -25,6 +25,10 @@ use crate::preview::{
     quote, refusal, warm_page_of, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
     PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
+use crate::sql_ast::{
+    is_code, is_ident_like, is_punct, is_word, lex_sql, matching_rparen, unquote_ident, SqlToken,
+    SqlTokenKind,
+};
 use crate::ColumnProfile;
 
 /// SQL special-form built-in expressions that DuckDB lowers in its parser
@@ -471,251 +475,24 @@ fn canonical_db_key(path: &Path) -> PathBuf {
     }
 }
 
-/// SQL token kind used by the local file-reader scanner, `getenv` rewriter,
-/// and prefix statement validator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokKind {
-    Ident,
-    Number,
-    SingleQuoted,
-    DoubleQuoted,
-    BacktickQuoted,
-    DollarQuoted,
-    LParen,
-    RParen,
-    Comma,
-    Semicolon,
-    Dot,
-    Other,
-}
-
-/// One comment-free token with its byte range in the source SQL.
-#[derive(Clone, Debug)]
-struct Tok {
-    kind: TokKind,
-    start: usize,
-    end: usize,
-    /// True when a `SingleQuoted` literal uses PostgreSQL/DuckDB `E'...'` escapes.
-    escape_str: bool,
-}
-
 /// Scan `sql` into comment-free tokens preserving exact byte spans.
-fn lex_sql(sql: &str) -> Vec<Tok> {
-    let bytes = sql.as_bytes();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Line comment.
-        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Nested block comment.
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // PostgreSQL/DuckDB escape string literal `E'...'` or `e'...'`.
-        if matches!(b, b'e' | b'E') && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-            let start = i;
-            i += 2;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 1;
-                    if i < bytes.len() {
-                        i += sql[i..].chars().next().map_or(1, char::len_utf8);
-                    }
-                    continue;
-                }
-                if bytes[i] == b'\'' {
-                    i += 1;
-                    if i < bytes.len() && bytes[i] == b'\'' {
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            tokens.push(Tok {
-                kind: TokKind::SingleQuoted,
-                start,
-                end: i,
-                escape_str: true,
-            });
-            continue;
-        }
-        if matches!(b, b'\'' | b'"' | b'`') {
-            let quote_byte = b;
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == quote_byte {
-                    i += 1;
-                    if i < bytes.len() && bytes[i] == quote_byte {
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            let kind = match quote_byte {
-                b'\'' => TokKind::SingleQuoted,
-                b'"' => TokKind::DoubleQuoted,
-                _ => TokKind::BacktickQuoted,
-            };
-            tokens.push(Tok {
-                kind,
-                start,
-                end: i,
-                escape_str: false,
-            });
-            continue;
-        }
-        if b == b'$' {
-            if let Some(tag) = dollar_quote_tag(&sql[i..]) {
-                let start = i;
-                i += tag.len();
-                if let Some(rel_end) = sql[i..].find(tag) {
-                    i += rel_end + tag.len();
-                } else {
-                    i = bytes.len();
-                }
-                tokens.push(Tok {
-                    kind: TokKind::DollarQuoted,
-                    start,
-                    end: i,
-                    escape_str: false,
-                });
-                continue;
-            }
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
-                i += 1;
-            }
-            tokens.push(Tok {
-                kind: TokKind::Ident,
-                start,
-                end: i,
-                escape_str: false,
-            });
-            continue;
-        }
-        if b.is_ascii_digit() {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
-                i += 2;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
-                let exp_start = i;
-                let mut j = i + 1;
-                if j < bytes.len() && matches!(bytes[j], b'+' | b'-') {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j].is_ascii_digit() {
-                    j += 1;
-                    while j < bytes.len() && bytes[j].is_ascii_digit() {
-                        j += 1;
-                    }
-                    i = j;
-                } else {
-                    i = exp_start;
-                }
-            }
-            tokens.push(Tok {
-                kind: TokKind::Number,
-                start,
-                end: i,
-                escape_str: false,
-            });
-            continue;
-        }
-        let kind = match b {
-            b'(' => TokKind::LParen,
-            b')' => TokKind::RParen,
-            b',' => TokKind::Comma,
-            b';' => TokKind::Semicolon,
-            b'.' => TokKind::Dot,
-            _ => TokKind::Other,
-        };
-        let step = sql[i..].chars().next().map_or(1, char::len_utf8);
-        tokens.push(Tok {
-            kind,
-            start: i,
-            end: i + step,
-            escape_str: false,
-        });
-        i += step;
-    }
-
-    tokens
-}
-
-fn dollar_quote_tag(rest: &str) -> Option<&str> {
-    let bytes = rest.as_bytes();
-    if bytes.first() != Some(&b'$') {
-        return None;
-    }
-    let mut i = 1;
-    if i < bytes.len() && bytes[i] == b'$' {
-        return Some(&rest[..2]);
-    }
-    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-        return None;
-    }
-    i += 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-        i += 1;
-    }
-    (i < bytes.len() && bytes[i] == b'$').then_some(&rest[..=i])
+fn lex_code_tokens(sql: &str) -> Vec<SqlToken> {
+    lex_sql(sql).into_iter().filter(is_code).collect()
 }
 
 /// Unescape a single-quoted SQL string literal token (including `E'...'`).
-fn unescape_single_quoted(sql: &str, tok: &Tok) -> Option<String> {
-    let raw = &sql[tok.start..tok.end];
-    let inner = if tok.escape_str {
-        raw.get(2..)?.strip_suffix('\'')?
-    } else {
-        raw.strip_prefix('\'')?.strip_suffix('\'')?
-    };
+fn unescape_single_quoted(sql: &str, tok: &SqlToken) -> Option<String> {
+    let raw = &sql[tok.span.clone()];
+    let (escape_str, inner) =
+        if let Some(rest) = raw.strip_prefix("E'").or_else(|| raw.strip_prefix("e'")) {
+            (true, rest.strip_suffix('\'')?)
+        } else {
+            (false, raw.strip_prefix('\'')?.strip_suffix('\'')?)
+        };
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
     while let Some(ch) = chars.next() {
-        if tok.escape_str && ch == '\\' {
+        if escape_str && ch == '\\' {
             match chars.next() {
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
@@ -738,48 +515,14 @@ fn unescape_single_quoted(sql: &str, tok: &Tok) -> Option<String> {
     Some(out)
 }
 
-/// Unquote a SQL identifier token (`name`, `"name"`, or `` `name` ``).
-fn unquote_ident(sql: &str, tok: &Tok) -> String {
-    let raw = &sql[tok.start..tok.end];
-    match tok.kind {
-        TokKind::DoubleQuoted => raw
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .map_or_else(|| raw.to_owned(), |inner| inner.replace("\"\"", "\"")),
-        TokKind::BacktickQuoted => raw
-            .strip_prefix('`')
-            .and_then(|s| s.strip_suffix('`'))
-            .map_or_else(|| raw.to_owned(), |inner| inner.replace("``", "`")),
-        _ => raw.to_owned(),
-    }
-}
-
-/// Find the token index of the matching `)` for the `(` at `lparen_idx`.
-fn matching_rparen(tokens: &[Tok], lparen_idx: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (idx, tok) in tokens.iter().enumerate().skip(lparen_idx) {
-        match tok.kind {
-            TokKind::LParen => depth += 1,
-            TokKind::RParen => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Normalise option tokens after a file reader's first argument so formatting
 /// differences do not prevent matching the pre-loaded rewrite key.
-fn normalise_options(sql: &str, opt_tokens: &[Tok]) -> String {
+fn normalise_options(sql: &str, opt_tokens: &[SqlToken]) -> String {
     opt_tokens
         .iter()
         .map(|tok| {
-            let slice = &sql[tok.start..tok.end];
-            if tok.kind == TokKind::Ident {
+            let slice = &sql[tok.span.clone()];
+            if matches!(tok.kind, SqlTokenKind::Identifier | SqlTokenKind::Keyword) {
                 slice.to_ascii_lowercase()
             } else {
                 slice.to_owned()
@@ -807,41 +550,33 @@ fn is_local_reader_fn(name: &str) -> bool {
 /// `key = <literal>` pairs (allowing strings, booleans, `NULL`, numbers,
 /// lists, and structs of literals, rejecting subqueries and function calls)
 /// and rebuild the SQL fragment solely from validated tokens.
-fn validate_and_rebuild_reader_options(sql: &str, opt_tokens: &[Tok]) -> Option<String> {
+fn validate_and_rebuild_reader_options(sql: &str, opt_tokens: &[SqlToken]) -> Option<String> {
     if opt_tokens.is_empty() {
         return Some(String::new());
     }
     let mut idx = 0;
     let mut rebuilt = String::new();
     while idx < opt_tokens.len() {
-        if opt_tokens[idx].kind != TokKind::Comma {
+        if !is_punct(sql, &opt_tokens[idx], ",") {
             return None;
         }
         idx += 1;
         let key_tok = opt_tokens.get(idx)?;
-        if key_tok.kind != TokKind::Ident {
+        if !matches!(
+            key_tok.kind,
+            SqlTokenKind::Identifier | SqlTokenKind::Keyword
+        ) {
             return None;
         }
-        let key = &sql[key_tok.start..key_tok.end];
+        let key = &sql[key_tok.span.clone()];
         idx += 1;
         let assign_tok = opt_tokens.get(idx)?;
-        if assign_tok.kind != TokKind::Other {
+        if assign_tok.kind != SqlTokenKind::Operator
+            || !matches!(&sql[assign_tok.span.clone()], "=" | ":=")
+        {
             return None;
         }
-        match &sql[assign_tok.start..assign_tok.end] {
-            "=" => idx += 1,
-            ":" => {
-                let eq = opt_tokens.get(idx + 1)?;
-                if eq.kind != TokKind::Other
-                    || eq.start != assign_tok.end
-                    || &sql[eq.start..eq.end] != "="
-                {
-                    return None;
-                }
-                idx += 2;
-            }
-            _ => return None,
-        }
+        idx += 1;
         let value_sql = parse_literal_option_value(sql, opt_tokens, &mut idx)?;
         rebuilt.push_str(", ");
         rebuilt.push_str(key);
@@ -853,19 +588,19 @@ fn validate_and_rebuild_reader_options(sql: &str, opt_tokens: &[Tok]) -> Option<
 
 /// Parse one literal option value (string, boolean, `NULL`, signed/unsigned
 /// number, list of literals, or struct of literal values) from `tokens`.
-fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Option<String> {
+fn parse_literal_option_value(sql: &str, tokens: &[SqlToken], idx: &mut usize) -> Option<String> {
     let tok = tokens.get(*idx)?;
     match tok.kind {
-        TokKind::SingleQuoted => {
+        SqlTokenKind::String => {
             *idx += 1;
-            Some(sql[tok.start..tok.end].to_owned())
+            Some(sql[tok.span.clone()].to_owned())
         }
-        TokKind::Number => {
+        SqlTokenKind::Number => {
             *idx += 1;
-            Some(sql[tok.start..tok.end].to_owned())
+            Some(sql[tok.span.clone()].to_owned())
         }
-        TokKind::Ident => {
-            let word = &sql[tok.start..tok.end];
+        SqlTokenKind::Identifier | SqlTokenKind::Keyword => {
+            let word = &sql[tok.span.clone()];
             if word.eq_ignore_ascii_case("true")
                 || word.eq_ignore_ascii_case("false")
                 || word.eq_ignore_ascii_case("null")
@@ -876,33 +611,33 @@ fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Opt
                 None
             }
         }
-        TokKind::Other => match &sql[tok.start..tok.end] {
+        SqlTokenKind::Operator => match &sql[tok.span.clone()] {
             sign @ ("+" | "-") => {
                 let num = tokens.get(*idx + 1)?;
-                if num.kind != TokKind::Number {
+                if num.kind != SqlTokenKind::Number {
                     return None;
                 }
                 *idx += 2;
-                Some(format!("{sign}{}", &sql[num.start..num.end]))
+                Some(format!("{sign}{}", &sql[num.span.clone()]))
             }
+            _ => None,
+        },
+        SqlTokenKind::Punct => match &sql[tok.span.clone()] {
             "[" => {
                 *idx += 1;
                 let mut items = Vec::new();
-                if tokens
-                    .get(*idx)
-                    .is_some_and(|t| t.kind == TokKind::Other && &sql[t.start..t.end] == "]")
-                {
+                if tokens.get(*idx).is_some_and(|t| is_punct(sql, t, "]")) {
                     *idx += 1;
                     return Some("[]".to_owned());
                 }
                 loop {
                     items.push(parse_literal_option_value(sql, tokens, idx)?);
                     let next = tokens.get(*idx)?;
-                    if next.kind == TokKind::Comma {
+                    if is_punct(sql, next, ",") {
                         *idx += 1;
                         continue;
                     }
-                    if next.kind == TokKind::Other && &sql[next.start..next.end] == "]" {
+                    if is_punct(sql, next, "]") {
                         *idx += 1;
                         break;
                     }
@@ -913,33 +648,33 @@ fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Opt
             "{" => {
                 *idx += 1;
                 let mut fields = Vec::new();
-                if tokens
-                    .get(*idx)
-                    .is_some_and(|t| t.kind == TokKind::Other && &sql[t.start..t.end] == "}")
-                {
+                if tokens.get(*idx).is_some_and(|t| is_punct(sql, t, "}")) {
                     *idx += 1;
                     return Some("{}".to_owned());
                 }
                 loop {
                     let field_key = tokens.get(*idx)?;
-                    if !matches!(field_key.kind, TokKind::SingleQuoted | TokKind::Ident) {
+                    if !matches!(
+                        field_key.kind,
+                        SqlTokenKind::String | SqlTokenKind::Identifier | SqlTokenKind::Keyword
+                    ) {
                         return None;
                     }
-                    let key_sql = sql[field_key.start..field_key.end].to_owned();
+                    let key_sql = sql[field_key.span.clone()].to_owned();
                     *idx += 1;
                     let colon = tokens.get(*idx)?;
-                    if colon.kind != TokKind::Other || &sql[colon.start..colon.end] != ":" {
+                    if colon.kind != SqlTokenKind::Operator || &sql[colon.span.clone()] != ":" {
                         return None;
                     }
                     *idx += 1;
                     let val_sql = parse_literal_option_value(sql, tokens, idx)?;
                     fields.push(format!("{key_sql}: {val_sql}"));
                     let next = tokens.get(*idx)?;
-                    if next.kind == TokKind::Comma {
+                    if is_punct(sql, next, ",") {
                         *idx += 1;
                         continue;
                     }
-                    if next.kind == TokKind::Other && &sql[next.start..next.end] == "}" {
+                    if is_punct(sql, next, "}") {
                         *idx += 1;
                         break;
                     }
@@ -956,29 +691,33 @@ fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Opt
 /// Parse a file-reader call starting at token index `i` if it is a bare
 /// `read_csv`, `read_parquet`, `read_json_auto`, or `read_xlsx` whose first
 /// argument is a single-quoted string literal. Returns `(FoundFileCall, call_start, call_end)`.
-fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall, usize, usize)> {
+fn match_file_call(
+    sql: &str,
+    tokens: &[SqlToken],
+    i: usize,
+) -> Option<(FoundFileCall, usize, usize)> {
     let tok = tokens.get(i)?;
-    if tok.kind != TokKind::Ident {
+    if tok.kind != SqlTokenKind::Identifier {
         return None;
     }
-    if i > 0 && tokens[i - 1].kind == TokKind::Dot {
+    if i > 0 && is_punct(sql, &tokens[i - 1], ".") {
         return None;
     }
-    let func_raw = &sql[tok.start..tok.end];
+    let func_raw = &sql[tok.span.clone()];
     if !is_local_reader_fn(func_raw) {
         return None;
     }
-    if tokens.get(i + 1)?.kind != TokKind::LParen {
+    if !is_punct(sql, tokens.get(i + 1)?, "(") {
         return None;
     }
-    let rparen = matching_rparen(tokens, i + 1)?;
+    let rparen = matching_rparen(sql, tokens, i + 1)?;
     let arg_tokens = &tokens[i + 2..rparen];
     let first = arg_tokens.first()?;
-    if first.kind != TokKind::SingleQuoted {
+    if first.kind != SqlTokenKind::String {
         return None;
     }
     if let Some(second) = arg_tokens.get(1) {
-        if second.kind != TokKind::Comma {
+        if !is_punct(sql, second, ",") {
             return None;
         }
     }
@@ -986,7 +725,7 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
     let opts = &arg_tokens[1..];
     let options_norm = normalise_options(sql, opts);
     let options_sql = validate_and_rebuild_reader_options(sql, opts);
-    let call_end = tokens[rparen].end;
+    let call_end = tokens[rparen].span.end;
     Some((
         FoundFileCall {
             key: FileCallKey {
@@ -997,7 +736,7 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
             func_raw: func_raw.to_owned(),
             options_sql,
         },
-        tok.start,
+        tok.span.start,
         call_end,
     ))
 }
@@ -1005,7 +744,7 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
 /// Whether `sql` holds a literal `read_xlsx` call. The function comes with
 /// DuckDB's `excel` extension, so the preview loads that before it is locked.
 fn reads_a_workbook(sql: &str) -> bool {
-    let tokens = lex_sql(sql);
+    let tokens = lex_code_tokens(sql);
     (0..tokens.len()).any(|i| {
         match_file_call(sql, &tokens, i)
             .is_some_and(|(call, _, _)| call.key.func_lower == "read_xlsx")
@@ -1126,7 +865,7 @@ pub fn local_reader_file_stamps(
     if canon_roots.is_empty() {
         return Vec::new();
     }
-    let tokens = lex_sql(sql);
+    let tokens = lex_code_tokens(sql);
     let mut stamps: BTreeMap<PathBuf, (Option<u128>, u64)> = BTreeMap::new();
     let record_file = |path: &Path, out: &mut BTreeMap<PathBuf, (Option<u128>, u64)>| {
         let Ok(canon) = std::fs::canonicalize(path) else {
@@ -1198,7 +937,7 @@ pub fn local_reader_file_stamps(
                 }
             }
         }
-        while i < tokens.len() && tokens[i].start < call_end {
+        while i < tokens.len() && tokens[i].span.start < call_end {
             i += 1;
         }
     }
@@ -1331,7 +1070,7 @@ fn preload_step_files(
         return Ok(Vec::new());
     }
 
-    let tokens = lex_sql(step_sql);
+    let tokens = lex_code_tokens(step_sql);
     let mut mappings: Vec<(FileCallKey, String)> = Vec::new();
     let mut cumulative_bytes: u64 = 0;
 
@@ -1344,7 +1083,7 @@ fn preload_step_files(
         let Some(options_sql) = call.options_sql.as_deref() else {
             // Skip past rejected options so inner reader calls inside a
             // disallowed option expression are not pre-loaded either.
-            while i < tokens.len() && tokens[i].start < call_end {
+            while i < tokens.len() && tokens[i].span.start < call_end {
                 i += 1;
             }
             continue;
@@ -1394,7 +1133,7 @@ fn substitute_sql(
     if preloaded_files.is_empty() && params.is_empty() {
         return sql.to_owned();
     }
-    let tokens = lex_sql(sql);
+    let tokens = lex_code_tokens(sql);
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -1404,7 +1143,7 @@ fn substitute_sql(
                 {
                     replacements.push((start, end, replacement.clone()));
                     // Advance past this matched call so inner tokens are skipped.
-                    while i < tokens.len() && tokens[i].start < end {
+                    while i < tokens.len() && tokens[i].span.start < end {
                         i += 1;
                     }
                     continue;
@@ -1436,25 +1175,22 @@ fn substitute_sql(
 /// present in `params`, returning `(call_start, call_end, sql_literal, next_i)`.
 fn match_getenv_param(
     sql: &str,
-    tokens: &[Tok],
+    tokens: &[SqlToken],
     i: usize,
     params: &BTreeMap<String, String>,
 ) -> Option<(usize, usize, String, usize)> {
     let tok = tokens.get(i)?;
-    if tok.kind != TokKind::Ident {
+    if !is_word(sql, tok, "getenv") {
         return None;
     }
-    if i > 0 && tokens[i - 1].kind == TokKind::Dot {
+    if i > 0 && is_punct(sql, &tokens[i - 1], ".") {
         return None;
     }
-    if !sql[tok.start..tok.end].eq_ignore_ascii_case("getenv") {
+    if !is_punct(sql, tokens.get(i + 1)?, "(") {
         return None;
     }
-    if tokens.get(i + 1)?.kind != TokKind::LParen {
-        return None;
-    }
-    let rparen = matching_rparen(tokens, i + 1)?;
-    if rparen != i + 3 || tokens[i + 2].kind != TokKind::SingleQuoted {
+    let rparen = matching_rparen(sql, tokens, i + 1)?;
+    if rparen != i + 3 || tokens[i + 2].kind != SqlTokenKind::String {
         return None;
     }
     let var_name = unescape_single_quoted(sql, &tokens[i + 2])?;
@@ -1462,8 +1198,8 @@ fn match_getenv_param(
     let val = params.get(param_key)?;
     let escaped = val.replace('\'', "''");
     Some((
-        tok.start,
-        tokens[rparen].end,
+        tok.span.start,
+        tokens[rparen].span.end,
         format!("'{escaped}'"),
         rparen + 1,
     ))
@@ -1492,11 +1228,11 @@ fn split_and_validate_prefix(
     sql: &str,
     loaded_extensions: &BTreeSet<String>,
 ) -> Result<Vec<ValidatedPrefixStmt>, PreviewRefusal> {
-    let tokens = lex_sql(sql);
-    let mut chunks: Vec<&[Tok]> = Vec::new();
+    let tokens = lex_code_tokens(sql);
+    let mut chunks: Vec<&[SqlToken]> = Vec::new();
     let mut chunk_start = 0;
     for (idx, tok) in tokens.iter().enumerate() {
-        if tok.kind == TokKind::Semicolon {
+        if is_punct(sql, tok, ";") {
             if chunk_start < idx {
                 chunks.push(&tokens[chunk_start..idx]);
             }
@@ -1512,7 +1248,7 @@ fn split_and_validate_prefix(
             continue;
         }
         let target_table = validate_prefix_chunk(sql, chunk)?;
-        let stmt_sql = sql[chunk[0].start..chunk[chunk.len() - 1].end].to_owned();
+        let stmt_sql = sql[chunk[0].span.start..chunk[chunk.len() - 1].span.end].to_owned();
         if crate::sql_gate::probe_statement_count(&stmt_sql, "prefix statement") != Ok(1) {
             return Err(PreviewRefusal::Engine(format!(
                 "prefix statement could not be parsed as a single statement: `{stmt_sql}`"
@@ -1526,10 +1262,6 @@ fn split_and_validate_prefix(
     Ok(out)
 }
 
-fn is_kw(sql: &str, tok: &Tok, kw: &str) -> bool {
-    tok.kind == TokKind::Ident && sql[tok.start..tok.end].eq_ignore_ascii_case(kw)
-}
-
 /// Whether the preview's connection is already as `chunk` would leave it, so the
 /// statement is passed over rather than run: the connection's configuration is
 /// locked, and it can neither install nor load an extension.
@@ -1540,18 +1272,19 @@ fn is_kw(sql: &str, tok: &Tok, kw: &str) -> bool {
 /// (`a_preview_passes_over_one_setting_and_no_other` in `tests/warm_preview.rs`).
 /// `INSTALL` or `LOAD` of an extension in `loaded_extensions` names one that was
 /// loaded before the lock.
-fn already_so(sql: &str, chunk: &[Tok], loaded_extensions: &BTreeSet<String>) -> bool {
+fn already_so(sql: &str, chunk: &[SqlToken], loaded_extensions: &BTreeSet<String>) -> bool {
     match chunk {
         [set, name, equals, value] => {
-            is_kw(sql, set, "set")
-                && is_kw(sql, name, "preserve_insertion_order")
-                && &sql[equals.start..equals.end] == "="
-                && is_kw(sql, value, "true")
+            is_word(sql, set, "set")
+                && is_word(sql, name, "preserve_insertion_order")
+                && equals.kind == SqlTokenKind::Operator
+                && &sql[equals.span.clone()] == "="
+                && is_word(sql, value, "true")
         }
         [verb, name] => {
-            (is_kw(sql, verb, "install") || is_kw(sql, verb, "load"))
-                && name.kind == TokKind::Ident
-                && loaded_extensions.contains(&sql[name.start..name.end].to_ascii_lowercase())
+            (is_word(sql, verb, "install") || is_word(sql, verb, "load"))
+                && matches!(name.kind, SqlTokenKind::Identifier | SqlTokenKind::Keyword)
+                && loaded_extensions.contains(&sql[name.span.clone()].to_ascii_lowercase())
         }
         _ => false,
     }
@@ -1563,18 +1296,18 @@ fn already_so(sql: &str, chunk: &[Tok], loaded_extensions: &BTreeSet<String>) ->
 /// sqlite` for [`validate_prefix_chunk`] to refuse first
 /// (`a_database_load_step_says_why_it_has_no_preview` in `tests/warm_preview.rs`).
 fn refuse_sqlite_read(sql: &str) -> Result<(), PreviewRefusal> {
-    let tokens = lex_sql(sql);
+    let tokens = lex_code_tokens(sql);
     let call = tokens
         .windows(2)
-        .find(|pair| is_kw(sql, &pair[0], "sqlite_scan") && pair[1].kind == TokKind::LParen);
+        .find(|pair| is_word(sql, &pair[0], "sqlite_scan") && is_punct(sql, &pair[1], "("));
     call.map_or(Ok(()), |pair| Err(not_run_in_preview(sql, &pair[..1])))
 }
 
 /// The refusal of a leading statement the preview does not run, naming it by its
 /// first words.
-fn not_run_in_preview(sql: &str, chunk: &[Tok]) -> PreviewRefusal {
+fn not_run_in_preview(sql: &str, chunk: &[SqlToken]) -> PreviewRefusal {
     // `CREATE OR REPLACE` says nothing until the word after it.
-    let words = if chunk.get(1).is_some_and(|t| is_kw(sql, t, "or")) {
+    let words = if chunk.get(1).is_some_and(|t| is_word(sql, t, "or")) {
         4
     } else {
         2
@@ -1582,7 +1315,7 @@ fn not_run_in_preview(sql: &str, chunk: &[Tok]) -> PreviewRefusal {
     let named = chunk
         .iter()
         .take(words)
-        .map(|t| &sql[t.start..t.end])
+        .map(|t| &sql[t.span.clone()])
         .collect::<Vec<_>>()
         .join(" ");
     PreviewRefusal::Engine(format!(
@@ -1590,35 +1323,40 @@ fn not_run_in_preview(sql: &str, chunk: &[Tok]) -> PreviewRefusal {
     ))
 }
 
-fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<TableTarget>, PreviewRefusal> {
+fn validate_prefix_chunk(
+    sql: &str,
+    chunk: &[SqlToken],
+) -> Result<Option<TableTarget>, PreviewRefusal> {
     let first = &chunk[0];
-    if is_kw(sql, first, "set") {
-        if chunk.get(1).is_some_and(|t| is_kw(sql, t, "variable")) {
+    if is_word(sql, first, "set") {
+        if chunk.get(1).is_some_and(|t| is_word(sql, t, "variable")) {
             return Ok(None);
         }
         return Err(not_run_in_preview(sql, chunk));
     }
-    if is_kw(sql, first, "create") {
+    if is_word(sql, first, "create") {
         let mut idx = 1;
-        if chunk.get(idx).is_some_and(|t| is_kw(sql, t, "or"))
-            && chunk.get(idx + 1).is_some_and(|t| is_kw(sql, t, "replace"))
+        if chunk.get(idx).is_some_and(|t| is_word(sql, t, "or"))
+            && chunk
+                .get(idx + 1)
+                .is_some_and(|t| is_word(sql, t, "replace"))
         {
             idx += 2;
         }
         let mut is_temp = false;
         if chunk
             .get(idx)
-            .is_some_and(|t| is_kw(sql, t, "temp") || is_kw(sql, t, "temporary"))
+            .is_some_and(|t| is_word(sql, t, "temp") || is_word(sql, t, "temporary"))
         {
             is_temp = true;
             idx += 1;
         }
         if let Some(kind_tok) = chunk.get(idx) {
-            let is_table = is_kw(sql, kind_tok, "table");
+            let is_table = is_word(sql, kind_tok, "table");
             if is_table
-                || is_kw(sql, kind_tok, "view")
-                || is_kw(sql, kind_tok, "macro")
-                || is_kw(sql, kind_tok, "type")
+                || is_word(sql, kind_tok, "view")
+                || is_word(sql, kind_tok, "macro")
+                || is_word(sql, kind_tok, "type")
             {
                 let target = is_table
                     .then(|| extract_create_table_target(sql, &chunk[idx + 1..], is_temp))
@@ -1632,12 +1370,16 @@ fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<TableTarget>
 
 /// Extract target table name and `TEMP` / `IF NOT EXISTS` flags following
 /// `CREATE ... TABLE`.
-fn extract_create_table_target(sql: &str, rest: &[Tok], is_temp_kw: bool) -> Option<TableTarget> {
+fn extract_create_table_target(
+    sql: &str,
+    rest: &[SqlToken],
+    is_temp_kw: bool,
+) -> Option<TableTarget> {
     let mut idx = 0;
     let mut is_if_not_exists = false;
-    if rest.get(idx).is_some_and(|t| is_kw(sql, t, "if"))
-        && rest.get(idx + 1).is_some_and(|t| is_kw(sql, t, "not"))
-        && rest.get(idx + 2).is_some_and(|t| is_kw(sql, t, "exists"))
+    if rest.get(idx).is_some_and(|t| is_word(sql, t, "if"))
+        && rest.get(idx + 1).is_some_and(|t| is_word(sql, t, "not"))
+        && rest.get(idx + 2).is_some_and(|t| is_word(sql, t, "exists"))
     {
         is_if_not_exists = true;
         idx += 3;
@@ -1645,12 +1387,9 @@ fn extract_create_table_target(sql: &str, rest: &[Tok], is_temp_kw: bool) -> Opt
     // Capture qualifiers such as `main.orders` or `temp.main.orders`.
     let mut parts: Vec<String> = Vec::new();
     while let Some(tok) = rest.get(idx) {
-        if matches!(
-            tok.kind,
-            TokKind::Ident | TokKind::DoubleQuoted | TokKind::BacktickQuoted
-        ) {
+        if is_ident_like(tok) {
             parts.push(unquote_ident(sql, tok));
-            if rest.get(idx + 1).is_some_and(|t| t.kind == TokKind::Dot) {
+            if rest.get(idx + 1).is_some_and(|t| is_punct(sql, t, ".")) {
                 idx += 2;
                 continue;
             }
@@ -1673,35 +1412,37 @@ fn extract_create_table_target(sql: &str, rest: &[Tok], is_temp_kw: bool) -> Opt
 /// Inspect `sql` without failing on disallowed statements to collect
 /// `CREATE ... TABLE` target flags for the in-place guard.
 fn create_targets_in_sql(sql: &str) -> Vec<TableTarget> {
-    let tokens = lex_sql(sql);
+    let tokens = lex_code_tokens(sql);
     let mut targets = Vec::new();
     let mut chunk_start = 0;
-    let inspect_chunk = |chunk: &[Tok], out: &mut Vec<TableTarget>| {
-        if chunk.is_empty() || !is_kw(sql, &chunk[0], "create") {
+    let inspect_chunk = |chunk: &[SqlToken], out: &mut Vec<TableTarget>| {
+        if chunk.is_empty() || !is_word(sql, &chunk[0], "create") {
             return;
         }
         let mut idx = 1;
-        if chunk.get(idx).is_some_and(|t| is_kw(sql, t, "or"))
-            && chunk.get(idx + 1).is_some_and(|t| is_kw(sql, t, "replace"))
+        if chunk.get(idx).is_some_and(|t| is_word(sql, t, "or"))
+            && chunk
+                .get(idx + 1)
+                .is_some_and(|t| is_word(sql, t, "replace"))
         {
             idx += 2;
         }
         let mut is_temp = false;
         if chunk
             .get(idx)
-            .is_some_and(|t| is_kw(sql, t, "temp") || is_kw(sql, t, "temporary"))
+            .is_some_and(|t| is_word(sql, t, "temp") || is_word(sql, t, "temporary"))
         {
             is_temp = true;
             idx += 1;
         }
-        if chunk.get(idx).is_some_and(|t| is_kw(sql, t, "table")) {
+        if chunk.get(idx).is_some_and(|t| is_word(sql, t, "table")) {
             if let Some(target) = extract_create_table_target(sql, &chunk[idx + 1..], is_temp) {
                 out.push(target);
             }
         }
     };
     for (idx, tok) in tokens.iter().enumerate() {
-        if tok.kind == TokKind::Semicolon {
+        if is_punct(sql, tok, ";") {
             inspect_chunk(&tokens[chunk_start..idx], &mut targets);
             chunk_start = idx + 1;
         }
