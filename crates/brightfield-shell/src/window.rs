@@ -409,6 +409,12 @@ pub struct MeridianApp {
     sent_viewport_theme: Option<egui::SystemTheme>,
     /// Whether changing Appearance in Preferences persists to `preferences.json`.
     persist_appearance: bool,
+    /// Whether the optional ambient vector field is enabled behind the Protocol
+    /// graph (off by default).
+    ambient_field: bool,
+    /// Optional reduced-motion override for deterministic captures and tests;
+    /// `None` queries [`crate::appearance::reduce_motion`].
+    reduce_motion_override: Option<bool>,
     fonts_installed: bool,
     /// The last title this window sent the OS in a `ViewportCommand::Title`, so `draw` re-titles
     /// the OS window whenever [`Self::title`] moves away from it. `None` before the first send.
@@ -1741,6 +1747,8 @@ impl MeridianApp {
             applied_mode: None,
             sent_viewport_theme: None,
             persist_appearance: false,
+            ambient_field: false,
+            reduce_motion_override: None,
             fonts_installed: false,
             sent_title: None,
             closing: false,
@@ -2659,6 +2667,70 @@ impl MeridianApp {
     pub fn persisting_appearance(mut self) -> Self {
         self.persist_appearance = true;
         self
+    }
+
+    /// Enable or disable the optional ambient vector field behind the Protocol
+    /// graph (off by default).
+    #[must_use]
+    pub fn with_ambient_field(mut self, enabled: bool) -> Self {
+        self.set_ambient_field(enabled);
+        self
+    }
+
+    /// Toggle the optional ambient vector field behind the Protocol graph.
+    pub fn set_ambient_field(&mut self, enabled: bool) {
+        self.ambient_field = enabled;
+        self.protocol.doc.ambient_field = enabled;
+    }
+
+    /// Whether the optional ambient vector field behind the Protocol graph is on.
+    #[must_use]
+    pub const fn ambient_field(&self) -> bool {
+        self.ambient_field
+    }
+
+    /// Override the OS reduced-motion setting (`None` reads
+    /// [`crate::appearance::reduce_motion`]).
+    pub fn set_reduce_motion_override(&mut self, reduce_motion: Option<bool>) {
+        self.reduce_motion_override = reduce_motion;
+        self.protocol.doc.reduce_motion = self.effective_reduce_motion();
+    }
+
+    /// Resolved reduced-motion state used by the Protocol canvas.
+    #[must_use]
+    pub fn effective_reduce_motion(&self) -> bool {
+        self.reduce_motion_override
+            .unwrap_or_else(crate::appearance::reduce_motion)
+    }
+
+    /// Pin the Protocol canvas motion clock in seconds for deterministic tests
+    /// and side-by-side renders (`None` reads `egui`'s frame clock).
+    pub fn set_canvas_motion_time(&mut self, seconds: Option<f64>) {
+        self.protocol.doc.motion_time_override = seconds;
+    }
+
+    /// Number of moving flow dots painted on the Protocol canvas in the last frame.
+    #[must_use]
+    pub const fn canvas_flow_dots_drawn(&self) -> usize {
+        self.protocol.doc.last_flow_dots_drawn
+    }
+
+    /// Number of ambient-field segments painted behind the Protocol canvas in the last frame.
+    #[must_use]
+    pub const fn canvas_ambient_segments_drawn(&self) -> usize {
+        self.protocol.doc.last_ambient_segments_drawn
+    }
+
+    /// Whether the Protocol canvas scheduled a follow-up animation frame on the last draw.
+    #[must_use]
+    pub const fn canvas_motion_requested_repaint(&self) -> bool {
+        self.protocol.doc.last_motion_requested_repaint
+    }
+
+    /// How many times the Protocol canvas re-encoded its Vello node texture.
+    #[must_use]
+    pub const fn protocol_canvas_present_count(&self) -> u64 {
+        self.protocol.doc.canvas_present_count
     }
 
     /// Supply a direct OS appearance reader (such as

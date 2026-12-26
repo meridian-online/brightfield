@@ -40,6 +40,19 @@ use crate::ink::ink;
 use crate::text::{draw_text, TextAnchor, LABEL_SIZE};
 
 pub mod detail;
+pub mod motion;
+
+/// Whether the asset-graph Vello scene paints an opaque canvas backdrop or
+/// leaves open space transparent so a background layer (such as the optional
+/// ambient vector field) can sit behind the cached node texture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasBackground {
+    /// Fill the canvas rectangle with [`AssetInk::canvas`].
+    #[default]
+    Opaque,
+    /// Omit the canvas rectangle so open space stays transparent.
+    Transparent,
+}
 
 /// Every colour this module paints, resolved for one mode.
 ///
@@ -133,6 +146,12 @@ pub struct AssetInk {
     pub stage_background: Color,
     /// Neutral stage pill border resolved from `stages.custom.border`.
     pub stage_border: Color,
+    /// Idle flow-direction dot ink on resting edges: chrome token
+    /// (`text.muted`, Radix warm grey step 10), never from the series palette.
+    pub flow_dot: Color,
+    /// Optional ambient vector field stroke ink behind the Protocol canvas:
+    /// chrome focus token (`borders.focus`), drawn at low opacity.
+    pub ambient_field: Color,
 }
 
 /// Opacity applied to non-matching nodes and incident edges during active filtering.
@@ -180,6 +199,8 @@ impl AssetInk {
             stage_foreground: ink(sem.stages.custom.foreground),
             stage_background: ink(sem.stages.custom.background),
             stage_border: ink(sem.stages.custom.border),
+            flow_dot: ink(sem.text.muted),
+            ambient_field: ink(sem.borders.focus),
         }
     }
 
@@ -548,35 +569,13 @@ fn node_clip_rect(rect: &brightfield_protocol::layout::Rect) -> Rect {
 /// column, in) — the same lane discipline, rotated a quarter turn.
 fn orthogonal_path(points: &[(f64, f64)], flow: Flow) -> BezPath {
     let mut path = BezPath::new();
-    let Some(&(x0, y0)) = points.first() else {
+    let polyline = motion::orthogonal_polyline(points, flow);
+    let Some(&first) = polyline.first() else {
         return path;
     };
-    path.move_to((x0, y0));
-    let mut prev = (x0, y0);
-    for &(x, y) in &points[1..] {
-        match flow {
-            Flow::Horizontal => {
-                if (y - prev.1).abs() < 0.5 {
-                    path.line_to((x, y));
-                } else {
-                    let mid_x = ((prev.0 + x) / 2.0).round();
-                    path.line_to((mid_x, prev.1));
-                    path.line_to((mid_x, y));
-                    path.line_to((x, y));
-                }
-            }
-            Flow::Vertical => {
-                if (x - prev.0).abs() < 0.5 {
-                    path.line_to((x, y));
-                } else {
-                    let mid_y = ((prev.1 + y) / 2.0).round();
-                    path.line_to((prev.0, mid_y));
-                    path.line_to((x, mid_y));
-                    path.line_to((x, y));
-                }
-            }
-        }
-        prev = (x, y);
+    path.move_to(first);
+    for &pt in &polyline[1..] {
+        path.line_to(pt);
     }
     path
 }
@@ -1788,15 +1787,41 @@ pub fn render_asset_graph_with_marks(
     marks: &GraphMarks<'_>,
     dark: bool,
 ) {
-    let palette = AssetInk::for_mode(dark);
-    let canvas = Rect::new(0.0, 0.0, layout.width, layout.height);
-    scene.fill(
-        Fill::NonZero,
-        Affine::IDENTITY,
-        palette.canvas,
-        None,
-        &canvas,
+    render_asset_graph_with_marks_and_background(
+        scene,
+        layout,
+        graph,
+        marks,
+        dark,
+        CanvasBackground::Opaque,
     );
+}
+
+/// Draw the laid-out asset graph into `scene` with an explicit
+/// [`CanvasBackground`] policy.
+///
+/// Passing [`CanvasBackground::Transparent`] omits the canvas backdrop fill so
+/// an independent background layer can sit behind the cached graph texture
+/// without adding time to the raster cache key.
+pub fn render_asset_graph_with_marks_and_background(
+    scene: &mut Scene,
+    layout: &Layout,
+    graph: &AssetGraph,
+    marks: &GraphMarks<'_>,
+    dark: bool,
+    background: CanvasBackground,
+) {
+    let palette = AssetInk::for_mode(dark);
+    if background == CanvasBackground::Opaque {
+        let canvas = Rect::new(0.0, 0.0, layout.width, layout.height);
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette.canvas,
+            None,
+            &canvas,
+        );
+    }
     let is_picked_lane = |route: &EdgeRoute| {
         marks
             .picked_step

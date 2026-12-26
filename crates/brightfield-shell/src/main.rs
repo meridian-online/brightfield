@@ -1856,6 +1856,7 @@ fn main() -> Result<(), String> {
                 .with_credentials_vault(credentials_vault)
                 .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
+                .with_ambient_field(brightfield_shell::preferences::load_ambient_field())
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()

@@ -17,8 +17,8 @@ use brightfield_protocol::layout::{EdgeRoute, Layout, Rect as LayoutRect};
 use meridian_design::marks::{glyph, StepMark};
 
 use super::{
-    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks, AssetInk, GraphMarks,
-    FILTER_DIM_ALPHA, STATUS_FAILED,
+    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks_and_background,
+    AssetInk, CanvasBackground, GraphMarks, FILTER_DIM_ALPHA, STATUS_FAILED,
 };
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 
@@ -134,6 +134,26 @@ pub fn stage_hulls(
     hulls
 }
 
+/// Inputs to [`render_asset_graph_at_scale_with_background`], bundled into a
+/// struct so the renderer stays free of long positional parameter lists.
+#[derive(Clone, Copy, Debug)]
+pub struct ScaledGraphRender<'a> {
+    /// Laid-out node rectangles and edge lanes.
+    pub layout: &'a Layout,
+    /// Displayed asset graph.
+    pub graph: &'a AssetGraph,
+    /// Per-step status, step marks, picked step, filter matches, and badges.
+    pub marks: &'a GraphMarks<'a>,
+    /// Stage hulls from [`stage_hulls`], read at [`GraphDetail::Stages`].
+    pub hulls: &'a [StageHull],
+    /// Graph scale (`1.0` being full size).
+    pub scale: f32,
+    /// Whether to resolve tokens for dark mode.
+    pub dark: bool,
+    /// Opaque canvas fill or transparent backdrop for an independent layer behind the graph.
+    pub background: CanvasBackground,
+}
+
 /// Draw the graph into `scene` at `scale`, in the drawing
 /// [`GraphDetail::for_scale`] gives it. One scene unit is one point on screen.
 ///
@@ -148,22 +168,55 @@ pub fn render_asset_graph_at_scale(
     scale: f32,
     dark: bool,
 ) {
+    render_asset_graph_at_scale_with_background(
+        scene,
+        &ScaledGraphRender {
+            layout,
+            graph,
+            marks,
+            hulls,
+            scale,
+            dark,
+            background: CanvasBackground::Opaque,
+        },
+    );
+}
+
+/// Draw the graph into `scene` with explicit scale and [`CanvasBackground`]
+/// options.
+pub fn render_asset_graph_at_scale_with_background(
+    scene: &mut Scene,
+    render: &ScaledGraphRender<'_>,
+) {
+    let ScaledGraphRender {
+        layout,
+        graph,
+        marks,
+        hulls,
+        scale,
+        dark,
+        background,
+    } = *render;
     let s = f64::from(scale);
     let detail = GraphDetail::for_scale(scale);
     if detail == GraphDetail::Cards {
         let mut full = Scene::new();
-        render_asset_graph_with_marks(&mut full, layout, graph, marks, dark);
+        render_asset_graph_with_marks_and_background(
+            &mut full, layout, graph, marks, dark, background,
+        );
         scene.append(&full, Some(Affine::scale(s)));
         return;
     }
     let palette = AssetInk::for_mode(dark);
-    scene.fill(
-        Fill::NonZero,
-        Affine::IDENTITY,
-        palette.canvas,
-        None,
-        &Rect::new(0.0, 0.0, layout.width * s, layout.height * s),
-    );
+    if background == CanvasBackground::Opaque {
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette.canvas,
+            None,
+            &Rect::new(0.0, 0.0, layout.width * s, layout.height * s),
+        );
+    }
     let in_part = picked_part_nodes(layout, graph, marks.picked_step);
     let picked = |route: &EdgeRoute| {
         marks

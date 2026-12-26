@@ -477,6 +477,13 @@ impl MeridianApp {
         // …and the canvas's record of the chips and drawers it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         self.protocol.doc.canvas_drawers.clear();
+        self.protocol.doc.last_flow_dots_drawn = 0;
+        self.protocol.doc.last_ambient_segments_drawn = 0;
+        self.protocol.doc.last_motion_requested_repaint = false;
+        self.protocol.doc.ambient_field = self.ambient_field;
+        self.protocol.doc.reduce_motion = self.effective_reduce_motion();
+        self.protocol.doc.window_focused =
+            ctx.input(|i| i.focused && i.viewport().focused.unwrap_or(true));
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.
@@ -761,6 +768,7 @@ impl MeridianApp {
         // Column Explorer's mini-map card (if expanded) composes and rasters
         // `HERO_PLOT` once at mini-card dimensions inside `INSPECTOR_RAIL`.
         if graph_on_canvas {
+            self.protocol.doc.overlay_open = self.overlay.is_some();
             self.protocol.doc.present(ctx.pixels_per_point(), mode);
         } else if canvas_holds.view() != Some(NodeView::Grid) {
             self.charts.doc.present(ctx.pixels_per_point(), mode);
@@ -3391,6 +3399,15 @@ impl MeridianApp {
         // next, which is drawn whether or not another event comes.
         if self.charts.doc.shelf_keep_landed() {
             ctx.request_repaint();
+        }
+        if self.protocol.doc.last_motion_requested_repaint {
+            // `egui::Context::request_repaint_after` subtracts `predicted_dt`
+            // (~16.67 ms at 60 Hz) from the requested delay, so a 16 ms delay
+            // saturates to `Duration::ZERO` and traps headless settle loops.
+            // 34 ms (~30 fps) keeps a positive `repaint_delay` (~17 ms), runs
+            // smoothly on live focused windows, and idles at 0 fps when
+            // unfocused or under Reduce motion.
+            ctx.request_repaint_after(std::time::Duration::from_millis(34));
         }
         if !self.telemetry_first_frame_done {
             self.telemetry_first_frame_done = true;
