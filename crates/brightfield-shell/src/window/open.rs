@@ -53,12 +53,27 @@ pub(super) enum AfterOpen {
 /// opened.
 const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
 
-/// Stack size for worker threads that open or preview Protocols, reload panels, check secrets, or
-/// render reports (8 MiB, matching the macOS main thread's default instead of Rust's 2 MiB worker
-/// default). Those paths parse SQL statements with nested CTEs and subqueries, compose DuckDB
-/// dashboards, or run Typst layout; matching the main thread's stack size prevents worker-only
-/// stack overflows at zero resident-memory cost for untouched pages.
+/// Stack size for worker threads that open or preview Protocols, reload panels, parse SQL,
+/// compose DuckDB dashboards, check secrets, or render reports (8 MiB, matching the macOS main
+/// thread's default instead of Rust's 2 MiB worker default). Those paths parse SQL statements with
+/// nested CTEs and subqueries, compose DuckDB dashboards, or run Typst layout; matching the main
+/// thread's stack size prevents worker-only stack overflows at zero resident-memory cost for
+/// untouched pages.
 pub(crate) const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Spawn a named background worker with [`WORKER_STACK_BYTES`] (8 MiB), matching
+/// `std::thread::spawn`'s contract for callers that do not fall back to the UI thread.
+pub(crate) fn spawn_worker<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(f)
+        .expect("failed to spawn worker thread")
+}
 
 /// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
 /// running its chart's marks, or running a Protocol of the analyst's own files through arc, none

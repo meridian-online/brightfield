@@ -1011,7 +1011,7 @@ impl TypedReads {
             self.over.clone(),
         );
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-warm", move || {
             if over.is_stopped() {
                 return;
             }
@@ -1140,7 +1140,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-read", move || {
             let Some((result, profile_of)) =
                 read_typed(&hooks, &source, &warm, &text, &over, &stopped)
             else {
@@ -1267,7 +1267,7 @@ impl TypedReads {
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("typed-sql-profile", move || {
             if let Some(profile) = profile_rows(
                 &hooks,
                 &source,
@@ -1502,7 +1502,7 @@ pub(crate) fn spawn_row_count_behind(
     let stop = PreviewStop::default();
     let stopped = stop.clone();
     let worker_hooks = hooks.clone();
-    let worker = std::thread::spawn(move || {
+    let worker = crate::window::spawn_worker("typed-sql-count", move || {
         if stopped.is_stopped() {
             return;
         }

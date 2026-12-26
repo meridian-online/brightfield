@@ -271,7 +271,7 @@ impl CheckReads {
         let over = PreviewStop::default();
         let dropped = over.clone();
         let worker_hooks = hooks.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = crate::window::spawn_worker("check-reads", move || {
             let mut warm = match open_warm(&source, &initial_tables, &dropped, &worker_hooks) {
                 OpenOutcome::Ready(warm) => warm,
                 OpenOutcome::Superseded => return,

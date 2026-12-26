@@ -768,6 +768,7 @@ impl JoinProfileWorker {
         let worker_active = Arc::clone(&active);
         let handle = std::thread::Builder::new()
             .name("join-profile-worker".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || worker_loop(ask_rx, rep_tx, worker_active))
             .ok();
         Self {

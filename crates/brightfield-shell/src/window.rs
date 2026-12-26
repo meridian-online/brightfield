@@ -3915,11 +3915,11 @@ use keys::{
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
 pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
-pub(crate) use open::WORKER_STACK_BYTES;
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,
 };
+pub(crate) use open::{spawn_worker, WORKER_STACK_BYTES};
 pub use operation_host::{
     KEEPING_ONCE_READ, NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN,
 };
