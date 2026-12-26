@@ -316,8 +316,33 @@ fn collect_path_expr_replacements(
         [first, middle @ .., last]
             if matches!(first.token, Token::LBracket) && matches!(last.token, Token::RBracket) =>
         {
-            for tw in middle {
-                push_relative_string_replacement(sql, lines, tw, base_dir, replacements);
+            // Split list elements on depth-0 commas and rewrite standalone
+            // single-quoted string literals so non-literal expressions such as
+            // `['build/' || 'items.parquet']` are left intact
+            // (`rewrite_relative_readers_handles_positional_lists_and_named_args`).
+            let mut elem_start = 0usize;
+            let mut depth = 0i32;
+            for pos in 0..=middle.len() {
+                let at_end = pos == middle.len();
+                let is_comma = !at_end && depth == 0 && matches!(middle[pos].token, Token::Comma);
+                if at_end || is_comma {
+                    if let [single] = &middle[elem_start..pos] {
+                        push_relative_string_replacement(
+                            sql,
+                            lines,
+                            single,
+                            base_dir,
+                            replacements,
+                        );
+                    }
+                    elem_start = pos + 1;
+                } else {
+                    match middle[pos].token {
+                        Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                        Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                }
             }
         }
         _ => {}
@@ -794,7 +819,9 @@ mod tests {
                    c AS (SELECT * FROM read_parquet('https://example.com/r.parquet')), \
                    d AS (SELECT * FROM read_parquet(['build/a.parquet', 'build/b.parquet'])), \
                    e AS (SELECT * FROM read_csv(delim = ',', path => 'build/c.csv')), \
-                   f AS (SELECT * FROM read_parquet(path_or_paths := ['build/d.parquet', '/abs/e.parquet'])) \
+                   f AS (SELECT * FROM read_parquet(path_or_paths := ['build/d.parquet', '/abs/e.parquet'])), \
+                   g AS (SELECT * FROM read_parquet(['build/' || 'items.parquet', 'build/f.parquet'])), \
+                   h AS (SELECT * FROM read_parquet([concat('build/', 'items.parquet')])) \
                    SELECT * FROM a";
         let rewritten = rewrite_relative_readers(sql, base);
         assert!(rewritten.contains("read_parquet('/tmp/proto/build/in.parquet')"));
@@ -807,6 +834,9 @@ mod tests {
         assert!(rewritten.contains(
             "read_parquet(path_or_paths := ['/tmp/proto/build/d.parquet', '/abs/e.parquet'])"
         ));
+        assert!(rewritten
+            .contains("read_parquet(['build/' || 'items.parquet', '/tmp/proto/build/f.parquet'])"));
+        assert!(rewritten.contains("read_parquet([concat('build/', 'items.parquet')])"));
     }
 
     #[test]

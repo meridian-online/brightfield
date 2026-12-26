@@ -13,6 +13,7 @@ use brightfield_protocol::cte_id;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::load_protocol_offline;
+use brightfield_shell::watch::WATCH_POLL;
 use brightfield_shell::window::{Boot, MeridianApp};
 use duckdb::Connection;
 
@@ -468,8 +469,10 @@ SELECT * FROM raw_items;"#;
     assert_eq!(est_15, 15);
 
     // Rewrite only the referenced Parquet file (with different byte length),
-    // leaving the DuckDB database untouched.
+    // leaving the DuckDB database untouched. Wait past `WATCH_POLL` so the
+    // off-thread reader-file watch fires on the next frame.
     write_parquet(400);
+    std::thread::sleep(WATCH_POLL + Duration::from_millis(20));
     win.settle_cte_measurements();
 
     let est_400 = win
@@ -609,7 +612,9 @@ SELECT * FROM all_parts;"#;
     assert_eq!(est_10, 10);
 
     // Add a second matching Parquet file without touching the DuckDB file.
+    // Wait past `WATCH_POLL` so the off-thread glob watch fires on the next frame.
     write_part("part_2.parquet", 25);
+    std::thread::sleep(WATCH_POLL + Duration::from_millis(20));
     win.settle_cte_measurements();
 
     let est_after = win

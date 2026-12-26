@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use brightfield_engine::{PreviewStop, ProtocolDbGate};
 use brightfield_protocol::cte_measure::{
@@ -19,6 +19,8 @@ use brightfield_protocol::cte_measure::{
 };
 use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_protocol::sql_assets::{extract_statement_assets, StatementAssets};
+
+use crate::watch::WATCH_POLL;
 
 use super::MeridianApp;
 
@@ -40,28 +42,46 @@ const DEFAULT_GLOB_LIMITS: GlobLimits = GlobLimits {
     max_depth: MAX_GLOB_DEPTH,
 };
 
-/// Inputs that affect a CTE's `DESCRIBE` schema or `EXPLAIN` estimate.
+/// Structural inputs that affect a CTE's `DESCRIBE` schema or `EXPLAIN`
+/// estimate, cheap enough to compute on the UI thread without YAML parsing or
+/// recursive directory walks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CteMeasureKey {
+struct CteMeasureBaseKey {
     protocol: String,
     db_path: PathBuf,
     db_stamp: Option<(SystemTime, u64)>,
     wal_stamp: Option<(SystemTime, u64)>,
     protocol_dir: Option<PathBuf>,
     expanded_sql: BTreeMap<StepId, String>,
+}
+
+/// Settled CTE measurements paired with their base key, last observed
+/// confined reader-file stamps, and the timestamp of the last off-thread
+/// reader stamp check.
+struct CteMeasureSettled {
+    base: CteMeasureBaseKey,
     reader_file_stamps: BTreeMap<PathBuf, Option<(SystemTime, u64)>>,
+    measurements: BTreeMap<AssetId, CteMeasurement>,
+    last_reader_check: Instant,
 }
 
 enum CteMeasureReply {
     /// A Protocol run claimed or interrupted the DB gate before measurement
     /// completed; retry on a later frame once the run finishes.
     Deferred,
+    /// Off-thread reader-file stamp check matched the settled stamps; no
+    /// DuckDB connection was opened and no repaint is needed.
+    Unchanged(Instant),
     /// Measurement finished (or failed to open/harden the database read-only).
-    Done(Result<BTreeMap<AssetId, CteMeasurement>, String>),
+    Done {
+        checked_at: Instant,
+        reader_file_stamps: BTreeMap<PathBuf, Option<(SystemTime, u64)>>,
+        result: Result<BTreeMap<AssetId, CteMeasurement>, String>,
+    },
 }
 
 struct InFlight {
-    key: CteMeasureKey,
+    base: CteMeasureBaseKey,
     stop: PreviewStop,
     rx: Receiver<CteMeasureReply>,
 }
@@ -86,9 +106,17 @@ enum ReaderSpec {
     Glob { base: PathBuf, segs: Vec<String> },
 }
 
+/// Cached `arc::spec::protocol_db_path(dir)` resolution keyed on the Protocol
+/// folder and its `arcform.yaml` metadata stamp so steady frames avoid
+/// re-parsing YAML (`db_path_cache_reuses_manifest_resolution_until_manifest_changes`).
+struct CachedDbPath {
+    protocol_dir: PathBuf,
+    manifest_stamp: Option<(SystemTime, u64)>,
+    db_path: Option<PathBuf>,
+}
+
 /// Cached confined local reader specs parsed from `(expanded_sql, protocol_dir)`
-/// so steady frames `stat` confined paths instead of re-parsing SQL on each
-/// repaint.
+/// so steady frames avoid re-parsing SQL on each repaint.
 struct CachedReaderSpecs {
     expanded_sql: BTreeMap<StepId, String>,
     protocol_dir: Option<PathBuf>,
@@ -99,24 +127,54 @@ struct CachedReaderSpecs {
 /// Window-owned cache and worker slot for background CTE measurements.
 #[derive(Default)]
 pub(super) struct CteMeasureHost {
-    settled: Option<(CteMeasureKey, BTreeMap<AssetId, CteMeasurement>)>,
+    settled: Option<CteMeasureSettled>,
     in_flight: Option<InFlight>,
+    db_path: Option<CachedDbPath>,
     reader_specs: Option<CachedReaderSpecs>,
 }
 
 impl CteMeasureHost {
     /// Drop any in-flight measurement (signalling its [`PreviewStop`]) and
-    /// clear cached results and parsed reader specs (called on document swaps
-    /// and reloads).
+    /// clear cached measurements while retaining the manifest DB path cache so
+    /// steady frames on an unrun Protocol avoid re-parsing `arcform.yaml`.
+    fn clear_measurements(&mut self) {
+        self.settled = None;
+        self.in_flight = None;
+    }
+
+    /// Drop any in-flight measurement (signalling its [`PreviewStop`]) and
+    /// clear cached results, manifest DB path, and parsed reader specs (called
+    /// on document swaps and reloads).
     pub(super) fn reset(&mut self) {
         self.settled = None;
         self.in_flight = None;
+        self.db_path = None;
         self.reader_specs = None;
     }
 
     /// Whether a background CTE measurement worker is currently running.
     pub(super) fn is_in_flight(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    /// Resolve the Protocol's DuckDB path, caching the manifest lookup until
+    /// `protocol_dir` or `arcform.yaml`'s metadata stamp changes
+    /// (`db_path_cache_reuses_manifest_resolution_until_manifest_changes`).
+    fn resolve_db_path(&mut self, dir: &Path) -> Option<PathBuf> {
+        let manifest_stamp = file_stamp(&dir.join(arc::spec::MANIFEST_FILENAME));
+        let hit = self
+            .db_path
+            .as_ref()
+            .is_some_and(|c| c.protocol_dir == dir && c.manifest_stamp == manifest_stamp);
+        if !hit {
+            let db_path = arc::spec::protocol_db_path(dir).ok();
+            self.db_path = Some(CachedDbPath {
+                protocol_dir: dir.to_path_buf(),
+                manifest_stamp,
+                db_path,
+            });
+        }
+        self.db_path.as_ref().and_then(|c| c.db_path.clone())
     }
 
     /// Return the canonical Protocol root and confined local reader specs for
@@ -126,7 +184,7 @@ impl CteMeasureHost {
         &mut self,
         expanded_sql: &BTreeMap<StepId, String>,
         protocol_dir: Option<&Path>,
-    ) -> (Option<&Path>, &[ReaderSpec]) {
+    ) -> (Option<PathBuf>, Vec<ReaderSpec>) {
         let hit = self.reader_specs.as_ref().is_some_and(|c| {
             &c.expanded_sql == expanded_sql && c.protocol_dir.as_deref() == protocol_dir
         });
@@ -140,8 +198,8 @@ impl CteMeasureHost {
             });
         }
         match &self.reader_specs {
-            Some(c) => (c.canon_root.as_deref(), c.specs.as_slice()),
-            None => (None, &[]),
+            Some(c) => (c.canon_root.clone(), c.specs.clone()),
+            None => (None, Vec::new()),
         }
     }
 }
@@ -587,11 +645,11 @@ impl MeridianApp {
         });
         let db_path = protocol_dir
             .as_deref()
-            .and_then(|dir| arc::spec::protocol_db_path(dir).ok())
+            .and_then(|dir| self.cte_measure.resolve_db_path(dir))
             .filter(|p| p.is_file());
 
         let Some(db_path) = db_path else {
-            self.cte_measure.reset();
+            self.cte_measure.clear_measurements();
             if !self.protocol.doc.model.cte_measurements().is_empty() {
                 self.protocol
                     .doc
@@ -602,39 +660,59 @@ impl MeridianApp {
             return;
         };
 
-        let (canon_root, cached_specs) = self
-            .cte_measure
-            .local_reader_specs(&expanded_sql, protocol_dir.as_deref());
-        let reader_file_stamps = stamp_reader_specs(canon_root, cached_specs);
-        let key = CteMeasureKey {
+        let base_key = CteMeasureBaseKey {
             protocol: self.protocol.doc.model.protocol.clone(),
             db_stamp: file_stamp(&db_path),
             wal_stamp: file_stamp(&wal_path_for(&db_path)),
             db_path: db_path.clone(),
             protocol_dir: protocol_dir.clone(),
             expanded_sql,
-            reader_file_stamps,
         };
 
         // Drain any finished worker first.
         if let Some(flight) = self.cte_measure.in_flight.take() {
             match flight.rx.try_recv() {
-                Ok(CteMeasureReply::Done(res)) => {
-                    if flight.key == key {
-                        let measurements = res.unwrap_or_default();
-                        self.cte_measure.settled = Some((flight.key.clone(), measurements.clone()));
+                Ok(CteMeasureReply::Done {
+                    checked_at,
+                    reader_file_stamps,
+                    result,
+                }) => {
+                    if flight.base == base_key {
+                        let measurements = result.unwrap_or_default();
+                        self.cte_measure.settled = Some(CteMeasureSettled {
+                            base: base_key,
+                            reader_file_stamps,
+                            measurements: measurements.clone(),
+                            last_reader_check: checked_at,
+                        });
                         self.apply_cte_measurements(measurements, ctx);
                         return;
                     }
-                    // Key moved on while the worker ran; drop stale result and
-                    // fall through to spawn for the latest key.
+                    // Base key moved on while the worker ran; drop stale result
+                    // and fall through to spawn for the latest key.
+                }
+                Ok(CteMeasureReply::Unchanged(checked_at)) => {
+                    if flight.base == base_key {
+                        if let Some(settled) = &mut self.cte_measure.settled {
+                            if settled.base == base_key {
+                                settled.last_reader_check = checked_at;
+                                let cached = settled.measurements.clone();
+                                self.apply_cte_measurements(cached, ctx);
+                                if checked_at.elapsed() < WATCH_POLL {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    // Either the key moved on or the off-thread check is older
+                    // than `WATCH_POLL`; fall through to schedule a fresh check.
                 }
                 Ok(CteMeasureReply::Deferred) | Err(TryRecvError::Disconnected) => {
                     // Deferred to a concurrent run or worker stopped; allow a
                     // fresh attempt once the gate is free.
                 }
                 Err(TryRecvError::Empty) => {
-                    if flight.key == key {
+                    if flight.base == base_key {
                         self.cte_measure.in_flight = Some(flight);
                         return;
                     }
@@ -646,15 +724,36 @@ impl MeridianApp {
 
         // Re-apply settled measurements whenever an in-place reload
         // (`ProtocolDoc::open_for_reload`) rebuilt `ProtocolModel` with an
-        // empty map while leaving the database, SQL, and read files unchanged
+        // empty map while leaving the database and SQL unchanged
         // (`in_place_reload_with_unchanged_db_preserves_cte_measurements_and_inspector`).
-        if let Some((settled_key, cached)) = &self.cte_measure.settled {
-            if settled_key == &key {
-                let cached = cached.clone();
+        // When expanded CTEs read local files or globs, schedule an off-thread
+        // stamp check at most once per `WATCH_POLL` so steady UI frames avoid
+        // synchronous directory walks (`modifying_local_file_read_by_cte_invalidates_measurement_cache`,
+        // `modifying_glob_files_read_by_cte_invalidates_measurement_cache`).
+        let (canon_root, cached_specs) = self
+            .cte_measure
+            .local_reader_specs(&base_key.expanded_sql, base_key.protocol_dir.as_deref());
+        let expected_stamps = if let Some(settled) = &self.cte_measure.settled {
+            if settled.base == base_key {
+                let cached = settled.measurements.clone();
+                let watch_due =
+                    !cached_specs.is_empty() && settled.last_reader_check.elapsed() >= WATCH_POLL;
+                let expected = if watch_due {
+                    Some(settled.reader_file_stamps.clone())
+                } else {
+                    None
+                };
                 self.apply_cte_measurements(cached, ctx);
-                return;
+                if !watch_due {
+                    return;
+                }
+                expected
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
 
         let gate = ProtocolDbGate::for_db(&db_path);
         if gate.is_run_active() {
@@ -664,11 +763,25 @@ impl MeridianApp {
         let (tx, rx) = mpsc::channel();
         let stop = PreviewStop::default();
         let worker_stop = stop.clone();
-        let spawn_key = key.clone();
+        let spawn_base = base_key.clone();
         let wake_ctx = ctx.clone();
         std::thread::Builder::new()
             .name("bf-cte-measure".to_string())
             .spawn(move || {
+                if worker_stop.is_stopped() {
+                    let _ = tx.send(CteMeasureReply::Deferred);
+                    return;
+                }
+                let checked_at = Instant::now();
+                let reader_file_stamps = stamp_reader_specs(canon_root.as_deref(), &cached_specs);
+                if worker_stop.is_stopped() {
+                    let _ = tx.send(CteMeasureReply::Deferred);
+                    return;
+                }
+                if expected_stamps.as_ref() == Some(&reader_file_stamps) {
+                    let _ = tx.send(CteMeasureReply::Unchanged(checked_at));
+                    return;
+                }
                 let _stop_guard = gate.register_stop_guard(&worker_stop);
                 let _attach_guard = gate.lock_attach();
                 let reply = if gate.is_run_active() || worker_stop.is_stopped() {
@@ -676,19 +789,29 @@ impl MeridianApp {
                 } else {
                     let raw_stop = worker_stop.raw_flag();
                     match measure_ctes_in_db_cancellable(
-                        &spawn_key.db_path,
-                        spawn_key.protocol_dir.as_deref(),
-                        &spawn_key.protocol,
-                        &spawn_key.expanded_sql,
+                        &spawn_base.db_path,
+                        spawn_base.protocol_dir.as_deref(),
+                        &spawn_base.protocol,
+                        &spawn_base.expanded_sql,
                         Some(&raw_stop),
                         DEFAULT_CTE_MEASURE_DEADLINE,
                     ) {
-                        Ok(CteMeasureOutcome::Completed(map)) => CteMeasureReply::Done(Ok(map)),
+                        Ok(CteMeasureOutcome::Completed(map)) => CteMeasureReply::Done {
+                            checked_at,
+                            reader_file_stamps,
+                            result: Ok(map),
+                        },
                         Ok(CteMeasureOutcome::Stopped) => CteMeasureReply::Deferred,
-                        Ok(CteMeasureOutcome::TimedOut) => {
-                            CteMeasureReply::Done(Ok(BTreeMap::new()))
-                        }
-                        Err(err) => CteMeasureReply::Done(Err(err)),
+                        Ok(CteMeasureOutcome::TimedOut) => CteMeasureReply::Done {
+                            checked_at,
+                            reader_file_stamps,
+                            result: Ok(BTreeMap::new()),
+                        },
+                        Err(err) => CteMeasureReply::Done {
+                            checked_at,
+                            reader_file_stamps,
+                            result: Err(err),
+                        },
                     }
                 };
                 if tx.send(reply).is_ok() {
@@ -697,7 +820,11 @@ impl MeridianApp {
             })
             .ok()
             .inspect(|_| {
-                self.cte_measure.in_flight = Some(InFlight { key, stop, rx });
+                self.cte_measure.in_flight = Some(InFlight {
+                    base: base_key,
+                    stop,
+                    rx,
+                });
             });
     }
 
@@ -1010,6 +1137,40 @@ mod tests {
         assert_ne!(stamps_before, stamps_after);
         let canon_part2 = std::fs::canonicalize(&part2).unwrap();
         assert!(stamps_after.get(&canon_part2).and_then(|s| *s).is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn db_path_cache_reuses_manifest_resolution_until_manifest_changes() {
+        let root = temp_dir("db_cache");
+        let manifest = root.join(arc::spec::MANIFEST_FILENAME);
+        std::fs::write(&manifest, "name: alpha_proto\nengine: duckdb\nsteps: []\n").unwrap();
+
+        let mut host = CteMeasureHost::default();
+        let first = host
+            .resolve_db_path(&root)
+            .expect("initial manifest resolves db path");
+        assert!(first.to_string_lossy().contains("alpha_proto"));
+
+        // Second lookup with unchanged `arcform.yaml` reuses the cached path.
+        let cached = host
+            .resolve_db_path(&root)
+            .expect("cached manifest resolves db path");
+        assert_eq!(cached, first);
+
+        // Editing `arcform.yaml` with a different protocol name and byte length
+        // invalidates the cached manifest resolution immediately.
+        std::fs::write(
+            &manifest,
+            "name: beta_proto_renamed\nengine: duckdb\nsteps: []\n",
+        )
+        .unwrap();
+        let refreshed = host
+            .resolve_db_path(&root)
+            .expect("updated manifest resolves new db path");
+        assert_ne!(refreshed, first);
+        assert!(refreshed.to_string_lossy().contains("beta_proto_renamed"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
