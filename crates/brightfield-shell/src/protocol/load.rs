@@ -530,9 +530,10 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let reading = read_protocol_from_path(spec_path, &text, dir)?;
-    let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
+    let mut reading = read_protocol_from_path(spec_path, &text, dir)?;
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
+    overlay_source_errors(&mut reading, &manifest, &sources);
+    let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
     let mut inputs = inputs_from_graph(
         manifest.name.clone(),
         graph_full,
@@ -1203,15 +1204,43 @@ fn read_protocol_in_memory(
         }
     }
     for (orig, err) in source_errors {
-        let prefix = format!("could not read {orig}: ");
-        let replacement = format!("{prefix}{err}");
-        if let Some(existing) = reading.warnings.iter_mut().find(|w| w.starts_with(&prefix)) {
-            *existing = replacement;
-        } else {
-            reading.warnings.push(replacement);
-        }
+        replace_read_warning(&mut reading, &orig, &err);
     }
     Ok(reading)
+}
+
+/// Overlay `Err` entries from `sources` (which carry `load_model_sources`'s
+/// `classify_read_failure` degradation tags) onto `reading.warnings` so
+/// `decode_step_from_reading` keeps exact `ModelUnreadable` / `ModelAbsent` /
+/// `ModelUnavailable` verdicts.
+fn overlay_source_errors(
+    reading: &mut arc::spec::ProtocolReading,
+    manifest: &brightfield_protocol::Manifest,
+    sources: &BTreeMap<StepId, Result<String, String>>,
+) {
+    for step in &manifest.steps {
+        let Some(model) = step
+            .sql
+            .as_deref()
+            .or(step.check.as_deref())
+            .or(step.measure.as_deref())
+        else {
+            continue;
+        };
+        if let Some(Err(err)) = sources.get(&step.name) {
+            replace_read_warning(reading, model, err);
+        }
+    }
+}
+
+fn replace_read_warning(reading: &mut arc::spec::ProtocolReading, model: &str, err: &str) {
+    let prefix = format!("could not read {model}: ");
+    let replacement = format!("{prefix}{err}");
+    if let Some(existing) = reading.warnings.iter_mut().find(|w| w.starts_with(&prefix)) {
+        *existing = replacement;
+    } else {
+        reading.warnings.push(replacement);
+    }
 }
 
 pub(super) fn inputs_from_graph(
@@ -1396,6 +1425,77 @@ steps:
                 .contains_key("asset.pg_shop.recent"),
             "postgres passthrough step creates its target table: {:?}",
             pg_inputs.graph_full.nodes.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// `load_manifest` (via `read_protocol_in_memory`) preserves pre-tagged
+    /// `unreadable:` / `absent:` errors and omitted (`None`) entries in
+    /// `sources`, restoring manifest-relative model paths rather than leaking
+    /// internal `__bf_models/<idx>.sql` staging names.
+    #[test]
+    fn load_manifest_preserves_in_memory_source_degradation_classes_and_paths() {
+        use brightfield_protocol::graph::{degrades, Degradation};
+
+        let yaml = "\
+name: faults
+engine: duckdb
+steps:
+  - name: refused
+    sql: models/refused.sql
+  - name: missing
+    sql: models/missing.sql
+  - name: omitted
+    sql: models/omitted.sql
+";
+        let manifest = brightfield_protocol::parse_manifest_str(yaml).expect("manifest parses");
+        let sources = std::collections::BTreeMap::from([
+            (
+                "refused".to_string(),
+                Err(
+                    "unreadable: models/refused.sql: Operation not permitted (os error 1)"
+                        .to_string(),
+                ),
+            ),
+            (
+                "missing".to_string(),
+                Err(
+                    "absent: models/missing.sql: No such file or directory (os error 2)"
+                        .to_string(),
+                ),
+            ),
+        ]);
+        let inputs = super::load_manifest(&manifest, &sources).expect("loads degraded manifest");
+        let found = degrades(&inputs.graph_full);
+        assert_eq!(
+            found.len(),
+            3,
+            "every failed/omitted step degrades: {found:?}"
+        );
+
+        let by_step = |step: &str| {
+            found
+                .iter()
+                .find(|d| d.step.as_deref() == Some(step))
+                .unwrap_or_else(|| panic!("missing degrade for {step}: {found:?}"))
+        };
+        let refused = by_step("refused");
+        assert_eq!(refused.class, Degradation::ModelUnreadable);
+        assert!(refused.detail.contains("models/refused.sql"), "{refused:?}");
+        assert!(!refused.detail.contains("__bf_models"), "{refused:?}");
+
+        let missing = by_step("missing");
+        assert_eq!(missing.class, Degradation::ModelAbsent);
+        assert!(missing.detail.contains("models/missing.sql"), "{missing:?}");
+        assert!(!missing.detail.contains("__bf_models"), "{missing:?}");
+
+        let omitted = by_step("omitted");
+        assert_eq!(omitted.class, Degradation::ModelUnavailable);
+        assert!(!omitted.detail.contains("__bf_models"), "{omitted:?}");
+        let omitted_node = &inputs.graph_full.nodes[&omitted.node];
+        assert!(
+            omitted_node.label.contains("models/omitted.sql"),
+            "chip label keeps manifest path: {}",
+            omitted_node.label
         );
     }
 }

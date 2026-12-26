@@ -1083,9 +1083,11 @@ fn decode_step_from_reading(
                     let rest = &warning[prefix.len()..];
                     let tagged = if tagged(rest).is_some() {
                         rest.to_string()
-                    } else if warning.contains("Permission denied") {
+                    } else if rest.contains("Permission denied")
+                        || rest.contains("Operation not permitted")
+                    {
                         format!("unreadable: {warning}")
-                    } else if warning.contains("No such file") {
+                    } else if rest.contains("No such file") {
                         format!("absent: {warning}")
                     } else {
                         warning.clone()
@@ -4093,6 +4095,71 @@ steps:
             classification.step_stages.get("export_mid"),
             Some(&crate::ResolvedStage::Shape),
             "mid-pipeline parquet_export read by uv@1 must resolve to Shape, not Publish"
+        );
+    }
+
+    #[test]
+    fn reading_route_classifies_eperm_as_unreadable_and_ignores_path_substrings() {
+        let yaml = r"
+name: eperm_case
+steps:
+  - name: blocked
+    sql: models/blocked.sql
+  - name: missing
+    sql: models/Permission denied.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::ProtocolReading {
+            name: "eperm_case".to_string(),
+            steps: vec![
+                reading_step(
+                    "blocked",
+                    arc::spec::StepKind::Sql,
+                    Vec::new(),
+                    &[],
+                    &[],
+                    &[],
+                ),
+                reading_step(
+                    "missing",
+                    arc::spec::StepKind::Sql,
+                    Vec::new(),
+                    &[],
+                    &[],
+                    &[],
+                ),
+            ],
+            assets: Vec::new(),
+            warnings: vec![
+                "could not read models/blocked.sql: Operation not permitted (os error 1) — \
+                 treating as opaque step"
+                    .to_string(),
+                "could not read models/Permission denied.sql: No such file or directory (os \
+                 error 2) — treating as opaque step"
+                    .to_string(),
+            ],
+            connections: Vec::new(),
+        };
+
+        let graph = build_graph_from_reading_unmarked(&manifest, &reading);
+        let found = degrades(&graph);
+        let blocked = found
+            .iter()
+            .find(|d| d.step.as_deref() == Some("blocked"))
+            .expect("blocked step degraded");
+        assert_eq!(
+            blocked.class,
+            Degradation::ModelUnreadable,
+            "EPERM must classify as ModelUnreadable: {blocked:?}"
+        );
+        let missing = found
+            .iter()
+            .find(|d| d.step.as_deref() == Some("missing"))
+            .expect("missing step degraded");
+        assert_eq!(
+            missing.class,
+            Degradation::ModelAbsent,
+            "path substring must not override No such file error: {missing:?}"
         );
     }
 }
