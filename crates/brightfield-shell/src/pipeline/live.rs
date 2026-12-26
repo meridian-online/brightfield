@@ -2084,7 +2084,7 @@ impl LiveDashboard {
         presenting_rows_mark(&self.spec)
     }
 
-    /// Contributor path strings for all declared pan/zoom interactors in this
+    /// Contributor path strings for the declared pan/zoom interactors in this
     /// spec, so brush/click-only surfaces (`rows_narrowed`,
     /// `chart_gesture_clauses`) can exclude pan/zoom viewport clauses.
     fn pan_zoom_contributor_paths(&self) -> Vec<String> {
