@@ -2,16 +2,15 @@
 //! empty Protocol it makes, adding dropped or chosen files and folders as
 //! sources, and selecting a source on the spine.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use super::protocol_folder::{Move, NOT_FOLLOWED_BANNER, OPEN_WRITING};
 use super::{
-    consume_token, display_name, AfterOpen, Boot, BrowserOverlay, MeridianApp, NewProtocolPlace,
-    NewProtocolSheet, OneSourceOpenKind, OneSourceRead, OpenRead, Overlay, ProtocolOpenTelemetry,
-    ProtocolsFolderThen, NEW_PROTOCOL, NEW_PROTOCOL_ROOT,
+    consume_token, display_name, AfterOpen, Boot, BrowserOverlay, BrowserTarget, MeridianApp,
+    NewProtocolPlace, NewProtocolSheet, OneSourceOpenKind, OneSourceRead, OpenRead, Overlay,
+    ProtocolOpenTelemetry, ProtocolsFolderThen, NEW_PROTOCOL, NEW_PROTOCOL_ROOT,
 };
 
 /// The banner that says sources were not added to the Protocol open, because Brightfield did not
@@ -44,8 +43,6 @@ const ADDED_NOT_SHOWN_BANNER: &str = "added-not-shown";
 pub(super) struct AddAsked {
     /// What was given to add.
     paths: Vec<PathBuf>,
-    /// Whether the sources browser asked, whose canvas has offered a folder's joins already.
-    from_browser: bool,
     /// What is added, as the window names it: `runways.csv`, or `runways.csv and 2 more`.
     what: String,
     /// The Protocol's folder before the add, which the first sources may rename.
@@ -88,34 +85,46 @@ enum AddedCanvas {
     Model(Box<crate::model_pane::ModelPane>),
 }
 
-/// Add what `paths` hold to `protocol` and read what its canvas then shows: the part of an add
+/// Inputs to [`add_and_open`], grouped so the worker closure passes one value.
+struct AddJob<'a> {
+    paths: &'a [PathBuf],
+    joins: &'a [crate::own_files::AcceptedJoin],
+    name_as: Option<&'a Path>,
+    runner: crate::run::Runner,
+    mode: crate::design::Mode,
+    now_in: &'a std::sync::OnceLock<PathBuf>,
+    written: bool,
+}
+
+/// Add what `job.paths` hold to `protocol` and read what its canvas then shows: the part of an add
 /// that needs no window. Paths the window has `written` for the add go again when it fails, from
 /// the folder as it is then named.
 fn add_and_open(
     mut protocol: crate::own_files::OwnProtocol,
-    paths: &[PathBuf],
-    joins: &[crate::own_files::AcceptedJoin],
-    runner: crate::run::Runner,
-    mode: crate::design::Mode,
-    now_in: &std::sync::OnceLock<PathBuf>,
-    written: bool,
+    job: AddJob<'_>,
 ) -> Result<AddedProtocol, String> {
-    let discoverer = crate::discovery::Dovetail::new(&runner);
-    let added =
-        crate::own_files::add_sources_with(&mut protocol, paths, joins, &runner, &discoverer);
-    if written && added.is_err() {
-        for name in paths.iter().filter_map(|path| path.file_name()) {
+    let discoverer = crate::discovery::Dovetail::new(&job.runner);
+    let added = crate::own_files::add_sources_named_with(
+        &mut protocol,
+        job.paths,
+        job.joins,
+        job.name_as,
+        &job.runner,
+        &discoverer,
+    );
+    if job.written && added.is_err() {
+        for name in job.paths.iter().filter_map(|path| path.file_name()) {
             let _ = std::fs::remove_file(protocol.dir.join(name));
         }
     }
     let added = added?;
-    let _ = now_in.set(protocol.dir.clone());
+    let _ = job.now_in.set(protocol.dir.clone());
     let canvas = if protocol.sources.tables.len() > 1 {
-        crate::model_pane::ModelPane::open(protocol.clone(), runner)
+        crate::model_pane::ModelPane::open(protocol.clone(), job.runner)
             .map(|pane| AddedCanvas::Model(Box::new(pane)))
     } else {
-        crate::data_file::open_one_table_in_mode(&protocol, mode)
-            .and_then(|opened| Boot::of_one_source(opened, protocol.clone(), None, mode))
+        crate::data_file::open_one_table_in_mode(&protocol, job.mode)
+            .and_then(|opened| Boot::of_one_source(opened, protocol.clone(), None, job.mode))
             .map(|read| AddedCanvas::OneTable(Box::new(read)))
     };
     Ok(AddedProtocol {
@@ -204,133 +213,97 @@ impl MeridianApp {
             return;
         };
         let first = protocol.sources.tables.first().map(|t| t.file.clone());
-        self.show_sources_browser(ctx, first.as_deref(), None);
+        self.show_sources_browser(ctx, first.as_deref());
     }
 
     /// Put the sources browser over the window, on `at` in its folder with it under the cursor,
-    /// or on the home folder. With `joins_of`, `at` is a folder the open Protocol was just made of
-    /// or given, and its canvas shows those joins from the Protocol's model, each as proposed,
-    /// and holds the keys. When the browser cannot show that folder, since the one it sits in
-    /// cannot be listed, it stays closed: it would cover the model with an empty list and none of
-    /// the joins (`a_folder_whose_parent_cannot_be_listed_lands_on_the_model`).
-    fn show_sources_browser(
-        &mut self,
-        ctx: &egui::Context,
-        at: Option<&std::path::Path>,
-        joins_of: Option<Vec<crate::sources_browser::ProposedJoin>>,
-    ) {
-        use crate::sources_browser::{Browser, Disk, Pane};
+    /// or on the home folder.
+    fn show_sources_browser(&mut self, ctx: &egui::Context, at: Option<&std::path::Path>) {
+        use crate::sources_browser::{Browser, Disk};
         let browser = Browser::open_at(at, &Disk);
-        let mut sheet = crate::sources_browser_view::Sheet::new(browser, self.browser_previews());
-        let mut made_of = None;
-        if let (Some(folder), Some(joins)) = (at, joins_of) {
-            let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-            sheet.previews_mut().know_joins(&folder, joins.clone());
-            let b = &mut sheet.browser;
-            b.set_joins(&folder, joins);
-            if b.canvas_joins().is_empty() {
-                return;
-            }
-            b.focus = Pane::Canvas;
-            made_of = Some(folder);
-        }
+        let sheet = crate::sources_browser_view::Sheet::new(browser, self.browser_previews());
         self.overlay = Some(Overlay::SourcesBrowser(Box::new(BrowserOverlay {
             sheet,
-            made_of,
+            target: BrowserTarget::AddToProtocol {
+                folder: None,
+                how: crate::telemetry::events::OpenHow::Picker,
+            },
         })));
         ctx.request_repaint();
     }
 
-    /// **Open the browser on `folder`'s canvas when dovetail proposes joins between its tables**,
-    /// once `folder` is among the open Protocol's sources: by every way in, a folder with a
-    /// proposed join is shown so its joins are accepted before the analyst works on the model
-    /// (`a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding`). The joins shown
-    /// are the model's between two tables read from the folder that are still dovetail's, not yet
-    /// decided by the analyst. A folder of one table, or whose tables dovetail proposes no join
-    /// between, leaves the browser closed: a join from one of its tables to a table the Protocol
-    /// had before stays a proposal on the model, as a file's join does
-    /// (`a_folder_of_one_table_dropped_on_an_open_protocol_is_added_at_once`). So does a folder
-    /// the browser cannot show, as a dropped folder is under App Sandbox when the one it sits in
-    /// has not been granted: its joins wait on the model.
-    pub(super) fn offer_folder_joins(&mut self, ctx: &egui::Context, folder: &std::path::Path) {
-        let Some(model) = self.model.as_ref() else {
-            return;
-        };
-        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-        let tables: BTreeSet<&str> = model
-            .doc
-            .protocol
-            .sources
-            .tables
-            .iter()
-            .filter(|t| t.file.starts_with(&folder))
-            .map(|t| t.name.as_str())
-            .collect();
-        let joins: Vec<crate::sources_browser::ProposedJoin> = model
-            .doc
-            .model
-            .relationships
-            .iter()
-            .filter(|r| r.meta.decided_by != brightfield_ossie::DecidedBy::Analyst)
-            .filter(|r| tables.contains(r.from.as_str()) && tables.contains(r.to.as_str()))
-            .filter_map(
-                |r| match (r.from_columns.as_slice(), r.to_columns.as_slice()) {
-                    ([from], [to]) => Some(crate::sources_browser::ProposedJoin::new(
-                        (&r.from, from),
-                        (&r.to, to),
-                    )),
-                    _ => None,
-                },
-            )
-            .collect();
-        if joins.is_empty() {
-            return;
-        }
-        self.show_sources_browser(ctx, Some(&folder), Some(joins));
+    /// Open the Add sources sheet directly inside `folder` so the explorer can
+    /// pick which of its top-level files to load (and optionally accept
+    /// suggested joins) before creating a Protocol or adding sources.
+    pub(super) fn show_folder_sources_browser(
+        &mut self,
+        ctx: &egui::Context,
+        folder: &std::path::Path,
+        target: BrowserTarget,
+    ) {
+        use crate::sources_browser::{Browser, Disk};
+        let browser = Browser::open_folder_picker(folder, &Disk);
+        let sheet = crate::sources_browser_view::Sheet::new(browser, self.browser_previews());
+        self.overlay = Some(Overlay::SourcesBrowser(Box::new(BrowserOverlay {
+            sheet,
+            target,
+        })));
+        ctx.request_repaint();
     }
 
-    /// **What the browser's add asks of the window.** A folder the Protocol was just made of or
-    /// given is among its sources already, so its joins ticked on the canvas are kept in the
-    /// model, as the model pane's Keep keeps one, and those left unticked stay dovetail's
-    /// proposals, as the canvas showed them. Everything else is added to the Protocol with the
-    /// joins accepted, through the open queue, so a draft is asked about first as before any add.
+    /// **What the browser's add asks of the window.** Routes the chosen files
+    /// and accepted joins through the open queue either to make a new Protocol
+    /// (for a dropped or opened folder) or to add sources to the open Protocol,
+    /// so a draft is asked about first as before any open or add.
     pub(super) fn browser_adds(
         &mut self,
         ctx: &egui::Context,
-        mut paths: Vec<PathBuf>,
-        mut joins: Vec<crate::own_files::AcceptedJoin>,
-        made_of: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+        joins: Vec<crate::own_files::AcceptedJoin>,
+        target: BrowserTarget,
     ) {
-        if let Some(folder) = made_of.filter(|f| paths.contains(f)) {
-            paths.retain(|p| *p != folder);
-            for join in std::mem::take(&mut joins) {
-                let name = self.model.as_ref().and_then(|m| {
-                    m.doc
-                        .model
-                        .relationships
+        if paths.is_empty() {
+            return;
+        }
+        match target {
+            BrowserTarget::NewProtocol { folder, how } => {
+                let abs_folder = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
+                let name_as = paths
+                    .iter()
+                    .all(|p| p.parent() == Some(abs_folder.as_path()))
+                    .then_some(folder);
+                self.open_queue.push_with_how(
+                    crate::open_queue::OpenRequest::MakeFromSources {
+                        paths,
+                        joins,
+                        name_as,
+                    },
+                    how,
+                );
+            }
+            BrowserTarget::AddToProtocol { folder, how } => {
+                if let Some(folder) = folder {
+                    let abs_folder =
+                        std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
+                    let name_as = paths
                         .iter()
-                        .find(|r| {
-                            let one = |c: &String| vec![c.clone()];
-                            (r.from == join.left.0
-                                && r.to == join.right.0
-                                && r.from_columns == one(&join.left.1)
-                                && r.to_columns == one(&join.right.1))
-                                || (r.from == join.right.0
-                                    && r.to == join.left.0
-                                    && r.from_columns == one(&join.right.1)
-                                    && r.to_columns == one(&join.left.1))
-                        })
-                        .filter(|r| r.meta.decided_by != brightfield_ossie::DecidedBy::Analyst)
-                        .map(|r| r.name.clone())
-                });
-                if let Some(name) = name {
-                    self.perform_model_action(ctx, crate::model_inspector::ModelAction::Keep(name));
+                        .all(|p| p.parent() == Some(abs_folder.as_path()))
+                        .then_some(folder);
+                    self.open_queue.push_with_how(
+                        crate::open_queue::OpenRequest::AddFromFolder {
+                            paths,
+                            joins,
+                            name_as,
+                        },
+                        how,
+                    );
+                } else {
+                    self.open_queue.push_with_how(
+                        crate::open_queue::OpenRequest::AddJoined(paths, joins),
+                        how,
+                    );
                 }
             }
-        }
-        if !paths.is_empty() {
-            self.open_queue
-                .push(crate::open_queue::OpenRequest::AddJoined(paths, joins));
         }
         ctx.request_repaint();
     }
@@ -526,7 +499,7 @@ impl MeridianApp {
         self.toasts.push(Toast::new(Severity::Success, said));
         self.retitle(ctx);
         // An empty Protocol shows the sources browser over its empty canvas.
-        self.show_sources_browser(ctx, None, None);
+        self.show_sources_browser(ctx, None);
         ctx.request_repaint();
     }
 
@@ -546,8 +519,8 @@ impl MeridianApp {
 
     /// **What a drop onto an open Protocol's window asks for.** Data files and folders are added
     /// to the Protocol as sources, the files of one drop together, through the open queue and
-    /// [`Self::add_sources`], so a lone folder whose tables dovetail proposes joins between opens
-    /// the browser on it. Over a Protocol Brightfield did not make, which takes no sources, the
+    /// [`Self::add_sources`], with a lone folder of two or more data files opening the Add sources
+    /// sheet first so its files can be chosen. Over a Protocol Brightfield did not make, which takes no sources, the
     /// drop is refused at once, so a draft is not asked about for an add that cannot happen
     /// (`a_file_dropped_on_a_protocol_brightfield_did_not_make_is_refused_without_asking`).
     ///
@@ -606,10 +579,7 @@ impl MeridianApp {
     /// is added. A Protocol whose folder has gone says so, as every write into it does.
     ///
     /// `joins` are those the analyst accepted in the sources browser, written into the model as
-    /// the analyst's. An add that did not come from the browser (`None`), of one folder whose
-    /// tables dovetail proposes joins between, opens the browser on that folder's canvas once the
-    /// folder is added, so the analyst can accept them before working on the model
-    /// ([`Self::offer_folder_joins`]).
+    /// the analyst's.
     ///
     /// The add runs the Protocol through arc and profiles what it reads, so a window that opens on
     /// a worker ([`Self::opening_protocols_on_a_worker`]) runs it there, and takes what it made
@@ -621,7 +591,19 @@ impl MeridianApp {
         joins: Option<&[crate::own_files::AcceptedJoin]>,
         how: crate::telemetry::events::OpenHow,
     ) {
-        self.add_sources_writing(ctx, paths, joins, how, false);
+        self.add_sources_named(ctx, paths, joins, None, how);
+    }
+
+    /// [`Self::add_sources`], naming an untitled Protocol after `name_as` when given.
+    pub(super) fn add_sources_named(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        joins: Option<&[crate::own_files::AcceptedJoin]>,
+        name_as: Option<PathBuf>,
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        self.add_sources_writing_named(ctx, paths, joins, name_as, how, false);
     }
 
     /// [`Self::add_sources`], of files the window wrote into the Protocol's folder for the add
@@ -632,6 +614,18 @@ impl MeridianApp {
         ctx: &egui::Context,
         paths: &[PathBuf],
         joins: Option<&[crate::own_files::AcceptedJoin]>,
+        how: crate::telemetry::events::OpenHow,
+        written: bool,
+    ) -> bool {
+        self.add_sources_writing_named(ctx, paths, joins, None, how, written)
+    }
+
+    fn add_sources_writing_named(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        joins: Option<&[crate::own_files::AcceptedJoin]>,
+        name_as: Option<PathBuf>,
         how: crate::telemetry::events::OpenHow,
         written: bool,
     ) -> bool {
@@ -700,7 +694,6 @@ impl MeridianApp {
         };
         let asked = AddAsked {
             paths: paths.to_vec(),
-            from_browser: joins.is_some(),
             what: what.clone(),
             was: protocol.dir.clone(),
             canonical: protocol.dir.canonicalize().ok(),
@@ -715,12 +708,15 @@ impl MeridianApp {
         let read = move || {
             let added = add_and_open(
                 protocol,
-                &asked.paths,
-                &joins,
-                runner,
-                mode,
-                &renamed_to,
-                written,
+                AddJob {
+                    paths: &asked.paths,
+                    joins: &joins,
+                    name_as: name_as.as_deref(),
+                    runner,
+                    mode,
+                    now_in: &renamed_to,
+                    written,
+                },
             );
             AddedRead { asked, added }
         };
@@ -757,7 +753,6 @@ impl MeridianApp {
         let AddedRead { asked, added } = read;
         let AddAsked {
             paths,
-            from_browser,
             what,
             was,
             canonical,
@@ -849,11 +844,6 @@ impl MeridianApp {
             format!("Added {what} to {name}"),
         ));
         self.retitle(ctx);
-        if let ([folder], true, false) = (paths.as_slice(), canvas_free, from_browser) {
-            if folder.is_dir() {
-                self.offer_folder_joins(ctx, folder);
-            }
-        }
         ctx.request_repaint();
     }
 

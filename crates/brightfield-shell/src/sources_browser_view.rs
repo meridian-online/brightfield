@@ -206,12 +206,19 @@ pub struct Drawn {
     pub places: Vec<egui::Rect>,
     /// Each row of the list.
     pub rows: Vec<egui::Rect>,
+    /// Each clickable tick box drawn in folder-pick mode, paired with its file path.
+    pub checkboxes: Vec<(PathBuf, egui::Rect)>,
     /// Each join's row on a folder's canvas.
     pub joins: Vec<egui::Rect>,
+    /// The status line drawn in the folder-pick suggested-joins header (waiting,
+    /// deferred for preview limits, or no joins found).
+    pub joins_note: Option<String>,
     /// The foot's keys, each as it reads: the keys, then what they do.
     pub foot: Vec<String>,
     /// Where each of the foot's keys was drawn, in [`Drawn::foot`]'s order.
     pub foot_rects: Vec<egui::Rect>,
+    /// The confirm button in folder-pick mode, when drawn.
+    pub confirm_rect: Option<egui::Rect>,
     /// What the preview column showed.
     pub preview: Shown,
 }
@@ -549,9 +556,9 @@ fn glob_field(ui: &mut egui::Ui, sheet: &mut Sheet, glob_id: egui::Id, fs: &dyn 
 
 /// Put dovetail's proposal for the folder under the cursor on its canvas, once it has answered,
 /// starting the proposal when it has not been asked for. A folder previewed as its files is not
-/// asked about.
+/// asked about, except in folder-pick mode where suggested joins stay visible beside file previews.
 fn sync_joins(sheet: &mut Sheet, wake: Option<&egui::Context>) {
-    if sheet.browser.preview != PreviewMode::Canvas {
+    if !sheet.browser.picking_in_folder() && sheet.browser.preview != PreviewMode::Canvas {
         return;
     }
     let Some(folder) = sheet.browser.canvas_folder().map(Path::to_path_buf) else {
@@ -680,27 +687,53 @@ fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
         sheet.scrolled_to.as_ref() != Some(&(sheet.browser.dir().to_path_buf(), at))
     });
     let list_focused = sheet.browser.focus == Pane::List;
+    let picking = sheet.browser.picking_in_folder();
     let mut clicked = None;
     let mut double = false;
+    let mut toggled_mark: Option<(usize, PathBuf)> = None;
     let glob = sheet.browser.active_glob().is_some();
     let dir = sheet.browser.dir().to_path_buf();
     egui::ScrollArea::vertical()
         .id_salt("bf-sources-browser-list")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let clip = ui.clip_rect();
             for (at, entry) in entries.iter().enumerate() {
                 let under = Some(at) == at_cursor;
                 let marked = sheet.browser.marks.contains(&entry.path);
+                let mut check_clicked = false;
                 let row = list_row(
                     ui,
                     ListRow::new(RowHeight::Grid).selected(under && list_focused),
                     |ui, _| {
-                        let mark = if marked { "\u{2713} " } else { "  " };
-                        ui.label(
-                            egui::RichText::new(mark)
-                                .font(crate::protocol::mono_font())
-                                .color(to_color32(sem.text.link)),
-                        );
+                        if picking && entry.kind == Kind::Data {
+                            let (glyph, ink) = if marked {
+                                ("\u{2611} ", sem.text.link)
+                            } else {
+                                ("\u{2610} ", sem.text.secondary)
+                            };
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(glyph)
+                                        .font(crate::protocol::mono_font())
+                                        .color(to_color32(ink)),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if clip.intersects(resp.rect) {
+                                sheet.drawn.checkboxes.push((entry.path.clone(), resp.rect));
+                            }
+                            if resp.clicked() {
+                                check_clicked = true;
+                            }
+                        } else {
+                            let mark = if marked { "\u{2713} " } else { "  " };
+                            ui.label(
+                                egui::RichText::new(mark)
+                                    .font(crate::protocol::mono_font())
+                                    .color(to_color32(sem.text.link)),
+                            );
+                        }
                         let name = if glob {
                             entry
                                 .path
@@ -726,7 +759,9 @@ fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
                     row.response.scroll_to_me(None);
                 }
                 sheet.drawn.rows.push(row.response.rect);
-                if row.response.double_clicked() {
+                if check_clicked {
+                    toggled_mark = Some((at, entry.path.clone()));
+                } else if row.response.double_clicked() {
                     clicked = Some(at);
                     double = true;
                 } else if row.clicked() {
@@ -737,6 +772,12 @@ fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
     if let Some(at) = at_cursor {
         sheet.scrolled_to = Some((dir, at));
     }
+    if let Some((at, path)) = toggled_mark {
+        sheet.browser.focus = Pane::List;
+        sheet.browser.cursor = at;
+        sheet.browser.toggle_mark(&path);
+        return None;
+    }
     let at = clicked?;
     sheet.browser.focus = Pane::List;
     sheet.browser.cursor = at;
@@ -744,13 +785,26 @@ fn list(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
     double.then(|| sheet.browser.key(GO_IN_OR_ADD, fs))
 }
 
-/// The preview column: what is under the list's cursor.
+/// The preview column: what is under the list's cursor, with the folder's
+/// suggested joins above it in folder-pick mode.
 fn preview(
     ui: &mut egui::Ui,
     sheet: &mut Sheet,
     wake: Option<&egui::Context>,
     fs: &dyn Listing,
 ) -> Option<Effect> {
+    if let Some(folder) = sheet
+        .browser
+        .picking_in_folder()
+        .then(|| sheet.browser.picked_folder().map(Path::to_path_buf))
+        .flatten()
+    {
+        folder_pick_joins(ui, sheet, &folder);
+        let t = ui.tokens();
+        ui.add_space(t.space[2]);
+        ui.separator();
+        ui.add_space(t.space[2]);
+    }
     let sem = semantic(ui.visuals().dark_mode);
     let muted = |s: &str| egui::RichText::new(s).color(to_color32(sem.text.muted));
     let Some(entry) = sheet.browser.current().cloned() else {
@@ -760,8 +814,10 @@ fn preview(
     let name = entry.name();
     match entry.kind {
         Kind::Folder if sheet.browser.active_glob().is_none() => match sheet.browser.preview {
-            PreviewMode::Canvas => return canvas(ui, sheet, &entry.path, &name),
-            PreviewMode::Files => {
+            PreviewMode::Canvas if !sheet.browser.picking_in_folder() => {
+                return canvas(ui, sheet, &entry.path, &name);
+            }
+            PreviewMode::Canvas | PreviewMode::Files => {
                 let files = sheet
                     .previews
                     .files
@@ -890,6 +946,67 @@ pub fn join_label(join: &ProposedJoin) -> String {
         "{}.{} \u{2192} {}.{}",
         join.left.0, join.left.1, join.right.0, join.right.1
     )
+}
+
+/// Bounded suggested-joins panel shown above the selected file's preview when
+/// picking files from a dropped or opened folder.
+fn folder_pick_joins(ui: &mut egui::Ui, sheet: &mut Sheet, folder: &Path) {
+    let sem = semantic(ui.visuals().dark_mode);
+    let muted = |s: &str| egui::RichText::new(s).color(to_color32(sem.text.muted));
+    let joins: Vec<(ProposedJoin, bool)> = sheet.browser.canvas_joins().to_vec();
+    let proposal = sheet.previews.joins.done.get(folder).cloned();
+    match (&proposal, joins.is_empty()) {
+        (None, _) => {
+            let said = "Looking for suggested joins\u{2026}".to_string();
+            ui.label(muted(&said));
+            sheet.drawn.joins_note = Some(said);
+        }
+        (Some(Err(why)), _) => {
+            let said =
+                format!("Suggested joins will show on the Model diagram after adding ({why}).");
+            ui.label(muted(&said));
+            sheet.drawn.joins_note = Some(said);
+        }
+        (Some(Ok(_)), true) => {
+            let said = "No suggested joins between the selected files.".to_string();
+            ui.label(muted(&said));
+            sheet.drawn.joins_note = Some(said);
+        }
+        (Some(Ok(_)), false) => {
+            ui.label(egui::RichText::new("Suggested joins").strong());
+            let canvas: Vec<CanvasJoin> = joins
+                .iter()
+                .map(|(join, accepted)| CanvasJoin {
+                    left_table: join.left.0.clone(),
+                    right_table: join.right.0.clone(),
+                    label: join_label(join),
+                    accepted: *accepted,
+                })
+                .collect();
+            let on_canvas = sheet.browser.focus == Pane::Canvas;
+            let max_h = (ui.available_height() * 0.45).max(80.0);
+            let drawn = egui::ScrollArea::vertical()
+                .id_salt("bf-sources-browser-folder-joins")
+                .max_height(max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    draw_join_canvas(
+                        ui,
+                        &canvas,
+                        sheet.browser.join_cursor,
+                        on_canvas,
+                        "accepted",
+                    )
+                })
+                .inner;
+            sheet.drawn.joins.extend(drawn.rows);
+            if let Some(at) = drawn.clicked {
+                sheet.browser.focus = Pane::Canvas;
+                sheet.browser.join_cursor = at;
+                sheet.browser.toggle_join(at);
+            }
+        }
+    }
 }
 
 /// A folder's canvas: its tables, one curve in the gutter for each join dovetail proposes between
@@ -1109,6 +1226,7 @@ pub fn draw_join_canvas(
 
 /// The keys the focused column answers, each with what it does there: what the foot shows.
 fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
+    let picking = sheet.browser.picking_in_folder();
     let folder_under = sheet.browser.canvas_folder().is_some();
     match sheet.browser.focus {
         Pane::Places => vec![
@@ -1117,6 +1235,22 @@ fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
             (GO_IN_OR_ADD, "go there"),
             (NEXT_PANE, "next column"),
             (CLOSE, "close"),
+        ],
+        Pane::List if picking => vec![
+            (MOVE_DOWN, "next"),
+            (MOVE_UP, "above"),
+            (MARK_OR_ACCEPT, "tick or untick"),
+            (ADD, "add selected"),
+            (TYPE_GLOB, "find"),
+            (
+                SORT,
+                match sheet.browser.order() {
+                    Order::Name => "newest first",
+                    Order::Newest => "by name",
+                },
+            ),
+            (NEXT_PANE, "next column"),
+            (CLOSE, "cancel"),
         ],
         Pane::List => {
             let mut keys = vec![
@@ -1143,6 +1277,15 @@ fn foot_keys(sheet: &Sheet) -> Vec<(&'static str, &'static str)> {
             keys.push((CLOSE, "close"));
             keys
         }
+        Pane::Canvas if picking => vec![
+            (MOVE_DOWN, "next join"),
+            (MOVE_UP, "join above"),
+            (MARK_OR_ACCEPT, "accept or drop"),
+            (GO_IN_OR_ADD, "add selected"),
+            (GO_UP, "back to files"),
+            (NEXT_PANE, "next column"),
+            (CLOSE, "cancel"),
+        ],
         Pane::Canvas => vec![
             (MOVE_DOWN, "next join"),
             (MOVE_UP, "join above"),
@@ -1181,9 +1324,28 @@ fn keys_of(verb: &str) -> String {
 fn foot(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect> {
     let sem = semantic(ui.visuals().dark_mode);
     let t = ui.tokens();
+    let picking = sheet.browser.picking_in_folder();
     let keys = foot_keys(sheet);
     let mut clicked = None;
+    let mut button_effect = None;
     ui.horizontal_wrapped(|ui| {
+        if picking {
+            let count = sheet.browser.marks.len();
+            let label = match count {
+                0 => "Add files".to_string(),
+                1 => "Add 1 file".to_string(),
+                n => format!("Add {n} files"),
+            };
+            let confirm = ui.button(label);
+            sheet.drawn.confirm_rect = Some(confirm.rect);
+            if confirm.clicked() {
+                button_effect = Some(sheet.browser.confirm_picked_folder(fs));
+            }
+            if ui.button("Cancel").clicked() {
+                button_effect = Some(Effect::Close);
+            }
+            ui.add_space(t.control_gap);
+        }
         for (at, (verb, what)) in keys.iter().enumerate() {
             let shown = keys_of(verb);
             let pair = ui
@@ -1210,6 +1372,9 @@ fn foot(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
             ui.add_space(t.control_gap);
         }
     });
+    if let Some(effect) = button_effect {
+        return Some(effect);
+    }
     let verb = clicked?;
     let was_open = sheet.browser.glob().is_some();
     let effect = sheet.browser.key(verb, fs);
@@ -1324,12 +1489,23 @@ pub fn propose_joins(
         crate::own_files::write_packages(&protocol)?;
         let dovetail = crate::discovery::Dovetail::new(runner);
         let model = crate::discovery::sample_pass(&dovetail, &protocol)?;
+        let table_files: HashMap<&str, PathBuf> = protocol
+            .sources
+            .tables
+            .iter()
+            .map(|t| (t.name.as_str(), t.file.clone()))
+            .collect();
         Ok(model
             .relationships
             .iter()
             .filter_map(
                 |r| match (r.from_columns.as_slice(), r.to_columns.as_slice()) {
-                    ([from], [to]) => Some(ProposedJoin::new((&r.from, from), (&r.to, to))),
+                    ([from], [to]) => {
+                        Some(ProposedJoin::new((&r.from, from), (&r.to, to)).with_files(
+                            table_files.get(r.from.as_str()).cloned(),
+                            table_files.get(r.to.as_str()).cloned(),
+                        ))
+                    }
                     _ => None,
                 },
             )

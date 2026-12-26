@@ -261,13 +261,29 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
 /// The default-app question's second answer, which asks macOS nothing.
 pub const DEFAULT_APP_NOT_NOW: &str = "Not now";
 
-/// The sources browser as the window holds it: the sheet, and the folder the open Protocol was
-/// just made of or given, when the browser opened on its canvas for its joins.
+/// What confirming an add in the sources browser does with the chosen paths and
+/// accepted joins.
+#[derive(Debug, Clone)]
+pub(super) enum BrowserTarget {
+    /// Add the chosen sources to the currently open Protocol. When opened for a
+    /// dropped or opened folder, `folder` names an untitled Protocol when every
+    /// chosen file comes from it.
+    AddToProtocol {
+        folder: Option<PathBuf>,
+        how: crate::telemetry::events::OpenHow,
+    },
+    /// Make a new Protocol from the ticked files of a dropped or opened folder.
+    NewProtocol {
+        folder: PathBuf,
+        how: crate::telemetry::events::OpenHow,
+    },
+}
+
+/// The sources browser as the window holds it: the sheet, and where the chosen
+/// sources go when confirmed.
 pub(super) struct BrowserOverlay {
     pub(super) sheet: crate::sources_browser_view::Sheet,
-    /// The folder already among the Protocol's sources whose canvas shows the joins of the
-    /// Protocol's own model: adding it accepts the joins ticked there rather than adding it again.
-    pub(super) made_of: Option<PathBuf>,
+    pub(super) target: BrowserTarget,
 }
 
 /// The sheet that asks which Protocol a data file opens: each known Protocol that reads it, by
@@ -934,7 +950,7 @@ impl MeridianApp {
                     );
                 self.keys_answered
                     .append(&mut open.sheet.browser.take_keys_answered());
-                browser_effect = Some((shown.inner, open.made_of.clone()));
+                browser_effect = Some((shown.inner, open.target.clone()));
                 if open.sheet.reading() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
@@ -1226,8 +1242,8 @@ impl MeridianApp {
             self.answer_close_question(ctx, answer);
         }
         match browser_effect {
-            Some((crate::sources_browser::Effect::Add(paths, joins), made_of)) => {
-                self.browser_adds(ctx, paths, joins, made_of);
+            Some((crate::sources_browser::Effect::Add(paths, joins), target)) => {
+                self.browser_adds(ctx, paths, joins, target);
             }
             Some((crate::sources_browser::Effect::GrantFolder, _)) => {
                 let home = crate::protocols_dir::home();

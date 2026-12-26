@@ -120,6 +120,27 @@ pub(crate) fn is_folder_discoverable_data(entry: &Entry) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
+/// The top-level data files of `folder` that a folder open picks up by default:
+/// [`Kind::Data`] files at its top excluding `.json` files
+/// (`folder_opens_sources_list_counts_non_json_data_files`).
+#[must_use]
+pub fn folder_discoverable_files(folder: &Path, fs: &dyn Listing) -> Vec<PathBuf> {
+    fs.list(folder)
+        .into_iter()
+        .filter(is_folder_discoverable_data)
+        .map(|e| e.path)
+        .collect()
+}
+
+/// Whether opening or dropping `folder` opens the Add sources sheet first so
+/// the explorer can choose which files to load: true when `folder` has two or
+/// more top-level data files not counting `.json` files. A folder with zero or
+/// one such file skips the sheet.
+#[must_use]
+pub fn folder_opens_sources_list(folder: &Path, fs: &dyn Listing) -> bool {
+    folder_discoverable_files(folder, fs).len() >= 2
+}
+
 /// What a row of a folder's list is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -339,6 +360,10 @@ pub struct ProposedJoin {
     pub left: (String, String),
     /// The table and column it finds a row of for each.
     pub right: (String, String),
+    /// The owning source file of `left`, when known from discovery.
+    pub left_file: Option<PathBuf>,
+    /// The owning source file of `right`, when known from discovery.
+    pub right_file: Option<PathBuf>,
 }
 
 impl ProposedJoin {
@@ -348,7 +373,18 @@ impl ProposedJoin {
         Self {
             left: (left.0.to_string(), left.1.to_string()),
             right: (right.0.to_string(), right.1.to_string()),
+            left_file: None,
+            right_file: None,
         }
+    }
+
+    /// Record the source files owning `left` and `right` so folder-pick
+    /// filtering matches exact marked paths rather than stem heuristics.
+    #[must_use]
+    pub fn with_files(mut self, left_file: Option<PathBuf>, right_file: Option<PathBuf>) -> Self {
+        self.left_file = left_file;
+        self.right_file = right_file;
+        self
     }
 
     /// The join as one the analyst accepted.
@@ -415,8 +451,15 @@ pub struct Browser {
     pub preview: PreviewMode,
     /// Whether the preview fills the browser.
     pub full: bool,
-    /// The joins proposed for the folder `joins_for` names, each with whether the analyst
-    /// accepted it.
+    /// When opened to pick files from a dropped or opened folder, that folder's
+    /// absolute path. While the list is inside it, files can be ticked and
+    /// unticked and its suggested joins show alongside file previews.
+    picked_folder: Option<PathBuf>,
+    /// The joins proposed for the folder `joins_for` names, before filtering to
+    /// currently ticked files in folder-pick mode.
+    all_joins: Vec<ProposedJoin>,
+    /// The joins currently shown on the canvas for `joins_for`, each with
+    /// whether the analyst accepted it.
     joins: Vec<(ProposedJoin, bool)>,
     /// The folder `joins` were proposed for. They are the canvas's while it is the folder under
     /// the cursor.
@@ -448,6 +491,99 @@ impl Browser {
         };
         let first_source = first_source.map(crate::protocols_dir::outside_container);
         Self::open_among(places(), &start, first_source.as_deref(), fs)
+    }
+
+    /// Open the browser directly inside `folder` so the explorer can pick which
+    /// of its top-level files to load: every top-level data file starts ticked
+    /// except `.json` files, which are listed unticked. Lists `folder` itself
+    /// rather than its parent, so both editions behave alike even when the
+    /// parent cannot be listed.
+    #[must_use]
+    pub fn open_folder_picker(folder: &Path, fs: &dyn Listing) -> Self {
+        Self::open_folder_picker_among(places(), folder, fs)
+    }
+
+    /// [`Self::open_folder_picker`] over `places`.
+    #[must_use]
+    pub fn open_folder_picker_among(places: Vec<Place>, folder: &Path, fs: &dyn Listing) -> Self {
+        let dir = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let place = place_for(&places, &dir).unwrap_or(0);
+        let mut browser = Self {
+            keys_answered: Vec::new(),
+            places,
+            place,
+            dir: dir.clone(),
+            rows: Vec::new(),
+            cursor: 0,
+            marks: BTreeSet::new(),
+            focus: Pane::List,
+            glob: None,
+            order: Order::Name,
+            glob_stopped: false,
+            glob_limit: GLOB_FOLDER_LIMIT,
+            preview: PreviewMode::Canvas,
+            full: false,
+            picked_folder: Some(dir),
+            all_joins: Vec::new(),
+            joins: Vec::new(),
+            joins_for: None,
+            accepted: BTreeMap::new(),
+            join_cursor: 0,
+            note: None,
+            pending: None,
+        };
+        browser.read_rows(fs);
+        for entry in &browser.rows {
+            if is_folder_discoverable_data(entry) {
+                browser.marks.insert(entry.path.clone());
+            }
+        }
+        browser.cursor = browser
+            .rows
+            .iter()
+            .position(|e| browser.marks.contains(&e.path))
+            .unwrap_or(0);
+        browser
+    }
+
+    /// The dropped or opened folder this browser was opened to pick files from.
+    #[must_use]
+    pub fn picked_folder(&self) -> Option<&Path> {
+        self.picked_folder.as_deref()
+    }
+
+    /// Whether the browser is currently listing the dropped or opened folder's
+    /// own files to pick from (and not filtering by a glob).
+    #[must_use]
+    pub fn picking_in_folder(&self) -> bool {
+        self.picked_folder.as_deref() == Some(self.dir.as_path()) && self.active_glob().is_none()
+    }
+
+    /// Toggle whether `path` is ticked for loading, when it is a data file.
+    pub fn toggle_mark(&mut self, path: &Path) {
+        let is_data = self.rows.iter().find(|e| e.path == path).map_or_else(
+            || Kind::of_file(path) == Kind::Data,
+            |e| e.kind == Kind::Data,
+        );
+        if !is_data {
+            return;
+        }
+        if !self.marks.remove(path) {
+            self.marks.insert(path.to_path_buf());
+        }
+        self.note = None;
+        self.rebuild_joins();
+    }
+
+    /// Confirm the ticked files (and accepted joins) in folder-pick mode,
+    /// regardless of which pane holds keyboard focus. Outside folder-pick mode,
+    /// falls back to the focused pane's [`ADD`] verb.
+    pub fn confirm_picked_folder(&mut self, fs: &dyn Listing) -> Effect {
+        self.note = None;
+        if self.picking_in_folder() {
+            return self.add(fs);
+        }
+        self.key(ADD, fs)
     }
 
     /// [`Self::open_at`] over `places`, with `home` the folder it opens on when there is no
@@ -484,6 +620,8 @@ impl Browser {
             glob_limit: GLOB_FOLDER_LIMIT,
             preview: PreviewMode::Canvas,
             full: false,
+            picked_folder: None,
+            all_joins: Vec::new(),
             joins: Vec::new(),
             joins_for: None,
             accepted: BTreeMap::new(),
@@ -581,6 +719,7 @@ impl Browser {
         self.cursor = 0;
         self.note = None;
         self.read_rows(fs);
+        self.rebuild_joins();
     }
 
     /// Show `places`, which now hold a folder just granted, and go to `folder` in the list.
@@ -600,12 +739,16 @@ impl Browser {
         }
     }
 
-    /// The folder under the list's cursor, whose joins the canvas previews: none while a glob is
-    /// in force, since the list then holds files.
+    /// The folder whose joins the canvas previews: the dropped or opened folder
+    /// while picking files inside it, otherwise the folder under the list's
+    /// cursor. None while a glob is in force, since the list then holds files.
     #[must_use]
     pub fn canvas_folder(&self) -> Option<&Path> {
         if self.active_glob().is_some() {
             return None;
+        }
+        if self.picking_in_folder() {
+            return self.picked_folder.as_deref();
         }
         self.current()
             .filter(|e| e.kind == Kind::Folder)
@@ -620,19 +763,53 @@ impl Browser {
         if let Some(kept) = self.accepted.get_mut(folder) {
             kept.retain(|join| proposed.contains(join));
         }
-        let kept = self.accepted.get(folder);
-        self.joins = proposed
-            .into_iter()
-            .map(|join| {
-                let accepted = kept.is_some_and(|k| k.contains(&join));
-                (join, accepted)
-            })
-            .collect();
         if self.joins_for.as_deref() != Some(folder) {
             self.join_cursor = 0;
         }
-        self.join_cursor = self.join_cursor.min(self.joins.len().saturating_sub(1));
+        self.all_joins = proposed;
         self.joins_for = Some(folder.to_path_buf());
+        self.rebuild_joins();
+    }
+
+    /// Rebuild the visible `joins` slice from `all_joins` and `accepted`,
+    /// filtering to joins whose tables belong to ticked files when in
+    /// folder-pick mode.
+    fn rebuild_joins(&mut self) {
+        let Some(folder) = self.joins_for.as_deref() else {
+            self.joins.clear();
+            return;
+        };
+        let filter_by_marks =
+            self.picking_in_folder() && self.picked_folder.as_deref() == Some(folder);
+        let kept = self.accepted.get(folder);
+        self.joins = self
+            .all_joins
+            .iter()
+            .filter(|join| {
+                !filter_by_marks
+                    || (join_side_is_marked(
+                        &join.left.0,
+                        join.left_file.as_deref(),
+                        folder,
+                        &self.rows,
+                        &self.marks,
+                    ) && join_side_is_marked(
+                        &join.right.0,
+                        join.right_file.as_deref(),
+                        folder,
+                        &self.rows,
+                        &self.marks,
+                    ))
+            })
+            .map(|join| {
+                let accepted = kept.is_some_and(|k| k.contains(join));
+                (join.clone(), accepted)
+            })
+            .collect();
+        self.join_cursor = self.join_cursor.min(self.joins.len().saturating_sub(1));
+        if self.joins.is_empty() && self.focus == Pane::Canvas {
+            self.focus = Pane::List;
+        }
     }
 
     /// The joins on the canvas: those proposed for the folder under the cursor, once they are,
@@ -786,6 +963,7 @@ impl Browser {
                     self.glob = None;
                     self.cursor = 0;
                     self.read_rows(fs);
+                    self.rebuild_joins();
                 } else if let Some(parent) = self.dir.parent().map(Path::to_path_buf) {
                     let from = self.dir.clone();
                     self.go_to(&parent, Some(&from), fs);
@@ -815,6 +993,7 @@ impl Browser {
                     if !self.marks.remove(&path) {
                         self.marks.insert(path);
                     }
+                    self.rebuild_joins();
                     self.cursor = (self.cursor + 1).min(last);
                 }
             }
@@ -824,7 +1003,7 @@ impl Browser {
     }
 
     fn canvas_key(&mut self, verb: &str, fs: &dyn Listing) -> Effect {
-        let joins = if self.preview == PreviewMode::Canvas {
+        let joins = if self.picking_in_folder() || self.preview == PreviewMode::Canvas {
             self.canvas_joins().len()
         } else {
             0
@@ -838,6 +1017,9 @@ impl Browser {
                 self.full = false;
             }
             GO_IN_OR_ADD | ADD => {
+                if self.picking_in_folder() {
+                    return self.add(fs);
+                }
                 if let Some(folder) = self.canvas_folder().map(Path::to_path_buf) {
                     return self.add_folder(&folder, fs);
                 }
@@ -850,7 +1032,8 @@ impl Browser {
     /// Whether `Tab` and `g t` can put the keys on the canvas: a folder is under the cursor,
     /// previewed as its canvas, with joins proposed on it to move between.
     fn canvas_reachable(&self) -> bool {
-        self.preview == PreviewMode::Canvas && !self.canvas_joins().is_empty()
+        (self.picking_in_folder() || self.preview == PreviewMode::Canvas)
+            && !self.canvas_joins().is_empty()
     }
 
     fn next_pane(&mut self) {
@@ -918,11 +1101,12 @@ impl Browser {
         if let Some(place) = place_for(&self.places, &self.dir) {
             self.place = place;
         }
+        self.rebuild_joins();
     }
 
     /// What `a` adds from the list: the files the glob matches, with the marked files; else the
-    /// marked files; else what is under the cursor, a folder with the joins accepted on its
-    /// canvas.
+    /// marked files (with any accepted joins when picking files in a folder); else what is under
+    /// the cursor, a folder with the joins accepted on its canvas.
     fn add(&mut self, fs: &dyn Listing) -> Effect {
         if let Some(glob) = self.active_glob().map(str::to_string) {
             if self.glob_stopped {
@@ -949,6 +1133,19 @@ impl Browser {
                 .collect();
             found.extend(more);
             return Effect::Add(found, Vec::new());
+        }
+        if self.picking_in_folder() {
+            if self.marks.is_empty() {
+                self.note = Some("Tick at least one file to add.".to_string());
+                return Effect::None;
+            }
+            let joins = self
+                .canvas_joins()
+                .iter()
+                .filter(|(_, accepted)| *accepted)
+                .map(|(join, _)| join.accepted())
+                .collect();
+            return Effect::Add(self.marks.iter().cloned().collect(), joins);
         }
         if !self.marks.is_empty() {
             return Effect::Add(self.marks.iter().cloned().collect(), Vec::new());
@@ -1004,6 +1201,68 @@ impl Browser {
         );
         Effect::Add(paths, joins)
     }
+}
+
+/// Normalized table stem for `path`, matching `brightfield_engine::sources`.
+fn clean_table_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// Whether one side of a proposed join belongs to a currently marked file in
+/// `folder`. Prefers exact source-file provenance (`file`) when present, and
+/// falls back to stem matching only when `file` is absent (synthetic joins).
+fn join_side_is_marked(
+    table: &str,
+    file: Option<&Path>,
+    folder: &Path,
+    rows: &[Entry],
+    marks: &BTreeSet<PathBuf>,
+) -> bool {
+    if let Some(file) = file {
+        return marks.contains(file);
+    }
+    let exact_owners: Vec<&PathBuf> = rows
+        .iter()
+        .filter(|e| e.kind == Kind::Data && e.path.parent() == Some(folder))
+        .filter(|e| clean_table_stem(&e.path) == table)
+        .map(|e| &e.path)
+        .collect();
+    if !exact_owners.is_empty() {
+        return exact_owners.into_iter().any(|p| marks.contains(p));
+    }
+    marks
+        .iter()
+        .filter(|p| p.parent() == Some(folder))
+        .any(|path| {
+            let stem = clean_table_stem(path);
+            if stem.is_empty() {
+                return false;
+            }
+            if table == stem {
+                return true;
+            }
+            let Some(suffix) = table
+                .strip_prefix(&stem)
+                .and_then(|rest| rest.strip_prefix('_'))
+            else {
+                return false;
+            };
+            if suffix.is_empty() {
+                return false;
+            }
+            let multi_table = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "xlsx" | "duckdb" | "db" | "sqlite"
+                )
+            });
+            multi_table || suffix.chars().all(|c| c.is_ascii_digit())
+        })
 }
 
 /// The place `dir` is in: the one whose folder is the longest part of its path.
@@ -1867,5 +2126,169 @@ mod tests {
             .collect();
         assert_eq!(discoverable, ["a.csv", "d.ndjson"]);
         assert!(Disk.list(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn folder_opens_sources_list_counts_non_json_data_files() {
+        let fs = Memory::of(&[
+            "/empty/",
+            "/one/a.csv",
+            "/one_plus_json/a.csv",
+            "/one_plus_json/meta.json",
+            "/one_plus_json/readme.txt",
+            "/two_csv/a.csv",
+            "/two_csv/b.csv",
+            "/csv_and_ndjson/a.csv",
+            "/csv_and_ndjson/events.ndjson",
+        ]);
+        assert!(!folder_opens_sources_list(Path::new("/empty"), &fs));
+        assert!(!folder_opens_sources_list(Path::new("/one"), &fs));
+        assert!(!folder_opens_sources_list(Path::new("/one_plus_json"), &fs));
+        assert!(folder_opens_sources_list(Path::new("/two_csv"), &fs));
+        assert!(folder_opens_sources_list(Path::new("/csv_and_ndjson"), &fs));
+    }
+
+    #[test]
+    fn folder_picker_lists_folder_itself_ticks_non_json_and_leaves_json_unticked() {
+        let fs = Memory::of(&[
+            "/drop/sub/nested.csv",
+            "/drop/a.csv",
+            "/drop/b.parquet",
+            "/drop/meta.json",
+            "/drop/notes.txt",
+            "/drop/stream.ndjson",
+        ]);
+        let mut b = Browser::open_folder_picker_among(places_here(), Path::new("/drop"), &fs);
+        assert_eq!(b.dir(), Path::new("/drop"));
+        assert!(b.picking_in_folder());
+        assert_eq!(b.focus, Pane::List);
+        assert_eq!(
+            b.marks,
+            BTreeSet::from([
+                path("/drop/a.csv"),
+                path("/drop/b.parquet"),
+                path("/drop/stream.ndjson"),
+            ]),
+            "every non-json data file starts ticked; json, other and subfolders do not"
+        );
+        assert_eq!(
+            under_cursor(&b),
+            "a.csv",
+            "cursor starts on the first ticked file rather than the subfolder"
+        );
+
+        // Untick a.csv and tick meta.json.
+        b.press("space", &fs);
+        assert!(!b.marks.contains(&path("/drop/a.csv")));
+        b.press("j", &fs);
+        assert_eq!(under_cursor(&b), "meta.json");
+        b.press("space", &fs);
+        assert!(b.marks.contains(&path("/drop/meta.json")));
+        assert_eq!(
+            b.clone().press("enter", &fs),
+            Effect::Add(
+                vec![
+                    path("/drop/b.parquet"),
+                    path("/drop/meta.json"),
+                    path("/drop/stream.ndjson"),
+                ],
+                Vec::new()
+            ),
+            "only ticked files (including explicitly ticked json) are added"
+        );
+
+        // Unticking every file refuses to add until one is ticked again.
+        for file in ["/drop/b.parquet", "/drop/meta.json", "/drop/stream.ndjson"] {
+            b.toggle_mark(Path::new(file));
+        }
+        assert!(b.marks.is_empty());
+        assert_eq!(b.press("a", &fs), Effect::None);
+        assert_eq!(b.note.as_deref(), Some("Tick at least one file to add."));
+    }
+
+    #[test]
+    fn folder_picker_filters_suggested_joins_when_a_file_is_unticked() {
+        let fs = disk();
+        let mut b = Browser::open_folder_picker_among(places_here(), Path::new(SHOP), &fs);
+        b.set_joins(Path::new(SHOP), shop_joins());
+        assert_eq!(b.canvas_joins().len(), 2);
+
+        // Accept both joins.
+        b.press("tab", &fs);
+        assert_eq!(b.focus, Pane::Canvas);
+        b.press("space", &fs);
+        b.press("j", &fs);
+        b.press("space", &fs);
+        assert_eq!(answers(&b), [true, true]);
+
+        // Unticking products.parquet removes its join from the canvas and from the add.
+        b.toggle_mark(Path::new("/home/ana/data/shop/products.parquet"));
+        assert_eq!(b.canvas_joins().len(), 1);
+        assert_eq!(b.canvas_joins()[0].0, shop_joins()[0]);
+        assert!(b.canvas_joins()[0].1);
+        assert_eq!(
+            b.clone().press("enter", &fs),
+            Effect::Add(
+                vec![
+                    path("/home/ana/data/shop/customers.csv"),
+                    path("/home/ana/data/shop/orders.csv"),
+                ],
+                vec![shop_joins()[0].accepted()]
+            )
+        );
+
+        // Re-ticking products.parquet restores its join with its accepted state.
+        b.toggle_mark(Path::new("/home/ana/data/shop/products.parquet"));
+        assert_eq!(b.canvas_joins().len(), 2);
+        assert_eq!(answers(&b), [true, true]);
+    }
+
+    #[test]
+    fn folder_picker_distinguishes_shared_stem_prefixes_and_confirm_works_from_places() {
+        let fs = Memory::of(&[
+            "/drop/sales.csv",
+            "/drop/sales_2025.csv",
+            "/drop/sales.xlsx",
+            "/drop/orders.csv",
+            "/drop/orders.parquet",
+        ]);
+        let mut b = Browser::open_folder_picker_among(places_here(), Path::new("/drop"), &fs);
+        let join_2025 = ProposedJoin::new(("sales_2025", "order_id"), ("orders", "id")).with_files(
+            Some(path("/drop/sales_2025.csv")),
+            Some(path("/drop/orders.csv")),
+        );
+        let join_parquet = ProposedJoin::new(("orders_2", "sale_id"), ("sales", "id")).with_files(
+            Some(path("/drop/orders.parquet")),
+            Some(path("/drop/sales.csv")),
+        );
+        b.set_joins(
+            Path::new("/drop"),
+            vec![join_2025.clone(), join_parquet.clone()],
+        );
+        assert_eq!(b.canvas_joins().len(), 2);
+
+        // Unticking sales_2025.csv hides its join even though sales.csv and sales.xlsx stay ticked.
+        b.toggle_mark(Path::new("/drop/sales_2025.csv"));
+        assert_eq!(b.canvas_joins().len(), 1);
+        assert_eq!(b.canvas_joins()[0].0, join_parquet);
+
+        // Unticking orders.parquet hides orders_2's join even though orders.csv stays ticked.
+        b.toggle_mark(Path::new("/drop/orders.parquet"));
+        assert!(b.canvas_joins().is_empty());
+
+        // Focus Pane::Places via Tab: confirm_picked_folder still confirms the ticked files.
+        b.press("tab", &fs);
+        assert_eq!(b.focus, Pane::Places);
+        assert_eq!(
+            b.confirm_picked_folder(&fs),
+            Effect::Add(
+                vec![
+                    path("/drop/orders.csv"),
+                    path("/drop/sales.csv"),
+                    path("/drop/sales.xlsx"),
+                ],
+                Vec::new()
+            )
+        );
     }
 }

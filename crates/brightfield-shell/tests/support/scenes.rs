@@ -361,16 +361,16 @@ impl Window {
     }
 
     /// Ask the window's queue to open `path`, run the frames that take it, and
-    /// close the sources browser if the open left it over the window.
+    /// confirm the Add sources sheet if opening a multi-file folder raised it.
     pub fn open_path(&mut self, path: &Path) {
         self.app
             .open_queue()
             .push(OpenRequest::Path(path.to_path_buf()));
         self.settle();
-        self.settle();
         if self.app.sources_browser().is_some() {
-            self.key(egui::Key::Escape);
+            self.key(egui::Key::Enter);
         }
+        self.settle();
     }
 
     /// What the window raised and toasted, for a failed assertion to quote.
