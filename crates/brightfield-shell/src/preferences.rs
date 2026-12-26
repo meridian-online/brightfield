@@ -40,8 +40,8 @@ pub fn load_ambient_field() -> bool {
     preferences_path().is_some_and(|path| load_ambient_field_from(&path))
 }
 
-/// Persist `enabled` under [`AMBIENT_FIELD_KEY`] in `path`, keeping every other
-/// key in the file.
+/// Persist `enabled` under [`AMBIENT_FIELD_KEY`] in `path`, preserving existing
+/// keys (`ambient_field_defaults_off_and_preserves_other_preference_keys`).
 ///
 /// # Errors
 /// Returns a message if an existing file cannot be read or parsed, or if

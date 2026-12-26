@@ -94,7 +94,8 @@ pub fn edge_dot_radius(scale: f32) -> f32 {
 /// Horizontal flow runs each row-changing hop H-V-H (out to the rounded
 /// midpoint, across to the next row, in); vertical flow transposes to V-H-V.
 /// Both `asset_scene::orthogonal_path` and [`edge_dots_at_time`] consume this
-/// helper so dots never drift off their edge strokes.
+/// helper so dots stay on their edge strokes
+/// (`flow_dot_stays_on_orthogonal_dogleg_polyline`).
 #[must_use]
 pub fn orthogonal_polyline(points: &[(f64, f64)], flow: Flow) -> Vec<(f64, f64)> {
     let Some(&(x0, y0)) = points.first() else {
