@@ -12,12 +12,13 @@
 //! hints for its two keys.
 
 use egui::{Key, Modifiers, RichText};
-use meridian_design::{semantic, spacing};
+use meridian_design::{control, semantic, spacing, typography};
 use meridian_egui::{key_chip, overlay_frame, Anchor, MeridianUi as _, ModalChrome, Popover};
 
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint, MarkShape};
 use crate::design::Mode;
 use crate::step_editor::{
-    paint_completion_row, sql_layout_job, MAX_VISIBLE_COMPLETIONS, POPUP_MAX_WIDTH,
+    paint_completion_row, sql_layout_job_with_marks, MAX_VISIBLE_COMPLETIONS, POPUP_MAX_WIDTH,
 };
 use crate::typed_sql::{CaretFocus, NamesOffered, TypedReads};
 
@@ -126,6 +127,11 @@ pub struct StatementCard {
     /// What the field marks, and the text it was worked out for: the query
     /// the caret is in washed, and the expression or name under it boxed.
     marked: Option<(String, CaretFocus)>,
+    /// Known table columns for kind-coloured SQL tokens, completions, and
+    /// referenced-column chips.
+    column_marks: ColumnMarkIndex,
+    /// Shared column mark chips drawn on the last frame for referenced columns.
+    drawn_marks: Vec<ColumnMarkDrawn>,
 }
 
 /// The list of names at the caret.
@@ -177,7 +183,22 @@ impl StatementCard {
             rect: None,
             names: NameList::default(),
             marked: None,
+            column_marks: ColumnMarkIndex::new(),
+            drawn_marks: Vec::new(),
         }
+    }
+
+    /// Hand the card the table's [`ColumnMarkIndex`] for SQL syntax marking,
+    /// completions, and referenced-column chips.
+    pub fn set_column_marks(&mut self, marks: ColumnMarkIndex) {
+        self.column_marks = marks;
+    }
+
+    /// Shared column mark chips drawn on the last frame for columns referenced
+    /// in the statement.
+    #[must_use]
+    pub fn column_marks(&self) -> &[ColumnMarkDrawn] {
+        &self.drawn_marks
     }
 
     /// A form holding the kept statement `statement` of the step `name`, all
@@ -384,7 +405,16 @@ impl StatementCard {
                         if response.clicked() {
                             clicked = Some(n);
                         }
-                        paint_completion_row(ui.painter(), rect, item, n == *chosen, mode);
+                        let marks_ref =
+                            (!self.column_marks.is_empty()).then_some(&self.column_marks);
+                        paint_completion_row(
+                            ui.painter(),
+                            rect,
+                            item,
+                            n == *chosen,
+                            marks_ref,
+                            mode,
+                        );
                     }
                 });
         });
@@ -457,6 +487,15 @@ impl StatementCard {
             }
         }
         let marked = self.marked.clone();
+        let marks_for_job = (!self.column_marks.is_empty()).then(|| self.column_marks.clone());
+        let referenced_marks: Vec<ColumnMark> = self
+            .column_marks
+            .referenced_in_sql(&self.text)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.drawn_marks.clear();
+        let mut drawn_marks = Vec::new();
         let width = place.width().max(0.0);
         let tallest = place.height().max(0.0);
         let field_room = (tallest - self.chrome_height).max(0.0);
@@ -494,6 +533,7 @@ impl StatementCard {
                                     let job = marked_job(
                                         buf.as_str(),
                                         marked.as_ref(),
+                                        marks_for_job.as_ref(),
                                         &font,
                                         dark,
                                         wrap,
@@ -526,6 +566,47 @@ impl StatementCard {
                         (byte, drawn, !c.is_empty())
                     });
                     field_height = scrolled.inner_rect.height();
+                    if !referenced_marks.is_empty() {
+                        ui.add_space(t.space[1]);
+                        let mode = if ui.visuals().dark_mode {
+                            Mode::Dark
+                        } else {
+                            Mode::Light
+                        };
+                        let chip_font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+                        let (strip_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(inner.max(0.0), 20.0),
+                            egui::Sense::hover(),
+                        );
+                        let painter = ui
+                            .painter()
+                            .with_clip_rect(strip_rect.intersect(ui.clip_rect()));
+                        let paint_params = MarkPaint::new(
+                            chip_font.clone(),
+                            control::ICON_XS,
+                            MarkShape::Chip,
+                            mode,
+                        );
+                        let min_chip =
+                            ColumnMark::min_chip_width(&painter, &chip_font, control::ICON_XS);
+                        let mut x = strip_rect.left();
+                        for (idx, mark) in referenced_marks.iter().enumerate() {
+                            if idx > 0 {
+                                x += spacing::SPACE_1;
+                            }
+                            let room = (strip_rect.right() - x).max(0.0);
+                            if room < min_chip {
+                                break;
+                            }
+                            let slot = egui::Rect::from_min_max(
+                                egui::pos2(x, strip_rect.top()),
+                                egui::pos2(strip_rect.right(), strip_rect.bottom()),
+                            );
+                            let chip = mark.paint(&painter, slot, &paint_params);
+                            x = chip.rect.right();
+                            drawn_marks.push(chip);
+                        }
+                    }
                     ui.add_space(t.section_gap);
                     let line = said.map(TypedSaid::line).unwrap_or_default();
                     ui.add(egui::Label::new(RichText::new(line).small().color(muted)).wrap());
@@ -549,6 +630,7 @@ impl StatementCard {
             });
         let rect = shown.response.rect;
         self.rect = Some(rect);
+        self.drawn_marks = drawn_marks;
         self.chrome_height = (rect.height() - field_height).max(0.0);
         self.list_names(ctx, field, edited, caret, &mut |text, caret, asked| {
             help.names_at(text, caret, asked)
@@ -566,6 +648,7 @@ impl StatementCard {
 fn marked_job(
     text: &str,
     marked: Option<&(String, CaretFocus)>,
+    column_marks: Option<&ColumnMarkIndex>,
     font: &egui::FontId,
     dark: bool,
     wrap: f32,
@@ -584,7 +667,7 @@ fn marked_job(
             }
             _ => (None, None),
         };
-        sql_layout_job(text, &[], clause, token, font.clone(), dark)
+        sql_layout_job_with_marks(text, &[], clause, token, column_marks, font.clone(), dark)
     };
     job.wrap.max_width = wrap;
     job

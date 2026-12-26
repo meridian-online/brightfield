@@ -14,6 +14,7 @@ use super::settings::{
     TITLE_NEEDS_TEXT, TITLE_ROW,
 };
 use super::{chord_token, key_token, shelf_keys, ShelfChannels, UNDO};
+use crate::column_mark::ColumnMarkIndex;
 use crate::shelf_edit::{default_marks, ListMark};
 
 // ---------------------------------------------------------------------------
@@ -196,6 +197,9 @@ pub struct ColumnList {
     /// jumping to whichever row shifted into its slot
     /// (`stepping_a_set_row_to_auto_keeps_it_under_the_cursor_until_moved`).
     pub(super) set_pinned: Option<(ShelfChannel, &'static str)>,
+    /// Shared column marks for the table's columns, so the picker draws the
+    /// same glyph and colour kind as the grid and Column Explorer.
+    pub(super) column_marks: ColumnMarkIndex,
     /// The open field of a typed row, which has the keys while it is open.
     pub(super) field: Option<RowField>,
     /// The channel that owns the row whose field is open.
@@ -222,11 +226,18 @@ impl ColumnList {
             row: None,
             set_row: None,
             set_pinned: None,
+            column_marks: ColumnMarkIndex::new(),
             field: None,
             field_channel: None,
         };
         list.cursor = list.held();
         list
+    }
+
+    /// Hand the list the table's [`ColumnMarkIndex`] so column rows paint
+    /// their shared glyph and kind colour.
+    pub fn set_column_marks(&mut self, marks: ColumnMarkIndex) {
+        self.column_marks = marks;
     }
 
     /// Hand the list every Mosaic mark judged against the plot on the shelf.

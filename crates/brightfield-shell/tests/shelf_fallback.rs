@@ -32,7 +32,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::arrangement;
-use brightfield_workbench::channel::{self, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use brightfield_workbench::PaneKey;
 use egui::epaint::{ClippedShape, RectShape, Shape};
@@ -1434,11 +1434,6 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
             );
             ui.painter()
                 .rect_filled(cell, 0.0, chrome::colour(sem.surfaces.header));
-            ui.painter().rect_filled(
-                cell,
-                0.0,
-                chrome::colour(channel::tint(ShelfChannel::X, mode)),
-            );
             list.show_card(ui.ctx(), cell, ui.ctx().content_rect(), mode);
         });
     harness.run();

@@ -10,6 +10,9 @@ use meridian_design::colour::Rgba;
 use meridian_design::{control, spacing};
 
 use crate::column_header::{column_header_frame, thousands, GridDensity};
+use crate::column_mark::{
+    category_label_bar_fill, ColumnInks, ColumnMarkDrawn, MarkPaint, MarkShape,
+};
 use crate::explorer_filter::{
     numeric_range, temporal_range, RangeFilter, CLEAR_COLUMN_FILTER, RUN_TO_BRUSH,
 };
@@ -17,7 +20,7 @@ use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
 
-use super::row::{display_bins, shape_of, Family, Shape};
+use super::row::{display_bins, shape_of, Shape};
 use super::words::{count_text, plain_dashes, span_words, value_label, NULL_LABEL};
 use super::{
     figure_font, is_known_sentinel, name_font, paint, rebin_scale, resolved_scale,
@@ -226,6 +229,8 @@ pub enum CardParts {
 pub struct CardHeaderDrawn {
     /// The strip.
     pub rect: egui::Rect,
+    /// The shared column mark painted on the header's title row.
+    pub mark: ColumnMarkDrawn,
     /// The column's whole name.
     pub name: String,
     /// Its FineType leaf and storage type.
@@ -276,23 +281,12 @@ fn body_of<'p>(column: &ExplorerColumn<'p>) -> Body<'p> {
         }
         Shape::Numeric(m) => Body::Numeric(m),
         Shape::Temporal(d) => Body::Temporal(Some(d)),
-        Shape::Constant { family } => match (family, &p.moments, &p.temporal) {
-            (Family::Numeric, Some(m), _) => Body::Numeric(m),
-            (Family::Temporal, _, Some(q)) => Body::Temporal(q.distribution.as_ref()),
+        Shape::Constant => match (&p.moments, &p.temporal) {
+            (Some(m), _) => Body::Numeric(m),
+            (_, Some(q)) => Body::Temporal(q.distribution.as_ref()),
             _ => Body::Categorical,
         },
         Shape::TopShare(_) | Shape::Cardinality => Body::Categorical,
-    }
-}
-
-/// The hue family a card's header is tinted with.
-fn family_of(column: &ExplorerColumn<'_>) -> Family {
-    if column.profile.moments.is_some() {
-        Family::Numeric
-    } else if column.profile.temporal.is_some() {
-        Family::Temporal
-    } else {
-        Family::Text
     }
 }
 
@@ -590,11 +584,8 @@ fn draw_header(
     column: &ExplorerColumn<'_>,
     palette: &Palette,
 ) -> CardHeaderDrawn {
-    let wash = match family_of(column) {
-        Family::Numeric => palette.numeric_wash,
-        Family::Temporal => palette.temporal_wash,
-        Family::Text => palette.text_wash,
-    };
+    let inks = column.mark.inks(palette.mode);
+    let wash = inks.wash.unwrap_or(palette.neutral_header);
     painter.rect_filled(strip, 0.0, paint(wash));
     let p = column.profile;
     let types = match &column.leaf {
@@ -622,17 +613,15 @@ fn draw_header(
         )
     };
     let name = line(0.0);
-    let galley = text_ink::fit(
+    let mark = column.mark.paint(
         painter,
-        &column.heading,
-        name_font(),
-        name.width(),
-        paint(palette.primary),
-    );
-    painter.galley(
-        egui::pos2(name.left(), name.center().y - galley.size().y / 2.0),
-        galley,
-        paint(palette.primary),
+        name,
+        &MarkPaint::new(
+            name_font(),
+            control::ICON_XS,
+            MarkShape::Inline,
+            palette.mode,
+        ),
     );
     text_ink::row_ends(
         painter,
@@ -661,6 +650,7 @@ fn draw_header(
     );
     CardHeaderDrawn {
         rect: strip,
+        mark,
         name: column.heading.clone(),
         types,
         distinct,
@@ -1057,13 +1047,9 @@ fn draw_numeric(
                 &palette,
             )
         });
-    let bars = step_histogram(
-        &painter,
-        plot,
-        &counts,
-        palette.numeric_fill,
-        palette.numeric_stroke,
-    );
+    let bar_fill = ctx.column.mark.inks(ctx.input.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(ctx.column.mark.kind, ctx.input.mode);
+    let bars = step_histogram(&painter, plot, &counts, bar_fill, bar_stroke);
     let spans_zero = moments.min < 0.0 && moments.max > 0.0;
     let zero_line = spans_zero.then(|| mapper.x(plot, 0.0)).flatten();
     if let Some(x) = zero_line {
@@ -1079,12 +1065,20 @@ fn draw_numeric(
         egui::pos2(body.left(), plot.bottom() + STRIP_GAP),
         egui::vec2(body.width(), RUG_HEIGHT),
     );
-    let rug_ticks = draw_rug(&painter, rug, moments, &mapper, ctx.input.mode);
+    let rug_ticks = draw_rug(&painter, rug, moments, &mapper, ctx.input.mode, bar_fill);
     let ladder_row = egui::Rect::from_min_size(
         egui::pos2(body.left(), rug.bottom() + STRIP_GAP),
         egui::vec2(body.width(), LADDER_HEIGHT),
     );
-    let ladder = draw_ladder(&painter, ladder_row, plot, moments, &mapper, &palette);
+    let ladder = draw_ladder(
+        &painter,
+        ladder_row,
+        plot,
+        moments,
+        &mapper,
+        &palette,
+        ctx.column.mark.kind,
+    );
 
     let lines = receipt_lines(ctx.column.profile);
     let stats: Vec<(&'static str, String)> = NUMERIC_STATS
@@ -1321,6 +1315,7 @@ fn draw_rug(
     moments: &ColumnMoments,
     mapper: &Mapper<'_>,
     mode: crate::design::Mode,
+    base_colour: Rgba,
 ) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let columns = rug.width().floor().max(1.0) as usize;
@@ -1353,10 +1348,17 @@ fn draw_rug(
         let share = *n as f32 / peak;
         #[allow(clippy::cast_precision_loss)]
         let left = rug.left() + k as f32;
+        let alpha = frame.rug_alpha(share);
+        let ink = paint(Rgba::new(
+            base_colour.r,
+            base_colour.g,
+            base_colour.b,
+            alpha,
+        ));
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(left, rug.top()), egui::vec2(1.0, rug.height())),
             0.0,
-            frame.rug_ink(share),
+            ink,
         );
         ticks += 1;
     }
@@ -1372,7 +1374,10 @@ fn draw_ladder(
     moments: &ColumnMoments,
     mapper: &Mapper<'_>,
     palette: &Palette,
+    kind: Option<meridian_design::semantic::ColumnKind>,
 ) -> LadderDrawn {
+    let bar_fill = ColumnInks::of(kind, palette.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(kind, palette.mode);
     let x = |v: Option<f64>| v.and_then(|v| mapper.x(plot, v));
     let p5_x = x(moments.p5);
     let p25_x = x(moments.lower_quartile);
@@ -1391,11 +1396,11 @@ fn draw_ladder(
             egui::pos2(a.min(b), row.top() + 2.0),
             egui::pos2(a.max(b).max(a.min(b) + 1.0), row.bottom() - 2.0),
         );
-        painter.rect_filled(box_rect, 0.0, paint(palette.numeric_fill));
+        painter.rect_filled(box_rect, 0.0, paint(bar_fill));
         painter.rect_stroke(
             box_rect,
             0.0,
-            egui::Stroke::new(control::HAIRLINE, paint(palette.numeric_stroke)),
+            egui::Stroke::new(control::HAIRLINE, paint(bar_stroke)),
             egui::StrokeKind::Inside,
         );
     }
@@ -1521,14 +1526,10 @@ fn draw_temporal(
         let brushing = brush_plot(ui, plot, clip, column.name(), filter.refusal, true, drawn);
         take_brush(&brushing, column.name(), held.as_ref(), |_, _| None, drawn);
     }
+    let bar_fill = column.mark.inks(palette.mode).bar;
+    let bar_stroke = ColumnInks::bar_stroke(column.mark.kind, palette.mode);
     let bars = distribution.map_or_else(Vec::new, |d| {
-        step_histogram(
-            painter,
-            plot,
-            &d.bins,
-            palette.temporal_fill,
-            palette.temporal_stroke,
-        )
+        step_histogram(painter, plot, &d.bins, bar_fill, bar_stroke)
     });
     debug_assert!(bars.is_empty() || bars.len() == DISPLAY_BINS);
     let span = distribution.map_or_else(
@@ -1721,7 +1722,7 @@ fn draw_categories(
                 let fill = if sentinel {
                     palette.sentinel_fill
                 } else {
-                    palette.categorical_fill
+                    category_label_bar_fill(column.mark.kind, palette.mode)
                 };
                 painter.rect_filled(bar, 0.0, dim(fill));
             }

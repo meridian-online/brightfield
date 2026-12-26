@@ -116,6 +116,8 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 ## The column explorer's modules
 
+Shared column classification, inks, and inline/chip painting live in `crates/brightfield-shell/src/column_mark.rs` (`ColumnMark`, `ColumnInks`, `ColumnMarkIndex`), used by the grid, the Column Explorer, the chart shelf, SQL surfaces, and the grid filter line (`FootBandInput` in `grid_foot.rs`).
+
 `crates/brightfield-shell/src/column_explorer.rs` holds the explorer's module doc comment, `mod` declarations and `pub use` re-exports, `ExplorerColumn` and `explorer_columns`, `ColumnExplorerState`, `ExplorerInput`, `RebinState`, `ExplorerAction`, `ColumnExplorerDrawn`, the header strip (filter, sort words and the `Examples` switch), `listed` and `draw_column_explorer`. It paints over profiles and reads no database. The window's side is `window/explorer_rail.rs`, and the worker reads of a card's `log` or `symlog` bins are `explorer_rebin.rs` (`ExplorerRebins`, `RebinKey`, `RebinFrom`). What the cards filter by is `explorer_filter.rs` (`ExplorerFilterState`, `RangeFilter`, the quoting of a name and a value, and the condition a filter becomes), which reads no database either; the document's side of it is `app/explorer_filter.rs`, and the worker reads of the rows a filter keeps are `filter_profiles.rs` (`FilterProfiles`, `FilterAsk`, `FilterAnswer`). `docs/column-explorer.md` says what each draws.
 
 | Module | Holds |

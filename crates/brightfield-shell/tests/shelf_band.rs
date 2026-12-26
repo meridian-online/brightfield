@@ -693,45 +693,39 @@ fn colour_with_no_column_reads_add_a_column_and_with_one_reads_its_name() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn each_cell_is_tinted_in_its_channels_hue_at_the_design_systems_strength() {
+fn cells_sit_on_neutral_chrome_with_no_channel_tint() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode, WIDTH);
         let frame = stage.draw(&mut ShelfBand::new(map_channels()));
         let painted = fills(&frame);
-        let mut seen = Vec::new();
         for (channel, slot) in SLOTS {
-            let expected = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
+            let retired_tint = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
             let cell = frame.drawn.cells[channel.index()];
             assert!(
-                painted.contains(&(cell, expected)),
-                "{mode:?} {channel:?}: no fill of {expected:?} over {cell:?}"
+                !painted.contains(&(cell, retired_tint)),
+                "{mode:?} {channel:?}: retired channel tint {retired_tint:?} must not paint over {cell:?}"
             );
-            assert!(
-                !seen.contains(&expected),
-                "{mode:?}: two cells share a tint"
-            );
-            seen.push(expected);
         }
     }
 }
 
 #[test]
-fn the_open_cell_adds_a_bar_in_its_hue_along_its_foot_and_no_other_cell_does() {
+fn the_open_cell_adds_a_focus_bar_along_its_foot_and_no_other_cell_does() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode, WIDTH);
-        for (open, slot) in SLOTS {
+        let active_bar = paint(semantic(mode.is_dark()).tabs.active_bar);
+        for (open, _slot) in SLOTS {
             let mut band = ShelfBand::new(map_channels());
             band.activate(open);
             let frame = stage.draw(&mut band);
             let painted = fills(&frame);
 
-            // The hue at its own strength, which only the bar takes: the tint is
-            // the same hue at a fraction of it.
-            let hue = paint(categorical(mode, slot));
             let cell = frame.drawn.cells[open.index()];
             let bars: Vec<egui::Rect> = painted
                 .iter()
-                .filter(|(_, fill)| *fill == hue)
+                .filter(|(rect, fill)| {
+                    *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH)
+                })
                 .map(|(rect, _)| *rect)
                 .collect();
             assert_eq!(bars.len(), 1, "{mode:?} {open:?}: bars {bars:?}");
@@ -749,32 +743,16 @@ fn the_open_cell_adds_a_bar_in_its_hue_along_its_foot_and_no_other_cell_does() {
                 near(bar.height(), control::TAB_BAR_WIDTH),
                 "{mode:?} {open:?}: {bar:?}"
             );
-
-            // It adds to the tint and does not replace it.
-            let tint = paint(viz::chrome_tint(categorical(mode, slot), mode.is_dark()));
-            assert!(painted.contains(&(cell, tint)), "{mode:?} {open:?}");
-
-            // No other channel's hue is drawn at full strength.
-            for (other, other_slot) in SLOTS {
-                if other != open {
-                    let other_hue = paint(categorical(mode, other_slot));
-                    assert!(
-                        !painted.iter().any(|(_, fill)| *fill == other_hue),
-                        "{mode:?} {open:?} open: {other:?}'s hue is drawn as a bar"
-                    );
-                }
-            }
         }
 
-        // With no cell open there is no bar.
+        // With no cell open there is no active bar.
         let frame = stage.draw(&mut ShelfBand::new(map_channels()));
-        for (channel, slot) in SLOTS {
-            let hue = paint(categorical(mode, slot));
-            assert!(
-                !fills(&frame).iter().any(|(_, fill)| *fill == hue),
-                "{mode:?}: {channel:?}'s hue is drawn with no cell open"
-            );
-        }
+        assert!(
+            !fills(&frame).iter().any(|(rect, fill)| {
+                *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH)
+            }),
+            "{mode:?}: active bar drawn with no cell open"
+        );
     }
 }
 
@@ -1033,11 +1011,11 @@ fn a_click_on_a_cell_opens_it() {
         assert_eq!(released.drawn.clicked, Some(channel), "{channel:?}");
         assert_eq!(band.active(), Some(channel), "{channel:?}");
 
-        // The bar is under the cell that was clicked.
-        let hue = paint(categorical(Mode::Light, SLOTS[channel.index()].1));
+        // The bar is under the cell that was clicked, in the focus/tab ink.
+        let active_bar = paint(semantic(false).tabs.active_bar);
         let bar = fills(&released)
             .into_iter()
-            .find(|(_, fill)| *fill == hue)
+            .find(|(rect, fill)| *fill == active_bar && near(rect.height(), control::TAB_BAR_WIDTH))
             .map(|(rect, _)| rect)
             .expect("the open cell's bar");
         assert!(

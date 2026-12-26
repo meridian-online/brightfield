@@ -28,8 +28,8 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::legend::RING_GAP;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::Boot;
-use brightfield_workbench::channel::{hue, ShelfChannel};
 use brightfield_workbench::{chrome, PaneKey};
+use meridian_design::semantic;
 
 /// Device pixels per logical point.
 const SCALE: f32 = 1.0;
@@ -82,6 +82,9 @@ struct Seen {
     right: Option<egui::Rect>,
     /// The box the hero's pane draws the page in.
     hero_pane: Option<egui::Rect>,
+    /// The floating shelf card rect, when drawn (its focus border uses
+    /// `borders.focus` too and must not be mistaken for a legend ring).
+    card: Option<egui::Rect>,
     open: bool,
 }
 
@@ -225,6 +228,7 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
             }
             seen.right = doc.legend_rect;
             seen.hero_pane = doc.hero_pane;
+            seen.card = app.shelf_card_drawn().map(|c| c.rect);
             seen.open = doc.colour_list_open;
         },
     )
@@ -240,7 +244,16 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
 /// distance of 40 from the hue, which a one-point stroke on a fractional edge
 /// still lands inside and the legend's ramp and the plot's marks do not.
 fn hue_pixels(image: &image::RgbaImage, region: egui::Rect, mode: Mode) -> Option<egui::Rect> {
-    let c = chrome::colour(hue(ShelfChannel::Colour, mode));
+    hue_pixels_excluding(image, region, None, mode)
+}
+
+fn hue_pixels_excluding(
+    image: &image::RgbaImage,
+    region: egui::Rect,
+    exclude: Option<egui::Rect>,
+    mode: Mode,
+) -> Option<egui::Rect> {
+    let c = chrome::colour(semantic(mode.is_dark()).borders.focus);
     let near = |p: &image::Rgba<u8>| {
         [(p[0], c.r()), (p[1], c.g()), (p[2], c.b())]
             .iter()
@@ -250,8 +263,11 @@ fn hue_pixels(image: &image::RgbaImage, region: egui::Rect, mode: Mode) -> Optio
     for y in region.top().max(0.0) as u32..(region.bottom().max(0.0) as u32).min(image.height()) {
         for x in region.left().max(0.0) as u32..(region.right().max(0.0) as u32).min(image.width())
         {
+            let p = egui::pos2(x as f32, y as f32);
+            if exclude.is_some_and(|ex| ex.contains(p)) {
+                continue;
+            }
             if near(image.get_pixel(x, y)) {
-                let p = egui::pos2(x as f32, y as f32);
                 bounds = Some(bounds.map_or(egui::Rect::from_min_max(p, p), |b| {
                     b.union(egui::Rect::from_min_max(p, p))
                 }));
@@ -340,13 +356,14 @@ fn right_baseline(name: &str, mode: Mode) {
         pane.expand(0.5).contains_rect(band),
         "{name}: the band {band:?} leaves the hero's pane {pane:?}"
     );
-    // The ring is looked for round the band, past the data area: the block in
-    // the band is the legend, and the ring stands the gap off it.
+    // The ring is looked for round the band, past the data area and inside the
+    // hero's pane (not across the divider into the grid pane beside it): the
+    // block in the band is the legend, and the ring stands the gap off it.
     let region = band
         .expand(RING_GAP + 3.0)
         .intersect(egui::Rect::from_min_max(
-            egui::pos2(data.right(), 0.0),
-            egui::pos2(image.width() as f32, image.height() as f32),
+            egui::pos2(data.right(), pane.top()),
+            egui::pos2(pane.right() + 0.5, pane.bottom()),
         ));
     let ring = hue_pixels(&image, region, mode).expect("a ring stands round the legend");
     assert!(
@@ -378,29 +395,37 @@ fn the_ring_at_the_right_on_rows_dark_baseline() {
 }
 
 /// **With no legend there is nothing to ring**, though colour's list is open:
-/// no pixel of colour's hue stands where a ring would, beside or under the plot.
+/// no pixel of the focus ring's ink stands where a ring would, beside or under
+/// the plot inside the hero's pane.
 #[test]
 fn with_no_legend_no_ring_is_drawn() {
     let (image, seen) = capture("legend_ring_none_light", Mode::Light, Placement::None);
     assert!(seen.open, "colour's list is not open");
     let data = seen.data.expect("the hero has a data area");
-    let (w, h) = (image.width() as f32, image.height() as f32);
+    let pane = seen.hero_pane.expect("the canvas drew the hero's pane");
     let beside = egui::Rect::from_min_max(
         egui::pos2(data.right(), data.top()),
-        egui::pos2(w, data.bottom()),
+        egui::pos2(pane.right(), data.bottom()),
     );
     let under = egui::Rect::from_min_max(
         egui::pos2(data.left(), data.bottom()),
-        egui::pos2(data.right(), h),
+        egui::pos2(data.right(), pane.bottom()),
     );
-    assert_eq!(hue_pixels(&image, beside, Mode::Light), None);
-    // Under the plot are the axis' labels and the grid pane's chrome, none of
-    // them colour's hue.
-    assert_eq!(hue_pixels(&image, under, Mode::Light), None);
+    let exclude = seen.card.map(|r| r.expand(1.5));
+    assert_eq!(
+        hue_pixels_excluding(&image, beside, exclude, Mode::Light),
+        None
+    );
+    // Under the plot are the axis' labels, none of them in the focus ring's ink.
+    assert_eq!(
+        hue_pixels_excluding(&image, under, exclude, Mode::Light),
+        None
+    );
 }
 
 /// **With colour's list closed there is no ring**, though the legend is where it
-/// was: no pixel of colour's hue stands round the band under the plot.
+/// was: no pixel of the focus ring's ink stands in the ring margin outside the
+/// legend band under the plot.
 #[test]
 fn with_the_list_closed_no_ring_is_drawn() {
     let (image, seen) = capture(
@@ -411,8 +436,22 @@ fn with_the_list_closed_no_ring_is_drawn() {
     assert!(!seen.open, "colour's list is still open");
     let data = seen.data.expect("the hero has a data area");
     let band = seen.below.expect("the legend is still under the plot");
-    assert_eq!(
-        hue_pixels(&image, under_region(band, data, &image), Mode::Light),
-        None
+    let region = under_region(band, data, &image);
+    // Check the ring margin outside the legend ramp itself (the ramp carries
+    // blue steps of its own, whereas the ring stands RING_GAP outside `band`).
+    let top_margin = egui::Rect::from_min_max(
+        region.min,
+        egui::pos2(region.right(), (band.top() - 1.0).max(region.top())),
     );
+    let left_margin = egui::Rect::from_min_max(
+        region.min,
+        egui::pos2((band.left() - 1.0).max(region.left()), region.bottom()),
+    );
+    let right_margin = egui::Rect::from_min_max(
+        egui::pos2((band.right() + 1.0).min(region.right()), region.top()),
+        region.max,
+    );
+    assert_eq!(hue_pixels(&image, top_margin, Mode::Light), None);
+    assert_eq!(hue_pixels(&image, left_margin, Mode::Light), None);
+    assert_eq!(hue_pixels(&image, right_margin, Mode::Light), None);
 }

@@ -2,7 +2,7 @@
 
 use brightfield_render::past_ends::grouped as grouped_count;
 use brightfield_render::scale::{ramp_at, SequentialScheme};
-use brightfield_workbench::channel::{self, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use meridian_design::{control, semantic, spacing, typography};
 use meridian_egui::{icons, key_chip};
@@ -14,7 +14,8 @@ use super::settings::{
     CUSTOM_RANGE, FORMAT_FIELD_SAYS, FORMAT_ROW, OWN_PAIR, PIVOT_ROW, SCALE_ROW, SCHEME_ROW,
     STEPS_ROW,
 };
-use crate::column_header::{column_header_frame, draw_rug_in, GridDensity, RugDrawn};
+use crate::column_header::{column_header_frame, draw_rug_in_colour, GridDensity, RugDrawn};
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, MarkPaint, MarkShape};
 use crate::design::Mode;
 use crate::protocol::{caption, caption_font, ui_font};
 use crate::text_ink::{self, TwoEndedRow};
@@ -36,6 +37,8 @@ const TAB_SEPARATOR: &str = "\u{b7}";
 pub struct ListRowDrawn {
     /// The column's name.
     pub column: String,
+    /// The shared column mark painted on a column row (`None` on mark-list rows).
+    pub mark: Option<ColumnMarkDrawn>,
     /// What the row said at its trailing end. `None` on a row that drew a rug
     /// there instead.
     pub kind: Option<String>,
@@ -112,7 +115,7 @@ pub struct TabDrawn {
     pub tab: ListTab,
     /// Where the word's ink was laid out.
     pub word: egui::Rect,
-    /// The bar under the word, in the channel's hue, on the open tab alone.
+    /// The bar under the word, in the focus/tab ink, on the open tab alone.
     pub bar: Option<egui::Rect>,
 }
 
@@ -194,8 +197,8 @@ pub struct SchemeDrawn {
     pub ramp: egui::Rect,
     /// Where the scheme's name was laid out.
     pub name: egui::Rect,
-    /// The ring in colour's hue round the ramp, on the scheme the plot is drawn
-    /// in and on no other.
+    /// The focus ring (`borders.focus`) round the ramp, on the scheme the plot
+    /// is drawn in and on no other.
     pub ring: Option<egui::Rect>,
 }
 
@@ -465,8 +468,8 @@ impl ColumnList {
     /// (`a_click_on_each_word_of_the_strip_turns_the_list_to_it`).
     ///
     /// The Meridian theme has to be applied to `ui`'s context, for the key
-    /// chips' tokens and the faces. The row under the cursor wears a bar in the
-    /// channel's hue, [`control::ROW_BAR_WIDTH`] wide, and the foot prints `/`
+    /// chips' tokens and the faces. The row under the cursor wears a bar in
+    /// `rows.cursor_bar`, [`control::ROW_BAR_WIDTH`] wide, and the foot prints `/`
     /// while the rows have the keys and not while the query has them:
     /// `the_foot_prints_slash_while_the_rows_have_the_keys_and_not_while_the_query_has_them`.
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
@@ -606,7 +609,7 @@ impl ColumnList {
             );
             painter.galley(at, galley, muted);
         }
-        let hue = chrome::colour(channel::hue(self.channel, mode));
+        let cursor_bar_ink = chrome::colour(sem.rows.cursor_bar);
         // The grid head's compact band, whose rug a numeric row draws.
         let rug_frame = column_header_frame(GridDensity::Compact, mode);
         let mut rows = Vec::with_capacity(order.len());
@@ -650,7 +653,7 @@ impl ColumnList {
                     rect.left_top(),
                     egui::pos2(rect.left() + control::ROW_BAR_WIDTH, rect.bottom()),
                 );
-                painter.rect_filled(strip, 0.0, hue);
+                painter.rect_filled(strip, 0.0, cursor_bar_ink);
                 bar = Some(strip);
                 if self.scroll {
                     ui.scroll_to_rect(rect, None);
@@ -673,46 +676,64 @@ impl ColumnList {
                 egui::pos2(rect.left() + b.pad_x + spacing::SPACE_4, rect.top()),
                 egui::pos2(rect.right() - b.pad_x, rect.bottom()),
             );
+            let col_mark = self
+                .column_marks
+                .get(&column.name)
+                .cloned()
+                .unwrap_or_else(|| ColumnMark::from_storage(&column.name, &column.kind));
+            let mark_paint = MarkPaint::new(ui_font(), control::ICON_XS, MarkShape::Inline, mode);
             // A column the engine measured draws its spread where its type
-            // would stand, and the name is fitted to what the rug leaves. A
-            // column it did not measure draws its type, as the list did before
-            // it drew rugs.
-            let (name_rect, kind, kind_rect, rug) = if let Some(moments) = column.moments.as_ref() {
-                let rug_cell = egui::Rect::from_min_max(
-                    egui::pos2(content.right() - LIST_RUG_WIDTH, content.top()),
-                    content.right_bottom(),
-                );
-                let rug = draw_rug_in(&painter, rug_cell, moments, &rug_frame);
-                let room = rug_cell.left() - spacing::SPACE_3 - content.left();
-                let galley = text_ink::fit(&painter, &column.name, ui_font(), room, primary);
-                let at = egui::Rect::from_min_size(
-                    egui::pos2(content.left(), content.center().y - galley.size().y / 2.0),
-                    galley.size(),
-                );
-                painter.galley(at.min, galley, primary);
-                (at, None, None, Some(rug))
-            } else {
-                let ends = text_ink::row_ends(
-                    &painter,
-                    content,
-                    &TwoEndedRow {
-                        leading: &column.name,
-                        trailing: &column.kind,
-                        font: ui_font(),
-                        gap: spacing::SPACE_3,
-                        leading_ink: primary,
-                        trailing_ink: muted,
-                    },
-                );
-                (
-                    ends.leading,
-                    Some(column.kind.clone()),
-                    Some(ends.trailing),
-                    None,
-                )
-            };
+            // would stand, and the mark is fitted to what the rug leaves. A
+            // column it did not measure draws its type beside the mark.
+            let (mark_drawn, name_rect, kind, kind_rect, rug) =
+                if let Some(moments) = column.moments.as_ref() {
+                    let rug_cell = egui::Rect::from_min_max(
+                        egui::pos2(content.right() - LIST_RUG_WIDTH, content.top()),
+                        content.right_bottom(),
+                    );
+                    let rug = draw_rug_in_colour(
+                        &painter,
+                        rug_cell,
+                        moments,
+                        &rug_frame,
+                        col_mark.inks(mode).bar,
+                    );
+                    let room = (rug_cell.left() - spacing::SPACE_3 - content.left()).max(0.0);
+                    let slot =
+                        egui::Rect::from_min_size(content.min, egui::vec2(room, content.height()));
+                    let drawn_mark = col_mark.paint(&painter, slot, &mark_paint);
+                    let nr = drawn_mark.name_rect;
+                    (drawn_mark, nr, None, None, Some(rug))
+                } else {
+                    let kind_galley = text_ink::fit(
+                        &painter,
+                        &column.kind,
+                        ui_font(),
+                        (content.width() * 0.45).max(0.0),
+                        muted,
+                    );
+                    let kind_pos = egui::pos2(
+                        content.right() - kind_galley.size().x,
+                        content.center().y - kind_galley.size().y / 2.0,
+                    );
+                    let kind_rect = egui::Rect::from_min_size(kind_pos, kind_galley.size());
+                    let room = (kind_rect.left() - spacing::SPACE_3 - content.left()).max(0.0);
+                    let slot =
+                        egui::Rect::from_min_size(content.min, egui::vec2(room, content.height()));
+                    let drawn_mark = col_mark.paint(&painter, slot, &mark_paint);
+                    painter.galley(kind_pos, kind_galley, muted);
+                    let nr = drawn_mark.name_rect;
+                    (
+                        drawn_mark,
+                        nr,
+                        Some(column.kind.clone()),
+                        Some(kind_rect),
+                        None,
+                    )
+                };
             rows.push(ListRowDrawn {
                 column: column.name.clone(),
+                mark: Some(mark_drawn),
                 kind,
                 rect,
                 name_rect,
@@ -789,7 +810,7 @@ impl ColumnList {
             );
             painter.galley(at, galley, muted);
         }
-        let hue = chrome::colour(channel::hue(self.channel, mode));
+        let cursor_bar_ink = chrome::colour(sem.rows.cursor_bar);
         let mut rows = Vec::with_capacity(order.len());
         let mut divider = None;
         let mut clicked = None;
@@ -841,7 +862,7 @@ impl ColumnList {
                     rect.left_top(),
                     egui::pos2(rect.left() + control::ROW_BAR_WIDTH, rect.bottom()),
                 );
-                painter.rect_filled(strip, 0.0, hue);
+                painter.rect_filled(strip, 0.0, cursor_bar_ink);
                 bar = Some(strip);
                 if self.scroll {
                     ui.scroll_to_rect(rect, None);
@@ -895,6 +916,7 @@ impl ColumnList {
             };
             rows.push(ListRowDrawn {
                 column: wire.to_string(),
+                mark: None,
                 kind,
                 rect,
                 name_rect,
@@ -950,7 +972,7 @@ impl ColumnList {
     }
 
     /// The tab strip: *columns · settings · set N*, the open tab's word in the
-    /// text ink over a bar in the channel's hue, the others in a quieter ink,
+    /// text ink over a bar in `tabs.active_bar`, the others in a quieter ink,
     /// all over one rule. A click on a word turns the list to it, and the word
     /// under the pointer is in the text ink. The words take clicks and never the
     /// keyboard's focus, so the list keeps its keys after one. While a row's
@@ -970,7 +992,7 @@ impl ColumnList {
             ],
             egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
         );
-        let hue = chrome::colour(channel::hue(self.channel, mode));
+        let tab_bar_ink = chrome::colour(sem.tabs.active_bar);
         let primary = chrome::colour(sem.text.primary);
         let secondary = chrome::colour(sem.text.secondary);
         let muted = chrome::colour(sem.text.muted);
@@ -1076,7 +1098,7 @@ impl ColumnList {
                         strip.bottom(),
                     ),
                 );
-                clipped.rect_filled(bar, 0.0, hue);
+                clipped.rect_filled(bar, 0.0, tab_bar_ink);
                 bar
             });
             tabs.push(TabDrawn { tab, word, bar });
@@ -1103,8 +1125,8 @@ impl ColumnList {
     /// **On [`ListTab::Set`] the chart's set rows are grouped under their
     /// channels' names, the open channel's first**
     /// (`set_rows_are_grouped_under_channel_names_with_open_channel_first`),
-    /// each row rendered as it reads in its own channel's list and wearing its
-    /// channel's hue. With an empty set list, the view reads [`NOTHING_SET`]
+    /// each row rendered as it reads in its own channel's list and wearing
+    /// `rows.cursor_bar` under the cursor. With an empty set list, the view reads [`NOTHING_SET`]
     /// (`empty_chart_shows_set_0_and_nothing_set_on_this_chart`).
     ///
     /// **A row that does not apply to the axis is in muted ink throughout**, set
@@ -1242,7 +1264,8 @@ impl ColumnList {
                 prev_channel = Some(row_channel);
             }
             let row = &self.settings.rows(row_channel)[i];
-            let hue = chrome::colour(channel::hue(row_channel, mode));
+            let cursor_bar_ink = chrome::colour(sem.rows.cursor_bar);
+            let focus_ring_ink = chrome::colour(sem.borders.focus);
             let on = if is_set_tab {
                 self.set_row == Some((row_channel, i))
             } else {
@@ -1327,7 +1350,7 @@ impl ColumnList {
                     rect.left_top(),
                     egui::pos2(rect.left() + control::ROW_BAR_WIDTH, rect.bottom()),
                 );
-                painter.rect_filled(strip, 0.0, hue);
+                painter.rect_filled(strip, 0.0, cursor_bar_ink);
                 bar = Some(strip);
                 if self.scroll {
                     ui.scroll_to_rect(rect, None);
@@ -1440,7 +1463,7 @@ impl ColumnList {
                                 painter.rect_stroke(
                                     ring,
                                     0.0,
-                                    egui::Stroke::new(RING_WIDTH, hue),
+                                    egui::Stroke::new(RING_WIDTH, focus_ring_ink),
                                     egui::StrokeKind::Inside,
                                 );
                                 ring

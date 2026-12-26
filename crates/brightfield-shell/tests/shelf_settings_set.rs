@@ -20,7 +20,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::arrangement;
-use brightfield_workbench::channel::{hue, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use brightfield_workbench::PaneKey;
 use egui::epaint::{ClippedShape, Shape};
@@ -339,15 +339,17 @@ colorReverse: true
 }
 
 /// **When the open channel has nothing set, only channels with set values draw
-/// headings, and each row wears its own channel's hue under the cursor.**
+/// headings, and the cursor row wears `rows.cursor_bar`.**
 #[test]
-fn channels_without_set_values_are_omitted_and_each_row_wears_its_own_channels_hue() {
+fn channels_without_set_values_are_omitted_and_cursor_row_uses_cursor_bar_ink() {
     let attrs = "\
 yScale: log
 colorScheme: turbo
 ";
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode);
+        let cursor_bar_ink =
+            chrome::colour(meridian_design::semantic(mode.is_dark()).rows.cursor_bar);
         let mut list = list_with(ShelfChannel::X, attrs);
         list.feed_events(&tab());
         list.feed_events(&tab());
@@ -360,18 +362,18 @@ colorScheme: turbo
             [ShelfChannel::Y, ShelfChannel::Colour],
             "{mode:?}: x has no set rows so only y and colour appear"
         );
-        // Cursor starts on y's scale row and wears y's hue.
+        // Cursor starts on y's scale row and wears the neutral cursor bar ink.
         assert_eq!(list.setting_cursor_channel(), Some(ShelfChannel::Y));
         assert_eq!(list.setting_cursor().map(|r| r.name), Some(SCALE_ROW));
         let y_bar = first_frame.drawn.settings[0]
             .bar
             .expect("first row wears cursor bar");
         assert!(
-            fills(&first_frame).contains(&(y_bar, chrome::colour(hue(ShelfChannel::Y, mode)))),
-            "{mode:?}: y row's cursor bar wears y's hue"
+            fills(&first_frame).contains(&(y_bar, cursor_bar_ink)),
+            "{mode:?}: y row's cursor bar wears rows.cursor_bar"
         );
 
-        // Move down onto colour's scheme row: wears colour's hue.
+        // Move down onto colour's scheme row: wears the same cursor bar ink.
         list.feed_events(&typed(egui::Key::J, "j"));
         assert_eq!(list.setting_cursor_channel(), Some(ShelfChannel::Colour));
         assert_eq!(list.setting_cursor().map(|r| r.name), Some(SCHEME_ROW));
@@ -380,9 +382,8 @@ colorScheme: turbo
             .bar
             .expect("second row wears cursor bar");
         assert!(
-            fills(&second_frame)
-                .contains(&(c_bar, chrome::colour(hue(ShelfChannel::Colour, mode)))),
-            "{mode:?}: colour row's cursor bar wears colour's hue"
+            fills(&second_frame).contains(&(c_bar, cursor_bar_ink)),
+            "{mode:?}: colour row's cursor bar wears rows.cursor_bar"
         );
     }
 }

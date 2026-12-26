@@ -836,7 +836,19 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
     let empty_hidden = BTreeSet::new();
     let empty_shown = BTreeMap::new();
     let (columns, rows) = data_grid::tabulate(&res.page.batches, &empty_hidden, &empty_shown);
-    let facts: Vec<_> = res.profiles.iter().map(facts_of_column).collect();
+    let coord_pair = crate::dashboard::coordinate_pair(&res.profiles);
+    let facts: Vec<_> = res
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(idx, profile)| {
+            let mut f = facts_of_column(profile);
+            if coord_pair.is_some_and(|(lon, lat, _)| lon == idx || lat == idx) {
+                f.coordinate = true;
+            }
+            f
+        })
+        .collect();
     let band_facts = (!facts.is_empty()).then(|| ColumnBandFacts::new(&facts));
     let measure_value = (res.total_rows == 1)
         .then(|| {
@@ -852,6 +864,54 @@ fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
         band_facts,
         measure_value,
     }
+}
+
+/// Build the [`crate::column_mark::ColumnMarkIndex`] for the step SQL editor:
+/// starts from the step's introspected schema (`ws.tables`), overlays preview
+/// output columns (`preview_facts`, keeping cast/computed storage types), and
+/// enriches matching entries with FineType labels and coordinate-pair metadata
+/// from `doc_facts` when the storage kind matches (or populates from
+/// `doc_facts` when neither schema nor preview has landed yet).
+fn step_editor_column_marks(
+    schema: Option<&WarmSchema>,
+    preview_facts: Option<&ColumnBandFacts>,
+    doc_facts: &ColumnBandFacts,
+) -> crate::column_mark::ColumnMarkIndex {
+    let mut index = crate::column_mark::ColumnMarkIndex::new();
+    let mut storage_by_col: BTreeMap<String, Option<meridian_design::semantic::ColumnKind>> =
+        BTreeMap::new();
+    if let Some(ws) = schema {
+        for (_, cols) in &ws.tables {
+            for (name, ty) in cols {
+                let mark = crate::column_mark::ColumnMark::from_storage(name, ty);
+                storage_by_col.insert(name.to_ascii_lowercase(), mark.kind);
+                index.insert(mark);
+            }
+        }
+    }
+    if let Some(facts) = preview_facts {
+        for fact in facts.columns() {
+            let storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
+            storage_by_col.insert(fact.column.to_ascii_lowercase(), storage_kind);
+            index.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+        }
+    }
+    let has_step_columns = !index.is_empty();
+    for fact in doc_facts.columns() {
+        let key = fact.column.to_ascii_lowercase();
+        let doc_storage_kind = crate::column_mark::kind_for_storage(Some(&fact.storage));
+        let should_enrich = if has_step_columns {
+            storage_by_col
+                .get(&key)
+                .is_some_and(|existing| *existing == doc_storage_kind)
+        } else {
+            true
+        };
+        if should_enrich {
+            index.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+        }
+    }
+    index
 }
 
 fn preview_refusal_message(err: &PreviewRefusal) -> String {
@@ -2423,6 +2483,15 @@ impl MeridianApp {
             }
 
             if let Some(buf) = self.step_pane.buffers.get_mut(step) {
+                let preview_facts = self
+                    .step_pane
+                    .last_valid
+                    .as_ref()
+                    .filter(|p| p.step.as_str() == step)
+                    .and_then(|p| p.band_facts.as_ref());
+                let doc_facts = self.charts.doc.column_facts();
+                let col_marks =
+                    step_editor_column_marks(schema.as_ref(), preview_facts, doc_facts.as_ref());
                 let ed_state = self.step_pane.editor.entry(step.to_owned()).or_default();
                 let outcome = draw_step_sql_editor(
                     &mut top_ui,
@@ -2442,6 +2511,7 @@ impl MeridianApp {
                         schema: schema.as_ref(),
                         analysis: analysis.as_ref(),
                         completions_available: access == Access::Editable,
+                        column_marks: (!col_marks.is_empty()).then_some(&col_marks),
                     },
                 );
                 if outcome.run_requested {
@@ -3278,5 +3348,135 @@ mod tests {
             missing_upstream_message(&["seed".to_owned()]),
             format!("Run seed first ({key}) to preview this step.")
         );
+    }
+
+    #[test]
+    fn step_editor_column_marks_preserves_semantic_marks_and_isolates_tables() {
+        use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
+        use meridian_design::semantic::ColumnKind;
+
+        let schema = WarmSchema {
+            tables: vec![(
+                "events".to_owned(),
+                vec![
+                    ("city".to_owned(), "VARCHAR".to_owned()),
+                    ("recorded_on".to_owned(), "VARCHAR".to_owned()),
+                    ("latitude".to_owned(), "DOUBLE".to_owned()),
+                    ("longitude".to_owned(), "DOUBLE".to_owned()),
+                    ("casted_city".to_owned(), "VARCHAR".to_owned()),
+                ],
+            )],
+            functions: Vec::new(),
+        };
+
+        let make_profile = |name: &str, ty: &str, semantic: SemanticType| ColumnProfile {
+            name: name.to_owned(),
+            type_name: ty.to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 5,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic,
+            top: None,
+            moments: None,
+            temporal: None,
+            top_values: Vec::new(),
+            example: None,
+        };
+
+        // Plain preview profiles (no FineType labels) plus a cast column (`casted_city` -> INTEGER).
+        let preview_facts = ColumnBandFacts::new(&[
+            facts_of_column(&make_profile("city", "VARCHAR", SemanticType::NotAsked)),
+            facts_of_column(&make_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::NotAsked,
+            )),
+            facts_of_column(&make_profile("latitude", "DOUBLE", SemanticType::NotAsked)),
+            facts_of_column(&make_profile("longitude", "DOUBLE", SemanticType::NotAsked)),
+            facts_of_column(&make_profile(
+                "casted_city",
+                "INTEGER",
+                SemanticType::NotAsked,
+            )),
+        ]);
+
+        // Document facts with rich FineType labels, coordinate pair, plus an unrelated column.
+        let mut lat_doc = facts_of_column(&make_profile(
+            "latitude",
+            "DOUBLE",
+            SemanticType::Unlabelled,
+        ));
+        lat_doc.coordinate = true;
+        let mut lon_doc = facts_of_column(&make_profile(
+            "longitude",
+            "DOUBLE",
+            SemanticType::Unlabelled,
+        ));
+        lon_doc.coordinate = true;
+        let doc_facts = ColumnBandFacts::new(&[
+            facts_of_column(&make_profile(
+                "city",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.city".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&make_profile(
+                "recorded_on",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "datetime.date.iso".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            facts_of_column(&make_profile(
+                "casted_city",
+                "VARCHAR",
+                SemanticType::Labelled {
+                    label: "geography.location.city".to_owned(),
+                    confidence: 0.99,
+                    check: ValueCheck::NoConstraint,
+                },
+            )),
+            lat_doc,
+            lon_doc,
+            facts_of_column(&make_profile(
+                "unrelated_other_table_col",
+                "DOUBLE",
+                SemanticType::Unlabelled,
+            )),
+        ]);
+
+        let marks = step_editor_column_marks(Some(&schema), Some(&preview_facts), &doc_facts);
+        assert_eq!(
+            marks.get("city").expect("city").kind,
+            Some(ColumnKind::Place)
+        );
+        assert_eq!(marks.get("city").expect("city").glyph.name(), "map-pin");
+        assert_eq!(
+            marks.get("recorded_on").expect("recorded_on").kind,
+            Some(ColumnKind::DateTime)
+        );
+        assert_eq!(
+            marks.get("latitude").expect("latitude").kind,
+            Some(ColumnKind::Place)
+        );
+        assert_eq!(
+            marks.get("latitude").expect("latitude").glyph.name(),
+            "current-location"
+        );
+        // Cast column keeps its preview INTEGER storage kind (Number), not Place.
+        assert_eq!(
+            marks.get("casted_city").expect("casted_city").kind,
+            Some(ColumnKind::Number)
+        );
+        // Unrelated table column is not injected when the step has its own schema/preview.
+        assert!(marks.get("unrelated_other_table_col").is_none());
     }
 }

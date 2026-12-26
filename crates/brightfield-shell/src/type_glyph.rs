@@ -224,7 +224,7 @@ fn storage_fallback(storage: &str) -> Icon {
     }
     if matches!(
         b,
-        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" | "NVARCHAR" | "NCHAR"
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" | "NVARCHAR" | "NCHAR" | "UUID" | "ENUM"
     ) {
         return icons::LETTER_CASE;
     }
@@ -353,6 +353,14 @@ mod tests {
         assert_eq!(
             glyph_for(&SemanticType::Unlabelled, "BOOLEAN", None, false),
             Glyph::Icon(icons::TOGGLE_LEFT)
+        );
+        assert_eq!(
+            glyph_for(&SemanticType::Unlabelled, "UUID", None, false),
+            Glyph::Icon(icons::LETTER_CASE)
+        );
+        assert_eq!(
+            glyph_for(&SemanticType::Unlabelled, "ENUM", None, false),
+            Glyph::Icon(icons::LETTER_CASE)
         );
         assert_eq!(
             glyph_for(&SemanticType::Unlabelled, "BLOB", None, false),
