@@ -783,8 +783,8 @@ impl MeridianApp {
         if protocol.dir != was {
             let layout = self.layout.live_mut();
             layout.repoint(&was, &protocol.dir);
-            if let Some(canonical) = canonical.filter(|c| *c != was) {
-                layout.repoint(&canonical, &protocol.dir);
+            if let Some(canonical) = canonical.as_ref().filter(|c| **c != was) {
+                layout.repoint(canonical, &protocol.dir);
             }
             self.forget_door_listing();
         }
@@ -836,9 +836,20 @@ impl MeridianApp {
                 .body(format!("Close {name} and open it again to see it.")),
             );
         }
+        let was_abs = (protocol.dir != was)
+            .then(|| std::path::absolute(&was).unwrap_or_else(|_| was.clone()));
+        let moved_path = |path: &Path| {
+            was_abs
+                .as_deref()
+                .and_then(|old| {
+                    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                    crate::own_files::reroot_path(&abs, old, canonical.as_deref(), &protocol.dir)
+                })
+                .unwrap_or_else(|| path.to_path_buf())
+        };
         for path in &paths {
             self.telemetry_open_how = how;
-            self.record_telemetry_file_opened(path);
+            self.record_telemetry_file_opened(&moved_path(path));
         }
         self.note_first_file_opened();
         self.toasts.push(Toast::new(
