@@ -6,7 +6,7 @@
 //! publishing a case-insensitive `Predicate::Match` clause when non-empty and
 //! clearing the clause when empty.
 
-use brightfield_engine::Session;
+use brightfield_engine::{Session, TableSource};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Input, Spec, SpecValue};
 use brightfield_spec::vocab::InputKind;
@@ -33,7 +33,7 @@ pub struct PageSearchModel {
     /// Display label beside the text box.
     pub label: Option<String>,
     /// Optional `from:` table for autocomplete suggestions.
-    pub from: Option<String>,
+    pub from: Option<TableSource>,
     /// Optional `column:` in `from:` for autocomplete suggestions.
     pub column: Option<String>,
     /// Database column matched by emitted `Predicate::Match` (`field:` or `column:`).
@@ -91,7 +91,7 @@ impl PageSearchModel {
 
     /// Refresh autocomplete suggestions from DuckDB, honouring `filterBy`.
     pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
-        let (Some(from), Some(col)) = (self.from.as_deref(), self.column.as_deref()) else {
+        let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) else {
             return Ok(());
         };
         let dv = session

@@ -38,6 +38,8 @@ pub struct PageInputsState {
     pub tables: IndexMap<String, PageTableModel>,
     /// Per-table screen geometry recorded on the last frame (keyed by path).
     pub table_rects: IndexMap<String, table::TableDrawnRects>,
+    /// Per-search rendered suggestion rects on the last frame (keyed by path).
+    pub search_suggestion_rects: IndexMap<String, Vec<(String, egui::Rect)>>,
     /// Last frame's hovered row per table (for pointer-stillness gating).
     table_hover_seen: IndexMap<String, Option<usize>>,
     /// Horizontal scroll offset per table so sticky headers stay locked to body columns.
@@ -62,6 +64,7 @@ impl PageInputsState {
         self.searches.clear();
         self.tables.clear();
         self.table_rects.clear();
+        self.search_suggestion_rects.clear();
         self.table_hover_seen.clear();
         self.table_scroll_x.clear();
         self.rects.clear();
@@ -74,6 +77,7 @@ impl PageInputsState {
     pub fn begin_frame(&mut self) {
         self.rects.clear();
         self.table_rects.clear();
+        self.search_suggestion_rects.clear();
         self.dragging = false;
     }
 
@@ -272,11 +276,21 @@ pub(crate) fn draw_page_inputs(
             let outcome = search::draw_search(ui, screen_rect, clip, model, mode);
             let hit_rect = outcome.rect.intersect(clip);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
-                doc.page_inputs.rects.push((key, hit_rect));
+                doc.page_inputs.rects.push((key.clone(), hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));
                 let label = model.label.as_deref().unwrap_or("Search");
                 doc.controls
                     .push(chrome::NamedControl::labelled(hit_rect, label));
+            }
+            if let Some(popup_rect) = outcome.popup_rect {
+                doc.page_inputs
+                    .rects
+                    .push((format!("{key}/popup"), popup_rect));
+            }
+            if !outcome.suggestion_rects.is_empty() {
+                doc.page_inputs
+                    .search_suggestion_rects
+                    .insert(item.path.clone(), outcome.suggestion_rects);
             }
             if outcome.changed || model.has_pending() {
                 if let Some(action) = model.take_pending_action() {
@@ -305,8 +319,10 @@ pub(crate) fn draw_page_inputs(
                 if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
                     doc.page_inputs.rects.push((key, hit_rect));
                     doc.page_inputs.rects.push((item.path.clone(), hit_rect));
-                    doc.controls
-                        .push(chrome::NamedControl::labelled(hit_rect, &model.from));
+                    doc.controls.push(chrome::NamedControl::labelled(
+                        hit_rect,
+                        model.from.display_name(),
+                    ));
                 }
             }
             doc.page_inputs

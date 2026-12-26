@@ -10,6 +10,10 @@ use crate::design::Mode;
 pub(crate) struct SearchOutcome {
     /// Interactive rect of the text edit control.
     pub rect: egui::Rect,
+    /// Screen rect of the open autocomplete popup, if drawn this frame.
+    pub popup_rect: Option<egui::Rect>,
+    /// Screen rects of rendered autocomplete suggestion items `(label, rect)`.
+    pub suggestion_rects: Vec<(String, egui::Rect)>,
     /// `true` when the text changed this frame and a coalesced update is owed.
     pub changed: bool,
 }
@@ -25,6 +29,8 @@ pub(crate) fn draw_search(
     let sem = semantic(mode.is_dark());
     let text_colour = chrome::colour(sem.text.primary);
     let mut drawn_rect = rect;
+    let mut popup_rect = None;
+    let mut suggestion_rects = Vec::new();
     let mut changed = false;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -51,14 +57,19 @@ pub(crate) fn draw_search(
                 model.note_text(text);
                 changed = true;
             }
-            if has_text && ui.small_button("×").clicked() {
+            let clear_clicked = has_text && ui.small_button("×").clicked();
+            if clear_clicked {
                 model.note_text(String::new());
                 changed = true;
             }
 
-            // Show bounded autocomplete suggestions below the text box while
-            // focused when `from:` + `column:` populated suggestions.
-            let matches: Vec<String> = if resp.has_focus() && !model.suggestions.is_empty() {
+            // Show bounded autocomplete suggestions below the text box when
+            // `from:` + `column:` populated suggestions. Drive popup visibility
+            // via egui's popup memory rather than `resp.has_focus()` alone so
+            // pressing on a suggestion item (which drops TextEdit focus before
+            // release) keeps the popup alive long enough to register the click
+            // (`page_search_clicking_suggestion_populates_query_and_updates_selection`).
+            let matches: Vec<String> = if !model.suggestions.is_empty() {
                 model
                     .matching_suggestions(8)
                     .into_iter()
@@ -68,35 +79,61 @@ pub(crate) fn draw_search(
                 Vec::new()
             };
             let popup_id = ui.make_persistent_id(("page-search-suggestions", &model.path));
+            let pointer_pos = ui.ctx().pointer_latest_pos();
+            let pointer_in_popup = ui
+                .ctx()
+                .read_response(popup_id)
+                .is_some_and(|r| pointer_pos.is_some_and(|pos| r.rect.contains(pos)));
+            let pointer_in_edit = pointer_pos.is_some_and(|pos| resp.rect.contains(pos));
+            let clicked_outside =
+                ui.ctx().input(|i| i.pointer.any_click()) && !pointer_in_edit && !pointer_in_popup;
+            let set_open = if matches.is_empty() || clear_clicked {
+                Some(egui::SetOpenCommand::Bool(false))
+            } else if resp.gained_focus() || resp.changed() || resp.clicked() {
+                Some(egui::SetOpenCommand::Bool(true))
+            } else if (resp.lost_focus() && !pointer_in_popup) || clicked_outside {
+                Some(egui::SetOpenCommand::Bool(false))
+            } else {
+                None
+            };
             let mut picked: Option<String> = None;
-            egui::Popup::new(
+            let shown = egui::Popup::new(
                 popup_id,
                 ui.ctx().clone(),
                 egui::PopupAnchor::from(resp.rect),
                 ui.layer_id(),
             )
-            .open(!matches.is_empty())
+            .open_memory(set_open)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
             .width(edit_width)
             .show(|ui| {
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
                     .show(ui, |ui| {
                         for item in &matches {
-                            if ui.selectable_label(false, item).clicked() {
+                            let item_resp = ui.selectable_label(false, item);
+                            suggestion_rects.push((item.clone(), item_resp.rect));
+                            if item_resp.clicked() {
                                 picked = Some(item.clone());
                             }
                         }
                     });
             });
+            if let Some(inner) = shown {
+                popup_rect = Some(inner.response.rect);
+            }
             if let Some(choice) = picked {
                 model.note_text(choice);
                 changed = true;
+                egui::Popup::close_id(ui.ctx(), popup_id);
             }
         });
     });
 
     SearchOutcome {
         rect: drawn_rect,
+        popup_rect,
+        suggestion_rects,
         changed,
     }
 }

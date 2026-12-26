@@ -194,3 +194,149 @@ vconcat:
         );
     }
 }
+
+/// Clicking a rendered autocomplete suggestion keeps the popup alive across
+/// press-and-release, updates `model.query`, publishes the bound selection,
+/// narrows the plot, and closes the popup; clicking elsewhere dismisses an
+/// open popup without mutating the query.
+#[test]
+fn page_search_clicking_suggestion_populates_query_and_updates_selection() {
+    const SPEC: &str = r#"
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { name: "Michael Phelps", x: 1, y: 10 }
+    - { name: "Usain Bolt", x: 2, y: 20 }
+    - { name: "Katie Ledecky", x: 3, y: 30 }
+vconcat:
+  - input: search
+    label: Name
+    as: $q
+    from: t
+    column: name
+    type: contains
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: x
+        y: y
+    width: 400
+    height: 220
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    let search_path = "root/vconcat[0]";
+    let search_key = "root/vconcat[0]/input[search]";
+    let rect = app
+        .chart_doc()
+        .page_inputs
+        .rect_for(search_key)
+        .expect("search input drew on the page");
+    assert_eq!(mark_rows(&mut app, 0), 3);
+
+    // Focus the search box so the suggestion popup opens.
+    click(&mut app, &ctx, rect.center());
+    let suggestion_rect = app
+        .chart_doc()
+        .page_inputs
+        .search_suggestion_rects
+        .get(search_path)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|(label, _)| label == "Usain Bolt")
+                .map(|(_, r)| *r)
+        })
+        .expect("autocomplete suggestion 'Usain Bolt' rendered in open popup");
+
+    // Click the rendered suggestion item across press + release frames.
+    click(&mut app, &ctx, suggestion_rect.center());
+
+    assert_eq!(
+        app.chart_doc()
+            .page_inputs
+            .searches
+            .get(search_path)
+            .expect("search model")
+            .query,
+        "Usain Bolt",
+        "clicking a suggestion populates model.query"
+    );
+    assert_eq!(
+        mark_rows(&mut app, 0),
+        1,
+        "clicking a suggestion updates the bound selection and narrows the plot"
+    );
+    let held = app
+        .chart_doc()
+        .live_dashboard()
+        .unwrap()
+        .session()
+        .current_selections()
+        .get("q")
+        .expect("clause published on $q");
+    assert_eq!(
+        held[0].1.to_string(),
+        "contains(lower(\"name\"), lower('Usain Bolt'))"
+    );
+    assert!(
+        !app.chart_doc()
+            .page_inputs
+            .search_suggestion_rects
+            .contains_key(search_path),
+        "popup closes after picking a suggestion"
+    );
+
+    // Re-open the popup by clicking the search box, then dismiss it by clicking
+    // outside both the text edit and the popup.
+    let rect_after = app
+        .chart_doc()
+        .page_inputs
+        .rect_for(search_key)
+        .expect("search box after pick");
+    click(&mut app, &ctx, rect_after.center());
+    assert!(
+        app.chart_doc()
+            .page_inputs
+            .search_suggestion_rects
+            .contains_key(search_path),
+        "popup opens again on re-clicking search box (rect={rect:?}, rect_after={rect_after:?}, suggestions={:?}, matches={:?}, rects={:?})",
+        app.chart_doc()
+            .page_inputs
+            .searches
+            .get(search_path)
+            .map(|m| &m.suggestions),
+        app.chart_doc()
+            .page_inputs
+            .searches
+            .get(search_path)
+            .map(|m| m.matching_suggestions(8)),
+        app.chart_doc().page_inputs.rects,
+    );
+    click(
+        &mut app,
+        &ctx,
+        egui::pos2(rect_after.right() + 200.0, rect_after.center().y),
+    );
+    assert!(
+        !app.chart_doc()
+            .page_inputs
+            .search_suggestion_rects
+            .contains_key(search_path),
+        "clicking outside dismisses the suggestion popup"
+    );
+    assert_eq!(
+        app.chart_doc()
+            .page_inputs
+            .searches
+            .get(search_path)
+            .unwrap()
+            .query,
+        "Usain Bolt",
+        "dismissing by clicking outside preserves the query"
+    );
+}

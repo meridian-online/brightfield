@@ -8,7 +8,7 @@
 //! by `slider_range_honours_filter_by`), with a default `step` of
 //! `(max - min) / 500` (`slider_derives_range_and_one_five_hundredth_step_from_data`).
 
-use brightfield_engine::Session;
+use brightfield_engine::{Session, TableSource};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Input, ParamNode, Spec, SpecValue};
 use brightfield_spec::vocab::InputKind;
@@ -44,7 +44,7 @@ pub struct PageSliderModel {
     /// Display label beside the slider.
     pub label: Option<String>,
     /// Optional `from:` table for data-derived range.
-    pub from: Option<String>,
+    pub from: Option<TableSource>,
     /// Optional `column:` in `from:` whose min/max sets the range.
     pub column: Option<String>,
     /// Database column used in emitted selection predicates (`field:` or `column:`).
@@ -169,7 +169,7 @@ impl PageSliderModel {
     pub fn refresh(&mut self, session: &Session) -> Result<(), String> {
         let mut derived_from_data = false;
         if self.derives_range() {
-            if let (Some(from), Some(col)) = (self.from.as_deref(), self.column.as_deref()) {
+            if let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) {
                 if let Some((lo, hi)) = session
                     .column_min_max(from, col, self.filter_by.as_deref(), &self.contributor.0)
                     .map_err(|e| e.to_string())?

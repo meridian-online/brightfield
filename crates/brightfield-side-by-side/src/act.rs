@@ -73,18 +73,20 @@ pub fn interactions(
                 .plot
                 .and_then(|p| plots.get(p))
                 .and_then(|(_, marks)| table(dash, marks, action.interactor.is_some()))
+                .map(|t| quote(&t))
                 .or_else(|| {
                     action.input.and_then(|idx| {
                         let nodes = collect_input_nodes(dash.spec());
                         let (_, inp) = nodes.get(idx)?;
                         let from = resolve_from_source(inp)?;
-                        Some(dash.session().resolve_source_table(&from).to_string())
+                        Some(dash.session().format_table_source(&from).0)
                     })
                 })
                 .or_else(|| {
                     plots
                         .first()
                         .and_then(|(_, marks)| table(dash, marks, false))
+                        .map(|t| quote(&t))
                 });
             match source
                 .ok_or_else(|| "no table to count".to_string())
@@ -779,11 +781,8 @@ fn table(dash: &LiveDashboard, marks: &[usize], by_interactor: bool) -> Option<S
     }
 }
 
-fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<u64, String> {
-    let sql = format!(
-        "SELECT count(*) AS n FROM {} WHERE {predicate}",
-        quote(table)
-    );
+fn count(dash: &LiveDashboard, table_sql: &str, predicate: &SqlPredicate) -> Result<u64, String> {
+    let sql = format!("SELECT count(*) AS n FROM {table_sql} WHERE {predicate}");
     let batches = dash
         .region_reader()?
         .query(&sql)

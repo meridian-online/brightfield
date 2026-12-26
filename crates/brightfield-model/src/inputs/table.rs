@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use brightfield_engine::{Session, TableInputQuery, TableInputRow};
+use brightfield_engine::{Session, TableInputQuery, TableInputRow, TableSource};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Input, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::InputKind;
@@ -64,8 +64,8 @@ pub struct PageTableModel {
     pub path: String,
     /// Unique contributor path (`{path}/input[table]`).
     pub contributor: ComponentPath,
-    /// Source table name (`from:`).
-    pub from: String,
+    /// Source table reference (`from:`).
+    pub from: TableSource,
     /// Optional target selection (`as:`).
     pub target: Option<InputTarget>,
     /// Optional `filterBy:` selection name.
@@ -207,7 +207,7 @@ impl PageTableModel {
     pub fn reload(&mut self, session: &Session) -> Result<(), String> {
         let page = session
             .table_input_page(&TableInputQuery {
-                source_name: &self.from,
+                source: &self.from,
                 columns: self.declared_columns.as_deref(),
                 filter_by: self.filter_by.as_deref(),
                 self_source: &self.contributor.0,
@@ -272,7 +272,7 @@ impl PageTableModel {
         }
         let page = session
             .table_input_page(&TableInputQuery {
-                source_name: &self.from,
+                source: &self.from,
                 columns: self.declared_columns.as_deref(),
                 filter_by: self.filter_by.as_deref(),
                 self_source: &self.contributor.0,

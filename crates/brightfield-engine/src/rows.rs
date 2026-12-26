@@ -18,11 +18,51 @@ use super::{
     ordered_window_sql, serialized_sql, stored_order_window_sql, unordered_window_sql, Session,
 };
 
+/// Table reference for an input-widget query: either a single table name (which
+/// may contain a literal dot or start with `$` to resolve via a parameter) or a
+/// schema-qualified path such as `["my_schema", "my_table"]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableSource {
+    /// Plain table name or `$param` reference, quoted as one identifier.
+    Plain(String),
+    /// Schema/catalog-qualified path, with each segment quoted separately and
+    /// joined by `.`.
+    Qualified(Vec<String>),
+}
+
+impl TableSource {
+    /// Construct a plain (single-identifier or `$param`) table source.
+    #[must_use]
+    pub fn plain(name: impl Into<String>) -> Self {
+        Self::Plain(name.into())
+    }
+
+    /// Construct a schema-qualified table source from path segments. A
+    /// single-segment path becomes [`Self::Plain`].
+    #[must_use]
+    pub fn qualified(parts: Vec<String>) -> Option<Self> {
+        match parts.len() {
+            0 => None,
+            1 => parts.into_iter().next().map(Self::Plain),
+            _ => Some(Self::Qualified(parts)),
+        }
+    }
+
+    /// Human-readable table label for logs, errors, and accessibility names.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Plain(name) => name.clone(),
+            Self::Qualified(parts) => parts.join("."),
+        }
+    }
+}
+
 /// Parameters for [`Session::table_input_page`].
 #[derive(Debug, Clone, Copy)]
 pub struct TableInputQuery<'a> {
-    /// Table name or `$param` reference from `from:`.
-    pub source_name: &'a str,
+    /// Table reference from `from:` (plain name, `$param`, or schema-qualified).
+    pub source: &'a TableSource,
     /// Optional explicit column projection (`None` = `SELECT *`).
     pub columns: Option<&'a [String]>,
     /// Optional `filterBy:` selection name.
@@ -1432,25 +1472,49 @@ impl Session {
         table_named(from, |name| self.current_params().get(name))
     }
 
-    /// Read the distinct values of `column` in `source_name`, optionally
-    /// filtered by `filter_by` (sparing `self_source` under crossfilter) and
-    /// unnesting list columns when `unnest` is true.
+    /// Format a [`TableSource`] into `(sql_from_clause, display_name)`. Plain
+    /// names resolve `$param` references and stay quoted as one identifier
+    /// (preserving literal dots in table names); qualified paths quote each
+    /// segment separately as `"schema"."table"`.
+    #[must_use]
+    pub fn format_table_source(&self, source: &TableSource) -> (String, String) {
+        match source {
+            TableSource::Plain(name) => {
+                let resolved = self.resolve_source_table(name);
+                (
+                    format!("\"{}\"", escape_ident(resolved)),
+                    resolved.to_string(),
+                )
+            }
+            TableSource::Qualified(parts) => {
+                let quoted = parts
+                    .iter()
+                    .map(|p| format!("\"{}\"", escape_ident(p)))
+                    .collect::<Vec<_>>()
+                    .join(".");
+                (quoted, parts.join("."))
+            }
+        }
+    }
+
+    /// Read the distinct values of `column` in `source`, optionally filtered by
+    /// `filter_by` (sparing `self_source` under crossfilter) and unnesting list
+    /// columns when `unnest` is true.
     pub fn distinct_values_filtered(
         &self,
-        source_name: &str,
+        source: &TableSource,
         column: &str,
         filter_by: Option<&str>,
         self_source: &str,
         cap: usize,
         unnest: bool,
     ) -> Result<DistinctValues, EngineError> {
-        let resolved_source = self.resolve_source_table(source_name);
+        let (src_sql, resolved_source) = self.format_table_source(source);
         let fail = |reason: String| EngineError::DistinctFailed {
-            source_name: resolved_source.to_string(),
+            source_name: resolved_source.clone(),
             column: column.to_string(),
             reason,
         };
-        let src = escape_ident(resolved_source);
         let col = escape_ident(column);
         let filter_sql = self.compiled_filter_sql(filter_by, self_source);
         let limit = cap.saturating_add(1);
@@ -1458,24 +1522,24 @@ impl Session {
             match filter_sql {
                 Some(ref where_clause) => format!(
                     "SELECT DISTINCT __bf_val AS value FROM \
-                     (SELECT unnest(\"{col}\") AS __bf_val FROM \"{src}\" WHERE ({where_clause})) \
+                     (SELECT unnest(\"{col}\") AS __bf_val FROM {src_sql} WHERE ({where_clause})) \
                      WHERE __bf_val IS NOT NULL ORDER BY value LIMIT {limit}"
                 ),
                 None => format!(
                     "SELECT DISTINCT __bf_val AS value FROM \
-                     (SELECT unnest(\"{col}\") AS __bf_val FROM \"{src}\") \
+                     (SELECT unnest(\"{col}\") AS __bf_val FROM {src_sql}) \
                      WHERE __bf_val IS NOT NULL ORDER BY value LIMIT {limit}"
                 ),
             }
         } else {
             match filter_sql {
                 Some(ref where_clause) => format!(
-                    "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
+                    "SELECT DISTINCT \"{col}\" AS value FROM {src_sql} \
                      WHERE \"{col}\" IS NOT NULL AND ({where_clause}) \
                      ORDER BY value LIMIT {limit}"
                 ),
                 None => format!(
-                    "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
+                    "SELECT DISTINCT \"{col}\" AS value FROM {src_sql} \
                      WHERE \"{col}\" IS NOT NULL ORDER BY value LIMIT {limit}"
                 ),
             }
@@ -1505,36 +1569,35 @@ impl Session {
         Ok(DistinctValues { values, truncated })
     }
 
-    /// Read the numeric `(min, max)` of `column` in `source_name`, optionally
+    /// Read the numeric `(min, max)` of `column` in `source`, optionally
     /// filtered by `filter_by` (sparing `self_source` under crossfilter).
     /// Returns `Ok(None)` when the filtered column has no non-null values.
     pub fn column_min_max(
         &self,
-        source_name: &str,
+        source: &TableSource,
         column: &str,
         filter_by: Option<&str>,
         self_source: &str,
     ) -> Result<Option<(f64, f64)>, EngineError> {
         use duckdb::arrow::array::{Array, Float64Array};
-        let resolved_source = self.resolve_source_table(source_name);
-        let src = escape_ident(resolved_source);
+        let (src_sql, resolved_source) = self.format_table_source(source);
         let col = escape_ident(column);
         let sql = match self.compiled_filter_sql(filter_by, self_source) {
             Some(ref where_clause) => format!(
                 "SELECT CAST(MIN(\"{col}\") AS DOUBLE) AS lo, \
                  CAST(MAX(\"{col}\") AS DOUBLE) AS hi \
-                 FROM \"{src}\" WHERE ({where_clause})"
+                 FROM {src_sql} WHERE ({where_clause})"
             ),
             None => format!(
                 "SELECT CAST(MIN(\"{col}\") AS DOUBLE) AS lo, \
                  CAST(MAX(\"{col}\") AS DOUBLE) AS hi \
-                 FROM \"{src}\""
+                 FROM {src_sql}"
             ),
         };
         let batches = self
             .query_arrow_raw(&sql)
             .map_err(|e| EngineError::DistinctFailed {
-                source_name: resolved_source.to_string(),
+                source_name: resolved_source,
                 column: column.to_string(),
                 reason: e.to_string(),
             })?;
@@ -1566,7 +1629,7 @@ impl Session {
     ) -> Result<TableInputPage, EngineError> {
         use duckdb::arrow::array::Int64Array;
         let TableInputQuery {
-            source_name,
+            source,
             columns,
             filter_by,
             self_source,
@@ -1574,16 +1637,15 @@ impl Session {
             offset,
             limit,
         } = *query;
-        let resolved_source = self.resolve_source_table(source_name);
+        let (src_sql, resolved_source) = self.format_table_source(source);
         let fail = |reason: String| EngineError::DistinctFailed {
-            source_name: resolved_source.to_string(),
+            source_name: resolved_source.clone(),
             column: columns
                 .and_then(|c| c.first())
                 .cloned()
                 .unwrap_or_else(|| "*".to_string()),
             reason,
         };
-        let src = escape_ident(resolved_source);
         let filter_sql = self.compiled_filter_sql(filter_by, self_source);
         let where_frag = match filter_sql {
             Some(ref pred) => format!(" WHERE ({pred})"),
@@ -1591,7 +1653,7 @@ impl Session {
         };
 
         // 1. Filtered total row count.
-        let count_sql = format!("SELECT CAST(count(*) AS BIGINT) FROM \"{src}\"{where_frag}");
+        let count_sql = format!("SELECT CAST(count(*) AS BIGINT) FROM {src_sql}{where_frag}");
         let count_batches = self
             .query_arrow_raw(&count_sql)
             .map_err(|e| fail(e.to_string()))?;
@@ -1618,40 +1680,29 @@ impl Session {
             None => String::new(),
         };
         let data_sql = format!(
-            "SELECT {projection} FROM \"{src}\"{where_frag}{order_frag} LIMIT {limit} OFFSET {offset}"
+            "SELECT {projection} FROM {src_sql}{where_frag}{order_frag} LIMIT {limit} OFFSET {offset}"
         );
-        let batches = self
-            .query_arrow_raw(&data_sql)
+        // Read the Arrow schema from the prepared statement before collecting
+        // batches so zero-row filtered results still report column names and
+        // numeric types (verified by `table_input_page_preserves_schema_when_filtered_empty`).
+        self.record_scan(&data_sql);
+        let mut stmt = self
+            .conn
+            .prepare(&data_sql)
             .map_err(|e| fail(e.to_string()))?;
-
-        // Extract schema from the first batch, or fall back to a LIMIT 0 probe
-        // when the filtered table is empty so headers still render.
-        let schema_batch = if let Some(first) = batches.first() {
-            Some(first.schema())
-        } else {
-            let probe_sql = format!("SELECT {projection} FROM \"{src}\" LIMIT 0");
-            self.query_arrow_raw(&probe_sql)
-                .ok()
-                .and_then(|bs| bs.first().map(RecordBatch::schema))
-        };
-        let cols_meta: Vec<TableInputColumn> = match schema_batch {
-            Some(schema) => schema
-                .fields()
-                .iter()
-                .map(|f| TableInputColumn {
-                    name: f.name().clone(),
-                    is_numeric: is_numeric_arrow_type(f.data_type()),
-                })
-                .collect(),
-            None => columns
-                .unwrap_or(&[])
-                .iter()
-                .map(|name| TableInputColumn {
-                    name: name.clone(),
-                    is_numeric: false,
-                })
-                .collect(),
-        };
+        let arrow = stmt
+            .query_arrow(duckdb::params![])
+            .map_err(|e| fail(e.to_string()))?;
+        let schema = arrow.get_schema();
+        let batches: Vec<RecordBatch> = arrow.collect();
+        let cols_meta: Vec<TableInputColumn> = schema
+            .fields()
+            .iter()
+            .map(|f| TableInputColumn {
+                name: f.name().clone(),
+                is_numeric: is_numeric_arrow_type(f.data_type()),
+            })
+            .collect();
 
         let mut rows = Vec::new();
         for batch in &batches {
@@ -1697,7 +1748,14 @@ impl Session {
         column: &str,
         cap: usize,
     ) -> Result<DistinctValues, EngineError> {
-        self.distinct_values_filtered(source_name, column, None, "", cap, false)
+        self.distinct_values_filtered(
+            &TableSource::plain(source_name),
+            column,
+            None,
+            "",
+            cap,
+            false,
+        )
     }
 }
 
@@ -1994,5 +2052,131 @@ plot:
         let missing_read = session.nearest_row(2, &probe).expect("missing nearest");
         assert_eq!(missing_read.rows, 0);
         assert!(missing_read.cells.is_empty());
+    }
+
+    #[test]
+    fn table_input_page_preserves_schema_when_filtered_empty() {
+        let yaml = "\
+params:
+  pick: { select: intersect }
+data:
+  t:
+    - { name: Alice, score: 10, ratio: 1.5 }
+    - { name: Bob, score: 20, ratio: 2.5 }
+vconcat:
+  - input: table
+    from: t
+    filterBy: $pick
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("session")
+            .session;
+        session.propagate_selection(
+            "pick",
+            brightfield_spec::analysis::ComponentPath("root/other".to_string()),
+            Predicate::Point {
+                column: "\"name\"".to_string(),
+                values: vec![ScalarValue::Text("Nobody".to_string())],
+                meta: None,
+            },
+        );
+        let page = session
+            .table_input_page(&TableInputQuery {
+                source: &TableSource::plain("t"),
+                columns: None,
+                filter_by: Some("pick"),
+                self_source: "root/vconcat[0]/input[table]",
+                sort: None,
+                offset: 0,
+                limit: 50,
+            })
+            .expect("empty filtered page");
+        assert_eq!(page.total_rows, 0);
+        assert!(page.rows.is_empty());
+        assert_eq!(
+            page.columns,
+            vec![
+                TableInputColumn {
+                    name: "name".to_string(),
+                    is_numeric: false,
+                },
+                TableInputColumn {
+                    name: "score".to_string(),
+                    is_numeric: true,
+                },
+                TableInputColumn {
+                    name: "ratio".to_string(),
+                    is_numeric: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn schema_qualified_and_dotted_table_sources_query_cleanly() {
+        let session = distinct_fixture_session();
+        session
+            .conn
+            .execute_batch(
+                "CREATE SCHEMA sales; \
+                 CREATE TABLE sales.orders (region VARCHAR, amount DOUBLE); \
+                 INSERT INTO sales.orders VALUES ('east', 10.0), ('west', 40.0); \
+                 CREATE TABLE \"my.dotted\" (label VARCHAR, score DOUBLE); \
+                 INSERT INTO \"my.dotted\" VALUES ('alpha', 5.0), ('beta', 15.0);",
+            )
+            .expect("create schema-qualified and dotted tables");
+
+        let qualified =
+            TableSource::qualified(vec!["sales".to_string(), "orders".to_string()]).unwrap();
+        let dv = session
+            .distinct_values_filtered(&qualified, "region", None, "", 50, false)
+            .expect("qualified distinct");
+        assert_eq!(
+            dv.values,
+            vec![
+                SpecValue::String("east".to_string()),
+                SpecValue::String("west".to_string()),
+            ]
+        );
+        assert_eq!(
+            session
+                .column_min_max(&qualified, "amount", None, "")
+                .expect("qualified min/max"),
+            Some((10.0, 40.0))
+        );
+        let q_page = session
+            .table_input_page(&TableInputQuery {
+                source: &qualified,
+                columns: None,
+                filter_by: None,
+                self_source: "",
+                sort: None,
+                offset: 0,
+                limit: 10,
+            })
+            .expect("qualified table page");
+        assert_eq!(q_page.total_rows, 2);
+        assert_eq!(q_page.columns.len(), 2);
+
+        // Single-string table name with a literal dot stays quoted as one identifier.
+        let dotted = TableSource::plain("my.dotted");
+        let dv_dot = session
+            .distinct_values_filtered(&dotted, "label", None, "", 50, false)
+            .expect("dotted distinct");
+        assert_eq!(
+            dv_dot.values,
+            vec![
+                SpecValue::String("alpha".to_string()),
+                SpecValue::String("beta".to_string()),
+            ]
+        );
+        assert_eq!(
+            session
+                .column_min_max(&dotted, "score", None, "")
+                .expect("dotted min/max"),
+            Some((5.0, 15.0))
+        );
     }
 }

@@ -8,7 +8,7 @@
 //! `filterBy`, and re-query when `filterBy` changes
 //! (`menu_honours_filter_by_and_re_queries_when_it_changes`).
 
-use brightfield_engine::Session;
+use brightfield_engine::{Session, TableSource};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Input, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::InputKind;
@@ -48,7 +48,7 @@ pub struct PageMenuModel {
     /// Display label beside the control.
     pub label: Option<String>,
     /// Optional `from:` source table for data-derived options.
-    pub from: Option<String>,
+    pub from: Option<TableSource>,
     /// Optional `column:` in `from:` whose distinct values populate options.
     pub column: Option<String>,
     /// Database column used in emitted selection predicates (`field:` or `column:`).
@@ -178,7 +178,7 @@ impl PageMenuModel {
         };
 
         if self.derived {
-            let (Some(from), Some(col)) = (self.from.as_deref(), self.column.as_deref()) else {
+            let (Some(from), Some(col)) = (self.from.as_ref(), self.column.as_deref()) else {
                 return Ok(None);
             };
             let dv = session

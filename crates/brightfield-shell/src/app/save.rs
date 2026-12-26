@@ -728,7 +728,7 @@ impl ChartDoc {
             };
         match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
-                let shown_live = self.live.replace(live);
+                let shown_live = self.replace_live(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
                 // moved, not the version drawn before this one.
@@ -904,5 +904,88 @@ mod tests {
             version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
         assert!(spec.data.contains_key("prices"), "the table has no rows");
         assert!(named.is_empty());
+    }
+
+    /// Swapping the live session via `show_version` and restoring it via
+    /// `return_to_now` clears cached `page_inputs` so the incoming spec's
+    /// inputs (including newly added ones and seeded menu values) rebuild.
+    #[test]
+    fn show_version_and_return_to_now_rebuild_page_inputs() {
+        const NOW_SPEC: &str = "\
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { grp: A, x: 1, y: 10 }
+    - { grp: B, x: 2, y: 20 }
+vconcat:
+  - input: menu
+    as: $f
+    from: t
+    column: grp
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $f }
+        x: x
+        y: y
+    width: 300
+    height: 180
+";
+        const VERSION_SPEC: &str = "\
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { grp: A, x: 1, y: 10 }
+    - { grp: B, x: 2, y: 20 }
+vconcat:
+  - input: search
+    as: $f
+    from: t
+    column: grp
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $f }
+        x: x
+        y: y
+    width: 300
+    height: 180
+";
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(NOW_SPEC, None).expect("initial live");
+        let composed = live.present().expect("initial present");
+        let mut doc = super::ChartDoc::empty();
+        doc.open(composed);
+        doc.attach_live(live);
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert_eq!(doc.page_inputs.menus.len(), 1);
+        assert!(doc.page_inputs.searches.is_empty());
+
+        let shown = doc.show_version(
+            "v1",
+            std::time::SystemTime::UNIX_EPOCH,
+            brightfield_protocol::chart_history::HistoryKind::Save,
+            VERSION_SPEC,
+        );
+        assert!(shown, "version loads");
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert!(
+            doc.page_inputs.menus.is_empty(),
+            "old menu cleared on version swap"
+        );
+        assert_eq!(
+            doc.page_inputs.searches.len(),
+            1,
+            "incoming version's search input built"
+        );
+
+        assert!(doc.return_to_now(), "returns to original live session");
+        crate::inputs::sync_page_inputs(&mut doc);
+        assert_eq!(
+            doc.page_inputs.menus.len(),
+            1,
+            "original menu rebuilt on return_to_now"
+        );
+        assert!(doc.page_inputs.searches.is_empty());
     }
 }

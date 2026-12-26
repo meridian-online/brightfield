@@ -1423,6 +1423,7 @@ impl ChartDoc {
             path,
             text_saved: false,
         });
+        self.page_inputs.clear();
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -1592,10 +1593,17 @@ impl ChartDoc {
         }
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
-        self.page_inputs.clear();
-        // Register any non-grid selection clauses seeded on load (such as a
-        // menu declaring an initial `value:`) so `selection_active()` and
-        // `clear_selection()` see and retract them.
+        self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
+        let _ = self.replace_live(live);
+    }
+
+    /// Register non-grid selection clauses currently held by the live session
+    /// (such as a menu declaring an initial `value:`) so `selection_active()`
+    /// and `clear_selection()` track and retract them.
+    pub(super) fn register_seeded_selections(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
         for (name, entries) in live.session().current_selections() {
             for (contributor, _) in entries {
                 if contributor.0 != crate::app::GRID_CONTRIBUTOR {
@@ -1606,8 +1614,27 @@ impl ChartDoc {
                 }
             }
         }
-        self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
+    }
+
+    /// Install a new live session, clearing cached page-input widgets so the
+    /// next frame rebuilds them for the incoming spec, and register seeded
+    /// non-grid selections held on the incoming session.
+    pub(super) fn replace_live(&mut self, live: LiveDashboard) -> Option<LiveDashboard> {
+        self.page_inputs.clear();
+        let previous = self.live.replace(live);
+        self.register_seeded_selections();
+        previous
+    }
+
+    /// Install a rebuilt `(live, composed)` pair, resetting prior gestures and
+    /// cached page-input widgets while keeping selections seeded on load by
+    /// the rebuilt session.
+    pub(super) fn install_rebuilt_live(&mut self, live: LiveDashboard, composed: Composed) {
+        self.page_inputs.clear();
         self.live = Some(live);
+        self.composed = composed;
+        self.forget_gestures();
+        self.register_seeded_selections();
     }
 
     /// Take the live dashboard out of this document so it can be parked back in

@@ -5,6 +5,7 @@
 //! parsing, DuckDB refresh logic, and clause/param action emission — no UI
 //! framework types. The windowed shell draws them on the page from these models.
 
+use brightfield_engine::TableSource;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Input, ParamNode, ParamRef, Spec, SpecValue, ValueOrParamRef};
 use brightfield_sql::ir::{Predicate, ScalarValue};
@@ -84,29 +85,25 @@ pub(crate) fn number_option(input: &Input, key: &str) -> Option<f64> {
     }
 }
 
-/// Resolve the `from:` data source name of an input node, handling plain table
+/// Resolve the `from:` data source of an input node, handling plain table
 /// names, `$param` references, and schema-qualified `[schema, table]` arrays.
 #[must_use]
-pub fn resolve_from_source(input: &Input) -> Option<String> {
+pub fn resolve_from_source(input: &Input) -> Option<TableSource> {
     if let Some(ref src) = input.from_source {
-        return Some(src.clone());
+        return Some(TableSource::plain(src.clone()));
     }
     match input.options.get("from") {
-        Some(ValueOrParamRef::Param(p)) => Some(format!("${}", p.0)),
-        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(s.clone()),
+        Some(ValueOrParamRef::Param(p)) => Some(TableSource::plain(format!("${}", p.0))),
+        Some(ValueOrParamRef::Value(SpecValue::String(s))) => Some(TableSource::plain(s.clone())),
         Some(ValueOrParamRef::Value(SpecValue::Array(parts))) => {
-            let names: Vec<&str> = parts
+            let names: Vec<String> = parts
                 .iter()
                 .filter_map(|v| match v {
-                    SpecValue::String(s) => Some(s.as_str()),
+                    SpecValue::String(s) => Some(s.clone()),
                     _ => None,
                 })
                 .collect();
-            if names.is_empty() {
-                None
-            } else {
-                Some(names.join("."))
-            }
+            TableSource::qualified(names)
         }
         _ => None,
     }
