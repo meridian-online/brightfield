@@ -167,8 +167,9 @@ impl PageMenuModel {
     /// `listMatch` unnesting) and reconcile the current selection.
     ///
     /// Returns `Ok(Some(InputAction::ClearSelect { .. }))` when `filterBy`
-    /// narrowed out a previously chosen non-All value and the menu fell back
-    /// to All, so callers can retract the stale clause from the session.
+    /// narrows out a previously chosen value and the menu resets to index 0
+    /// (`menu_honours_filter_by_and_re_queries_when_it_changes`), so callers
+    /// can retract the stale clause from the session.
     pub fn refresh(&mut self, session: &Session) -> Result<Option<InputAction>, String> {
         let prev_selected = if self.seeded {
             self.options.get(self.selected).cloned()
