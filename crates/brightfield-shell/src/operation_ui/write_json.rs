@@ -10,8 +10,7 @@
 use meridian_design::spacing;
 
 use super::form::{
-    caption, choice_row, column_checklist, note, parse_column_list, scroll_form, text_field,
-    toggle_in_pick_order,
+    caption, choice_row, note, parse_column_list, partition_by_picker, scroll_form, text_field,
 };
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 use crate::destination_picker::{draft_field, DestinationOptions};
@@ -119,27 +118,14 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             changed = true;
         }
 
-        if !cx.begin.columns.is_empty() {
-            ui.add_space(spacing::SPACE_4);
-            caption(ui, cx, "PARTITION BY (OPTIONAL)");
-            let selected = parse_column_list(draft.value("partition_by").unwrap_or_default());
-            if let Some(clicked) = column_checklist(
-                ui,
-                cx,
-                "write-json-partition-by",
-                cx.begin.columns,
-                &selected,
-            ) {
-                let next =
-                    toggle_in_pick_order(draft.value("partition_by").unwrap_or_default(), &clicked);
-                draft.set("partition_by", next);
-                changed = true;
-            }
-            note(
-                ui,
-                cx,
-                "Partitioned exports write a local folder of column=value subfolders.",
-            );
+        if partition_by_picker(
+            ui,
+            draft,
+            cx,
+            "write-json-partition-by",
+            Some("Partitioned exports write a local folder of column=value subfolders."),
+        ) {
+            changed = true;
         }
     });
     if let Some((key, ask)) = browse {

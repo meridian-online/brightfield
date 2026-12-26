@@ -12,8 +12,8 @@ use meridian_design::{semantic, spacing};
 use serde::{Deserialize, Serialize};
 
 use super::form::{
-    bool_toggle, caption, choice_row, column_checklist, header_on, header_value, note, on_or_unset,
-    parse_column_list, scroll_form, text_field, toggle_in_pick_order,
+    available_columns, bool_toggle, caption, choice_row, header_on, header_value, note,
+    on_or_unset, parse_column_list, partition_by_picker, scroll_form, text_field,
 };
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 use crate::destination_picker::{draft_field, DestinationOptions};
@@ -277,27 +277,14 @@ fn draw_delimited_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>)
         changed = true;
     }
 
-    if !cx.begin.columns.is_empty() {
-        ui.add_space(spacing::SPACE_4);
-        caption(ui, cx, "PARTITION BY (OPTIONAL)");
-        let selected = parse_column_list(draft.value("partition_by").unwrap_or_default());
-        if let Some(clicked) = column_checklist(
-            ui,
-            cx,
-            "write-delimited-partition-by",
-            cx.begin.columns,
-            &selected,
-        ) {
-            let next =
-                toggle_in_pick_order(draft.value("partition_by").unwrap_or_default(), &clicked);
-            draft.set("partition_by", next);
-            changed = true;
-        }
-        note(
-            ui,
-            cx,
-            "Partitioned exports write a local folder of column=value subfolders.",
-        );
+    if partition_by_picker(
+        ui,
+        draft,
+        cx,
+        "write-delimited-partition-by",
+        Some("Partitioned exports write a local folder of column=value subfolders."),
+    ) {
+        changed = true;
     }
 
     changed
@@ -309,12 +296,13 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
     let primary = chrome::colour(sem.text.primary);
     let muted = chrome::colour(sem.text.muted);
     let font = ui_font();
+    let known_columns = available_columns(cx);
 
     ui.add_space(spacing::SPACE_4);
     caption(ui, cx, "FIXED-WIDTH COLUMNS");
     let mut fields = parse_fields(draft.value("fields").unwrap_or_default());
     if fields.is_empty() {
-        fields = starter_fields(cx.begin.columns);
+        fields = starter_fields(&known_columns);
         changed = true;
     }
     let mut remove_at = None;
@@ -331,7 +319,7 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
                             .font(font.clone())
                             .color(muted),
                     );
-                    if cx.begin.columns.is_empty() {
+                    if known_columns.is_empty() {
                         let mut column = field.column.clone();
                         if ui
                             .add(
@@ -356,7 +344,7 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
                             )
                             .width(124.0)
                             .show_ui(ui, |ui| {
-                                for col in cx.begin.columns {
+                                for col in &known_columns {
                                     let active = field.column.eq_ignore_ascii_case(col);
                                     if ui
                                         .selectable_label(
@@ -433,12 +421,10 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
         .button(egui::RichText::new("+ Add column").font(font))
         .clicked()
     {
-        let next_col = cx
-            .begin
-            .columns
+        let next_col = known_columns
             .iter()
             .find(|col| !fields.iter().any(|f| f.column.eq_ignore_ascii_case(col)))
-            .or_else(|| cx.begin.columns.first())
+            .or_else(|| known_columns.first())
             .cloned()
             .unwrap_or_else(|| format!("col_{}", fields.len() + 1));
         fields.push(FixedField {
@@ -485,7 +471,8 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             "delimited"
         };
         if let Some(next) = choice_row(ui, &MODES, mode) {
-            switch_mode(draft, cx.begin.columns, next);
+            let cols = available_columns(cx);
+            switch_mode(draft, &cols, next);
             changed = true;
         }
 

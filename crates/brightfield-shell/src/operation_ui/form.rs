@@ -316,6 +316,74 @@ pub(super) fn column_checklist(
     clicked
 }
 
+/// Resolve selectable table columns for a form field: prefer `cx.begin.columns`,
+/// falling back to the preview page's columns from `cx.answer` when `begin` had
+/// no schema (such as editing a saved sink step over a derived table;
+/// `editing_partitioned_sink_on_derived_table_exposes_partition_by`).
+#[must_use]
+pub(super) fn available_columns(cx: &FormCx<'_>) -> Vec<String> {
+    if !cx.begin.columns.is_empty() {
+        return cx.begin.columns.to_vec();
+    }
+    cx.answer
+        .map(|answer| {
+            answer
+                .page
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Draw the `PARTITION BY (OPTIONAL)` picker for file-publishing sink forms:
+/// renders [`column_checklist`] when table columns are known (from `begin` or
+/// the live preview, appending any already-selected column names missing from
+/// the schema so they can be deselected) and falls back to a comma-separated
+/// [`text_field`] when no columns are available so a saved `partition_by` stays
+/// editable and clearable (`editing_partitioned_sink_on_derived_table_exposes_partition_by`).
+pub(super) fn partition_by_picker(
+    ui: &mut egui::Ui,
+    draft: &mut Draft,
+    cx: &FormCx<'_>,
+    id_prefix: &str,
+    helper_note: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    ui.add_space(spacing::SPACE_4);
+    caption(ui, cx, "PARTITION BY (OPTIONAL)");
+    let columns = available_columns(cx);
+    let selected = parse_column_list(draft.value("partition_by").unwrap_or_default());
+    if !columns.is_empty() {
+        let mut checklist_columns = columns;
+        for col in &selected {
+            if !list_contains(&checklist_columns, col) {
+                checklist_columns.push(col.clone());
+            }
+        }
+        if let Some(clicked) = column_checklist(ui, cx, id_prefix, &checklist_columns, &selected) {
+            let next =
+                toggle_in_pick_order(draft.value("partition_by").unwrap_or_default(), &clicked);
+            draft.set("partition_by", next);
+            changed = true;
+        }
+    } else if let Some(next) = text_field(
+        ui,
+        draft,
+        "partition_by",
+        id_prefix,
+        "comma-separated columns (e.g. region, year)",
+    ) {
+        draft.set("partition_by", next);
+        changed = true;
+    }
+    if let Some(text) = helper_note {
+        note(ui, cx, text);
+    }
+    changed
+}
+
 /// A bounded scrollable single-select list of columns, with an optional
 /// leading "none" choice. Returns `Some(picked)` when a different choice is
 /// clicked this frame.

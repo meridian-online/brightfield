@@ -117,3 +117,103 @@ fn write_json_array_and_edit_to_lines_end_to_end() {
         assert!(obj.is_object(), "{line}");
     }
 }
+
+#[test]
+fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
+    let mut win = OpWindow::on_inline_csv_prepared("orders.csv", ORDERS_CSV, |_| {});
+    win.cursor_on("amount");
+
+    // Create and save a derived step (`limit-rows`), then open `write-json` on
+    // that derived step so `cx.tables` has `None` for its columns on Edit step.
+    for _ in 0..600 {
+        win.palette("limit-rows");
+        if win.making().is_some() {
+            break;
+        }
+        assert!(reading_description(&win), "{:?}", win.said());
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    assert!(win.making().is_some(), "limit-rows draft never opened");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.settle();
+    let derived_name = win.kept()[0].name.clone();
+    win.save().expect("save derived step");
+    win.run_to_end();
+
+    // Open the derived step in the grid and start a partitioned `write-json`.
+    win.show_grid_of(&derived_name);
+    win.settle();
+    start_from_palette(&mut win);
+    {
+        let making = win
+            .app
+            .chart_doc_mut()
+            .making_mut()
+            .expect("write-json form open");
+        assert_eq!(making.draft.on.as_deref(), Some(derived_name.as_str()));
+        making.draft.set("path", "exports/by_region".to_string());
+        making.draft.set("partition_by", "region".to_string());
+    }
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.settle();
+    let sink_name = win.kept()[0].name.clone();
+    win.save().expect("save partitioned sink on derived table");
+
+    // Edit step on the saved sink over the derived table: `PARTITION BY (OPTIONAL)`
+    // must remain visible and clearable even though `cx.begin.columns` is empty.
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.start_edit_step(&sink_name, &ctx),
+        "{:?}",
+        win.said()
+    );
+    win.settle_reads();
+    assert!(
+        win.texts.iter().any(|t| t == "PARTITION BY (OPTIONAL)"),
+        "expected PARTITION BY (OPTIONAL) while editing derived-table sink; drawn: {:?}",
+        win.texts
+    );
+    let initial_partition = win
+        .making()
+        .and_then(|d| d.value("partition_by").map(str::to_owned));
+    assert!(
+        initial_partition
+            .as_deref()
+            .is_some_and(|v| v.contains("region")),
+        "expected saved partition_by to contain region: {initial_partition:?}"
+    );
+
+    // Click the `region` checklist row (sourced from the live preview page) to
+    // clear `partition_by`, then save with a single-file path.
+    let partition_y = win
+        .text_rects
+        .iter()
+        .find(|(drawn, _)| drawn == "PARTITION BY (OPTIONAL)")
+        .expect("PARTITION BY caption rect")
+        .1
+        .bottom();
+    let region_row = win
+        .text_rects
+        .iter()
+        .find(|(drawn, rect)| drawn == "region" && rect.top() >= partition_y)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected 'region' row beneath PARTITION BY (OPTIONAL); drawn: {:?}",
+                win.texts
+            )
+        })
+        .1
+        .center();
+    win.click(region_row);
+    win.settle_reads();
+    let remaining = win
+        .making()
+        .and_then(|d| d.value("partition_by").map(str::to_owned));
+    assert!(
+        remaining.as_deref().is_none_or(|v| v.trim().is_empty()),
+        "clicking region must clear partition_by: {remaining:?}"
+    );
+}
