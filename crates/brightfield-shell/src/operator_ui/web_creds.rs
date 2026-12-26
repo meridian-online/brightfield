@@ -361,11 +361,22 @@ pub fn ordered_single_candidates<'a>(
 }
 
 /// Draw concise binding status text for one logical env-var name without reading
-/// any Keychain value.
+/// any Keychain value, reading the staged pick from `cx.secret_picks[pick_key]`.
 pub fn draw_env_binding_status(
     ui: &mut egui::Ui,
     cx: &OperatorFieldCx<'_>,
     pick_key: &str,
+    env_var: &str,
+) {
+    draw_env_binding_status_with_pending(ui, cx, cx.secret_picks.get(pick_key), env_var);
+}
+
+/// Draw concise binding status text for one logical env-var name using an
+/// explicit per-row `pending` pick (never reading Keychain values).
+fn draw_env_binding_status_with_pending(
+    ui: &mut egui::Ui,
+    cx: &OperatorFieldCx<'_>,
+    pending: Option<&SecretPick>,
     env_var: &str,
 ) {
     if env_var.trim().is_empty() {
@@ -377,10 +388,7 @@ pub fn draw_env_binding_status(
     let muted = chrome::colour(sem.text.muted);
     let good = chrome::tone_colour(Tone::Good, cx.mode);
 
-    let pending = cx
-        .secret_picks
-        .get(pick_key)
-        .filter(|pick| pick.env_var == env_var);
+    let pending = pending.filter(|pick| pick.env_var == env_var);
     let bound = cx.protocol_bindings.get(env_var);
     let env_supplied =
         std::env::var_os(env_var).is_some_and(|v| !v.to_string_lossy().trim().is_empty());
@@ -437,14 +445,30 @@ pub fn draw_single_secret_chips(
     current_env: &str,
     default_env: &str,
 ) -> (Option<(String, String)>, Option<PickerAction>) {
+    draw_single_secret_chips_with_pending(
+        ui,
+        cx,
+        id_salt,
+        cx.secret_picks.get(pick_key),
+        current_env,
+        default_env,
+    )
+}
+
+fn draw_single_secret_chips_with_pending(
+    ui: &mut egui::Ui,
+    cx: &OperatorFieldCx<'_>,
+    id_salt: &str,
+    pending: Option<&SecretPick>,
+    current_env: &str,
+    default_env: &str,
+) -> (Option<(String, String)>, Option<PickerAction>) {
     let sem = semantic(cx.mode.is_dark());
     let font = ui_font();
     let muted = chrome::colour(sem.text.muted);
     let ordered = ordered_single_candidates(cx.secret_candidates, current_env);
 
-    let active_id = cx
-        .secret_picks
-        .get(pick_key)
+    let active_id = pending
         .filter(|p| p.env_var == current_env && p.slot.is_none())
         .map(|p| p.entry_id.as_str())
         .or_else(|| {
@@ -804,13 +828,17 @@ pub fn draw_headers_env_widget(cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) 
                         }
                     });
 
-                    let current_pick_key = format!("headers_env.{}", row.header.trim());
-                    draw_env_binding_status(ui, cx, &current_pick_key, &row.env);
-                    let (chosen, action) = draw_single_secret_chips(
+                    draw_env_binding_status_with_pending(
+                        ui,
+                        cx,
+                        row.pending_pick.as_ref(),
+                        &row.env,
+                    );
+                    let (chosen, action) = draw_single_secret_chips_with_pending(
                         ui,
                         cx,
                         &format!("headers-env-chips-{row_id}"),
-                        &current_pick_key,
+                        row.pending_pick.as_ref(),
                         &row.env,
                         default_env,
                     );
@@ -1538,12 +1566,27 @@ mod tests {
         ];
         sync_headers_env_rows(&mut draft, &mut parse_errors, &mut secret_picks, &rows);
         assert!(parse_errors.contains_key("with.headers_env"));
+        assert_eq!(
+            draft
+                .with
+                .get("headers_env")
+                .and_then(|h| h.get("X-Key"))
+                .and_then(serde_json::Value::as_str),
+            Some("KEY_ONE")
+        );
         assert_eq!(secret_picks.get("headers_env.X-Key"), Some(&pick_one));
 
-        // Retyping the blank header name restores its own staged Keychain binding.
+        // Retyping the blank header name restores its own staged Keychain binding and writes its object form.
         rows[0].header = "Authorization".to_string();
         sync_headers_env_rows(&mut draft, &mut parse_errors, &mut secret_picks, &rows);
         assert!(!parse_errors.contains_key("with.headers_env"));
+        assert_eq!(
+            draft
+                .with
+                .get("headers_env")
+                .and_then(|h| h.get("Authorization")),
+            Some(&serde_json::json!({ "env": "API_TOKEN", "prefix": "Bearer " }))
+        );
         assert!(secret_picks.contains_key("headers_env.Authorization"));
         assert_eq!(secret_picks.get("headers_env.X-Key"), Some(&pick_one));
 
@@ -1764,5 +1807,78 @@ mod tests {
         assert!(!making.draft.with.contains_key("credential"));
         assert!(making.secret_picks.is_empty());
         assert_eq!(store.get_count(), 0);
+    }
+
+    #[test]
+    fn sync_vault_prunes_deleted_credentials_from_headers_env_rows() {
+        use crate::operator_form::{MakingOperator, OperatorFormInit, OperatorFormMode};
+        use crate::secrets::{CredentialsVault, MemorySecretStore};
+        use std::sync::Arc;
+
+        let store = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::in_memory(store.clone());
+        let entry = vault
+            .add_single("Temp Token", Some("API_TOKEN".to_string()), "secret-val")
+            .expect("add single secret");
+        let desc = crate::operation::OperatorDescription {
+            long_name: "http_fetch".to_string(),
+            kind: "operator".to_string(),
+            stage: "connect".to_string(),
+            version: "1".to_string(),
+            title: "Fetch a file over HTTP".to_string(),
+            sentence: String::new(),
+            aliases: Vec::new(),
+            summary: String::new(),
+            example: String::new(),
+            reads: Vec::new(),
+            writes: Vec::new(),
+            with_schema: serde_json::json!({}),
+            wraps: Vec::new(),
+        };
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: None,
+            description: desc,
+            draft: OperatorDraft::empty("http_fetch", "http_fetch@1"),
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            columns: Vec::new(),
+            assets: Vec::new(),
+            existing_step_names: Vec::new(),
+        });
+        let pick = SecretPick {
+            env_var: "API_TOKEN".to_string(),
+            entry_id: entry.id.clone(),
+            slot: None,
+        };
+        making.headers_env_rows = Some(vec![HeaderEnvRow {
+            id: 1,
+            header: "Authorization".to_string(),
+            env: "API_TOKEN".to_string(),
+            prefix: "Bearer ".to_string(),
+            suffix: None,
+            pending_pick: Some(pick.clone()),
+        }]);
+        making
+            .secret_picks
+            .insert("headers_env.Authorization".to_string(), pick);
+
+        // Deleting the credential and syncing prunes both `secret_picks` and `headers_env_rows`.
+        vault.delete(&entry.id).expect("delete secret");
+        making.sync_vault(&vault, None);
+        assert!(making.secret_picks.is_empty());
+        let rows = making.headers_env_rows.as_ref().expect("rows kept");
+        assert!(rows[0].pending_pick.is_none());
+
+        // Subsequent edits in `headers_env` must not resurrect the deleted `entry_id`.
+        sync_headers_env_rows(
+            &mut making.draft,
+            &mut making.parse_errors,
+            &mut making.secret_picks,
+            rows,
+        );
+        assert!(making.secret_picks.is_empty());
     }
 }

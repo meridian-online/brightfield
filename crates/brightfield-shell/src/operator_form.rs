@@ -917,15 +917,29 @@ impl MakingOperator {
                 }
             }
         }
-        // Drop any pending pick referencing a credential or slot that was deleted.
-        self.secret_picks
-            .retain(|_, pick| match pick.slot.as_deref() {
-                None => self.secret_candidates.iter().any(|c| c.id == pick.entry_id),
-                Some(slot) => self
-                    .group_candidates
-                    .iter()
-                    .any(|g| g.id == pick.entry_id && g.slots.iter().any(|s| s == slot)),
-            });
+        // Drop any pending pick referencing a credential or slot that was deleted,
+        // including per-row buffered `headers_env` picks
+        // (`sync_vault_prunes_deleted_credentials_from_headers_env_rows`).
+        let pick_still_valid = |pick: &crate::secrets_picker::SecretPick| match pick.slot.as_deref()
+        {
+            None => self.secret_candidates.iter().any(|c| c.id == pick.entry_id),
+            Some(slot) => self
+                .group_candidates
+                .iter()
+                .any(|g| g.id == pick.entry_id && g.slots.iter().any(|s| s == slot)),
+        };
+        self.secret_picks.retain(|_, pick| pick_still_valid(pick));
+        if let Some(rows) = &mut self.headers_env_rows {
+            for row in rows {
+                if row
+                    .pending_pick
+                    .as_ref()
+                    .is_some_and(|p| !pick_still_valid(p))
+                {
+                    row.pending_pick = None;
+                }
+            }
+        }
     }
 
     /// Title drawn at the top of the form: catalogue title when present,
