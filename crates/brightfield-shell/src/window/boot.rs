@@ -1902,6 +1902,9 @@ impl Boot {
             for line in inputs.degrade_report() {
                 eprintln!("{spec}: {line}");
             }
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Err(crate::own_files::OPEN_CANCELLED.to_string());
+            }
             let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
                 Self::open_agent_chart_or_graph_with(
                     &dir,
@@ -1909,10 +1912,14 @@ impl Boot {
                     flow,
                     prefer_richest_dashboard,
                     mode,
+                    cancel,
                 )
             } else {
                 Self::protocol(inputs, flow, focus)
             };
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Err(crate::own_files::OPEN_CANCELLED.to_string());
+            }
             return Ok((
                 Self {
                     opened_id: Some(remembered_id(spec)),
@@ -2020,6 +2027,7 @@ impl Boot {
         flow: Flow,
         prefer_richest: bool,
         mode: Mode,
+        cancel: Option<&crate::own_files::OpenCancel>,
     ) -> Self {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
@@ -2082,6 +2090,9 @@ impl Boot {
             .collect();
 
         for (chart_id, kind, chart_label, table_id, table_label) in candidates {
+            if cancel.is_some_and(crate::own_files::OpenCancel::is_cancelled) {
+                return Self::protocol(inputs, flow, None);
+            }
             let folder = match kind {
                 AssetKind::Chart => CHARTS_DIR,
                 AssetKind::Dashboard => DASHBOARDS_DIR,

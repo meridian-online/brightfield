@@ -3407,6 +3407,61 @@ mod tests {
 
     #[test]
     fn profile_with_cancel_stops_between_tables_in_a_multi_table_protocol() {
+        use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
+
+        struct CancellingTypeSource {
+            cancel: OpenCancel,
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl std::fmt::Debug for CancellingTypeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("CancellingTypeSource")
+            }
+        }
+
+        impl TypeSource for CancellingTypeSource {
+            fn name(&self) -> &'static str {
+                "test-cancel"
+            }
+
+            fn typing_expr(&self, _column: &str, _duckdb_type: &str) -> Result<String, String> {
+                Ok("CAST(NULL AS VARCHAR)".to_string())
+            }
+
+            fn read_and_check(
+                &self,
+                _conn: &duckdb::Connection,
+                view: &str,
+                _column: &str,
+                _cell: &dyn duckdb::arrow::array::Array,
+                _row: usize,
+            ) -> brightfield_engine::SemanticType {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(view.to_string());
+                if view == "first" {
+                    self.cancel.cancel();
+                }
+                brightfield_engine::SemanticType::Unlabelled
+            }
+        }
+
+        struct CancellingOpenSource {
+            cancel: OpenCancel,
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl OpenTypeSource for CancellingOpenSource {
+            fn open(&self, _conn: &duckdb::Connection) -> Result<Box<dyn TypeSource>, String> {
+                Ok(Box::new(CancellingTypeSource {
+                    cancel: self.cancel.clone(),
+                    seen: Arc::clone(&self.seen),
+                }))
+            }
+        }
+
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("arcform.yaml"), "name: multi\nsteps: []\n").unwrap();
         let db = arc::spec::protocol_db_path(dir.path()).unwrap();
@@ -3421,8 +3476,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(", ");
             conn.execute_batch(&format!(
-                "CREATE TABLE raw_first AS SELECT i AS id, {lineage} FROM range(500000) t(i);
-                 CREATE TABLE raw_second AS SELECT i AS id, {lineage} FROM range(500000) t(i);"
+                "CREATE TABLE raw_first AS SELECT i AS id, {lineage} FROM range(2) t(i);
+                 CREATE TABLE raw_second AS SELECT i AS id, {lineage} FROM range(2) t(i);"
             ))
             .unwrap();
         }
@@ -3442,39 +3497,30 @@ mod tests {
             profiles: Vec::new(),
         };
         let cancel = OpenCancel::default();
-        let worker_cancel = cancel.clone();
-        let first_snapshot = dir.path().join(PROFILE_DIR).join("first.parquet");
-        let second_snapshot = dir.path().join(PROFILE_DIR).join("second.parquet");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let options = LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(Arc::new(CancellingOpenSource {
+                cancel: cancel.clone(),
+                seen: Arc::clone(&seen),
+            }))),
+            ..LoadOptions::default()
+        };
 
-        let worker = std::thread::spawn(move || {
-            profile_with_cancel(&mut p, &LoadOptions::default(), Some(&worker_cancel))
-        });
-
-        let start = std::time::Instant::now();
-        while !first_snapshot.is_file() && !worker.is_finished() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(10),
-                "first snapshot never appeared"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        cancel.cancel();
-        let cancel_at = std::time::Instant::now();
-        while !worker.is_finished() {
-            assert!(
-                cancel_at.elapsed() < std::time::Duration::from_secs(10),
-                "multi-table profile_with_cancel did not stop promptly"
-            );
-            cancel.interrupt_active();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let result = worker.join().expect("worker joined");
+        let result = profile_with_cancel(&mut p, &options, Some(&cancel));
         assert_eq!(
             result.as_ref().map_err(String::as_str),
             Err(OPEN_CANCELLED),
             "cancelled multi-table profile must return OPEN_CANCELLED, got {result:?}"
         );
-        let _ = second_snapshot;
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            seen.iter().any(|name| name == "first"),
+            "first table must have entered profile_source before cancellation; seen={seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|name| name == "second"),
+            "second table must not be profiled after cancellation; seen={seen:?}"
+        );
     }
 
     #[cfg(unix)]

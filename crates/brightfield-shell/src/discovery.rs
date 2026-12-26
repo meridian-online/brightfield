@@ -789,10 +789,12 @@ pub(crate) fn sample_pass_unless_cancelled(
     if cancel.requested() {
         return Err(crate::own_files::OPEN_CANCELLED.to_string());
     }
-    let sample = discovery.discover_until(protocol, Pass::Sample, cancel)?;
-    if cancel.requested() {
-        return Err(crate::own_files::OPEN_CANCELLED.to_string());
-    }
+    let sample = match discovery.discover_until(protocol, Pass::Sample, cancel) {
+        Ok(_) if cancel.requested() => return Err(crate::own_files::OPEN_CANCELLED.to_string()),
+        Ok(model) => model,
+        Err(_) if cancel.requested() => return Err(crate::own_files::OPEN_CANCELLED.to_string()),
+        Err(e) => return Err(e),
+    };
     let held = on_disk(protocol)?.unwrap_or_else(|| sample.clone());
     Ok(merge_discovery(&held, &sample))
 }
