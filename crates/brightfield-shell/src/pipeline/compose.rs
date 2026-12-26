@@ -38,7 +38,7 @@ use brightfield_render::scene::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    build_brushable_bindings, rows_page, ChannelField, ComponentPath,
+    build_brushable_bindings, build_pan_zoom_bindings, rows_page, ChannelField, ComponentPath,
 };
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
@@ -64,7 +64,7 @@ use super::handles::{hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
-    GestureBinding, MarkFault, TileTiming,
+    GestureBinding, MarkFault, PanZoomBinding, TileTiming,
 };
 use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
@@ -242,6 +242,7 @@ fn skipped_plot_handle(
         layout: ChartLayout::new(0.0, 0.0),
         marks: plot_marks,
         gestures: Vec::new(),
+        pan_zoom: Vec::new(),
         committed_rect: None,
         x_column,
         y_column,
@@ -528,6 +529,7 @@ pub(super) fn compose_from_results(
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
+    let pan_zoom_all = build_pan_zoom_bindings(spec);
     let mark_paths: Vec<String> = collect_marks_with_paths(spec)
         .into_iter()
         .map(|(_, path)| path)
@@ -1089,6 +1091,7 @@ pub(super) fn compose_from_results(
                     bottom: 4.0,
                     left: 4.0,
                 }
+                .fit_in(rect.width, rect.height, 0.0, 0.0)
             } else {
                 sample_band_margins(
                     {
@@ -1108,8 +1111,8 @@ pub(super) fn compose_from_results(
                     base_bottom_floor,
                 )
             };
-            let base_layout =
-                ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
+            let mut base_layout = ChartLayout::with_margins(rect.width, rect.height, base_margins);
+            base_layout.insets = insets.fit_in(base_layout.plot_width(), base_layout.plot_height());
             for d in &mut chart_data {
                 d.layout = base_layout;
             }
@@ -1154,8 +1157,9 @@ pub(super) fn compose_from_results(
             let layout = if pre_pinned.is_some() || !untitled_fixed {
                 base_layout
             } else {
-                let grown_layout =
-                    ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+                let mut grown_layout = ChartLayout::with_margins(rect.width, rect.height, margins);
+                grown_layout.insets =
+                    insets.fit_in(grown_layout.plot_width(), grown_layout.plot_height());
                 for d in &mut chart_data {
                     d.layout = grown_layout;
                 }
@@ -1555,6 +1559,23 @@ pub(super) fn compose_from_results(
                     }),
                 })
                 .collect();
+            let pan_zoom: Vec<PanZoomBinding> = pan_zoom_all
+                .iter()
+                .filter(|b| b.parent_plot.0 == plot.path)
+                .map(|b| PanZoomBinding {
+                    contributor: b.contributor.clone(),
+                    axes: b.axes,
+                    zoom: b.zoom,
+                    x_selection: b.x_selection.clone(),
+                    y_selection: b.y_selection.clone(),
+                    x_field: b.x_field.clone(),
+                    y_field: b.y_field.clone(),
+                    x_bound: axis_bound(&b.interactor_path.0, Channel::X, b.x_field.as_ref()),
+                    y_bound: axis_bound(&b.interactor_path.0, Channel::Y, b.y_field.as_ref()),
+                    plot_x_column: b.plot_x_column.clone(),
+                    plot_y_column: b.plot_y_column.clone(),
+                })
+                .collect();
             let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
                 drawn.iter().partition(|&&mi| {
                     batches[mi].as_ref().is_some_and(|batch| {
@@ -1632,6 +1653,7 @@ pub(super) fn compose_from_results(
                 layout,
                 marks: plot_marks,
                 gestures,
+                pan_zoom,
                 x_column: plot_x_column,
                 y_column: plot_y_column,
                 group_column: plot_group_column,
@@ -2068,12 +2090,7 @@ fn format_check_end(v: f64) -> String {
 
 /// Format an RGBA colour as `#rrggbb` when a written colour string is absent.
 fn rgba_hex(c: [f32; 4]) -> String {
-    let ch = |v: f32| -> u8 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        }
-    };
+    let ch = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 

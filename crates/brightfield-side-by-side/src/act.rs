@@ -456,6 +456,51 @@ fn point(field: Option<&ChannelField>, value: &Value) -> Option<SqlPredicate> {
 
 /// A pan or a zoom, as the frame it leaves in view.
 fn navigate(action: &Action, plot: &PlotHandle) -> Doing {
+    if !plot.pan_zoom.is_empty() {
+        let mut steps = Vec::new();
+        let mut counted = None;
+        for selection in &action.selections {
+            let Some(name) = selection.name.as_deref() else {
+                continue;
+            };
+            let Some(ends) = numbers(&selection.value) else {
+                continue;
+            };
+            for pz in &plot.pan_zoom {
+                if pz.x_selection.as_deref() == Some(name) {
+                    if let Some(pred) =
+                        interval(plot, pz.x_field.as_ref(), pz.x_bound, Channel::X, ends)
+                    {
+                        if counted.is_none() {
+                            counted = Some(pred.clone());
+                        }
+                        steps.push(Interaction::Select {
+                            name: name.to_string(),
+                            contributor: pz.contributor.clone(),
+                            predicate: pred,
+                        });
+                    }
+                }
+                if pz.y_selection.as_deref() == Some(name) {
+                    if let Some(pred) =
+                        interval(plot, pz.y_field.as_ref(), pz.y_bound, Channel::Y, ends)
+                    {
+                        if counted.is_none() {
+                            counted = Some(pred.clone());
+                        }
+                        steps.push(Interaction::Select {
+                            name: name.to_string(),
+                            contributor: pz.contributor.clone(),
+                            predicate: pred,
+                        });
+                    }
+                }
+            }
+        }
+        if !steps.is_empty() {
+            return Doing::Apply(steps, counted);
+        }
+    }
     let mut ends = action.selections.iter().filter_map(|s| numbers(&s.value));
     let axis = |column: Option<&String>, ends: Option<[f64; 2]>| {
         let ([a, b], column) = (ends?, column?);

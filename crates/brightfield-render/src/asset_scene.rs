@@ -6,8 +6,9 @@
 //! but the input is an [`AssetGraph`] + [`Layout`] instead of data batches.
 //! Node treatments per kind: SOURCE pill, FILE document
 //! silhouette, TABLE card, INTERNAL muted card, DATASET double-ring, family
-//! tile with an `xN` count, opaque chip with an issue badge, report card with
-//! a left binding bar. Steps render as
+//! tile with an `xN` count, opaque chip with a dashed outline, report card with
+//! a left binding bar; any node carrying an issue takes an amber badge. Steps
+//! render as
 //! seam chevrons on their edges; a validation gate is a shield glyph on the
 //! guarded edge, never a node. Edges route orthogonally along the layout's
 //! dummy-node lanes.
@@ -79,7 +80,8 @@ pub struct AssetInk {
     /// Accent (Dataset double-ring, shield, family count) — the focus border,
     /// the one accent, exactly as `chrome::tone_colour` resolves `Tone::Accent`.
     pub accent: Color,
-    /// Issue badge on an opaque chip — the Warning role's resting solid.
+    /// Issue badge on any node carrying an issue (and warning pills): the
+    /// Warning role's resting solid.
     /// Amber step 9 is byte-identical in both scales, so like
     /// [`Self::badge_glyph`] this one does not move with the mode: a bright
     /// solid is a paint, not a plane.
@@ -367,6 +369,10 @@ fn draw_issue_badge(scene: &mut Scene, cx: f64, cy: f64, palette: AssetInk) {
     );
 }
 
+fn trimmed_warning_badge(warning_badge: Option<&str>) -> Option<&str> {
+    warning_badge.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn draw_kind_and_warning_pills(
     scene: &mut Scene,
     start_x: f64,
@@ -377,18 +383,15 @@ fn draw_kind_and_warning_pills(
     palette: AssetInk,
 ) {
     let available = (max_x - start_x).max(0.0);
-    let warning_layout = warning_badge
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|label| {
-            let max_warn = if kinds.is_empty() {
-                available
-            } else {
-                (available * 0.55).max(36.0).min(available)
-            };
-            let w = pill_width(label).min(max_warn);
-            (label, w)
-        });
+    let warning_layout = trimmed_warning_badge(warning_badge).map(|label| {
+        let max_warn = if kinds.is_empty() {
+            available
+        } else {
+            (available * 0.55).max(36.0).min(available)
+        };
+        let w = pill_width(label).min(max_warn);
+        (label, w)
+    });
     let kind_limit_x = warning_layout.map_or(max_x, |(_, warn_w)| {
         (max_x - warn_w - PILL_GAP).max(start_x)
     });
@@ -975,17 +978,18 @@ fn draw_folded_tile(
     );
 
     let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
+    let warning_badge = trimmed_warning_badge(visual.warning_badge);
     draw_kind_and_warning_pills(
         scene,
         x + CARD_PAD_X,
         x + fw - CARD_PAD_X,
         pills_y,
         &node.kinds,
-        visual.warning_badge,
+        warning_badge,
         palette,
     );
 
-    if node.issue.is_some() && visual.warning_badge.is_none() {
+    if node.issue.is_some() && warning_badge.is_none() {
         draw_issue_badge(scene, x + fw - 2.0, y + 2.0, palette);
     }
     draw_view_chips(scene, visual.chips, visual.showing, palette);
@@ -1181,17 +1185,18 @@ fn draw_open_card(
     }
 
     let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
+    let warning_badge = trimmed_warning_badge(visual.warning_badge);
     draw_kind_and_warning_pills(
         scene,
         x + CARD_PAD_X,
         x + w - CARD_PAD_X,
         pills_y,
         &node.kinds,
-        visual.warning_badge,
+        warning_badge,
         palette,
     );
 
-    if node.issue.is_some() && visual.warning_badge.is_none() {
+    if node.issue.is_some() && warning_badge.is_none() {
         draw_issue_badge(scene, x + w - 2.0, y + 2.0, palette);
     }
     draw_view_chips(scene, visual.chips, visual.showing, palette);
@@ -1463,8 +1468,7 @@ fn draw_node(
                 TextAnchor::Start,
             );
 
-            let warning_label = warning_badge.map(str::trim).filter(|s| !s.is_empty());
-            if let Some(warn) = warning_label {
+            if let Some(warn) = trimmed_warning_badge(warning_badge) {
                 let warn_rect = family_warning_rect(rect, warn);
                 draw_pill(
                     scene,
@@ -1487,7 +1491,7 @@ fn draw_node(
             return;
         }
         AssetKind::Opaque => {
-            // Issue-badged chip: dashed outline, amber badge.
+            // Recessed chip with a dashed outline; any issue badge is drawn below.
             let chip = RoundedRect::new(x, y, x + w, y + h, 3.0);
             let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             scene.fill(
@@ -1499,17 +1503,6 @@ fn draw_node(
             );
             let dashed = Stroke::new(border_width).with_dashes(0.0, [3.0, 2.0]);
             scene.stroke(&dashed, Affine::IDENTITY, border_colour, None, &chip);
-            let badge = Circle::new((x + w - 2.0, y + 2.0), 5.0);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, palette.issue, None, &badge);
-            draw_text(
-                scene,
-                "!",
-                x + w - 2.0,
-                y + 5.5,
-                9.0,
-                palette.badge_glyph,
-                TextAnchor::Middle,
-            );
             label_colour = palette.muted_label;
         }
         AssetKind::Dashboard | AssetKind::Chart => {
@@ -1581,22 +1574,13 @@ fn draw_node(
             );
         }
     }
-    // A real node that carries an issue (its lineage is incomplete, or its
-    // step lacks something against the open standard) takes the opaque
-    // chip's badge at the same corner, so the canvas says so as the spine
-    // does. The inspector's Issue field says what and how to fix it.
-    if node.kind != AssetKind::Opaque && node.issue.is_some() {
-        let badge = Circle::new((x + w - 2.0, y + 2.0), 5.0);
-        scene.fill(Fill::NonZero, Affine::IDENTITY, palette.issue, None, &badge);
-        draw_text(
-            scene,
-            "!",
-            x + w - 2.0,
-            y + 5.5,
-            9.0,
-            palette.badge_glyph,
-            TextAnchor::Middle,
-        );
+    // Any node that carries an issue (partial SQL lineage, unmaterialised run
+    // output, a step mark against the open standard, or a degraded opaque chip)
+    // takes the amber issue badge at its top-right corner; a node without an
+    // issue draws none, whatever its kind. The inspector's Issue field says
+    // what caused it.
+    if node.issue.is_some() {
+        draw_issue_badge(scene, x + w - 2.0, y + 2.0, palette);
     }
     let mark_pad = if let Some(mark) = mark {
         let mx = x + f64::from(meridian_design::control::STEP_MARK_CELL) / 2.0;
@@ -3706,5 +3690,288 @@ steps:
             parquet_w + PILL_GAP + plus2_w <= narrow_limit + 0.5,
             "+2 pill fits inside kind_limit_x"
         );
+    }
+
+    #[test]
+    fn table_and_internal_nodes_show_issue_badge_in_light_and_dark_and_none_without() {
+        let single_graph = |kind: AssetKind, stage: Option<ResolvedStage>, issue: Option<&str>| {
+            let id = "node.demo.item".to_string();
+            let mut nodes = BTreeMap::new();
+            nodes.insert(
+                id.clone(),
+                AssetNode {
+                    id,
+                    kind,
+                    label: "orders".to_string(),
+                    step: Some("shape".to_string()),
+                    family_count: None,
+                    issue: issue.map(str::to_string),
+                    stage,
+                    group: None,
+                    kinds: Vec::new(),
+                    plumbing_drawer: None,
+                    tile_steps: Vec::new(),
+                    tile_group_count: None,
+                },
+            );
+            AssetGraph {
+                protocol: "demo".to_string(),
+                nodes,
+                seams: BTreeMap::new(),
+                edges: Vec::new(),
+                first_producers: BTreeMap::new(),
+            }
+        };
+        let render =
+            |graph: &AssetGraph, warning_badges: Option<&BTreeMap<AssetId, String>>, dark: bool| {
+                let layout = compute_layout(graph, &LayoutConfig::default());
+                let mut scene = Scene::new();
+                let empty_status = BTreeMap::new();
+                let empty_marks = BTreeMap::new();
+                render_asset_graph_with_marks(
+                    &mut scene,
+                    &layout,
+                    graph,
+                    &GraphMarks {
+                        status: &empty_status,
+                        marks: &empty_marks,
+                        showing: None,
+                        picked_step: None,
+                        filter_matches: None,
+                        row_counts: None,
+                        warning_badges,
+                    },
+                    dark,
+                );
+                (layout, scene)
+            };
+        let has_corner_badge_run = |scene: &Scene, rect: &brightfield_protocol::layout::Rect| {
+            let (bx, by) = (rect.x + rect.width - 2.0, rect.y + 5.5);
+            scene.encoding().resources.glyph_runs.iter().any(|run| {
+                let t = run.transform.translation;
+                (f64::from(t[0]) - bx).abs() < 4.0 && (f64::from(t[1]) - by).abs() < 1.5
+            })
+        };
+
+        for kind in [AssetKind::Table, AssetKind::Internal, AssetKind::Opaque] {
+            for stage in [None, Some(ResolvedStage::Shape)] {
+                let healthy_graph = single_graph(kind, stage.clone(), None);
+                let degraded_graph =
+                    single_graph(kind, stage.clone(), Some("partial lineage: malformed CTE"));
+
+                for dark in [false, true] {
+                    let p = AssetInk::for_mode(dark);
+                    let (healthy_layout, healthy_scene) = render(&healthy_graph, None, dark);
+                    let (degraded_layout, degraded_scene) = render(&degraded_graph, None, dark);
+                    let rect = &degraded_layout.positions["node.demo.item"];
+                    let healthy_rect = &healthy_layout.positions["node.demo.item"];
+
+                    assert!(
+                        !healthy_scene.encoding().draw_data.contains(&packed(p.issue)),
+                        "kind={kind:?} stage={stage:?} dark={dark}: healthy node must paint no issue ink"
+                    );
+                    assert!(
+                        !has_corner_badge_run(&healthy_scene, healthy_rect),
+                        "kind={kind:?} stage={stage:?} dark={dark}: healthy node must draw no corner badge glyph"
+                    );
+                    assert!(
+                        degraded_scene
+                            .encoding()
+                            .draw_data
+                            .contains(&packed(p.issue)),
+                        "kind={kind:?} stage={stage:?} dark={dark}: degraded node must paint issue ink"
+                    );
+                    assert!(
+                        degraded_scene
+                            .encoding()
+                            .draw_data
+                            .contains(&packed(p.badge_glyph)),
+                        "kind={kind:?} stage={stage:?} dark={dark}: degraded node must paint badge glyph ink"
+                    );
+                    assert!(
+                        degraded_scene.encoding().path_data.len()
+                            > healthy_scene.encoding().path_data.len(),
+                        "kind={kind:?} stage={stage:?} dark={dark}: degraded node adds badge geometry"
+                    );
+                    assert_eq!(
+                        degraded_scene.encoding().resources.glyph_runs.len(),
+                        healthy_scene.encoding().resources.glyph_runs.len() + 1,
+                        "kind={kind:?} stage={stage:?} dark={dark}: degraded node adds one '!' glyph run"
+                    );
+                    assert!(
+                        has_corner_badge_run(&degraded_scene, rect),
+                        "kind={kind:?} stage={stage:?} dark={dark}: degraded node places '!' badge at top-right corner"
+                    );
+
+                    // On open cards, a non-empty warning pill replaces the corner badge,
+                    // while a blank/whitespace warning_badge falls back to the corner badge.
+                    if stage.is_some() {
+                        let non_empty =
+                            BTreeMap::from([("node.demo.item".to_string(), "1 warn".to_string())]);
+                        let (_, pill_scene) = render(&degraded_graph, Some(&non_empty), dark);
+                        assert!(
+                            pill_scene.encoding().draw_data.contains(&packed(p.issue)),
+                            "kind={kind:?} dark={dark}: warning pill paints issue ink"
+                        );
+                        assert!(
+                            !has_corner_badge_run(&pill_scene, rect),
+                            "kind={kind:?} dark={dark}: non-empty warning pill avoids doubling corner badge"
+                        );
+                        assert_eq!(
+                            pill_scene.encoding().resources.glyph_runs.len(),
+                            healthy_scene.encoding().resources.glyph_runs.len() + 1,
+                            "kind={kind:?} dark={dark}: warning pill adds one glyph run"
+                        );
+
+                        let blank =
+                            BTreeMap::from([("node.demo.item".to_string(), "   ".to_string())]);
+                        let (_, blank_scene) = render(&degraded_graph, Some(&blank), dark);
+                        assert!(
+                            blank_scene.encoding().draw_data.contains(&packed(p.issue)),
+                            "kind={kind:?} dark={dark}: blank warning_badge falls back to corner badge"
+                        );
+                        assert!(
+                            has_corner_badge_run(&blank_scene, rect),
+                            "kind={kind:?} dark={dark}: blank warning_badge draws corner '!' badge"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partially_parsed_sql_badges_table_and_internal_keeps_chips_and_inspector_issue() {
+        use brightfield_protocol::panel::inspector_for;
+
+        let yaml = r"
+name: partial_demo
+steps:
+  - name: broken
+    sql: models/broken.sql
+  - name: clean
+    sql: models/clean.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "broken".to_string(),
+            Ok(
+                "CREATE TABLE staged AS WITH good AS (SELECT * FROM raw_a), \
+                 bad AS (SELEC broken FORM here) SELECT * FROM good, bad;\n\
+                 CREATE TABLE final_out AS WITH good AS (SELECT * FROM staged), \
+                 bad AS (SELEC broken FORM here) SELECT * FROM good, bad;"
+                    .to_string(),
+            ),
+        );
+        sources.insert(
+            "clean".to_string(),
+            Ok("CREATE TABLE clean_staged AS SELECT * FROM raw_b;\n\
+                 CREATE TABLE clean_out AS SELECT * FROM clean_staged;"
+                .to_string()),
+        );
+        let graph = build_graph(&manifest, &sources);
+
+        let degraded_internal_id = "stmt.partial_demo.broken#0".to_string();
+        let degraded_table_id = "asset.partial_demo.final_out".to_string();
+        let chip_internal_id = "stmt.partial_demo.broken#0!partial".to_string();
+        let chip_table_id = "stmt.partial_demo.broken#1!partial".to_string();
+        let healthy_internal_id = "stmt.partial_demo.clean#0".to_string();
+        let healthy_table_id = "asset.partial_demo.clean_out".to_string();
+
+        assert_eq!(graph.nodes[&degraded_internal_id].kind, AssetKind::Internal);
+        assert_eq!(graph.nodes[&degraded_table_id].kind, AssetKind::Table);
+        assert_eq!(graph.nodes[&chip_internal_id].kind, AssetKind::Opaque);
+        assert_eq!(graph.nodes[&chip_table_id].kind, AssetKind::Opaque);
+        assert_eq!(graph.nodes[&healthy_internal_id].kind, AssetKind::Internal);
+        assert_eq!(graph.nodes[&healthy_table_id].kind, AssetKind::Table);
+
+        // Compensating chips stay wired into their degraded Internal and Table targets.
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from == chip_internal_id && e.to == degraded_internal_id));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from == chip_table_id && e.to == degraded_table_id));
+
+        // Inspector facts keep the issue text on both degraded nodes and compensating chips,
+        // and carry none on the healthy Table and Internal nodes.
+        let empty_assets = BTreeMap::new();
+        let empty_steps = BTreeMap::new();
+        let empty_statuses = BTreeMap::new();
+        for id in [
+            &degraded_internal_id,
+            &degraded_table_id,
+            &chip_internal_id,
+            &chip_table_id,
+        ] {
+            let facts = inspector_for(
+                &graph,
+                &empty_assets,
+                &empty_steps,
+                &empty_statuses,
+                Some(id),
+            );
+            assert!(
+                facts
+                    .issue
+                    .as_deref()
+                    .is_some_and(|i| i.starts_with("partial lineage:")),
+                "{id}: inspector must carry partial lineage issue text, got {:?}",
+                facts.issue
+            );
+        }
+        for id in [&healthy_internal_id, &healthy_table_id] {
+            let facts = inspector_for(
+                &graph,
+                &empty_assets,
+                &empty_steps,
+                &empty_statuses,
+                Some(id),
+            );
+            assert_eq!(facts.issue, None, "{id}: healthy node has no issue");
+        }
+
+        // Render both compact and open-card forms in light and dark mode and verify
+        // the corner '!' badge is drawn on the degraded Table, degraded Internal,
+        // and compensating chips, and absent on the healthy Table and Internal nodes.
+        let mut classified = graph.clone();
+        for node in classified.nodes.values_mut() {
+            node.stage = Some(ResolvedStage::Shape);
+        }
+        for (variant, g) in [("compact", &graph), ("open_card", &classified)] {
+            let layout = compute_layout(g, &LayoutConfig::default());
+            for dark in [false, true] {
+                let mut scene = Scene::new();
+                render_asset_graph(&mut scene, &layout, g, dark);
+                let has_corner_badge = |id: &AssetId| {
+                    let rect = &layout.positions[id];
+                    let (bx, by) = (rect.x + rect.width - 2.0, rect.y + 5.5);
+                    scene.encoding().resources.glyph_runs.iter().any(|run| {
+                        let t = run.transform.translation;
+                        (f64::from(t[0]) - bx).abs() < 4.0 && (f64::from(t[1]) - by).abs() < 1.5
+                    })
+                };
+                for id in [
+                    &degraded_internal_id,
+                    &degraded_table_id,
+                    &chip_internal_id,
+                    &chip_table_id,
+                ] {
+                    assert!(
+                        has_corner_badge(id),
+                        "{variant} dark={dark}: {id} must draw its top-right issue badge"
+                    );
+                }
+                for id in [&healthy_internal_id, &healthy_table_id] {
+                    assert!(
+                        !has_corner_badge(id),
+                        "{variant} dark={dark}: healthy {id} must draw no issue badge"
+                    );
+                }
+            }
+        }
     }
 }

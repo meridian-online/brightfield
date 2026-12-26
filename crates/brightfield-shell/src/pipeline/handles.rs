@@ -14,7 +14,8 @@ use brightfield_spec::layout::{Rect, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::ParseWarning;
 
-use super::GestureBinding;
+use super::{GestureBinding, PanZoomBinding};
+use crate::navigation::AxisLock;
 
 /// One placed plot of the composed dashboard, carried beside the scene so the
 /// shell can act on the chart rather than merely picture it: the margin
@@ -42,6 +43,10 @@ pub struct PlotHandle {
     /// release of the button is put to each of them, so a plot with a brush and
     /// a click on a bar answers both.
     pub gestures: Vec<GestureBinding>,
+    /// The pan and pan-and-zoom interactors the plot's spec declares, in file
+    /// order. Empty when the plot declares none (it then keeps Brightfield's
+    /// default view navigation).
+    pub pan_zoom: Vec<PanZoomBinding>,
     /// **This plot's own committed selection, as its raster-local pixel
     /// rectangle** — the same box `ink_committed_selections` washes,
     /// resolved through the *displayed* scales at compose time rather than
@@ -216,6 +221,34 @@ pub struct AxisHit {
 }
 
 impl PlotHandle {
+    /// Which axes this plot's declared pan/zoom interactors allow panning, or
+    /// `None` when the plot declares no pan/zoom interactor.
+    #[must_use]
+    pub fn declared_pan_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
+    /// Which axes this plot's declared pan/zoom interactors allow wheel zooming,
+    /// or `None` when zoom is disabled (such as `pan`, `panX`, `panY`).
+    #[must_use]
+    pub fn declared_zoom_lock(&self) -> Option<AxisLock> {
+        let x = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_x());
+        let y = self.pan_zoom.iter().any(|p| p.zoom && p.axes.moves_y());
+        match (x, y) {
+            (true, true) => Some(AxisLock::Both),
+            (true, false) => Some(AxisLock::XOnly),
+            (false, true) => Some(AxisLock::YOnly),
+            (false, false) => None,
+        }
+    }
+
     /// Whether the composition drew this plot. A plot it skipped
     /// ([`crate::pipeline::PlotPlacement::Skip`]) stands in at no size, its
     /// marks still listed.
@@ -268,10 +301,10 @@ impl PlotHandle {
     /// on this plot paints inside.
     ///
     /// The parse refuses a spec whose declared size cannot hold its margins
-    /// (`brightfield_spec::layout::plot_frame_fault`), but the window can
-    /// place a plot smaller than it declared, and this returns what the layout
-    /// holds either way — so a caller clamping into it takes `min` and `max`
-    /// rather than `f64::clamp`, which panics on an inverted range.
+    /// (`brightfield_spec::layout::plot_frame_fault`), and [`ChartLayout`]
+    /// collapses a tile placed smaller than its margins to zero width or
+    /// height inside the tile rather than inverting it. Callers clamping into
+    /// it still use `min`/`max` defensively rather than `f64::clamp`.
     #[must_use]
     pub fn data_area(&self) -> Rect {
         Rect::new(

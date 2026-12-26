@@ -855,10 +855,10 @@ pub struct MeridianApp {
     /// The workers making a Protocol or running one through arc for an open, kept until they
     /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
-    open_writers: Vec<std::thread::JoinHandle<()>>,
+    open_writers: Vec<OpenWorker>,
     /// Read-only `open-protocol` workers that run DuckDB while loading an existing file or
-    /// Protocol, tracked so [`Drop`] joins them before process exit.
-    open_readers: Vec<std::thread::JoinHandle<()>>,
+    /// Protocol, tracked so [`Drop`] cancels and joins them before process exit.
+    open_readers: Vec<OpenWorker>,
     /// Preview workers spawned by the Sources browser sheet, joined in [`Drop`]
     /// rather than when the sheet closes so dismissing the sheet stays
     /// non-blocking while no DuckDB thread outlives the window.
@@ -1312,6 +1312,10 @@ pub struct MeridianApp {
     /// check banner dismissed) and updates live on shelf edits
     /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
+    /// The `(run_id, files)` the possible-copies warning banner was last raised
+    /// for, so in-place reloads over the same run keep a dismissed banner
+    /// dismissed while a newer run or newly opened Protocol raises it again.
+    last_possible_copies: Option<(String, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -1408,18 +1412,41 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
-        // Join in-flight open-protocol and Sources-browser preview workers so
-        // none remain inside DuckDB when the process tears down.
-        let mut teardown_workers: Vec<_> = self
+        // Cancel every in-flight open-protocol worker, repeatedly interrupting
+        // any active DuckDB query or panel reload (since DuckDB clears its
+        // interrupted flag at statement boundaries), and join them all to
+        // completion so none remain inside DuckDB when the process tears down.
+        let open_workers: Vec<_> = self
             .open_writers
             .drain(..)
             .chain(self.open_readers.drain(..))
             .collect();
-        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
-            teardown_workers.append(&mut *preview_workers);
+        for worker in &open_workers {
+            worker.cancel.cancel();
         }
-        crate::data_grid::join_preview_workers(teardown_workers);
+        while open_workers.iter().any(|w| !w.handle.is_finished()) {
+            for worker in &open_workers {
+                if !worker.handle.is_finished() {
+                    worker.cancel.interrupt_active();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for worker in open_workers {
+            let _ = worker.handle.join();
+        }
+        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
+            let workers: Vec<_> = preview_workers.drain(..).collect();
+            drop(preview_workers);
+            crate::data_grid::join_preview_workers(workers);
+        }
     }
+}
+
+/// An `open-protocol` worker thread paired with its teardown cancellation token.
+pub(super) struct OpenWorker {
+    handle: std::thread::JoinHandle<()>,
+    cancel: crate::own_files::OpenCancel,
 }
 
 /// How [`MeridianApp::documents_changed_inner`] updates rails and spine width.
@@ -2087,6 +2114,7 @@ impl MeridianApp {
             diagnostic_banners: Vec::new(),
             check_banners: Vec::new(),
             last_check_state: Vec::new(),
+            last_possible_copies: None,
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
@@ -2136,6 +2164,7 @@ impl MeridianApp {
         app.say_folder_refused();
         app.say_reading_refused();
         app.say_refused(Ask::Now);
+        app.say_possible_copies();
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -2550,6 +2579,7 @@ impl MeridianApp {
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
@@ -2579,6 +2609,7 @@ impl MeridianApp {
         self.say_folder_refused();
         self.say_reading_refused();
         self.say_refused(Ask::Now);
+        self.say_possible_copies();
     }
 
     /// The pane the window's chrome is reading from, if any.
@@ -3914,7 +3945,7 @@ use keys::{
 };
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
-pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
+pub use notices::{POSSIBLE_COPIES_BANNER, REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,

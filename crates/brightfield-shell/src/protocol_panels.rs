@@ -584,6 +584,24 @@ pub(crate) fn wait_for_db_reads(dir: &Path) {
     }
 }
 
+/// [`wait_for_db_reads`], returning `false` if `cancelled` is raised before
+/// active reads of `dir` finish.
+pub(crate) fn wait_for_db_reads_unless_cancelled(dir: &Path, cancelled: &AtomicBool) -> bool {
+    let key = canonical_dir(dir);
+    let (lock, cvar) = active_db_reads();
+    let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while counts.get(&key).copied().unwrap_or(0) > 0 {
+        if cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let (guard, _) = cvar
+            .wait_timeout(counts, std::time::Duration::from_millis(10))
+            .unwrap_or_else(PoisonError::into_inner);
+        counts = guard;
+    }
+    !cancelled.load(Ordering::Acquire)
+}
+
 /// Open the Protocol in `dir` and compose each of its panels into `viewport`.
 ///
 /// A panel that cannot draw is a tile holding its problem; the others draw.

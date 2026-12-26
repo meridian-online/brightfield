@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
-use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
+use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath, PanAxes};
 use brightfield_spec::ast::{declared_table, Mark, MarkData};
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::MarkKind;
@@ -139,6 +139,40 @@ pub struct GestureBinding {
     /// The drawn marks a click, a hover or a region picks from. `None` for a
     /// brush and for a click on a shape.
     pub pick: Option<crate::pick::Pick>,
+}
+
+/// A plot's declared pan or pan-and-zoom interactor, resolved with its axes'
+/// column types so the shell can publish interval clauses in the column's own
+/// units and keep linked plots in step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanZoomBinding {
+    /// The contributor name this interactor publishes clauses under.
+    pub contributor: ComponentPath,
+    /// Which axes this interactor moves (`pan`, `panX`, `panY`, `panZoom`,
+    /// `panZoomX`, `panZoomY`).
+    pub axes: PanAxes,
+    /// Whether wheel zoom is allowed in addition to drag panning.
+    pub zoom: bool,
+    /// Selection name bound to `x:` (e.g. `x: $xs` → `Some("xs")`).
+    pub x_selection: Option<String>,
+    /// Selection name bound to `y:` (e.g. `y: $ys` → `Some("ys")`).
+    pub y_selection: Option<String>,
+    /// Field published on `x` (`xfield:` if given, else the mark's `x` channel).
+    pub x_field: Option<ChannelField>,
+    /// Field published on `y` (`yfield:` if given, else the mark's `y` channel).
+    pub y_field: Option<ChannelField>,
+    /// How `x_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub x_bound: AxisBound,
+    /// How `y_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub y_bound: AxisBound,
+    /// The plot's own drawn x column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot.
+    pub plot_x_column: Option<String>,
+    /// The plot's own drawn y column (from the nearest prior mark), for
+    /// navigation extent pushdown on this plot.
+    pub plot_y_column: Option<String>,
 }
 
 /// One spec-declared scalar parameter with a slider widget behind it: what the

@@ -14,8 +14,6 @@ use brightfield_spec::{parse_spec_path, NameSurface, ParseWarning};
 /// What is still not answered: the name warned of, and the file it is allowed
 /// in, or `None` for any.
 const ALLOWED: &[(&str, Option<&str>)] = &[
-    // Pan and zoom.
-    ("panZoom", None),
     // Inputs. The slider is read as the interaction its `select:` names.
     ("search", None),
     ("table", None),

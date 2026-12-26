@@ -1718,21 +1718,6 @@ fn test_op_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String
     brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
 }
 
-static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
-    brightfield_shell::operator_ui::OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
-        stage: brightfield_keys::ribbon::Stage::Publish,
-        icon: "download",
-        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
-        binding_specs: &[],
-        defaults: empty_test_op_defaults,
-        field_widget: None,
-        name_rule: test_op_name,
-        follow: None,
-    };
-
 static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
     brightfield_shell::operator_ui::OperatorUi {
         op_name: "http_fetch",
@@ -1753,7 +1738,9 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
     use brightfield_keys::Availability;
     use brightfield_shell::operator_ui::{self, OperatorUi};
 
-    static SLOTS: [&OperatorUi; 2] = [&OVERLAY_TEST_PARQUET, &OVERLAY_TEST_FETCH];
+    // `parquet_export` is a built production Table-scoped slot; `http_fetch` is
+    // registered via `with_test_slots` to cover Protocol-scoped availability too.
+    static SLOTS: [&OperatorUi; 1] = [&OVERLAY_TEST_FETCH];
     operator_ui::with_test_slots(&SLOTS, || {
         // Standalone chart has no editable Protocol: both operator slots are unavailable
         // and name themselves by their catalogue titles.

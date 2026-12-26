@@ -9,7 +9,7 @@ use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::error::EngineError;
 use brightfield_engine::facts::MarkFacts;
 use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
-use brightfield_engine::{DeclinedMark, NavigationExtent, ScanTally, Session};
+use brightfield_engine::{AxisExtent, DeclinedMark, NavigationExtent, ScanTally, Session};
 use brightfield_render::canvas_host::SurfaceRect;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{PinnedDomains, ViewExtent};
@@ -17,7 +17,8 @@ use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
 use brightfield_spec::analysis::{
-    analyse_spec, rows_page, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
+    analyse_spec, build_pan_zoom_bindings, plot_node_path, rows_page, BrushKind, ChannelField,
+    ComponentPath, SpecAnalysis,
 };
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::contributor::from_plot;
@@ -28,7 +29,7 @@ use brightfield_spec::layout::{
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
-use brightfield_sql::emit::selection_node;
+use brightfield_sql::emit::{collect_marks_with_paths, selection_node};
 use brightfield_sql::ir::{Predicate, SampleRate, ScalarValue};
 use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
@@ -98,6 +99,13 @@ pub struct LiveDashboard {
     /// keep them in step. At rest they are equal, and
     /// `the_two_extent_stores_agree_once_a_gesture_has_settled` holds that.
     view_extents: ViewExtents,
+    /// Unnavigated baseline continuous domains for plots declaring pan/zoom,
+    /// so panning or zooming one axis alone holds the other axis steady instead
+    /// of rescaling it to the rows surviving the navigated axis's query.
+    pan_zoom_base: HashMap<String, ViewExtent>,
+    /// Local extents for unnamed axes of plots declaring pan/zoom (such as
+    /// `panX` with no `x:` selection, or `panZoom` naming `x:` alone).
+    pan_zoom_local: HashMap<String, ViewExtent>,
     /// What each `Domain: Fixed` plot's axes are pinned to — the frame of
     /// reference a spec asked to hold while filters move the rows.
     ///
@@ -357,6 +365,8 @@ impl LiveDashboard {
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
+                pan_zoom_base: HashMap::new(),
+                pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
                 right_legends: None,
@@ -469,6 +479,8 @@ impl LiveDashboard {
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
                 view_extents: ViewExtents::new(),
+                pan_zoom_base: HashMap::new(),
+                pan_zoom_local: HashMap::new(),
                 pins: PlotPins::new(),
                 regions_drawn: Vec::new(),
                 right_legends: None,
@@ -926,6 +938,8 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
+        self.pan_zoom_base.clear();
+        self.pan_zoom_local.clear();
         self.tell_session_of_rows();
         self.invalidate_mark_cache();
     }
@@ -1106,6 +1120,28 @@ impl LiveDashboard {
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
         self.count_unmatched(&mut composed.plots);
+        for plot in &composed.plots {
+            if plot.pan_zoom.is_empty() || !plot.is_drawn() {
+                continue;
+            }
+            let nav = self.coordinator.session().navigation_extent(&plot.path);
+            let view = self.view_extents.get(&plot.path);
+            let x_free = nav.is_none_or(|n| n.x.is_none()) && view.is_none_or(|v| v.x.is_none());
+            let y_free = nav.is_none_or(|n| n.y.is_none()) && view.is_none_or(|v| v.y.is_none());
+            let base = self.pan_zoom_base.entry(plot.path.clone()).or_default();
+            if x_free {
+                base.x = plot
+                    .scales
+                    .get(Channel::X)
+                    .and_then(|s| s.domain_min().zip(s.domain_max()));
+            }
+            if y_free {
+                base.y = plot
+                    .scales
+                    .get(Channel::Y)
+                    .and_then(|s| s.domain_min().zip(s.domain_max()));
+            }
+        }
         let dead = dead_shape_toggles(&composed.plots, &self.source_columns);
         if !dead.is_empty() {
             composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
@@ -1206,6 +1242,8 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.pan_zoom_base.clear();
+        self.pan_zoom_local.clear();
         self.plot_placements = None;
         self.unmatched.clear();
         self.tell_session_of_rows();
@@ -1269,7 +1307,14 @@ impl LiveDashboard {
         //
         // The QUERY store is written speculatively and rolled back below if the
         // extent turns out to draw nothing: see the note on that arm.
-        let navigated = matches!(interaction, Interaction::Navigate { .. });
+        let mut navigated = matches!(interaction, Interaction::Navigate { .. });
+        let touched_selection = match &interaction {
+            Interaction::Select {
+                name, contributor, ..
+            } => Some((name.clone(), Some(contributor.clone()))),
+            Interaction::ClearSelect { name, .. } => Some((name.clone(), None)),
+            _ => None,
+        };
         let rollback = match &interaction {
             Interaction::Navigate { plot, extent } => {
                 let key = plot.0.clone();
@@ -1290,6 +1335,12 @@ impl LiveDashboard {
             }
             _ => None,
         };
+        // If a pan/zoom contributor publishes to a selection, retract any
+        // sibling pan/zoom contributor on that same selection so linked plots
+        // replace the shared viewport instead of intersecting stale ones.
+        if let Some((ref sel_name, Some(ref contrib))) = touched_selection {
+            self.clear_other_pan_zoom_contributors(sel_name, contrib);
+        }
         let pre_query_started = std::time::Instant::now();
         self.coordinator.session_mut().clear_mark_query_timings();
         if let Some(placements) = &self.plot_placements {
@@ -1297,6 +1348,12 @@ impl LiveDashboard {
             self.coordinator.apply_state_for(interaction, &active);
         } else {
             self.coordinator.apply(interaction);
+        }
+        if let Some((ref sel_name, _)) = touched_selection {
+            if self.pan_zoom_binds_selection(sel_name) {
+                self.sync_pan_zoom_from_selections();
+                navigated = true;
+            }
         }
         // The ceiling policy is asked again HERE, after the extent has landed
         // on the session but before the re-query it governs: a settled
@@ -1363,6 +1420,382 @@ impl LiveDashboard {
         } else {
             self.view_extents.insert(plot.to_string(), extent);
         }
+    }
+
+    /// Merge `delta` into `plot`'s displayed extent, updating only the axes
+    /// `delta` names and keeping the other axis as it stands.
+    pub fn merge_view_extent(&mut self, plot: &str, delta: &ViewExtent) {
+        let mut merged = self.view_extents.get(plot).cloned().unwrap_or_default();
+        if delta.x.is_some() {
+            merged.x = delta.x;
+        }
+        if delta.y.is_some() {
+            merged.y = delta.y;
+        }
+        self.set_view_extent(plot, merged);
+    }
+
+    /// Whether any pan/zoom interactor in this spec currently holds a clause in
+    /// the session's selection store.
+    #[must_use]
+    pub fn has_pan_zoom_selection(&self) -> bool {
+        let pz_contribs: std::collections::HashSet<ComponentPath> =
+            build_pan_zoom_bindings(&self.spec)
+                .into_iter()
+                .map(|b| b.contributor)
+                .collect();
+        if pz_contribs.is_empty() {
+            return false;
+        }
+        self.coordinator
+            .session()
+            .current_selections()
+            .values()
+            .any(|entries| entries.iter().any(|(c, _)| pz_contribs.contains(c)))
+    }
+
+    /// Whether any pan/zoom interactor in this spec binds `selection` on its
+    /// `x:` or `y:` axis.
+    fn pan_zoom_binds_selection(&self, selection: &str) -> bool {
+        build_pan_zoom_bindings(&self.spec).iter().any(|b| {
+            b.x_selection.as_deref() == Some(selection)
+                || b.y_selection.as_deref() == Some(selection)
+        })
+    }
+
+    /// Retract clauses held on `selection` by any pan/zoom contributor other
+    /// than `keeping` when `keeping` is itself a pan/zoom contributor.
+    fn clear_other_pan_zoom_contributors(&mut self, selection: &str, keeping: &ComponentPath) {
+        let pz_contribs: std::collections::HashSet<ComponentPath> =
+            build_pan_zoom_bindings(&self.spec)
+                .into_iter()
+                .map(|b| b.contributor)
+                .collect();
+        if !pz_contribs.contains(keeping) {
+            return;
+        }
+        let stale: Vec<ComponentPath> = self
+            .coordinator
+            .session()
+            .current_selections()
+            .get(selection)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|(c, _)| c != keeping && pz_contribs.contains(c))
+                    .map(|(c, _)| c.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for old in stale {
+            self.coordinator
+                .session_mut()
+                .clear_selection_state(selection, old);
+        }
+    }
+
+    /// Synchronise plots that declare a pan/zoom interactor so each axis bound
+    /// to a selection follows that selection's current interval in
+    /// `view_extents` and the session's `navigation_extents`.
+    fn sync_pan_zoom_from_selections(&mut self) {
+        let bindings = build_pan_zoom_bindings(&self.spec);
+        if bindings.is_empty() {
+            return;
+        }
+        let marks_with_paths = collect_marks_with_paths(&self.spec);
+        let mark_plot_paths: Vec<String> = marks_with_paths
+            .iter()
+            .map(|(_, path)| plot_node_path(path).to_string())
+            .collect();
+        let is_temporal = |session: &Session, plot_path: &str, col: &str| -> bool {
+            mark_plot_paths.iter().enumerate().any(|(mi, mp)| {
+                mp == plot_path
+                    && session.mark_schema(mi).ok().is_some_and(|schema| {
+                        schema.field_with_name(col).ok().is_some_and(|f| {
+                            matches!(
+                                f.data_type(),
+                                arrow::datatypes::DataType::Timestamp(_, _)
+                                    | arrow::datatypes::DataType::Date32
+                                    | arrow::datatypes::DataType::Date64
+                            )
+                        })
+                    })
+            })
+        };
+
+        #[derive(Default)]
+        struct PlotPanZoomAxes {
+            x_bind: Option<(String, Option<ChannelField>)>,
+            y_bind: Option<(String, Option<ChannelField>)>,
+            x_col: Option<String>,
+            y_col: Option<String>,
+        }
+
+        // Group bindings by plot path in declaration order.
+        let mut plots: indexmap::IndexMap<String, PlotPanZoomAxes> = indexmap::IndexMap::new();
+        for b in &bindings {
+            let entry = plots.entry(b.parent_plot.0.clone()).or_default();
+            if b.axes.moves_x() {
+                if entry.x_bind.is_none() {
+                    if let Some(sel) = &b.x_selection {
+                        entry.x_bind = Some((sel.clone(), b.x_field.clone()));
+                    }
+                }
+                if entry.x_col.is_none() {
+                    entry.x_col = b.plot_x_column.clone();
+                }
+            }
+            if b.axes.moves_y() {
+                if entry.y_bind.is_none() {
+                    if let Some(sel) = &b.y_selection {
+                        entry.y_bind = Some((sel.clone(), b.y_field.clone()));
+                    }
+                }
+                if entry.y_col.is_none() {
+                    entry.y_col = b.plot_y_column.clone();
+                }
+            }
+        }
+
+        for (plot_path, axes) in plots {
+            let local = self.pan_zoom_local.get(&plot_path);
+            let x_ext = if let Some((sel, field)) = axes.x_bind {
+                selection_interval_for(self.coordinator.session(), &self.spec, &sel, field.as_ref())
+                    .or_else(|| local.and_then(|v| v.x))
+            } else {
+                local.and_then(|v| v.x)
+            };
+            let y_ext = if let Some((sel, field)) = axes.y_bind {
+                selection_interval_for(self.coordinator.session(), &self.spec, &sel, field.as_ref())
+                    .or_else(|| local.and_then(|v| v.y))
+            } else {
+                local.and_then(|v| v.y)
+            };
+            let nav = NavigationExtent {
+                x: x_ext.zip(axes.x_col.as_ref()).and_then(|((lo, hi), col)| {
+                    (!is_temporal(self.coordinator.session(), &plot_path, col))
+                        .then(|| AxisExtent::new(col.clone(), lo, hi))
+                }),
+                y: y_ext.zip(axes.y_col.as_ref()).and_then(|((lo, hi), col)| {
+                    (!is_temporal(self.coordinator.session(), &plot_path, col))
+                        .then(|| AxisExtent::new(col.clone(), lo, hi))
+                }),
+            };
+            let (x_pinned, y_pinned) = plot_at_path(&self.spec, &plot_path)
+                .map(|node| {
+                    let domains =
+                        brightfield_spec::layout::read_domains_in(node, &self.spec.params);
+                    let fixed = resolve_fixed_domains(node);
+                    (
+                        matches!(
+                            domains.x,
+                            brightfield_spec::layout::DomainReading::Ends { .. }
+                        ) || fixed.x,
+                        matches!(
+                            domains.y,
+                            brightfield_spec::layout::DomainReading::Ends { .. }
+                        ) || fixed.y,
+                    )
+                })
+                .unwrap_or((false, false));
+            let view = if x_ext.is_none() && y_ext.is_none() {
+                ViewExtent::default()
+            } else {
+                let base = self.pan_zoom_base.get(&plot_path);
+                ViewExtent {
+                    x: x_ext.or_else(|| (!x_pinned).then(|| base.and_then(|b| b.x)).flatten()),
+                    y: y_ext.or_else(|| (!y_pinned).then(|| base.and_then(|b| b.y)).flatten()),
+                }
+            };
+            self.set_view_extent(&plot_path, view);
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(&plot_path, nav);
+        }
+    }
+
+    /// Settle a declared pan/zoom gesture atomically: publish its interval
+    /// clauses (retracting stale pan/zoom clauses on the same selections),
+    /// apply any unnamed local axis extents on `plot`, synchronise every linked
+    /// plot, and present once.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::present`]. On failure, rolls back the speculative
+    /// selection and query-extent changes while leaving `view_extents` on
+    /// `plot` at the moved frame.
+    pub fn apply_pan_zoom(
+        &mut self,
+        plot: &str,
+        local_view: ViewExtent,
+        clauses: Vec<(String, ComponentPath, Predicate)>,
+    ) -> Result<Composed, String> {
+        let prev_nav: HashMap<String, NavigationExtent> =
+            self.coordinator.session().navigation_extents().clone();
+        let prev_view = self.view_extents.clone();
+        let prev_selections: HashMap<String, Vec<(ComponentPath, Predicate)>> =
+            self.coordinator.session().current_selections().clone();
+        let prev_local = self.pan_zoom_local.clone();
+        let prev_sample = self.coordinator.session().sample();
+
+        let pre_query_started = std::time::Instant::now();
+        self.coordinator.session_mut().clear_mark_query_timings();
+        let active: std::collections::HashSet<usize> = match &self.plot_placements {
+            Some(placements) => active_marks_for_placements(&self.spec, placements),
+            None => (0..collect_marks(&self.spec).len()).collect(),
+        };
+
+        if local_view.x.is_some() || local_view.y.is_some() {
+            let entry = self.pan_zoom_local.entry(plot.to_string()).or_default();
+            if local_view.x.is_some() {
+                entry.x = local_view.x;
+            }
+            if local_view.y.is_some() {
+                entry.y = local_view.y;
+            }
+        }
+        if clauses.is_empty() {
+            // Bump generation even when no selection clause is published.
+            let nav = self
+                .coordinator
+                .session()
+                .navigation_extent(plot)
+                .cloned()
+                .unwrap_or_default();
+            self.coordinator.apply_state_for(
+                Interaction::Navigate {
+                    plot: ComponentPath(plot.to_string()),
+                    extent: nav,
+                },
+                &active,
+            );
+        } else {
+            for (sel, contrib, pred) in clauses {
+                self.clear_other_pan_zoom_contributors(&sel, &contrib);
+                self.coordinator.apply_state_for(
+                    Interaction::Select {
+                        name: sel,
+                        contributor: contrib,
+                        predicate: pred,
+                    },
+                    &active,
+                );
+            }
+        }
+        self.sync_pan_zoom_from_selections();
+
+        if self.sample_is_automatic {
+            let rate = automatic_sample(self.coordinator.session());
+            self.coordinator.session_mut().set_sample(rate);
+        }
+        let pre_query_ms = pre_query_started.elapsed().as_secs_f64() * 1000.0;
+        let composed = self.present_inner(pre_query_ms);
+        if composed.is_err() {
+            let current_nav_keys: Vec<String> = self
+                .coordinator
+                .session()
+                .navigation_extents()
+                .keys()
+                .cloned()
+                .collect();
+            for k in current_nav_keys {
+                self.coordinator
+                    .session_mut()
+                    .set_navigation_extent(&k, NavigationExtent::default());
+            }
+            for (k, v) in prev_nav {
+                self.coordinator.session_mut().set_navigation_extent(&k, v);
+            }
+            let current_sel_pairs: Vec<(String, ComponentPath)> = self
+                .coordinator
+                .session()
+                .current_selections()
+                .iter()
+                .flat_map(|(n, entries)| entries.iter().map(move |(c, _)| (n.clone(), c.clone())))
+                .collect();
+            for (n, c) in current_sel_pairs {
+                self.coordinator.session_mut().clear_selection_state(&n, c);
+            }
+            for (n, entries) in prev_selections {
+                for (c, p) in entries {
+                    self.coordinator.session_mut().set_selection_state(&n, c, p);
+                }
+            }
+            self.pan_zoom_local = prev_local;
+            self.view_extents = prev_view;
+            self.coordinator.session_mut().set_sample(prev_sample);
+            self.invalidate_mark_cache();
+        }
+        composed
+    }
+
+    /// Clear every plot's navigation extent and every pan/zoom selection clause
+    /// in one atomic re-present, leaving brush and click selections untouched.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::present`].
+    pub fn reset_navigation_all(&mut self) -> Result<Composed, String> {
+        let pz_contribs: std::collections::HashSet<ComponentPath> =
+            build_pan_zoom_bindings(&self.spec)
+                .into_iter()
+                .map(|b| b.contributor)
+                .collect();
+        let pz_clauses: Vec<(String, ComponentPath)> = self
+            .coordinator
+            .session()
+            .current_selections()
+            .iter()
+            .flat_map(|(name, entries)| {
+                entries
+                    .iter()
+                    .filter(|(c, _)| pz_contribs.contains(c))
+                    .map(move |(c, _)| (name.clone(), c.clone()))
+            })
+            .collect();
+        let nav_paths: Vec<String> = self
+            .view_extents
+            .keys()
+            .chain(self.coordinator.session().navigation_extents().keys())
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.pan_zoom_local.clear();
+
+        let pre_query_started = std::time::Instant::now();
+        self.coordinator.session_mut().clear_mark_query_timings();
+        let active: std::collections::HashSet<usize> = match &self.plot_placements {
+            Some(placements) => active_marks_for_placements(&self.spec, placements),
+            None => (0..collect_marks(&self.spec).len()).collect(),
+        };
+
+        for (name, contrib) in pz_clauses {
+            self.coordinator.apply_state_for(
+                Interaction::ClearSelect {
+                    name,
+                    contributor: contrib,
+                },
+                &active,
+            );
+        }
+        for path in nav_paths {
+            self.set_view_extent(&path, ViewExtent::default());
+            self.coordinator.apply_state_for(
+                Interaction::Navigate {
+                    plot: ComponentPath(path),
+                    extent: NavigationExtent::default(),
+                },
+                &active,
+            );
+        }
+        self.sync_pan_zoom_from_selections();
+        if self.sample_is_automatic {
+            let rate = automatic_sample(self.coordinator.session());
+            self.coordinator.session_mut().set_sample(rate);
+        }
+        let pre_query_ms = pre_query_started.elapsed().as_secs_f64() * 1000.0;
+        self.present_inner(pre_query_ms)
     }
 
     /// What each plot's axes are currently drawn at.
@@ -1670,6 +2103,16 @@ impl LiveDashboard {
         presenting_rows_mark(&self.spec)
     }
 
+    /// Contributor path strings for the declared pan/zoom interactors in this
+    /// spec, so brush/click-only surfaces (`rows_narrowed`,
+    /// `chart_gesture_clauses`) can exclude pan/zoom viewport clauses.
+    fn pan_zoom_contributor_paths(&self) -> Vec<String> {
+        build_pan_zoom_bindings(&self.spec)
+            .into_iter()
+            .map(|b| b.contributor.0)
+            .collect()
+    }
+
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
     /// clause ([`Self::selection_clauses`]). A selection that only highlights,
@@ -1680,9 +2123,14 @@ impl LiveDashboard {
         let Some((_, Some(by))) = self.rows_read() else {
             return false;
         };
-        // The grid's own clause is a filter the grid already shows, not a
-        // selection somebody made.
-        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
+        // The grid's own clause is a filter the grid already shows, and a
+        // pan/zoom viewport clause is cleared by Reset view rather than Clear
+        // selection.
+        let pz = self.pan_zoom_contributor_paths();
+        let mut skip: Vec<&str> = Vec::with_capacity(1 + pz.len());
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.extend(pz.iter().map(String::as_str));
+        self.clauses_apart_from(&skip)
             .iter()
             .any(|(name, _)| name == by)
     }
@@ -1742,14 +2190,17 @@ impl LiveDashboard {
     }
 
     /// The selection clauses held by gestures on charts alone: without the
-    /// grid's `where` and without the column explorer's condition
-    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]).
+    /// grid's `where`, without the column explorer's condition
+    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]), and without pan/zoom
+    /// viewport clauses (which are navigation state cleared by Reset view).
     #[must_use]
     pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(&[
-            crate::app::GRID_CONTRIBUTOR,
-            crate::explorer_filter::EXPLORER_CONTRIBUTOR,
-        ])
+        let pz = self.pan_zoom_contributor_paths();
+        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len());
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
+        skip.extend(pz.iter().map(String::as_str));
+        self.clauses_apart_from(&skip)
     }
 
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,
@@ -1926,10 +2377,13 @@ fn plot_selection(
     selections.sort_by_key(|(name, _)| *name);
     for (_, contributors) in selections {
         for (contributor, predicate) in contributors {
-            // A resting pointer's row and a region's rows are not a band.
+            // A resting pointer's row, a region's rows and a pan/zoom viewport
+            // are not a brush band.
             let gesture = plot.gestures.iter().find(|g| g.contributor == *contributor);
-            let banded = !gesture
-                .is_some_and(|g| matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region));
+            let pan_zoom = plot.pan_zoom.iter().any(|p| p.contributor == *contributor);
+            let banded = !pan_zoom
+                && !gesture
+                    .is_some_and(|g| matches!(g.kind, BrushKind::Nearest(_) | BrushKind::Region));
             let asked = only.is_none_or(|only| only == contributor);
             if banded && asked && from_plot(&contributor.0, &plot.path) {
                 gather_selected(predicate, plot, gesture, &mut held);
@@ -2120,6 +2574,75 @@ fn bound_position(value: &ScalarValue) -> Option<f64> {
         ScalarValue::Int(i) => Some(*i as f64),
         ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
         ScalarValue::Text(_) | ScalarValue::Bool(_) => None,
+    }
+}
+
+/// Extract the continuous `[lo, hi]` interval held by selection `name` (from
+/// `Predicate::Interval` clauses), in the plot scale's units. Returns `None`
+/// when `name` holds no interval clause.
+fn selection_interval_for(
+    session: &Session,
+    spec: &Spec,
+    name: &str,
+    field: Option<&ChannelField>,
+) -> Option<(f64, f64)> {
+    let entries = session.current_selections().get(name)?;
+    let node = selection_node(spec, name)?;
+    let by_source: Vec<(String, Predicate)> = entries
+        .iter()
+        .map(|(path, pred)| (path.0.clone(), pred.clone()))
+        .collect();
+    let compiled = compile_selection(&node, NO_SELF_EXCLUDE, &by_source);
+    predicate_interval_for(&compiled, field)
+}
+
+fn predicate_interval_for(pred: &Predicate, field: Option<&ChannelField>) -> Option<(f64, f64)> {
+    match pred {
+        Predicate::Interval { lo, hi, .. } => {
+            let (a, b) = (bound_position(lo)?, bound_position(hi)?);
+            Some((a.min(b), a.max(b)))
+        }
+        Predicate::And(parts) => {
+            let matching: Vec<(f64, f64)> = if let Some(f) = field {
+                let target = f.clause(crate::sql_ident::quote);
+                parts
+                    .iter()
+                    .filter(
+                        |p| matches!(p, Predicate::Interval { column, .. } if *column == target),
+                    )
+                    .filter_map(|p| predicate_interval_for(p, None))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let intervals: Vec<(f64, f64)> = if !matching.is_empty() {
+                matching
+            } else {
+                parts
+                    .iter()
+                    .filter_map(|p| predicate_interval_for(p, field))
+                    .collect()
+            };
+            let (mut lo, mut hi) = *intervals.first()?;
+            for &(a, b) in &intervals[1..] {
+                lo = lo.max(a);
+                hi = hi.min(b);
+            }
+            (lo <= hi).then_some((lo, hi))
+        }
+        Predicate::Or(parts) => {
+            let intervals: Vec<(f64, f64)> = parts
+                .iter()
+                .filter_map(|p| predicate_interval_for(p, field))
+                .collect();
+            let (mut lo, mut hi) = *intervals.first()?;
+            for &(a, b) in &intervals[1..] {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+            Some((lo, hi))
+        }
+        _ => None,
     }
 }
 

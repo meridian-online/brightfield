@@ -274,7 +274,8 @@ pub struct AssetNode {
     pub step: Option<StepId>,
     /// `Some(n)` on a Family tile: the number of collapsed instances.
     pub family_count: Option<usize>,
-    /// `Some(error)` on an Opaque chip: the degrade reason (issue badge).
+    /// `Some(reason)` when this node carries a degrade or issue (partial SQL
+    /// lineage, unmaterialised output, step mark, or opaque chip).
     pub issue: Option<String>,
     /// Resolved analytical stage, populated by folding/classification.
     pub stage: Option<ResolvedStage>,

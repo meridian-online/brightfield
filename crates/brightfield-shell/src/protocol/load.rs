@@ -54,6 +54,11 @@ pub struct ProtocolInputs {
     /// `Some` for an emitted Protocol+Run contract, and then it is the run
     /// header the contract carried: the outcome, the id, and the timestamps.
     pub run: Option<RunView>,
+    /// The `(run_id, possible_copies)` from the newest run record seen for this
+    /// Protocol, captured independently of step-set matching in [`Self::adopt_run`]
+    /// so saving a new step before re-running does not drop an active
+    /// possible-copies warning.
+    pub observed_run_copies: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
     /// Whether [`Self::run`] is a preview: a run Brightfield started itself to make the tables an
     /// open, a reload or a model save shows, which [`crate::run::mark_preview`] marked, rather
     /// than a run the analyst asked for.
@@ -155,6 +160,7 @@ impl ProtocolInputs {
             assets: BTreeMap::new(),
             steps: BTreeMap::new(),
             run: None,
+            observed_run_copies: None,
             run_is_preview: false,
             previous_measures: BTreeMap::new(),
             sheet_rows: Vec::new(),
@@ -305,6 +311,10 @@ impl ProtocolInputs {
     pub fn adopt_newest_run(&mut self, dir: &std::path::Path, protocol: &str) {
         let mut records = crate::run::records_newest_first(dir, protocol);
         while let Some(view) = records.next() {
+            if self.observed_run_copies.is_none() {
+                self.observed_run_copies =
+                    Some((view.run.run_id.clone(), view.run.possible_copies.clone()));
+            }
             if self.adopt_run(dir, &view) {
                 self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
                 // The records after this one are the older runs, read once.
@@ -386,6 +396,10 @@ impl ProtocolInputs {
         self.statuses = view.seam_statuses();
         self.assets.clone_from(&view.assets);
         self.steps.clone_from(&view.steps);
+        if self.observed_run_copies.is_none() {
+            self.observed_run_copies =
+                Some((view.run.run_id.clone(), view.run.possible_copies.clone()));
+        }
         self.run = Some(view.run.clone());
         self.run_is_preview = false;
         self.previous_measures = BTreeMap::new();
@@ -916,6 +930,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         statuses: view.seam_statuses(),
         assets: view.assets.clone(),
         steps: view.steps.clone(),
+        observed_run_copies: Some((view.run.run_id.clone(), view.run.possible_copies.clone())),
         run: Some(view.run.clone()),
         run_is_preview: false,
         previous_measures: BTreeMap::new(),
@@ -1007,6 +1022,7 @@ pub(super) fn inputs_from_graph(
         // the `(no run)` disclosure on the shipped start's own button says out
         // loud before the click.
         run: None,
+        observed_run_copies: None,
         run_is_preview: false,
         previous_measures: BTreeMap::new(),
         sheet_rows,

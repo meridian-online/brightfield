@@ -1070,7 +1070,6 @@ steps:
             ("col_gap", cfg.col_gap),
             ("row_gap", cfg.row_gap),
         ] {
-            #[allow(clippy::cast_possible_truncation)]
             let v = value as f32;
             assert!(
                 spacing::SPACE.contains(&v),

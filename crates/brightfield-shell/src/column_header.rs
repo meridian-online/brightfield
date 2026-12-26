@@ -360,9 +360,7 @@ impl ColumnHeaderFrame {
             + self.plot_row()
             + self.range_row()
             + if self.density.is_full() {
-                #[allow(clippy::cast_precision_loss)]
-                let captions = CAPTION_ROWS as f32 * CAPTION_ROW;
-                captions
+                CAPTION_ROWS as f32 * CAPTION_ROW
             } else {
                 DISTINCT_ROW
             };
@@ -787,7 +785,6 @@ pub fn format_statistic(v: f64) -> String {
     }
     if magnitude >= 1000.0 {
         let rounded = v.round();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let whole = rounded.abs() as u64;
         let sign = if rounded < 0.0 { "-" } else { "" };
         return format!("{sign}{}", thousands(whole));
@@ -907,7 +904,6 @@ pub fn validity_segments(
     missing: u64,
 ) -> [egui::Rect; 3] {
     let total = valid.saturating_add(invalid).saturating_add(missing);
-    #[allow(clippy::cast_precision_loss)]
     let share = |n: u64| -> f32 {
         if total == 0 {
             0.0
@@ -1310,7 +1306,6 @@ pub fn draw_column_band_with_role(
             // them, so the cursor moves whether or not anything was painted —
             // otherwise the next row lands on top of this one the day a row is
             // added below.
-            #[allow(clippy::cast_precision_loss)]
             let reserved = CAPTION_ROWS as f32 * CAPTION_ROW;
             y += reserved;
         }
@@ -1473,7 +1468,6 @@ fn draw_category_bars(
     let inks = ColumnInks::of(kind, frame.mode);
     let soft_fill = chrome::colour(top_share_remainder_fill(kind, frame.mode));
     let bar = egui::Rect::from_center_size(plot.center(), egui::vec2(plot.width(), RUG_HEIGHT));
-    #[allow(clippy::cast_precision_loss)]
     let share = |n: u64, of: u64| -> f32 {
         if of == 0 {
             0.0
@@ -1573,18 +1567,14 @@ fn draw_temporal_bars(
         [band.left_bottom(), band.right_bottom()],
         egui::Stroke::new(control::HAIRLINE, frame.separator),
     );
-    #[allow(clippy::cast_precision_loss)]
     let width = band.width() / bins.len() as f32;
-    #[allow(clippy::cast_precision_loss)]
     let peak_f = peak as f32;
     let mut out = Vec::with_capacity(bins.len());
     for (i, &count) in bins.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
         let left = (i as f32).mul_add(width, band.left());
         let h = if count == 0 {
             0.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
             let scaled = band.height() * (count as f32 / peak_f);
             scaled.max(1.0)
         };
@@ -1610,17 +1600,13 @@ fn draw_bars(
     bar_colour: egui::Color32,
 ) -> Vec<egui::Rect> {
     let bars = moments.bars();
-    #[allow(clippy::cast_precision_loss)]
     let peak = bars.peak() as f32;
     let mut out = Vec::with_capacity(bars.len());
     match &bars {
         Bars::PerValue(values) => {
-            #[allow(clippy::cast_precision_loss)]
             let width = (plot.width() / values.len().max(1) as f32).max(1.0);
             for (t, n) in values {
-                #[allow(clippy::cast_precision_loss)]
                 let height = plot.height() * (*n as f32 / peak);
-                #[allow(clippy::cast_possible_truncation)]
                 let left = (*t as f32).mul_add(plot.width() - width, plot.left());
                 let rect = egui::Rect::from_min_max(
                     egui::pos2(left, plot.bottom() - height),
@@ -1631,12 +1617,9 @@ fn draw_bars(
             }
         }
         Bars::Binned(counts) => {
-            #[allow(clippy::cast_precision_loss)]
             let width = plot.width() / counts.len().max(1) as f32;
             for (b, n) in counts.iter().enumerate() {
-                #[allow(clippy::cast_precision_loss)]
                 let height = plot.height() * (*n as f32 / peak);
-                #[allow(clippy::cast_precision_loss)]
                 let left = (b as f32).mul_add(width, plot.left());
                 let rect = egui::Rect::from_min_max(
                     egui::pos2(left + 0.5, plot.bottom() - height),
@@ -1701,10 +1684,8 @@ fn draw_rug(
     frame: &ColumnHeaderFrame,
     base_colour: Rgba,
 ) -> Vec<f32> {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let columns = (rug.width().floor().max(1.0)) as usize;
     let counts = moments.rug(columns);
-    #[allow(clippy::cast_precision_loss)]
     let peak = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
     let mut alphas = Vec::with_capacity(counts.len());
     for (k, n) in counts.iter().enumerate() {
@@ -1712,10 +1693,8 @@ fn draw_rug(
             alphas.push(0.0);
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let share = *n as f32 / peak;
         let alpha = frame.rug_alpha(share);
-        #[allow(clippy::cast_precision_loss)]
         let left = k as f32 + rug.left();
         let ink = chrome::colour(Rgba::new(
             base_colour.r,
@@ -2070,7 +2049,6 @@ mod tests {
         // the rug, two more points of range row, and three caption rows — less
         // the one row the compact density has that the full density does not,
         // its own solo distinct-count row. Both stack the type row.
-        #[allow(clippy::cast_precision_loss)]
         let added = (DISTRIBUTION_ROW - RUG_ROW)
             + (RANGE_ROW_FULL - RANGE_ROW_COMPACT)
             + CAPTION_ROWS as f32 * CAPTION_ROW

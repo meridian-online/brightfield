@@ -655,7 +655,6 @@ pub fn range_key(axis: PlotAxis) -> &'static str {
 /// A number as the file spells it: a whole number as an integer, so `0` is not
 /// written `0.0`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn number_value(n: f64) -> SpecValue {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         SpecValue::Integer(n as i64)
@@ -1364,7 +1363,6 @@ fn own_pair_value() -> SpecValue {
 }
 
 /// `#rrggbb` for a colour, alpha dropped.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))

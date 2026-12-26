@@ -292,12 +292,10 @@ fn body_of<'p>(column: &ExplorerColumn<'p>) -> Body<'p> {
 
 /// How many statistics cells share a row in `content` points.
 fn stat_columns(content: f32, cell_min: f32) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let fit = (content / cell_min).floor().max(1.0) as usize;
     fit.min(3)
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn stat_rows_height(count: usize, columns: usize) -> f32 {
     count.div_ceil(columns.max(1)) as f32 * STAT_HEIGHT
 }
@@ -420,7 +418,6 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerF
                     stat_columns(content, TEMPORAL_STAT_MIN),
                 )
         }
-        #[allow(clippy::cast_precision_loss)]
         Body::Categorical => category_rows(column, filter).len() as f32 * VALUE_HEIGHT,
         Body::Words(_) => LINE,
     };
@@ -675,7 +672,6 @@ impl Mapper<'_> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn x(&self, plot: egui::Rect, v: f64) -> Option<f32> {
         self.t(v).map(|t| plot.left() + plot.width() * t as f32)
     }
@@ -728,11 +724,6 @@ fn brush_plot(
     drawn
         .controls
         .push(chrome::NamedControl::labelled(hit, name.clone()));
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     let bin_at = |x: f32| {
         let t = ((x - plot.left()) / plot.width()).clamp(0.0, 1.0);
         ((t * DISPLAY_BINS as f32) as usize).min(DISPLAY_BINS - 1)
@@ -809,7 +800,6 @@ fn paint_brush(
     if hi < 0.0 || lo > 1.0 || lo.is_nan() || hi.is_nan() {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
     let x = |t: f64| plot.left() + plot.width() * t.clamp(0.0, 1.0) as f32;
     // At least a point wide, and inside the plot at its right edge.
     let left = x(lo).min(plot.right() - 1.0).max(plot.left());
@@ -880,7 +870,6 @@ pub(super) fn numeric_bins_range(
             if span.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return None;
             }
-            #[allow(clippy::cast_precision_loss)]
             let edge = |i: usize| moments.min + span * (i as f64 / DISPLAY_BINS as f64);
             (
                 edge(first),
@@ -1250,7 +1239,6 @@ fn step_histogram(
 pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
     let peak = counts.iter().copied().max().unwrap_or(0).max(1);
     let n = counts.len().max(1);
-    #[allow(clippy::cast_precision_loss)]
     let edge = |i: usize| {
         if i == n {
             plot.right()
@@ -1262,7 +1250,6 @@ pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
         .iter()
         .enumerate()
         .map(|(i, count)| {
-            #[allow(clippy::cast_precision_loss)]
             let h = if *count == 0 {
                 0.0
             } else {
@@ -1317,11 +1304,9 @@ fn draw_rug(
     mode: crate::design::Mode,
     base_colour: Rgba,
 ) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let columns = rug.width().floor().max(1.0) as usize;
     let fine = moments.rug(BIN_RESOLUTION);
     let mut placed = vec![0u64; columns];
-    #[allow(clippy::cast_precision_loss)]
     for (k, n) in fine.iter().enumerate() {
         if *n == 0 {
             continue;
@@ -1332,21 +1317,17 @@ fn draw_rug(
         let Some(t) = mapper.t(v) else {
             continue;
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let at = ((t * columns as f64) as usize).min(columns - 1);
         placed[at] = placed[at].saturating_add(*n);
     }
     let frame = column_header_frame(GridDensity::Compact, mode);
-    #[allow(clippy::cast_precision_loss)]
     let peak = placed.iter().copied().max().unwrap_or(1).max(1) as f32;
     let mut ticks = 0;
     for (k, n) in placed.iter().enumerate() {
         if *n == 0 {
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let share = *n as f32 / peak;
-        #[allow(clippy::cast_precision_loss)]
         let left = rug.left() + k as f32;
         let alpha = frame.rug_alpha(share);
         let ink = paint(Rgba::new(
@@ -1435,10 +1416,8 @@ fn draw_stats(
 ) {
     let columns = stat_columns(area.width(), cell_min);
     let gap = spacing::SPACE_5;
-    #[allow(clippy::cast_precision_loss)]
     let cell_w = (area.width() - gap * (columns - 1) as f32) / columns as f32;
     for (i, (label, value)) in stats.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
         let cell = egui::Rect::from_min_size(
             egui::pos2(
                 area.left() + (cell_w + gap) * (i % columns) as f32,
@@ -1500,7 +1479,6 @@ fn draw_temporal(
             held.as_ref(),
             |first, last| {
                 let closed = last + 1 >= DISPLAY_BINS;
-                #[allow(clippy::cast_possible_truncation)]
                 let edge = |i: usize| {
                     (i128::from(d.min_us) + span * i as i128 / DISPLAY_BINS as i128) as i64
                 };
@@ -1515,7 +1493,6 @@ fn draw_temporal(
             },
             drawn,
         );
-        #[allow(clippy::cast_precision_loss)]
         let t = |us: f64| (us - d.min_us as f64) / span as f64;
         brush = held
             .as_ref()
@@ -1614,12 +1591,10 @@ fn draw_categories(
             sentinel,
         } = listed;
         let count = counted.unwrap_or(0);
-        #[allow(clippy::cast_precision_loss)]
         let rect = egui::Rect::from_min_size(
             egui::pos2(body.left(), body.top() + VALUE_HEIGHT * i as f32),
             egui::vec2(body.width(), VALUE_HEIGHT - 1.0),
         );
-        #[allow(clippy::cast_precision_loss)]
         let fraction = if rows_total == 0 {
             0.0
         } else {
