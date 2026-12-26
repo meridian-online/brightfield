@@ -88,6 +88,30 @@ pub use live::{
 /// ([`crate::data_file::MATERIALISE_BUDGET_BYTES`]).
 pub const COMPOSITION_FILE_READS: u32 = 0;
 
+/// How an interval brush writes a continuous axis's bounds into a
+/// [`brightfield_engine::SqlPredicate::Interval`].
+///
+/// Read from the Arrow schema of the mark that draws the axis rather than from
+/// [`brightfield_render::scale::Scale::Time`] alone: a drawn time scale does
+/// not say whether the column carries a time zone (`TIMESTAMPTZ` versus naive
+/// `TIMESTAMP` or `DATE`), and a plot panned past its rows draws a
+/// [`brightfield_render::scale::Scale::Linear`] whose domain is still
+/// microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AxisBound {
+    /// A numeric axis (`ScalarValue::Float`).
+    #[default]
+    Number,
+    /// A temporal axis whose bounds are microseconds: naive
+    /// (`make_timestamp(us)`) when `zoned` is `false` (`DATE`, `TIMESTAMP`),
+    /// or UTC (`make_timestamp(us) AT TIME ZONE 'UTC'`) when `zoned` is `true`
+    /// (`TIMESTAMPTZ`).
+    Time {
+        /// Whether the column carries a time zone (`TIMESTAMPTZ`).
+        zoned: bool,
+    },
+}
+
 /// A plot's declared interaction, resolved from the spec's brushable-interactor
 /// analysis to exactly what the coordinator seam consumes: which selection the
 /// gesture writes, as which contributor, over which columns.
@@ -106,6 +130,12 @@ pub struct GestureBinding {
     pub x_field: Option<ChannelField>,
     /// The y channel's field, when those marks name one.
     pub y_field: Option<ChannelField>,
+    /// How `x_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub x_bound: AxisBound,
+    /// How `y_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub y_bound: AxisBound,
     /// The drawn marks a click, a hover or a region picks from. `None` for a
     /// brush and for a click on a shape.
     pub pick: Option<crate::pick::Pick>,
@@ -391,6 +421,20 @@ pub struct RowCount {
     pub total: u64,
 }
 
+/// The table a mark's `from` reads now: the live session's current parameter
+/// value when a session is in scope, or the value declared in `params`
+/// otherwise.
+pub(super) fn resolved_table<'a>(
+    source: &'a str,
+    session: Option<&'a Session>,
+    params: &'a indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
+) -> &'a str {
+    session.map_or_else(
+        || declared_table(source, params),
+        |session| session.table_read(source),
+    )
+}
+
 /// **The fault a map says when its table has no outlines and no key to a table of them**, in
 /// place of DuckDB's missing-column error, or `None` for any other fault
 /// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
@@ -401,7 +445,8 @@ pub struct RowCount {
 /// the layer would read an outline column the table does not have.
 fn unkeyed_outline_fault(
     mark: &brightfield_spec::ast::Mark,
-    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    params: &indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
+    session: Option<&Session>,
     error: &str,
 ) -> Option<String> {
     if mark.kind != MarkKind::Geo {
@@ -410,15 +455,16 @@ fn unkeyed_outline_fault(
     let Some(MarkData::From { source, .. }) = &mark.data else {
         return None;
     };
-    if keys.is_some_and(|k| k.contains_key(source)) {
+    let table = resolved_table(source, session, params);
+    if session.is_some_and(|s| s.geometry_keys().contains_key(table)) {
         return None;
     }
     let column = brightfield_spec::layout::resolve_geometry_column(mark);
     let missing = error.contains(&format!("\"{column}\"")) && error.contains("not found");
     missing.then(|| {
         format!(
-            "{source} has no column {column} of outlines, and the Protocol's model records no \
-             relationship from {source} to a table of shapes such as {countries}, so the map has \
+            "{table} has no column {column} of outlines, and the Protocol's model records no \
+             relationship from {table} to a table of shapes such as {countries}, so the map has \
              no outlines to draw; choose the choropleth again to record it",
             countries = crate::boundaries::COUNTRIES
         )

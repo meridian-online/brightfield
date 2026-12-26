@@ -278,6 +278,10 @@ fn names_held_table(table: &str, held: &str) -> bool {
 
 /// The editable layers of the hero plot, or empty when the hero has no
 /// editable live plot (e.g. a plot from a named chart or a still chart).
+///
+/// Each layer's table is resolved through `spec.params`
+/// ([`brightfield_spec::ast::declared_table`]), so a mark whose `from:` names a
+/// parameter (`from: $data`) reports the table that parameter points to.
 pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
     let Some(live) = doc.live_dashboard() else {
         return Vec::new();
@@ -288,10 +292,19 @@ pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
     if live.is_named_chart_path(path) {
         return Vec::new();
     }
-    let Some(plot) = brightfield_spec::edit::plot_at_path(live.spec(), path) else {
+    let spec = live.spec();
+    let Some(plot) = brightfield_spec::edit::plot_at_path(spec, path) else {
         return Vec::new();
     };
     shelf_layers(plot)
+        .into_iter()
+        .map(|mut layer| {
+            layer.table = layer
+                .table
+                .map(|t| brightfield_spec::ast::declared_table(&t, &spec.params).to_string());
+            layer
+        })
+        .collect()
 }
 
 /// [`hero_shelf_channels_for_layer`], read from the page `live` and `composed`
@@ -547,7 +560,9 @@ impl MeridianApp {
 
     /// The name the hero plot's marks read the table `label` by, or `None` where
     /// no layer reads it. It is `label` itself, or for the held table the name
-    /// the page gives it ([`names_held_table`]).
+    /// the page gives it ([`names_held_table`]). A mark whose `from:` names a
+    /// parameter (`from: $data`) is matched and returned by the table that
+    /// parameter declares ([`hero_shelf_layers`]).
     fn name_on_chart(&self, label: &str) -> Option<String> {
         let held = self
             .held_label()

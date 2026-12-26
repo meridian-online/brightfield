@@ -175,3 +175,112 @@ fn undo_takes_the_layer_off_and_the_key_types_in_a_search() {
     win.press("a");
     assert_eq!(win.app.open_overlay(), Some("add-layer"));
 }
+
+#[test]
+fn a_chart_reading_its_own_table_through_a_param_is_on_this_chart_and_keeps_its_filter() {
+    let mut win = weather_bars("ownparam");
+    let name = win.app.draft().expect("the chart is a draft").name.clone();
+    win.press("cmd-s");
+    for _ in 0..3 {
+        win.settle();
+    }
+    let source = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("the Protocol has a folder");
+    let dir = source.dir.clone();
+    let table = source.name.clone();
+    let csv = std::path::absolute(&source.data).unwrap_or_else(|_| source.data.clone());
+    let file = dir.join("charts").join(format!("{name}.yaml"));
+    let param_chart = format!(
+        "params:\n  data: {table}\n  brush: {{ select: crossfilter }}\ndata:\n  {table}: {{ file: {} }}\nplot:\n  - mark: barY\n    data: {{ from: $data, filter: \"wind > 3\", filterBy: $brush }}\n    x: weather\n    y: {{ avg: wind }}\n",
+        serde_json::to_string(&csv.to_string_lossy().into_owned()).expect("json string")
+    );
+    std::fs::write(&file, &param_chart).expect("write param chart");
+
+    // Leave the chart for the grid, then reopen it from the spine so it loads
+    // the `from: $data` spec cleanly.
+    win.press("cmd-alt-g");
+    win.settle();
+    win.expand_spine();
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.label == name)
+        .map(|r| r.rect.center())
+        .expect("the saved chart is on the spine");
+    win.click(row);
+    for _ in 0..3 {
+        win.settle();
+    }
+
+    assert_eq!(marks(&win), ["barY"]);
+    assert_eq!(win.app.shelf_layers()[0].0.as_deref(), Some(table.as_str()));
+
+    let strip = win
+        .app
+        .shelf_layer_strip_drawn()
+        .expect("the strip drew")
+        .clone();
+    let add = strip.add_layer.expect("+ Add layer drew");
+    win.click(add.center());
+    assert_eq!(win.app.open_overlay(), Some("add-layer"), "{}", win.said());
+    let choices = win.app.add_layer_choices().expect("the sheet");
+    assert!(
+        choices[0].contains("on this chart"),
+        "a table read through $data is marked on this chart: {choices:?}"
+    );
+
+    win.press("enter");
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(marks(&win), ["barY", "dot"]);
+
+    let live = win
+        .app
+        .chart_doc()
+        .live_dashboard()
+        .expect("the chart is live");
+    let root = brightfield_spec::edit::plot_at_path(live.spec(), "root").expect("root plot");
+    let added = root
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            brightfield_spec::ast::Component::Mark(m) => Some(m),
+            _ => None,
+        })
+        .nth(1)
+        .expect("second mark");
+    let Some(brightfield_spec::ast::MarkData::From {
+        filter_by, extras, ..
+    }) = &added.data
+    else {
+        panic!(
+            "expected named data source on added layer: {:?}",
+            added.data
+        );
+    };
+    assert_eq!(filter_by.as_ref().map(|p| p.0.as_str()), Some("brush"));
+    assert_eq!(
+        extras.get("filter"),
+        Some(&brightfield_spec::ast::SpecValue::String(
+            "wind > 3".to_string()
+        ))
+    );
+
+    // Both marks draw the same filtered rows (`wind > 3`), well above the
+    // unfiltered rain average of 3.67.
+    let first = figures(&mut win, 0);
+    let second = figures(&mut win, 1);
+    assert_eq!(second, first, "new layer draws the same filtered rows");
+    let filtered_rain = second
+        .iter()
+        .find(|(w, _)| w == "rain")
+        .map(|(_, v)| *v)
+        .expect("rain rows remain after wind > 3");
+    assert!(
+        filtered_rain > 3.7,
+        "expected filtered rain average > 3.7, got {filtered_rain}"
+    );
+}
