@@ -1469,6 +1469,8 @@ impl ChartDoc {
     /// Text the editor saved into the chart's generated file meanwhile is its
     /// unsaved work, in place of any version it was stepped back to.
     pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        let draft_scales = std::mem::take(&mut self.generated_scales);
+        let draft_title_units = std::mem::take(&mut self.generated_title_units);
         let text_saved = self.text_saved_behind_draft();
         self.open(stash.composed);
         self.live = stash.live;
@@ -1480,7 +1482,13 @@ impl ChartDoc {
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
         self.generated_scales = stash.generated_scales;
+        for (col, scale) in draft_scales {
+            self.generated_scales.entry(col).or_insert(scale);
+        }
         self.generated_title_units = stash.generated_title_units;
+        for (col, unit) in draft_title_units {
+            self.generated_title_units.entry(col).or_insert(unit);
+        }
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
         self.explorer_filter = stash.explorer_filter;

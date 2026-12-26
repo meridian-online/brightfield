@@ -752,14 +752,18 @@ fn pound_money_column_keeping_currency_preset_clears_offer_and_preserves_pound_s
     )
     .expect("file opens");
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        dir.path().join("history"),
+    )));
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    let mut time = 0.0_f64;
-    let mut run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        time += 0.5;
+    let time = std::cell::Cell::new(0.0_f64);
+    let run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let now = time.get() + 0.5;
+        time.set(now);
         let raw = egui::RawInput {
             screen_rect: Some(screen),
-            time: Some(time),
+            time: Some(now),
             events,
             ..Default::default()
         };
@@ -1625,5 +1629,326 @@ fn derived_layer_keeps_offer_when_second_layer_declares_opened_for_another_file(
         current_format_row(&win).format.and_then(|f| f.prefer_offer),
         None,
         "layer 1 declaring data.opened.file for another file must not offer a preference"
+    );
+}
+
+#[test]
+fn derived_source_querying_another_table_offers_nothing() {
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let data_file = dir.join(SAMPLE);
+        let opened = data_file::open(&data_file.to_string_lossy()).expect("sample opens");
+        opened.protocol.save_to(dir).expect("Protocol saves");
+
+        let other_csv = dir.join("other_opened.csv");
+        std::fs::write(&other_csv, "median_income,other_metric\n1.5,10\n2.5,20\n")
+            .expect("write other_opened.csv");
+        let chart_dir = dir.join("charts");
+        std::fs::create_dir_all(&chart_dir).expect("charts dir");
+        // Layer 0 reads the Protocol's held table; layer 1 names `california_housing_sample_derived`,
+        // but its SQL reads `opened` (pointed at another file) rather than
+        // `california_housing_sample`.
+        let yaml = format!(
+            "data:\n  opened:\n    file: {}\n  california_housing_sample_derived: 'SELECT median_income, other_metric FROM opened'\nplot:\n  - mark: dot\n    data: {{ from: california_housing_sample }}\n    x: median_income\n    y: population\n  - mark: dot\n    data: {{ from: california_housing_sample_derived }}\n    x: median_income\n    y: other_metric\nxTickFormat: ',.2f'\nwidth: 600\nheight: 400\n",
+            other_csv.display()
+        );
+        std::fs::write(chart_dir.join("spoofed_derived.yaml"), yaml).expect("write chart");
+    });
+
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let choices = win.app.which_chart_choices().expect("which-chart choices");
+    let row = choices
+        .iter()
+        .position(|c| c.starts_with("spoofed_derived "))
+        .unwrap_or_else(|| panic!("no spoofed_derived choice in {choices:?}"));
+    for _ in 0..row {
+        win.key(egui::Key::ArrowDown);
+    }
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 2);
+
+    // Layer 1 (`california_housing_sample_derived` reading `opened` instead of the held table)
+    // must offer nothing.
+    win.app.select_shelf_layer(1);
+    win.settle();
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None,
+        "a <table>_derived query reading another source must not offer a preference for the held table"
+    );
+}
+
+#[test]
+fn scaled_histogram_preserves_generated_scale_across_draft_preference_and_unstash() {
+    let dir = tempfile::Builder::new()
+        .prefix("bf-axis-prefer-draft-unstash-")
+        .tempdir()
+        .expect("temp dir");
+    let path = dir.path().join("gbp.csv");
+    std::fs::write(
+        &path,
+        "revenue,share\n\"£2,412,345,000.00\",45%\n\"£500,000,000.00\",10%\n\"£3,100,000,000.00\",80%\n",
+    )
+    .expect("write csv");
+    let mut record = column_record::SourceRecord::default();
+    record.fields.insert(
+        "revenue".to_string(),
+        column_record::FieldRecord {
+            label: Some("finance.currency.amount".to_string()),
+            nominated: true,
+            ..column_record::FieldRecord::default()
+        },
+    );
+    let package = column_record::flat_record_path(&path).expect("record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("write record");
+
+    let boot = Boot::data_file_with(
+        &path.to_string_lossy(),
+        &OpenOptions {
+            type_source: None,
+            ..OpenOptions::default()
+        },
+    )
+    .expect("file opens");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        dir.path().join("history"),
+    )));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let time = std::cell::Cell::new(0.0_f64);
+    let mut run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let now = time.get() + 0.5;
+        time.set(now);
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(now),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    let click = |run: &mut dyn FnMut(&mut MeridianApp, Vec<egui::Event>),
+                 app: &mut MeridianApp,
+                 at: egui::Pos2| {
+        run(
+            app,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..3 {
+            run(app, Vec::new());
+        }
+    };
+    for _ in 0..3 {
+        run(&mut app, Vec::new());
+    }
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+    }
+
+    // Open New chart draft (stashing the still-unmodified scaled revenue histogram).
+    app.open_queue().ask_verb("new-chart");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.four_square_cell_rect(0).is_none() || app.four_square_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "four-square did not finish composing"
+        );
+        run(&mut app, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let cell = app.four_square_cell_rect(0).expect("four-square cell");
+    click(&mut run, &mut app, cell.center());
+
+    // Set x to `revenue`, step format to `$,f`, and keep the preference while inside the draft.
+    assert!(app.focus_pane(PaneKey::new(CHART)));
+    for _ in 0..2 {
+        run(&mut app, Vec::new());
+    }
+    for (key, letter) in [(egui::Key::E, "e"), (egui::Key::X, "x")] {
+        run(
+            &mut app,
+            vec![key_event(key), egui::Event::Text(letter.to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    if app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.cursor().map(str::to_owned))
+        .as_deref()
+        != Some("revenue")
+    {
+        for (key, letter) in [(egui::Key::J, "j"), (egui::Key::K, "k")] {
+            for _ in 0..4 {
+                if app
+                    .protocol_model()
+                    .column_list()
+                    .and_then(|l| l.cursor().map(str::to_owned))
+                    .as_deref()
+                    == Some("revenue")
+                {
+                    break;
+                }
+                run(
+                    &mut app,
+                    vec![key_event(key), egui::Event::Text(letter.to_string())],
+                );
+                run(&mut app, Vec::new());
+            }
+        }
+        run(&mut app, vec![key_event(egui::Key::Enter)]);
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        for (key, letter) in [(egui::Key::E, "e"), (egui::Key::X, "x")] {
+            run(
+                &mut app,
+                vec![key_event(key), egui::Event::Text(letter.to_string())],
+            );
+            run(&mut app, Vec::new());
+        }
+    }
+    run(&mut app, vec![key_event(egui::Key::Tab)]);
+    run(&mut app, Vec::new());
+    while app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor().map(|r| r.name))
+        != Some(FORMAT_ROW)
+    {
+        run(
+            &mut app,
+            vec![key_event(egui::Key::J), egui::Event::Text("j".to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    for _ in 0..8 {
+        if app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.setting_cursor())
+            .and_then(|r| r.format.as_ref())
+            .and_then(|f| f.prefer_offer.as_ref())
+            .is_some_and(|o| o.specifier == "$,f")
+        {
+            break;
+        }
+        run(
+            &mut app,
+            vec![key_event(egui::Key::L), egui::Event::Text("l".to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    let offer_rect = app
+        .shelf_card_drawn()
+        .expect("card drawn")
+        .list
+        .settings
+        .iter()
+        .find(|r| r.name == FORMAT_ROW)
+        .and_then(|r| r.prefer_rect)
+        .expect("offer drawn in draft");
+    click(&mut run, &mut app, offer_rect.center());
+    assert_eq!(
+        data_file::preference_of(&path, "revenue")
+            .number_format
+            .as_deref(),
+        Some("$,f")
+    );
+
+    // Close the shelf card, then dismiss the draft via Cmd+W back to the stashed scaled revenue
+    // histogram (`unstash` + `set_column_facts`).
+    run(&mut app, vec![key_event(egui::Key::Escape)]);
+    run(&mut app, Vec::new());
+    run(&mut app, vec![key_event(egui::Key::Escape)]);
+    run(&mut app, Vec::new());
+    let cmd = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        ..egui::Modifiers::NONE
+    };
+    let cmd_w = egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: Some(egui::Key::W),
+        pressed: true,
+        repeat: false,
+        modifiers: cmd,
+    };
+    let now = time.get() + 0.5;
+    time.set(now);
+    let raw = egui::RawInput {
+        screen_rect: Some(screen),
+        time: Some(now),
+        modifiers: cmd,
+        events: vec![cmd_w],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    for _ in 0..4 {
+        run(&mut app, Vec::new());
+    }
+    assert!(
+        app.draft().is_none(),
+        "Cmd+W dismissed the draft back to the stashed scaled histogram"
+    );
+
+    // Also verify `set_column_facts` refresh keeps the preserved scale and title unit intact.
+    let refreshed_cols: Vec<_> = app.protocol_model().columns().to_vec();
+    app.chart_doc_mut().set_column_facts(&refreshed_cols);
+    run(&mut app, Vec::new());
+
+    // Hovering the 2.412 bn bar on the unstashed scaled histogram still prints £ and bn.
+    let bar = {
+        let rect = app.composed_plot_rects()[0];
+        let scales = &app.chart_doc().composed.plots[0].scales;
+        let sx = scales
+            .get(brightfield_render::channel::Channel::X)
+            .expect("x scale");
+        let sy = scales
+            .get(brightfield_render::channel::Channel::Y)
+            .expect("y scale");
+        #[allow(clippy::cast_possible_truncation)]
+        egui::pos2(
+            rect.min.x + sx.map_f64(2.412_345) as f32,
+            rect.min.y + sy.map_f64(0.5) as f32,
+        )
+    };
+    run(&mut app, vec![egui::Event::PointerMoved(bar)]);
+    run(&mut app, Vec::new());
+    run(&mut app, Vec::new());
+    let tip = app
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .and_then(|r| r.lines.iter().find(|l| l.starts_with("revenue:")).cloned())
+        .expect("hovered unstashed scaled revenue histogram bin");
+    assert!(
+        tip.contains('£') && tip.contains("bn"),
+        "unstashed scaled histogram keeps £ and bn in bin tooltip after draft preference: {tip}"
     );
 }

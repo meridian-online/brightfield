@@ -287,6 +287,78 @@ fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     matches!((norm(a), norm(b)), (Some(left), Some(right)) if left == right)
 }
 
+/// Whether `sql` has a `FROM` clause naming `table` (double-quoted or unquoted, case-insensitive),
+/// skipping single-quoted string literals and `--` line comments.
+fn sql_reads_from(sql: &str, table: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'f' | b'F'
+                if (i == 0 || !is_ident(bytes[i - 1]))
+                    && i + 4 <= bytes.len()
+                    && bytes[i..i + 4].eq_ignore_ascii_case(b"from")
+                    && (i + 4 == bytes.len() || !is_ident(bytes[i + 4])) =>
+            {
+                let mut j = i + 4;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    let start = j + 1;
+                    j = start;
+                    while j < bytes.len() {
+                        if bytes[j] == b'"' {
+                            if j + 1 < bytes.len() && bytes[j + 1] == b'"' {
+                                j += 2;
+                                continue;
+                            }
+                            let unescaped = sql[start..j].replace("\"\"", "\"");
+                            if unescaped.eq_ignore_ascii_case(table) {
+                                return true;
+                            }
+                            break;
+                        }
+                        j += 1;
+                    }
+                } else {
+                    let start = j;
+                    while j < bytes.len() && is_ident(bytes[j]) {
+                        j += 1;
+                    }
+                    if j > start && sql[start..j].eq_ignore_ascii_case(table) {
+                        return true;
+                    }
+                }
+                i += 4;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 /// Whether the `data:` source named `source_name` in `spec` is actually backed by `held_file`
 /// (either directly as a `file:` entry, through the lone-file cast view `opened` over
 /// `opened_rows`, or through a derived view `<table>_derived` over the held source).
@@ -315,8 +387,9 @@ fn source_backs_held_file(
             };
             same_file_path(&resolved, held_file)
         }
-        DataSourceKind::Query(_) | DataSourceKind::Shorthand(_) => {
+        DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql) => {
             if source_name.eq_ignore_ascii_case(crate::data_file::SOURCE)
+                && sql_reads_from(sql, crate::data_file::ROWS)
                 && spec
                     .data
                     .keys()
@@ -330,9 +403,9 @@ fn source_backs_held_file(
                     held_file,
                 );
             }
-            if let Some(h) =
-                held_label.filter(|h| crate::chart_kinds::is_derived_source_of(source_name, h))
-            {
+            if let Some(h) = held_label.filter(|h| {
+                crate::chart_kinds::is_derived_source_of(source_name, h) && sql_reads_from(sql, h)
+            }) {
                 return source_backs_held_file(spec, base_dir, h, held_label, held_file);
             }
             false
