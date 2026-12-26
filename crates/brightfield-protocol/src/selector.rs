@@ -399,6 +399,47 @@ fn parse_atom(rest: &str) -> Result<SelectorAtom, SelectorIssue> {
     Ok(SelectorAtom::Name(rest.to_ascii_lowercase()))
 }
 
+/// Match a synthetic Spine step row (such as the synthetic `model` step on a
+/// multi-source Protocol) against `raw_query`, using the same parser and
+/// matching rules as [`parse_query`].
+///
+/// Plain single-token queries keep case-insensitive substring matching against
+/// `step_name` and `stage_label`. Structured selectors match when any union
+/// term has all comma-separated clauses matching `step_name` (via bare name or
+/// `step:`) or `stage_label` (via `stage:`) without graph traversal; malformed
+/// selectors, traversals, and unrelated qualifiers return `false`.
+#[must_use]
+pub fn matches_synthetic_step(raw_query: &str, step_name: &str, stage_label: &str) -> bool {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let step_lower = step_name.to_ascii_lowercase();
+    let stage_lower = stage_label.to_ascii_lowercase();
+    match parse_query(trimmed) {
+        Err(_) => false,
+        Ok(QueryExpr::Substring(q)) => step_lower.contains(&q) || stage_lower.contains(&q),
+        Ok(QueryExpr::Selector(union_terms)) => union_terms.iter().any(|clauses| {
+            clauses.iter().all(|clause| {
+                if clause.has_traversal() {
+                    return false;
+                }
+                match &clause.atom {
+                    SelectorAtom::Name(pat) | SelectorAtom::Step(pat) => {
+                        glob_match(pat, &step_lower)
+                    }
+                    SelectorAtom::Stage(pat) => glob_match(pat, &stage_lower),
+                    SelectorAtom::Op(_)
+                    | SelectorAtom::Group(_)
+                    | SelectorAtom::Tag(_)
+                    | SelectorAtom::Kind(_)
+                    | SelectorAtom::Status { .. } => false,
+                }
+            })
+        }),
+    }
+}
+
 /// ASCII case-insensitive wildcard matcher supporting `*` (0 or more chars).
 /// Iterative two-pointer algorithm: deterministic and `O(n*m)` worst case with
 /// no recursion or exponential backtracking.
@@ -465,7 +506,7 @@ pub(crate) fn evaluate_query(
             }
             term_set = Some(match term_set {
                 None => evaluated,
-                Some(acc) => acc.intersect(&evaluated),
+                Some(acc) => acc.intersect(&evaluated, eval_graph),
             });
         }
 
@@ -594,28 +635,35 @@ impl ClauseMatch {
         self.nodes.is_empty() && self.steps.is_empty()
     }
 
-    fn intersect(&self, other: &Self) -> Self {
+    fn intersect(&self, other: &Self, eval_graph: &AssetGraph) -> Self {
         let nodes: BTreeSet<AssetId> = self.nodes.intersection(&other.nodes).cloned().collect();
-        let steps: BTreeSet<StepId> = self.steps.intersection(&other.steps).cloned().collect();
+        let mut steps: BTreeSet<StepId> = self.steps.intersection(&other.steps).cloned().collect();
+        // Retain a step after intersection only when it is nodeless or at least
+        // one of its produced nodes survived in `nodes`, preventing phantom
+        // matches when two clauses hit different outputs of one multi-output step.
+        steps.retain(|step_id| {
+            let produced = step_produced_nodes(eval_graph, step_id);
+            produced.is_empty() || produced.iter().any(|nid| nodes.contains(nid))
+        });
+
         let mut edge_steps = BTreeSet::new();
         for s in &self.edge_steps {
-            if other.steps.contains(s) {
+            if steps.contains(s) {
                 edge_steps.insert(s.clone());
             }
         }
         for s in &other.edge_steps {
-            if self.steps.contains(s) {
+            if steps.contains(s) {
                 edge_steps.insert(s.clone());
             }
         }
+
         let mut shield_targets = BTreeSet::new();
-        for t in &self.shield_targets {
-            if other.nodes.contains(t) || other.shield_targets.contains(t) {
-                shield_targets.insert(t.clone());
-            }
-        }
-        for t in &other.shield_targets {
-            if self.nodes.contains(t) || self.shield_targets.contains(t) {
+        for t in self.shield_targets.union(&other.shield_targets) {
+            let guarded_by_surviving = eval_graph.seams.iter().any(|(step_id, seam)| {
+                seam.gate && seam.gate_target.as_ref() == Some(t) && steps.contains(step_id)
+            });
+            if guarded_by_surviving {
                 shield_targets.insert(t.clone());
             }
         }
@@ -776,14 +824,26 @@ fn evaluate_clause(
                     seeds.insert(id.clone());
                 }
             }
-            for step_id in eval_graph.seams.keys() {
+            for (step_id, seam) in &eval_graph.seams {
                 if folded
                     .classification
                     .step_stages
                     .get(step_id)
                     .is_some_and(|s| glob_match(pat, &s.display_label().to_ascii_lowercase()))
                 {
-                    add_matched_step(eval_graph, folded, step_id, false, &mut matched, &mut seeds);
+                    matched.steps.insert(step_id.clone());
+                    if seam.gate {
+                        if let Some(target) = &seam.gate_target {
+                            if eval_graph.nodes.contains_key(target) {
+                                matched.shield_targets.insert(target.clone());
+                            }
+                        }
+                    }
+                    if step_produced_nodes(eval_graph, step_id).is_empty() {
+                        if let Some(anchor) = nodeless_step_anchor(eval_graph, folded, step_id) {
+                            seeds.insert(anchor);
+                        }
+                    }
                 }
             }
         }
@@ -1075,5 +1135,24 @@ mod tests {
         assert!(glob_match("*", ""));
         assert!(glob_match("exact", "exact"));
         assert!(!glob_match("exact", "exact_extra"));
+    }
+
+    #[test]
+    fn matches_synthetic_step_handles_substring_and_structured_selectors() {
+        assert!(matches_synthetic_step("", "model", "Model"));
+        assert!(matches_synthetic_step("mod", "model", "Model"));
+        assert!(matches_synthetic_step("stage:model", "model", "Model"));
+        assert!(matches_synthetic_step("step:model", "model", "Model"));
+        assert!(matches_synthetic_step("model*", "model", "Model"));
+        assert!(matches_synthetic_step("model orders", "model", "Model"));
+        assert!(matches_synthetic_step(
+            "stage:model,step:model",
+            "model",
+            "Model"
+        ));
+        assert!(!matches_synthetic_step("+model", "model", "Model"));
+        assert!(!matches_synthetic_step("stage:shape", "model", "Model"));
+        assert!(!matches_synthetic_step("op:splink", "model", "Model"));
+        assert!(!matches_synthetic_step("unknown:foo", "model", "Model"));
     }
 }

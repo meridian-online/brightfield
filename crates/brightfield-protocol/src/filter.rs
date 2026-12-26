@@ -93,10 +93,18 @@ pub struct FilterMatches {
     /// grammar), kept so [`step_matches_filter`] stays aligned with Graph
     /// matches without re-parsing the selector per row.
     pub selector_matched_steps: Option<BTreeSet<StepId>>,
-    /// Steps matched as marked edges (such as `op:<name>`, `step:<name>`, or a
-    /// direct step name selector) whose routed edges stay full ink even when
-    /// upstream endpoints dim.
+    /// Nodes matched by a structured selector query (prior to Stage/Kind/Warnings
+    /// chip intersection), kept so `one_item_warnings` checks stay aligned
+    /// between `evaluate_filter` and [`step_matches_filter`].
+    pub selector_matched_nodes: Option<BTreeSet<AssetId>>,
+    /// Node-producing steps matched as marked edges (such as `op:<name>`,
+    /// `step:<name>`, or a direct step name selector) whose incoming routed
+    /// edges into a matched output node stay full ink even when upstream
+    /// endpoints dim.
     pub matched_edge_steps: BTreeSet<StepId>,
+    /// Nodeless steps matched as marked edges whose routed edges anchored to a
+    /// matched visible endpoint stay full ink.
+    pub matched_nodeless_edge_steps: BTreeSet<StepId>,
     /// Visible target node ids whose validation shield edge matched (such as
     /// `op:finetype_validate`), keeping that shielded edge full ink.
     pub matched_shield_targets: BTreeSet<AssetId>,
@@ -108,9 +116,11 @@ impl FilterMatches {
     /// Whether a visible routed edge should be dimmed under this filter.
     ///
     /// Edges remain full ink when the filter is inactive, when both visible
-    /// endpoints match, when any step carried on the edge matched as an
-    /// edge/operator selector (`matched_edge_steps`), or when a validation
-    /// shield on the edge matched (`matched_shield_targets`).
+    /// endpoints match, when a matched node-producing operator or step edge
+    /// feeds a matched visible target (`matched_edge_steps`), when a matched
+    /// nodeless edge step touches a matched visible endpoint
+    /// (`matched_nodeless_edge_steps`), or when a validation shield on the edge
+    /// matched (`matched_shield_targets`).
     #[must_use]
     pub fn is_edge_dimmed(
         &self,
@@ -125,7 +135,16 @@ impl FilterMatches {
         if self.visible_matches.contains(from) && self.visible_matches.contains(to) {
             return false;
         }
-        if vias.iter().any(|s| self.matched_edge_steps.contains(s)) {
+        if self.visible_matches.contains(to)
+            && vias.iter().any(|s| self.matched_edge_steps.contains(s))
+        {
+            return false;
+        }
+        if (self.visible_matches.contains(from) || self.visible_matches.contains(to))
+            && vias
+                .iter()
+                .any(|s| self.matched_nodeless_edge_steps.contains(s))
+        {
             return false;
         }
         if shield && self.matched_shield_targets.contains(to) {
@@ -359,6 +378,7 @@ pub fn evaluate_filter(
             active: true,
             lineage_nodes: lineage_set,
             selector_matched_steps: Some(BTreeSet::new()),
+            selector_matched_nodes: Some(BTreeSet::new()),
             selector_issue: Some(issue),
             ..FilterMatches::default()
         };
@@ -464,6 +484,7 @@ pub fn evaluate_filter(
     }
 
     let mut matched_edge_steps: BTreeSet<StepId> = BTreeSet::new();
+    let mut matched_nodeless_edge_steps: BTreeSet<StepId> = BTreeSet::new();
     let mut matched_shield_targets: BTreeSet<AssetId> = BTreeSet::new();
     let mut matched_nodeless_steps: BTreeSet<StepId> = BTreeSet::new();
 
@@ -527,17 +548,17 @@ pub fn evaluate_filter(
 
     if let Some(sel) = query_selector {
         for step_id in &sel.edge_steps {
-            let keeps_step = if steps_with_nodes.contains(step_id.as_str()) {
-                eval_graph.nodes.iter().any(|(id, node)| {
+            if steps_with_nodes.contains(step_id.as_str()) {
+                let keeps_step = eval_graph.nodes.iter().any(|(id, node)| {
                     (node.step.as_deref() == Some(step_id.as_str())
                         || eval_graph.earliest_producer(id) == Some(step_id.as_str()))
                         && matched_full_nodes.contains(id)
-                })
-            } else {
-                matched_nodeless_steps.contains(step_id)
-            };
-            if keeps_step {
-                matched_edge_steps.insert(step_id.clone());
+                });
+                if keeps_step {
+                    matched_edge_steps.insert(step_id.clone());
+                }
+            } else if matched_nodeless_steps.contains(step_id) {
+                matched_nodeless_edge_steps.insert(step_id.clone());
             }
         }
         for target_id in &sel.shield_targets {
@@ -573,7 +594,9 @@ pub fn evaluate_filter(
         hidden_match_counts,
         lineage_nodes: lineage_set,
         selector_matched_steps: query_selector.map(|s| s.steps.clone()),
+        selector_matched_nodes: query_selector.map(|s| s.nodes.clone()),
         matched_edge_steps,
+        matched_nodeless_edge_steps,
         matched_shield_targets,
         selector_issue,
     }
@@ -643,10 +666,7 @@ pub fn step_matches_filter(
             query.as_str()
         },
         selector_steps: matches.selector_matched_steps.as_ref(),
-        selector_nodes: matches
-            .selector_matched_steps
-            .as_ref()
-            .map(|_| &matches.matched_full_nodes),
+        selector_nodes: matches.selector_matched_nodes.as_ref(),
     };
     step_itself_matches(
         eval_graph,
@@ -1748,9 +1768,11 @@ steps:
             "+edgar.parquet+ must not include unrelated upstream sibling gleif.parquet"
         );
 
-        // Exact stem matching in `+edgar` targets `build/edgar.parquet` only,
-        // never substring-matching `build/edgar_gleif.parquet`.
-        let up_edgar_stem = evaluate_filter(
+        // Tier 1 exact-label matching in `+edgar` targets table `edgar`
+        // (`asset.edgar_gleif.edgar`) and never substring-matches
+        // `build/edgar_gleif.parquet`.
+        let edgar_tbl = "asset.edgar_gleif.edgar".to_string();
+        let up_edgar_tbl = evaluate_filter(
             &full,
             &expanded,
             &signals,
@@ -1759,12 +1781,52 @@ steps:
                 ..FilterState::default()
             },
         );
-        assert_eq!(up_edgar_stem.selector_issue, None);
-        assert!(up_edgar_stem.matched_full_nodes.contains(&edgar_pq));
+        assert_eq!(up_edgar_tbl.selector_issue, None);
+        assert!(up_edgar_tbl.matched_full_nodes.contains(&edgar_tbl));
         assert!(
-            !up_edgar_stem.matched_full_nodes.contains(&sink),
+            !up_edgar_tbl.matched_full_nodes.contains(&sink),
             "+edgar must not substring-match build/edgar_gleif.parquet"
         );
+
+        // Tier 2 file/dataset stem fallback: `resolved` has no exact node or
+        // step name (the step is `resolve` and the file is `build/resolved.parquet`),
+        // so `+resolved` exercises Tier 2 and targets `build/resolved.parquet`
+        // without matching downstream `crosswalk_edges` or `sink`.
+        assert!(!full.seams.contains_key("resolved"));
+        assert!(full
+            .nodes
+            .values()
+            .all(|n| !n.label.eq_ignore_ascii_case("resolved")));
+        let up_resolved_stem = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "+resolved".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(up_resolved_stem.selector_issue, None);
+        assert!(up_resolved_stem.matched_full_nodes.contains(&resolved_pq));
+        assert!(up_resolved_stem.matched_full_nodes.contains(&gleif_pq));
+        assert!(!up_resolved_stem.matched_full_nodes.contains(&crosswalk));
+        assert!(!up_resolved_stem.matched_full_nodes.contains(&sink));
+
+        // Tier 2 dataset stem fallback on `edgar_gleif+`: matches only the
+        // terminal dataset `build/edgar_gleif.parquet` (not `edgar` or `gleif`).
+        let down_sink_stem = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "edgar_gleif+".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(down_sink_stem.selector_issue, None);
+        assert!(down_sink_stem.matched_full_nodes.contains(&sink));
+        assert!(!down_sink_stem.matched_full_nodes.contains(&edgar_pq));
+        assert!(!down_sink_stem.matched_full_nodes.contains(&gleif_pq));
     }
 
     #[test]
@@ -1906,6 +1968,34 @@ steps:
         );
         assert!(conflict.matched_edge_steps.is_empty());
         assert!(conflict.visible_matches.is_empty());
+
+        // Narrowing a multi-output step (`step:load,ncen_registrant`) keeps
+        // incoming `load` edges into `ncen_registrant` full ink while dimming
+        // `load` edges into dimmed sibling outputs (`ncen_series`).
+        let ncen_reg = "asset.edgar_gleif.ncen_registrant".to_string();
+        let ncen_ser = "asset.edgar_gleif.ncen_series".to_string();
+        let ncen_dir = "file.edgar_gleif.build/ncen/2026q2".to_string();
+        let load_narrow = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "step:load,ncen_registrant".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(load_narrow.selector_issue, None);
+        assert!(load_narrow.visible_matches.contains(&ncen_reg));
+        assert!(!load_narrow.visible_matches.contains(&ncen_ser));
+        assert!(load_narrow.matched_edge_steps.contains("load"));
+        assert!(
+            !load_narrow.is_edge_dimmed(&ncen_dir, &ncen_reg, &["load".to_string()], false),
+            "load edge into matched ncen_registrant stays full ink"
+        );
+        assert!(
+            load_narrow.is_edge_dimmed(&ncen_dir, &ncen_ser, &["load".to_string()], false),
+            "load edge into dimmed sibling ncen_series must dim"
+        );
     }
 
     #[test]
@@ -2057,6 +2147,150 @@ steps:
                 terms: vec!["stage:acquire,stage:publish".to_string()],
                 message: "Nothing matches \"stage:acquire,stage:publish\".".to_string(),
             })
+        );
+
+        // Intersecting two distinct outputs of the same multi-output step
+        // (`load` produces both `ncen_registrant` and `ncen_series`) must
+        // prune `load` and report `Nothing matches` rather than leaving a
+        // phantom step match.
+        let sibling_inter = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "ncen_registrant,ncen_series".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(sibling_inter.visible_matches.is_empty());
+        assert_eq!(
+            sibling_inter.selector_matched_steps,
+            Some(BTreeSet::new()),
+            "shared multi-output producer load must be pruned when output nodes are disjoint"
+        );
+        assert_eq!(
+            sibling_inter.selector_issue,
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["ncen_registrant,ncen_series".to_string()],
+                message: "Nothing matches \"ncen_registrant,ncen_series\".".to_string(),
+            })
+        );
+
+        // Valid nodeless intersections preserve the gate and shield target.
+        let gate_inter = evaluate_filter(
+            &full,
+            &resting,
+            &signals,
+            &FilterState {
+                query: "op:finetype_validate,edgar_gleif.parquet".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(gate_inter.selector_issue, None);
+        assert!(gate_inter.visible_matches.contains(&sink));
+        assert!(gate_inter.matched_shield_targets.contains(&sink));
+
+        // Disjoint nodeless intersection reports unresolved cleanly.
+        let gate_miss = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "op:finetype_validate,edgar.parquet".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(gate_miss.visible_matches.is_empty());
+        assert!(gate_miss.matched_shield_targets.is_empty());
+        assert_eq!(
+            gate_miss.selector_issue,
+            Some(SelectorIssue::Unresolved {
+                terms: vec!["op:finetype_validate,edgar.parquet".to_string()],
+                message: "Nothing matches \"op:finetype_validate,edgar.parquet\".".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn stage_selector_matches_stage_chip_and_one_item_warnings_stay_aligned() {
+        use crate::filter::step_matches_filter;
+
+        let (full, sql) = edgar_gleif_fixture();
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let resting = fold_graph(&full, &input, &FoldState::default_for(&full, &input));
+        let expanded = fold_graph(&full, &input, &FoldState::expand_all(&resting));
+
+        let statuses = BTreeMap::new();
+        let quarantine_rows = BTreeMap::new();
+        let warning_steps = BTreeSet::new();
+        // Attach a one-item warning on step `load` (Shape) pointing at `resolved.parquet` (Model).
+        let resolved_pq = "file.edgar_gleif.build/resolved.parquet".to_string();
+        let mut one_item_warnings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        one_item_warnings.insert("load".to_string(), BTreeSet::from([resolved_pq.clone()]));
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+            one_item_warnings: &one_item_warnings,
+        };
+
+        // `stage:shape` must produce the exact same node set as the Stage::Shape chip.
+        let stage_sel = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "stage:shape".to_string(),
+                ..FilterState::default()
+            },
+        );
+        let stage_chip = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                stage: Some(ResolvedStage::Shape),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(
+            stage_sel.matched_full_nodes, stage_chip.matched_full_nodes,
+            "stage:shape selector must match the same nodes as the Stage chip"
+        );
+
+        // Under warnings_only + stage:Shape chip + structured selector targeting
+        // the warned item (`resolved.parquet` in Model), `evaluate_filter` keeps
+        // the collapsed Shape tile lit AND `step_matches_filter` matches `load`.
+        let shape_tile = resting
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Shape)
+            .expect("Shape band")
+            .id
+            .clone();
+        let aligned_filter = FilterState {
+            query: "resolved.parquet+".to_string(),
+            stage: Some(ResolvedStage::Shape),
+            warnings_only: true,
+            ..FilterState::default()
+        };
+        let aligned_matches = evaluate_filter(&full, &resting, &signals, &aligned_filter);
+        let tile_lit = aligned_matches.visible_matches.contains(&shape_tile);
+        let step_lit = step_matches_filter(
+            &full,
+            &resting,
+            &signals,
+            &aligned_filter,
+            &aligned_matches,
+            "load",
+        );
+        assert!(
+            tile_lit && step_lit,
+            "Graph tile ({tile_lit}) and Spine step ({step_lit}) must agree on one_item_warnings"
         );
     }
 }
