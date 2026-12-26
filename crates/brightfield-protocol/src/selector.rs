@@ -405,9 +405,10 @@ fn parse_atom(rest: &str) -> Result<SelectorAtom, SelectorIssue> {
 ///
 /// Plain single-token queries keep case-insensitive substring matching against
 /// `step_name` and `stage_label`. Structured selectors match when any union
-/// term has all comma-separated clauses matching `step_name` (via bare name or
+/// term has its comma-separated clauses matching `step_name` (via bare name or
 /// `step:`) or `stage_label` (via `stage:`) without graph traversal; malformed
-/// selectors, traversals, and unrelated qualifiers return `false`.
+/// selectors, traversals, and unrelated qualifiers return `false`
+/// (`matches_synthetic_step_handles_substring_and_structured_selectors`).
 #[must_use]
 pub fn matches_synthetic_step(raw_query: &str, step_name: &str, stage_label: &str) -> bool {
     let trimmed = raw_query.trim();
