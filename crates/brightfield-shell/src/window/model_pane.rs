@@ -1108,8 +1108,9 @@ impl MeridianApp {
             self.note_first_file_opened();
         }
         if !self.suppress_open_toast {
-            // The folder's name and not its path: a toast is as wide as its text and takes the clicks
-            // that land on it, so a long path covered the workbench's Quick Normalise buttons.
+            // The folder's name and not its path: even though toasts cap their width with wrapping
+            // and let clicks pass through, a long path would still visually cover the workbench's
+            // Quick Normalise buttons.
             self.toasts.push(Toast::new(
                 Severity::Success,
                 format!(
