@@ -1239,7 +1239,7 @@ impl MeridianApp {
                 });
             });
             self.regions.push((canvas.id, drawn.response.rect));
-        } else if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
+        } else if self.model.as_deref().is_some_and(super::ModelDoc::shown) {
             // The model pane takes the canvas region, with the navigator rail beside it listing
             // the Protocol's spine; the ledger and inspector rails are not drawn, since both
             // documents are empty and they would show only their empty states. No stale door
