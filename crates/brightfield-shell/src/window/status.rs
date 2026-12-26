@@ -333,9 +333,11 @@ impl MeridianApp {
         (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
     }
 
-    /// Record a teaching message for `longname` when it has a registry binding
-    /// that fires in `dispatch`, replacing any earlier message and holding it
-    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    /// Record a teaching message for `longname` when it has a key that fires in
+    /// `dispatch` (via [`Self::keycap_of_in`], so contextual overrides such as
+    /// Add sources on a one-table grid or canvas match the ribbon), replacing
+    /// any earlier message and holding it for [`TEACH_FOR`]. No-op on the front
+    /// door, where no status band draws.
     pub(super) fn teach_for_verb(
         &mut self,
         ctx: &egui::Context,
@@ -349,9 +351,7 @@ impl MeridianApp {
         let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
             return;
         };
-        let Some(keystroke) =
-            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
-        else {
+        let Some(keystroke) = self.keycap_of_in(longname, dispatch) else {
             return;
         };
         let now = self.now();

@@ -314,9 +314,19 @@ impl MeridianApp {
     /// rows', which needs that second table and would say to add one. The model's `A` is Add
     /// join's.
     ///
-    /// The key and the ribbon's keycaps both read this.
+    /// The key, the ribbon's keycaps and the status band's teaching all read this.
     #[must_use]
     pub fn add_sources_takes_the_key(&self) -> bool {
+        self.add_sources_takes_the_key_in(self.dispatch_context())
+    }
+
+    /// [`Self::add_sources_takes_the_key`] evaluated for `dispatch`, so a caller
+    /// that captured where the keys were before opening an overlay (such as
+    /// teaching after a pointer click) gets the same answer.
+    pub(super) fn add_sources_takes_the_key_in(
+        &self,
+        dispatch: brightfield_keys::DispatchContext,
+    ) -> bool {
         use brightfield_keys::{Condition, DispatchContext, Need};
         if self.front_door_is_live()
             || self.protocol_taking_sources().is_none()
@@ -324,7 +334,7 @@ impl MeridianApp {
         {
             return false;
         }
-        match self.dispatch_context() {
+        match dispatch {
             DispatchContext::CanvasFocused => true,
             DispatchContext::GridFocused => !self
                 .situation()
