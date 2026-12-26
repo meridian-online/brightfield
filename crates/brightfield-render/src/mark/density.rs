@@ -269,17 +269,6 @@ impl KdeGrid {
     }
 }
 
-/// Reconstruct the 2D histogram from a density-lowerer batch and smooth it
-/// with [`kde_2d`] — extracted verbatim from `Density2DRenderer::render` so
-/// heatmap and contour ride the identical grid (behaviour-identity is pinned
-/// by the byte-identical density example PNGs).
-///
-/// `bandwidth`, when present (the mark's `bandwidth:` attribute, in data
-/// units), is applied to both axes; otherwise Silverman's rule runs per axis
-/// over the reconstructed samples. Returns `None` whenever the inline path
-/// would have early-returned: a missing/non-numeric column, fewer than two
-/// distinct centres on either axis, a non-positive pitch or bandwidth, or an
-/// all-zero smoothed field.
 /// Reconstruct the smoothed 2D KDE grid without declared cell-step hints.
 #[cfg(test)]
 pub(crate) fn build_kde_grid(
@@ -309,9 +298,19 @@ pub(super) fn kde_cell_steps(
     (numeric(Channel::X, dx), numeric(Channel::Y, dy))
 }
 
-/// Reconstruct the smoothed 2D KDE grid from a density-lowered batch, using
-/// known SQL bin pitches `(dx, dy)` when the plot fixed numeric domains on
-/// either axis instead of inferring spacing solely from occupied centres.
+/// Reconstruct the 2D histogram from a density-lowerer batch and smooth it
+/// with [`kde_2d`] — extracted verbatim from `Density2DRenderer::render` so
+/// heatmap and contour ride the identical grid (behaviour-identity is pinned
+/// by the byte-identical density example PNGs).
+///
+/// Uses known SQL bin pitches `cell_steps` `(dx, dy)` when the plot fixed
+/// numeric domains on either axis instead of inferring spacing solely from
+/// occupied centres. `bandwidth`, when present (the mark's `bandwidth:`
+/// attribute, in data units), is applied to both axes; otherwise Silverman's
+/// rule runs per axis over the reconstructed samples. Returns `None` whenever
+/// the inline path would have early-returned: a missing/non-numeric column,
+/// fewer than two distinct centres on either axis, a non-positive pitch or
+/// bandwidth, or an all-zero smoothed field.
 pub(crate) fn build_kde_grid_with_steps(
     batch: &RecordBatch,
     x_col: &str,

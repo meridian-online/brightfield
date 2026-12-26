@@ -5528,5 +5528,38 @@ yDomain: [0, 100]
             (fill_max - expected_max).abs() < 1e-9,
             "zoomed-in heatmap Fill domain_max {fill_max} must match navigated KDE peak {expected_max}"
         );
+
+        // (c) Single-axis navigation (X zoomed to [40, 42], Y unnavigated with
+        // sparse centres 10.5 and 60.5): X uses its fine 0.02 batch step while
+        // Y retains its declared 1.0 pitch (widening by ±0.5 to [10.0, 61.0],
+        // not ±25.0 from `bin_step`).
+        let sparse_y = make_batch(
+            vec![40.01, 40.03, 40.01, 40.03],
+            vec![10.5, 10.5, 60.5, 60.5],
+            vec![1.0, 2.0, 3.0, 4.0],
+        );
+        let x_only_ext = ViewExtent {
+            x: Some((40.0, 42.0)),
+            y: None,
+        };
+        let x_only_entry = ChartData {
+            batch: &sparse_y,
+            channel_map: &cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 300.0),
+            view_extent: Some(&x_only_ext),
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let x_only_scales = infer_multi_mark_scales(&[&x_only_entry], ChartInk::default());
+        let y_scale = x_only_scales.get(Channel::Y).expect("y scale");
+        assert!(
+            (y_scale.domain_min().unwrap() - 10.0).abs() < 1e-6
+                && (y_scale.domain_max().unwrap() - 61.0).abs() < 1e-6,
+            "unnavigated Y axis must keep declared 1.0 pitch (±0.5 -> [10, 61]), got ({:?}, {:?})",
+            y_scale.domain_min(),
+            y_scale.domain_max()
+        );
     }
 }
