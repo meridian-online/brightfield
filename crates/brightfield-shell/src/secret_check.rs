@@ -151,8 +151,9 @@ pub(crate) struct ManifestSecretWatch {
     pub(crate) declares_secrets: bool,
     /// The Protocol's DuckDB path (whose `_arcform_state` records step freshness), when resolved.
     pub(crate) db: Option<PathBuf>,
-    /// Files referenced by the manifest (step SQL, hook SQL, declared inputs, `.env` files, and
-    /// step `produces`/`depends_on` paths) whose changes can alter step freshness or parameters.
+    /// Files referenced by the manifest (step and hook `sql`/`check`/`measure` files, declared
+    /// inputs, `.env` files, and step `produces`/`depends_on` paths) whose changes can alter step
+    /// freshness or parameters.
     pub(crate) watched_files: Vec<PathBuf>,
 }
 
@@ -186,11 +187,15 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
         files.insert(dir.join(&input.path));
     }
     for step in &manifest.steps {
-        if let Some(sql) = &step.sql {
-            files.insert(dir.join(sql));
-        }
-        for path in step.produces.iter().chain(&step.depends_on) {
-            files.insert(dir.join(path));
+        for rel in step
+            .sql
+            .iter()
+            .chain(&step.check)
+            .chain(&step.measure)
+            .chain(&step.produces)
+            .chain(&step.depends_on)
+        {
+            files.insert(dir.join(rel));
         }
     }
     for hook in [
@@ -202,8 +207,8 @@ pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
     .into_iter()
     .flatten()
     {
-        if let Some(sql) = &hook.sql {
-            files.insert(dir.join(sql));
+        for rel in hook.sql.iter().chain(&hook.check).chain(&hook.measure) {
+            files.insert(dir.join(rel));
         }
     }
     ManifestSecretWatch {
@@ -637,5 +642,38 @@ mod tests {
         )
         .unwrap();
         assert!(!sample_needs_secrets(with_parent.path(), &branch));
+    }
+
+    #[test]
+    fn manifest_secret_watch_tracks_sql_check_and_measure_paths_on_steps_and_hooks() {
+        let dir = protocol(
+            "name: watched\nengine: duckdb\ndotenv: [.env]\ninputs:\n  raw:\n    path: data/raw.csv\nsecrets:\n  api:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_WATCH_TOKEN\nhooks:\n  on_init:\n    name: init_hook\n    sql: hooks/init.sql\n  on_exit:\n    name: exit_hook\n    sql: hooks/exit.sql\nsteps:\n  - name: build\n    sql: models/build.sql\n    secrets: [api]\n  - name: verify\n    check: checks/verify.sql\n    risk: Bad rows\n    secrets: [api]\n  - name: metric\n    measure: measures/metric.sql\n    secrets: [api]\n",
+        );
+        arc::spec::Manifest::load(dir.path()).expect("fixture manifest loads");
+        let watch = manifest_secret_watch(dir.path());
+        assert!(watch.declares_secrets);
+        for rel in [
+            ".env",
+            "data/raw.csv",
+            "hooks/init.sql",
+            "hooks/exit.sql",
+            "models/build.sql",
+            "checks/verify.sql",
+            "measures/metric.sql",
+        ] {
+            assert!(
+                watch.watched_files.contains(&dir.path().join(rel)),
+                "expected watched_files to contain {rel}; got {:?}",
+                watch.watched_files
+            );
+        }
+
+        let no_secrets = protocol(
+            "name: plain\nengine: duckdb\nsteps:\n  - name: build\n    sql: models/build.sql\n",
+        );
+        arc::spec::Manifest::load(no_secrets.path()).expect("plain manifest loads");
+        let plain_watch = manifest_secret_watch(no_secrets.path());
+        assert!(!plain_watch.declares_secrets);
+        assert!(plain_watch.watched_files.is_empty());
     }
 }
