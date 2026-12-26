@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::collapse::FoldedGraph;
 use crate::contract_graph::SeamStatus;
 use crate::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
-use crate::selector::{evaluate_query, QueryOutcome, SelectorEval, SelectorIssue};
+use crate::selector::{
+    evaluate_query, nodeless_step_targets, QueryOutcome, SelectorEval, SelectorIssue,
+};
 use crate::stage::{KindBadge, ResolvedStage};
 
 /// Direction of lineage traversal from [`FilterState::lineage_anchor`].
@@ -102,8 +104,8 @@ pub struct FilterMatches {
     /// edges into a matched output node stay full ink even when upstream
     /// endpoints dim.
     pub matched_edge_steps: BTreeSet<StepId>,
-    /// Nodeless steps matched as marked edges whose routed edges anchored to a
-    /// matched visible endpoint stay full ink.
+    /// Nodeless steps matched as marked edges whose incoming routed edges into
+    /// a matched target stay full ink.
     pub matched_nodeless_edge_steps: BTreeSet<StepId>,
     /// Visible target node ids whose validation shield edge matched (such as
     /// `op:finetype_validate`), keeping that shielded edge full ink.
@@ -116,11 +118,10 @@ impl FilterMatches {
     /// Whether a visible routed edge should be dimmed under this filter.
     ///
     /// Edges remain full ink when the filter is inactive, when both visible
-    /// endpoints match, when a matched node-producing operator or step edge
-    /// feeds a matched visible target (`matched_edge_steps`), when a matched
-    /// nodeless edge step touches a matched visible endpoint
-    /// (`matched_nodeless_edge_steps`), or when a validation shield on the edge
-    /// matched (`matched_shield_targets`).
+    /// endpoints match, when a matched operator or step edge feeds a matched
+    /// visible target (`matched_edge_steps` or `matched_nodeless_edge_steps`),
+    /// or when a validation shield on the edge matched
+    /// (`matched_shield_targets`).
     #[must_use]
     pub fn is_edge_dimmed(
         &self,
@@ -136,14 +137,9 @@ impl FilterMatches {
             return false;
         }
         if self.visible_matches.contains(to)
-            && vias.iter().any(|s| self.matched_edge_steps.contains(s))
-        {
-            return false;
-        }
-        if (self.visible_matches.contains(from) || self.visible_matches.contains(to))
-            && vias
-                .iter()
-                .any(|s| self.matched_nodeless_edge_steps.contains(s))
+            && vias.iter().any(|s| {
+                self.matched_edge_steps.contains(s) || self.matched_nodeless_edge_steps.contains(s)
+            })
         {
             return false;
         }
@@ -488,7 +484,7 @@ pub fn evaluate_filter(
     let mut matched_shield_targets: BTreeSet<AssetId> = BTreeSet::new();
     let mut matched_nodeless_steps: BTreeSet<StepId> = BTreeSet::new();
 
-    for (step_id, seam) in &eval_graph.seams {
+    for step_id in eval_graph.seams.keys() {
         if has_query
             && query_selector.is_none()
             && !substring_matched_any
@@ -526,20 +522,12 @@ pub fn evaluate_filter(
             continue;
         }
         matched_nodeless_steps.insert(step_id.clone());
-        let target = seam
-            .gate_target
-            .as_ref()
-            .or_else(|| folded.classification.step_to_drawer_anchor.get(step_id))
-            .or_else(|| {
-                eval_graph
-                    .edges
-                    .iter()
-                    .find(|edge| edge.via.as_deref() == Some(step_id.as_str()))
-                    .map(|edge| &edge.from)
-            });
-        if let Some(target_id) = target {
-            let visible_id = folded.full_to_visible.get(target_id).unwrap_or(target_id);
-            if folded.graph.nodes.contains_key(visible_id) {
+        let mut counted_visible: BTreeSet<AssetId> = BTreeSet::new();
+        for target_id in nodeless_step_targets(eval_graph, folded, step_id) {
+            let visible_id = folded.full_to_visible.get(&target_id).unwrap_or(&target_id);
+            if folded.graph.nodes.contains_key(visible_id)
+                && counted_visible.insert(visible_id.clone())
+            {
                 visible_matches.insert(visible_id.clone());
                 *hidden_match_counts.entry(visible_id.clone()).or_insert(0) += 1;
             }
@@ -2292,5 +2280,165 @@ steps:
             tile_lit && step_lit,
             "Graph tile ({tile_lit}) and Spine step ({step_lit}) must agree on one_item_warnings"
         );
+    }
+
+    #[test]
+    fn selector_grammar_anchors_nodeless_in_place_mutation_step_on_target() {
+        use crate::graph::{AssetGraph, AssetKind, AssetNode, Edge, Seam, SeamKind};
+
+        let src = "asset.mut_demo.src".to_string();
+        let target = "asset.mut_demo.target".to_string();
+        let sibling = "asset.mut_demo.sibling".to_string();
+        let after_target = "asset.mut_demo.after_target".to_string();
+
+        let make_table = |id: &str, label: &str, step: &str| AssetNode {
+            id: id.to_string(),
+            kind: AssetKind::Table,
+            label: label.to_string(),
+            step: Some(step.to_string()),
+            family_count: None,
+            issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
+        };
+        let make_seam = |step: &str, index: usize| Seam {
+            step: step.to_string(),
+            index,
+            kind: SeamKind::Sql {
+                model: format!("models/{step}.sql"),
+            },
+            gate: false,
+            description: None,
+            stage: Some("shape".to_string()),
+            stage_authored: true,
+            group: None,
+            tags: Vec::new(),
+            gate_target: None,
+        };
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(src.clone(), make_table(&src, "src", "make_src"));
+        nodes.insert(target.clone(), make_table(&target, "target", "make_target"));
+        nodes.insert(sibling.clone(), make_table(&sibling, "sibling", "use_src"));
+        nodes.insert(
+            after_target.clone(),
+            make_table(&after_target, "after_target", "use_target"),
+        );
+
+        let mut seams = BTreeMap::new();
+        seams.insert("make_src".to_string(), make_seam("make_src", 0));
+        seams.insert("make_target".to_string(), make_seam("make_target", 1));
+        // Nodeless in-place SQL mutation (`INSERT INTO target SELECT * FROM src`):
+        // emits `src -> target` and self-loop `target -> target` with via = append_target.
+        seams.insert("append_target".to_string(), make_seam("append_target", 2));
+        seams.insert("use_src".to_string(), make_seam("use_src", 3));
+        seams.insert("use_target".to_string(), make_seam("use_target", 4));
+
+        let full = AssetGraph {
+            protocol: "mut_demo".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: src.clone(),
+                    to: target.clone(),
+                    via: Some("append_target".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: target.clone(),
+                    to: target.clone(),
+                    via: Some("append_target".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: src.clone(),
+                    to: sibling.clone(),
+                    via: Some("use_src".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: target.clone(),
+                    to: after_target.clone(),
+                    via: Some("use_target".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+
+        let sql = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let folded = fold_graph(&full, &input, &FoldState::default_for(&full, &input));
+        let statuses = BTreeMap::new();
+        let quarantine_rows = BTreeMap::new();
+        let warning_steps = BTreeSet::new();
+        let one_item_warnings = BTreeMap::new();
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+            one_item_warnings: &one_item_warnings,
+        };
+
+        // Bare `step:append_target` highlights mutated `target` (not `src` or `sibling`)
+        // and keeps `src -> target` edge full ink while dimming `src -> sibling`.
+        let bare = evaluate_filter(
+            &full,
+            &folded,
+            &signals,
+            &FilterState {
+                query: "step:append_target".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(bare.selector_issue, None);
+        assert!(bare.visible_matches.contains(&target));
+        assert!(!bare.visible_matches.contains(&src));
+        assert!(!bare.visible_matches.contains(&sibling));
+        assert!(!bare.is_edge_dimmed(&src, &target, &["append_target".to_string()], false));
+        assert!(bare.is_edge_dimmed(&src, &sibling, &["use_src".to_string()], false));
+
+        // `append_target+` traverses downstream from `target` (`target`, `after_target`)
+        // and does not leak into `src` or `sibling`.
+        let down = evaluate_filter(
+            &full,
+            &folded,
+            &signals,
+            &FilterState {
+                query: "append_target+".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(down.selector_issue, None);
+        assert!(down.visible_matches.contains(&target));
+        assert!(down.visible_matches.contains(&after_target));
+        assert!(!down.visible_matches.contains(&src));
+        assert!(!down.visible_matches.contains(&sibling));
+
+        // `+append_target` traverses upstream from `target` (`target` and `src`)
+        // and dims `sibling` and `after_target`.
+        let up = evaluate_filter(
+            &full,
+            &folded,
+            &signals,
+            &FilterState {
+                query: "+append_target".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert_eq!(up.selector_issue, None);
+        assert!(up.visible_matches.contains(&target));
+        assert!(up.visible_matches.contains(&src));
+        assert!(!up.visible_matches.contains(&sibling));
+        assert!(!up.visible_matches.contains(&after_target));
     }
 }

@@ -309,6 +309,11 @@ fn parse_clause(raw: &str) -> Result<SelectorClause, SelectorIssue> {
             message: format!("Selector \"{raw}\" needs a step or table name."),
         });
     }
+    if !at && rest.starts_with('@') {
+        return Err(SelectorIssue::Invalid {
+            message: format!("Cannot combine \"@\" with \"+\" in \"{raw}\"."),
+        });
+    }
 
     let atom = parse_atom(rest)?;
     Ok(SelectorClause {
@@ -689,24 +694,41 @@ fn step_produced_nodes(eval_graph: &AssetGraph, step_id: &str) -> BTreeSet<Asset
     produced
 }
 
-fn nodeless_step_anchor(
+/// Resolve the target asset node(s) of a nodeless step in priority order:
+/// explicit `gate_target`, attached plumbing drawer anchor, or the distinct
+/// `edge.to` target(s) mutated by `via == Some(step_id)` edges.
+pub(crate) fn nodeless_step_targets(
     eval_graph: &AssetGraph,
     folded: &FoldedGraph,
     step_id: &str,
-) -> Option<AssetId> {
-    let seam = eval_graph.seams.get(step_id)?;
-    seam.gate_target
+) -> BTreeSet<AssetId> {
+    let mut targets = BTreeSet::new();
+    let Some(seam) = eval_graph.seams.get(step_id) else {
+        return targets;
+    };
+    if let Some(target) = seam
+        .gate_target
         .as_ref()
-        .or_else(|| folded.classification.step_to_drawer_anchor.get(step_id))
-        .or_else(|| {
-            eval_graph
-                .edges
-                .iter()
-                .find(|edge| edge.via.as_deref() == Some(step_id))
-                .map(|edge| &edge.from)
-        })
         .filter(|id| eval_graph.nodes.contains_key(*id))
-        .cloned()
+    {
+        targets.insert(target.clone());
+        return targets;
+    }
+    if let Some(anchor) = folded
+        .classification
+        .step_to_drawer_anchor
+        .get(step_id)
+        .filter(|id| eval_graph.nodes.contains_key(*id))
+    {
+        targets.insert(anchor.clone());
+        return targets;
+    }
+    for edge in &eval_graph.edges {
+        if edge.via.as_deref() == Some(step_id) && eval_graph.nodes.contains_key(&edge.to) {
+            targets.insert(edge.to.clone());
+        }
+    }
+    targets
 }
 
 fn add_matched_step(
@@ -734,8 +756,8 @@ fn add_matched_step(
     if !produced.is_empty() {
         traversal_seeds.extend(produced.iter().cloned());
         out.nodes.extend(produced);
-    } else if let Some(anchor) = nodeless_step_anchor(eval_graph, folded, step_id) {
-        traversal_seeds.insert(anchor);
+    } else {
+        traversal_seeds.extend(nodeless_step_targets(eval_graph, folded, step_id));
     }
 }
 
@@ -841,9 +863,7 @@ fn evaluate_clause(
                         }
                     }
                     if step_produced_nodes(eval_graph, step_id).is_empty() {
-                        if let Some(anchor) = nodeless_step_anchor(eval_graph, folded, step_id) {
-                            seeds.insert(anchor);
-                        }
+                        seeds.extend(nodeless_step_targets(eval_graph, folded, step_id));
                     }
                 }
             }
@@ -1108,6 +1128,9 @@ mod tests {
             "orders++",
             "@+orders",
             "@orders+",
+            "+@orders",
+            "1+@orders",
+            "+@orders+",
             "foo+bar",
             "orders,",
             ",orders",

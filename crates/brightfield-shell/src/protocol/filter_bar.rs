@@ -171,7 +171,7 @@ pub(super) fn warning_count(model: &ProtocolModel) -> usize {
                     .is_some_and(|a| matches.matched_full_nodes.contains(a))
                 || graph.edges.iter().any(|e| {
                     e.via.as_deref() == Some(step_id.as_str())
-                        && matches.matched_full_nodes.contains(&e.from)
+                        && matches.matched_full_nodes.contains(&e.to)
                 });
             !mapped_to_node
         })
