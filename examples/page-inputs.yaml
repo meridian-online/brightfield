@@ -50,24 +50,28 @@ vconcat:
         filterBy: $query
         type: contains
   - vspace: 10
-  - plot:
-      - mark: dot
-        data: { from: athletes, filterBy: $query }
-        x: weight
-        y: height
-        fill: sport
-        r: 4
-        opacity: 0.7
-      - mark: dot
-        data: { from: athletes, filterBy: $hover }
-        x: weight
-        y: height
-        fill: sport
-        stroke: black
-        strokeWidth: 2
-        r: 7
-    width: 640
-    height: 260
+  - hconcat:
+      - name: scatter
+        plot:
+          - mark: dot
+            data: { from: athletes, filterBy: $query }
+            x: weight
+            y: height
+            fill: sport
+            r: 4
+            opacity: 0.7
+          - mark: dot
+            data: { from: athletes, filterBy: $hover }
+            x: weight
+            y: height
+            fill: sport
+            stroke: black
+            strokeWidth: 2
+            r: 7
+        width: 540
+        height: 260
+      - legend: color
+        for: scatter
   - vspace: 10
   - input: table
     from: athletes
