@@ -248,6 +248,16 @@ fn display_name(path: &std::path::Path) -> String {
     )
 }
 
+/// Stamp-validated cache of a data file's recorded column preferences, shared between the
+/// inspector's format drop-down and the chart shelf's axis format offer without re-parsing JSON
+/// or cloning the map on every frame.
+pub(super) struct CachedPreferences {
+    pub(super) file: PathBuf,
+    pub(super) package: Option<(PathBuf, crate::data_file::PackageStamp)>,
+    pub(super) prefs:
+        Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>>,
+}
+
 /// The chart half of the window: its document and its live items.
 struct ChartView {
     doc: ChartDoc,
@@ -278,14 +288,10 @@ struct ChartView {
     /// The format drop-down the inspector's Column section draws for the selected column
     /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
     inspector_format: crate::column_format::FormatHandle,
-    /// Every column preference recorded for the file the dashboard or chart reads, read once per
-    /// file and kept until another file is opened or a preference is written: both the inspector's
-    /// format drop-down and the chart shelf's axis format offer read it without hitting disk on
-    /// every frame. `None` inside the tuple means the file has no lasting column record.
-    format_record: Option<(
-        PathBuf,
-        Option<std::collections::BTreeMap<String, crate::column_record::Prefer>>,
-    )>,
+    /// Cached column preferences for the file the dashboard or chart reads, validated against the
+    /// backing `datapackage.json`'s `(modified, len)` metadata stamp and cleared on document swap
+    /// or preference write.
+    format_record: Option<CachedPreferences>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,

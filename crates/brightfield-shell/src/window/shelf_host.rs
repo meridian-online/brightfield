@@ -276,6 +276,85 @@ fn names_held_table(table: &str, held: &str) -> bool {
     table == crate::data_file::SOURCE || crate::chart_kinds::is_derived_source_of(table, held)
 }
 
+/// Compare two filesystem paths after resolving symlinks where possible, falling back to
+/// lexical absolute paths so `/var` and `/private/var` on macOS agree.
+fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        p.canonicalize()
+            .ok()
+            .or_else(|| std::path::absolute(p).ok())
+    };
+    matches!((norm(a), norm(b)), (Some(left), Some(right)) if left == right)
+}
+
+/// Whether the `data:` source named `source_name` in `spec` is actually backed by `held_file`
+/// (either directly as a `file:` entry, through the lone-file cast view `opened` over
+/// `opened_rows`, or through a derived view `<table>_derived` over the held source).
+fn source_backs_held_file(
+    spec: &brightfield_spec::ast::Spec,
+    base_dir: Option<&std::path::Path>,
+    source_name: &str,
+    held_label: Option<&str>,
+    held_file: &std::path::Path,
+) -> bool {
+    use brightfield_spec::ast::DataSourceKind;
+    let Some((_, entry)) = spec
+        .data
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(source_name))
+    else {
+        return true;
+    };
+    match &entry.kind {
+        DataSourceKind::File(path) => {
+            let p = std::path::Path::new(path);
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base_dir.map_or_else(|| p.to_path_buf(), |base| base.join(p))
+            };
+            same_file_path(&resolved, held_file)
+        }
+        DataSourceKind::Query(_) | DataSourceKind::Shorthand(_) => {
+            if source_name.eq_ignore_ascii_case(crate::data_file::SOURCE)
+                && spec
+                    .data
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(crate::data_file::ROWS))
+            {
+                return source_backs_held_file(
+                    spec,
+                    base_dir,
+                    crate::data_file::ROWS,
+                    held_label,
+                    held_file,
+                );
+            }
+            if held_label.is_some_and(|h| crate::chart_kinds::is_derived_source_of(source_name, h))
+            {
+                if spec
+                    .data
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(crate::data_file::SOURCE))
+                {
+                    return source_backs_held_file(
+                        spec,
+                        base_dir,
+                        crate::data_file::SOURCE,
+                        held_label,
+                        held_file,
+                    );
+                }
+                if let Some(h) = held_label {
+                    return source_backs_held_file(spec, base_dir, h, held_label, held_file);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The editable layers of the hero plot, or empty when the hero has no
 /// editable live plot (e.g. a plot from a named chart or a still chart).
 ///
@@ -378,8 +457,8 @@ fn page_axis_settings(
     };
     // The format the rule gives each axis's column from its type, which a format row
     // holding exactly it reads as auto.
-    let (x, y) = doc.rule_formats(HERO_PLOT, plot, channels);
-    let (x_col, y_col) = doc.rule_columns(HERO_PLOT, plot, channels);
+    let (x, y) = doc.rule_formats(HERO_PLOT, layer, plot, channels);
+    let (x_col, y_col) = doc.rule_columns(HERO_PLOT, layer, plot, channels);
     let facts = doc.column_facts();
     let x_prefer = x_col.as_deref().and_then(|col| {
         let prefs = preferences?;
@@ -594,10 +673,12 @@ impl MeridianApp {
     }
 
     /// Whether the shelf's currently active layer reads the held table (or names no explicit
-    /// `from:` table). Unlike `active_layer_profiles()`, which falls back to `(held, true)` when
-    /// another layer's source cannot be profiled (for example, a backing file that vanished before
-    /// the layer was profiled), this checks the active layer's table directly
-    /// (`second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unavailable`).
+    /// `from:` table) and its declared source actually resolves to the held table's file. Unlike
+    /// `active_layer_profiles()`, which falls back to `(held, true)` when another layer's source
+    /// cannot be profiled, and unlike a name-only `opened` check, this verifies the source entry
+    /// in `spec.data` against [`Self::column_record_file`]
+    /// (`second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unavailable`,
+    /// `second_layer_declaring_opened_for_another_file_offers_nothing`).
     pub(super) fn active_layer_reads_held_table(&self) -> bool {
         let layers = hero_shelf_layers(&self.charts.doc);
         let active = self
@@ -606,7 +687,25 @@ impl MeridianApp {
             .active_layer
             .min(layers.len().saturating_sub(1));
         let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
-        self.reads_held_table(layer_table)
+        if !self.reads_held_table(layer_table) {
+            return false;
+        }
+        let Some(name) = layer_table else {
+            return true;
+        };
+        let Some(held_file) = self.column_record_file() else {
+            return false;
+        };
+        let Some(live) = self.charts.doc.live_dashboard() else {
+            return false;
+        };
+        source_backs_held_file(
+            live.spec(),
+            live.base_dir(),
+            name,
+            self.held_label(),
+            &held_file,
+        )
     }
 
     /// The column profiles for the shelf's currently active layer: the held
@@ -682,7 +781,7 @@ impl MeridianApp {
             layer,
             &channels,
             &table_profiles,
-            prefs.as_ref(),
+            prefs.as_deref(),
         );
         let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
         self.protocol
@@ -723,7 +822,7 @@ impl MeridianApp {
             layer,
             &channels,
             &table_profiles,
-            prefs.as_ref(),
+            prefs.as_deref(),
         );
         let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
         if let Some(settings) = settings {
@@ -1023,7 +1122,7 @@ impl MeridianApp {
                         layer,
                         &channels,
                         &table_profiles,
-                        prefs.as_ref(),
+                        prefs.as_deref(),
                     );
                     let marks =
                         hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);

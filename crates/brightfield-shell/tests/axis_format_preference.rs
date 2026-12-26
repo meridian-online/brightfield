@@ -754,9 +754,12 @@ fn pound_money_column_keeping_currency_preset_clears_offer_and_preserves_pound_s
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    let run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+    let mut time = 0.0_f64;
+    let mut run = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        time += 0.5;
         let raw = egui::RawInput {
             screen_rect: Some(screen),
+            time: Some(time),
             events,
             ..Default::default()
         };
@@ -882,6 +885,102 @@ fn pound_money_column_keeping_currency_preset_clears_offer_and_preserves_pound_s
         after.format.and_then(|f| f.prefer_offer),
         None,
         "offer clears once $,f is recorded, even when rule stripped $"
+    );
+
+    // The live scaled histogram still remembers its original generated scale for bin tooltips
+    // and its original generated `revenue (£bn)` title when the x column is swapped to `share`.
+    assert_eq!(
+        app.chart_doc()
+            .live_spec()
+            .and_then(|s| plot_at_path(s, &app.chart_doc().composed.plots[0].path))
+            .and_then(|p| p.attributes.get("xLabel")),
+        Some(&brightfield_spec::ast::SpecValue::String(
+            "revenue (£bn)".to_string()
+        )),
+        "generated scaled histogram starts with xLabel: revenue (£bn)"
+    );
+    // Hover over the bin containing £2,412,345,000 (2.412 bn, count 1) of the still-live scaled
+    // histogram: tooltip keeps £ and bn. Close the shelf card first so pointer hover lands on plot.
+    run(&mut app, vec![key_event(egui::Key::Escape)]);
+    run(&mut app, Vec::new());
+    run(&mut app, vec![key_event(egui::Key::Escape)]);
+    run(&mut app, Vec::new());
+    assert!(
+        app.shelf_card_drawn().is_none(),
+        "shelf card closed before hovering histogram bin"
+    );
+    let bar = {
+        let rect = app.composed_plot_rects()[0];
+        let scales = &app.chart_doc().composed.plots[0].scales;
+        let sx = scales
+            .get(brightfield_render::channel::Channel::X)
+            .expect("x scale");
+        let sy = scales
+            .get(brightfield_render::channel::Channel::Y)
+            .expect("y scale");
+        #[allow(clippy::cast_possible_truncation)]
+        egui::pos2(
+            rect.min.x + sx.map_f64(2.412_345) as f32,
+            rect.min.y + sy.map_f64(0.5) as f32,
+        )
+    };
+    run(&mut app, vec![egui::Event::PointerMoved(bar)]);
+    run(&mut app, Vec::new());
+    run(&mut app, Vec::new());
+    let tip = app
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .and_then(|r| r.lines.iter().find(|l| l.starts_with("revenue:")).cloned())
+        .expect("hovered a scaled revenue histogram bin");
+    assert!(
+        tip.contains('£') && tip.contains("bn"),
+        "scaled histogram tooltip keeps currency symbol and bn unit after keeping preference: {tip}"
+    );
+
+    // Swap x from `revenue` to `share` via the shelf: the original `revenue (£bn)` title must be
+    // cleared rather than left behind on the `share` axis.
+    for (key, letter) in [(egui::Key::E, "e"), (egui::Key::X, "x")] {
+        run(
+            &mut app,
+            vec![key_event(key), egui::Event::Text(letter.to_string())],
+        );
+        run(&mut app, Vec::new());
+    }
+    for (key, letter) in [(egui::Key::J, "j"), (egui::Key::K, "k")] {
+        for _ in 0..5 {
+            if app
+                .protocol_model()
+                .column_list()
+                .and_then(|l| l.cursor().map(str::to_owned))
+                .as_deref()
+                == Some("share")
+            {
+                break;
+            }
+            run(
+                &mut app,
+                vec![key_event(key), egui::Event::Text(letter.to_string())],
+            );
+            run(&mut app, Vec::new());
+        }
+    }
+    run(&mut app, vec![key_event(egui::Key::Enter)]);
+    for _ in 0..3 {
+        run(&mut app, Vec::new());
+    }
+    let swapped_xlabel = app
+        .chart_doc()
+        .live_spec()
+        .and_then(|s| plot_at_path(s, &app.chart_doc().composed.plots[0].path))
+        .and_then(|p| p.attributes.get("xLabel"))
+        .cloned();
+    assert_ne!(
+        swapped_xlabel,
+        Some(brightfield_spec::ast::SpecValue::String(
+            "revenue (£bn)".to_string()
+        )),
+        "swapping x to another column clears the old generated revenue (£bn) title"
     );
 }
 
@@ -1159,5 +1258,305 @@ fn second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unava
         row.format.and_then(|f| f.prefer_offer),
         None,
         "a layer reading another table must not offer to write the held table's column preference even when active_layer_profiles() falls back"
+    );
+}
+
+#[test]
+fn second_layer_declaring_opened_for_another_file_offers_nothing() {
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let data_file = dir.join(SAMPLE);
+        let opened = data_file::open(&data_file.to_string_lossy()).expect("sample opens");
+        opened.protocol.save_to(dir).expect("Protocol saves");
+
+        let other_csv = dir.join("other_opened.csv");
+        std::fs::write(&other_csv, "median_income,other_metric\n1.5,10\n2.5,20\n")
+            .expect("write other_opened.csv");
+        let chart_dir = dir.join("charts");
+        std::fs::create_dir_all(&chart_dir).expect("charts dir");
+        // Layer 0 reads the Protocol's held table; layer 1 explicitly declares `data.opened.file`
+        // pointing to a DIFFERENT file carrying a column also named `median_income`.
+        let yaml = format!(
+            "data:\n  opened:\n    file: {}\nplot:\n  - mark: dot\n    data: {{ from: california_housing_sample }}\n    x: median_income\n    y: population\n  - mark: dot\n    data: {{ from: opened }}\n    x: median_income\n    y: other_metric\nxTickFormat: ',.2f'\nwidth: 600\nheight: 400\n",
+            other_csv.display()
+        );
+        std::fs::write(chart_dir.join("aliased_opened.yaml"), yaml)
+            .expect("write aliased_opened chart");
+    });
+
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let choices = win.app.which_chart_choices().expect("which-chart choices");
+    let row = choices
+        .iter()
+        .position(|c| c.starts_with("aliased_opened "))
+        .unwrap_or_else(|| panic!("no aliased_opened choice in {choices:?}"));
+    for _ in 0..row {
+        win.key(egui::Key::ArrowDown);
+    }
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 2);
+
+    // Layer 0 (held table) offers the preference.
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        Some(FormatPreferenceOffer {
+            column: INCOME.to_string(),
+            kind: FormatKind::Number,
+            specifier: ",.2f".to_string(),
+        })
+    );
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+
+    // Layer 1 (`from: opened`, explicitly backed by `other_opened.csv`) must NOT offer to write
+    // into the held table's record.
+    win.app.select_shelf_layer(1);
+    win.settle();
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None,
+        "a layer whose data.opened.file points to another file must not offer a preference for the held table"
+    );
+}
+
+#[test]
+fn new_chart_histogram_offers_and_keeps_column_preference() {
+    // Use a 2-column numeric CSV so New chart's suggestions include a plain `{ bin: col }` histogram.
+    let mut win = OpWindow::on_inline_csv_prepared(
+        "metrics.csv",
+        "revenue,margin\n100,0.2\n250,0.4\n400,0.6\n550,0.8\n",
+        |_| {},
+    );
+    win.app.open_queue().ask_verb("new-chart");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while win.app.four_square_cell_rect(0).is_none() || win.app.four_square_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "four-square did not finish composing"
+        );
+        win.run(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let specs = win.app.four_square_specs().expect("four-square specs");
+    let hist_cell = specs
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|y| y.contains("bin:")))
+        .unwrap_or_else(|| panic!("expected a binned histogram in four-square specs: {specs:?}"));
+    let rect = win
+        .app
+        .four_square_cell_rect(hist_cell)
+        .expect("histogram cell rect");
+    win.click(rect.center());
+    win.settle();
+    assert!(
+        win.app.chart_doc().tile_columns().is_empty(),
+        "New chart draft clears tile_columns"
+    );
+
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    win.run(vec![
+        key_event(egui::Key::L),
+        egui::Event::Text("l".to_string()),
+    ]);
+    win.settle();
+    let offer = current_format_row(&win)
+        .format
+        .and_then(|f| f.prefer_offer)
+        .expect("binned histogram from New chart offers a column preference for its x column");
+    assert!(
+        offer.column == "revenue" || offer.column == "margin",
+        "unexpected column: {offer:?}"
+    );
+    click_prefer_offer(&mut win);
+    assert_eq!(
+        current_format_row(&win).value,
+        AUTO,
+        "format row becomes auto after accepting the preference on a New chart histogram"
+    );
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None
+    );
+    assert_eq!(
+        data_file::preference_of(&win.dir().join("metrics.csv"), &offer.column)
+            .number_format
+            .as_deref(),
+        Some(offer.specifier.as_str())
+    );
+}
+
+#[test]
+fn hand_editing_datapackage_updates_cached_preferences_for_inspector_and_shelf() {
+    let mut win = OpWindow::on_own_protocol(SAMPLE);
+    // Prime the preference cache on one column (`population`).
+    win.app.chart_doc_mut().select_column("population");
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
+    assert!(
+        win.app
+            .inspector_format()
+            .get()
+            .expect("population drop-down")
+            .choices[0]
+            .current
+    );
+
+    // Edit datapackage.json directly on disk to record `~s` for `median_income`.
+    let copy = grid_copy(&win);
+    data_file::set_preference(
+        &copy,
+        INCOME,
+        column_record::Prefer {
+            number_format: Some("~s".to_string()),
+            date_format: None,
+        },
+    )
+    .expect("write external preference");
+
+    // Selecting `median_income` in the inspector must pick up the hand-edited file immediately.
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    let checked = win
+        .app
+        .inspector_format()
+        .get()
+        .expect("median_income drop-down")
+        .choices
+        .into_iter()
+        .find(|c| c.current)
+        .expect("one row checked");
+    assert_eq!(
+        checked.format.as_deref(),
+        Some("~s"),
+        "inspector reads fresh preference after datapackage.json changes on disk"
+    );
+
+    // Opening the shelf and stepping `median_income` to `~s` must NOT offer to save `~s` again
+    // because the cache saw the updated datapackage.json.
+    open_axis_format_row(&mut win, ShelfChannel::X, Some(INCOME));
+    for _ in 0..2 {
+        win.run(vec![
+            key_event(egui::Key::L),
+            egui::Event::Text("l".to_string()),
+        ]);
+        win.settle();
+    }
+    assert_eq!(current_format_row(&win).value, "short");
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        None,
+        "shelf does not re-offer a preference already recorded on disk"
+    );
+}
+
+#[test]
+fn clipped_offer_padding_only_is_not_clickable_and_records_no_offscreen_rect() {
+    let ctx = egui::Context::default();
+    let mut list = list_with_offer("revenue", "xTickFormat: ',.2f'");
+    let draw_clipped = |list: &mut ColumnList, max_y: f32, events: Vec<egui::Event>| -> ListDrawn {
+        let drawn: Rc<RefCell<Option<ListDrawn>>> = Rc::new(RefCell::new(None));
+        let drawn_ref = Rc::clone(&drawn);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(240.0, 420.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            design::apply(ui.ctx(), Mode::Light);
+            let clip = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(240.0, max_y));
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240.0, 420.0),
+                )),
+                |ui| {
+                    ui.set_clip_rect(clip);
+                    *drawn_ref.borrow_mut() = Some(list.show(ui, Mode::Light));
+                },
+            );
+        });
+        let out = drawn.borrow_mut().take().expect("list drew");
+        out
+    };
+    // Warm up one frame so `design::apply` fonts settle before measuring row geometry.
+    let _ = draw_clipped(&mut list, 420.0, Vec::new());
+    let full = draw_clipped(&mut list, 420.0, Vec::new());
+    let row = full
+        .settings
+        .iter()
+        .find(|r| r.name == FORMAT_ROW)
+        .expect("format row drawn");
+    let full_offer = row.prefer_rect.expect("unclipped offer rect");
+    let padding_y = full_offer.top() - 1.0;
+    let half_text_y = full_offer.center().y;
+
+    // Clip above the text so only the padding between the value line and the offer text is inside
+    // clip_rect: prefer_rect must be None and clicking in that padding must not emit PreferFormat.
+    let click_at = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let padding_frame = draw_clipped(
+        &mut list,
+        full_offer.top() - 0.5,
+        click_at(egui::pos2(full_offer.center().x, padding_y)),
+    );
+    let padding_row = padding_frame
+        .settings
+        .iter()
+        .find(|r| r.name == FORMAT_ROW)
+        .expect("format row drawn");
+    assert_eq!(
+        padding_row.prefer_rect, None,
+        "padding-only clip must not record an off-screen prefer_rect"
+    );
+    assert!(
+        !padding_frame
+            .reports
+            .iter()
+            .any(|r| matches!(r, ListReport::PreferFormat(_))),
+        "clicking padding when the offer text is clipped off-screen must not emit PreferFormat"
+    );
+
+    // Clip halfway through the offer text: prefer_rect must be clamped inside the clip rect.
+    let partial_frame = draw_clipped(&mut list, half_text_y, Vec::new());
+    let partial_row = partial_frame
+        .settings
+        .iter()
+        .find(|r| r.name == FORMAT_ROW)
+        .expect("format row drawn");
+    let partial_rect = partial_row
+        .prefer_rect
+        .expect("partially visible offer records its visible rect");
+    assert!(
+        partial_rect.bottom() <= half_text_y + 0.01,
+        "recorded prefer_rect must stay inside clip_rect: {partial_rect:?} vs max_y={half_text_y}"
     );
 }

@@ -698,32 +698,50 @@ impl MeridianApp {
             .or_else(|| self.data_file_to_reload())
     }
 
-    /// Cached column preferences for `file`, read from its record once per file until invalidated
-    /// by a document swap or preference write. `None` when `file` has no lasting column record.
+    /// Cached column preferences for `file`, validated against the backing `datapackage.json`'s
+    /// `(modified, len)` metadata stamp so hand edits on disk or recovery from a previously
+    /// unreadable package take effect without reloading the document, while unchanged frames
+    /// share an `Rc` handle with no map clone. Returns `None` when `file` has no lasting column
+    /// record or its package cannot be read.
     fn cached_preferences_for(
         &mut self,
         file: &std::path::Path,
-    ) -> Option<std::collections::BTreeMap<String, crate::column_record::Prefer>> {
-        let fresh = self
-            .charts
-            .format_record
-            .as_ref()
-            .is_some_and(|(f, _)| f == file);
+    ) -> Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>> {
+        let fresh = self.charts.format_record.as_ref().is_some_and(|cached| {
+            if cached.file != file {
+                return false;
+            }
+            match &cached.package {
+                Some((pkg, stamp)) => crate::data_file::package_stamp(pkg) == *stamp,
+                None => false,
+            }
+        });
         if !fresh {
-            let prefs = crate::data_file::preferences_of(file);
-            self.charts.format_record = Some((file.to_path_buf(), prefs));
+            let entry = match crate::data_file::preferences_snapshot(file) {
+                Some(snap) => super::CachedPreferences {
+                    file: file.to_path_buf(),
+                    package: Some((snap.package, snap.stamp)),
+                    prefs: snap.preferences.map(std::rc::Rc::new),
+                },
+                None => super::CachedPreferences {
+                    file: file.to_path_buf(),
+                    package: None,
+                    prefs: None,
+                },
+            };
+            self.charts.format_record = Some(entry);
         }
         self.charts
             .format_record
             .as_ref()
-            .and_then(|(_, prefs)| prefs.clone())
+            .and_then(|cached| cached.prefs.as_ref().map(std::rc::Rc::clone))
     }
 
     /// Cached column preferences for [`Self::column_record_file`], or `None` when no lasting
     /// column record stands behind the held table.
     pub(super) fn cached_column_preferences(
         &mut self,
-    ) -> Option<std::collections::BTreeMap<String, crate::column_record::Prefer>> {
+    ) -> Option<std::rc::Rc<std::collections::BTreeMap<String, crate::column_record::Prefer>>> {
         let file = self.column_record_file()?;
         self.cached_preferences_for(&file)
     }

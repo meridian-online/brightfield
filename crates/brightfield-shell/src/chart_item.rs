@@ -1427,15 +1427,19 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
             let facts = doc.column_facts();
+            let generated_scale = doc.generated_scale(&read.source_column);
             Some(HoverReadout {
                 at,
                 lines: bin_hover_lines(
                     facts.shown(),
+                    generated_scale,
                     &layer.tick_formats,
-                    axis,
-                    expression.as_deref(),
-                    nonlinear_bin,
-                    normalised_stack,
+                    BinHoverAxis {
+                        axis,
+                        expression: expression.as_deref(),
+                        nonlinear_bin,
+                        normalised_stack,
+                    },
                     &read,
                 ),
             })
@@ -1461,18 +1465,30 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
     Some(BinProbe { bin_at, value_at })
 }
 
+/// Axis geometry of a hovered histogram bin.
+struct BinHoverAxis<'a> {
+    axis: Channel,
+    expression: Option<&'a str>,
+    nonlinear_bin: bool,
+    normalised_stack: bool,
+}
+
 /// The readout lines for a hovered histogram bin: the column's bin range at the
 /// bin step's precision, its count, and (for a stacked histogram) its group
 /// category.
 fn bin_hover_lines(
     shown: &crate::data_grid::Shown,
+    generated_scale: Option<crate::representation::Scale>,
     tick_formats: &brightfield_spec::layout::TickFormats,
-    axis: Channel,
-    expression: Option<&str>,
-    nonlinear_bin: bool,
-    normalised_stack: bool,
+    bin_axis: BinHoverAxis<'_>,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
+    let BinHoverAxis {
+        axis,
+        expression,
+        nonlinear_bin,
+        normalised_stack,
+    } = bin_axis;
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
         Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
         _ => None,
@@ -1492,20 +1508,29 @@ fn bin_hover_lines(
         ),
     };
     let raw_rep = shown.get(&read.source_column);
+    let mut restored_scaled_rep = None;
     let (rep, scaled_bin) = match expression {
         None => (raw_rep, false),
         Some(expr) => {
-            let matches_scale = raw_rep.and_then(|r| r.scale).is_some_and(|scale| {
+            let active_scale = raw_rep.and_then(|r| r.scale).or(generated_scale);
+            let matched = active_scale.filter(|scale| {
                 crate::representation::matches_scale_expression(
                     expr,
                     &read.source_column,
                     scale.divisor,
                 )
             });
-            if matches_scale {
-                (raw_rep, true)
-            } else {
-                (None, false)
+            match (matched, raw_rep) {
+                (Some(scale), Some(rep)) if rep.scale == Some(scale) => (Some(rep), true),
+                (Some(scale), Some(rep)) => {
+                    let restored =
+                        restored_scaled_rep.insert(crate::representation::Representation {
+                            scale: Some(scale),
+                            ..rep.clone()
+                        });
+                    (Some(&*restored), true)
+                }
+                _ => (None, false),
             }
         }
     };

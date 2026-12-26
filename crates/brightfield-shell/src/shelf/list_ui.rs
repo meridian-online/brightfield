@@ -1764,14 +1764,15 @@ impl ColumnList {
                 let top = line.bottom() + spacing::SPACE_1;
                 let text_rect =
                     egui::Rect::from_min_size(egui::pos2(content.left(), top), galley.size());
+                let visible_text = text_rect.intersect(ui.clip_rect());
+                let is_visible = !visible_text.is_negative()
+                    && visible_text.width() > 0.0
+                    && visible_text.height() > 0.0;
                 let hit = egui::Rect::from_min_max(
                     egui::pos2(content.left(), line.bottom()),
                     egui::pos2(text_rect.right().min(content.right()), rect.bottom()),
                 );
                 let visible_hit = hit.intersect(ui.clip_rect());
-                let is_visible = !visible_hit.is_negative()
-                    && visible_hit.width() > 0.0
-                    && visible_hit.height() > 0.0;
                 let pointer = ui.input(|i| i.pointer.hover_pos());
                 let hovered = is_visible
                     && response.hovered()
@@ -1804,7 +1805,7 @@ impl ColumnList {
                         preferred = Some(offer);
                     }
                 }
-                is_visible.then_some(text_rect)
+                is_visible.then_some(visible_text)
             });
             drawn.push(SettingRowDrawn {
                 channel: row_channel,

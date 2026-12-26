@@ -922,6 +922,11 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// Original generated scales and title units captured before an in-place preference update
+    /// clears `scale` or changes `title_unit`, so a still-live scaled histogram keeps its bin
+    /// tooltip unit and recognises its original generated axis title if the column is swapped.
+    generated_scales: std::collections::BTreeMap<String, crate::representation::Scale>,
+    generated_title_units: std::collections::BTreeMap<String, String>,
     /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
     /// with the condition they were measured under and the profiles they were
     /// measured from: the last answer the window's worker read, kept while a
@@ -1082,6 +1087,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1202,6 +1209,8 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            generated_scales: std::collections::BTreeMap::new(),
+            generated_title_units: std::collections::BTreeMap::new(),
             grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
@@ -1277,6 +1286,8 @@ impl ChartDoc {
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
+        self.generated_scales.clear();
+        self.generated_title_units.clear();
         self.grid_rows_facts = None;
         self.selected_tile = None;
         self.selected_untiled = None;
@@ -1994,7 +2005,21 @@ impl ChartDoc {
     /// What every column of the table is, for the grid pane's header band.
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.generated_scales.clear();
+        self.generated_title_units.clear();
         self.grid_rows_facts = None;
+    }
+
+    /// Original generated scale of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_scale(&self, column: &str) -> Option<crate::representation::Scale> {
+        self.generated_scales.get(column).copied()
+    }
+
+    /// Original generated title unit of `column` prior to an in-place preference update, if any.
+    #[must_use]
+    pub(crate) fn generated_title_unit(&self, column: &str) -> Option<&str> {
+        self.generated_title_units.get(column).map(String::as_str)
     }
 
     /// Refresh the grid header band, filtered header band (if active), and tile columns after
@@ -2005,6 +2030,18 @@ impl ChartDoc {
         column: &str,
         representation: crate::representation::Representation,
     ) {
+        if let Some(prev) = self.column_facts.get(column) {
+            if let Some(scale) = prev.representation.scale {
+                self.generated_scales
+                    .entry(column.to_string())
+                    .or_insert(scale);
+            }
+            if let Some(unit) = &prev.representation.title_unit {
+                self.generated_title_units
+                    .entry(column.to_string())
+                    .or_insert_with(|| unit.clone());
+            }
+        }
         let prev_rows = self
             .grid_rows_facts
             .as_ref()
