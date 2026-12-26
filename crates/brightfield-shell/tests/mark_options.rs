@@ -351,3 +351,25 @@ fn mark_filter_draws_only_matching_labels_on_published_examples() {
         "driving-shifts must draw only the 11 labels where year % 5 = 0"
     );
 }
+
+/// A filtered overlay whose `filter:` matches zero rows (or names a missing
+/// column) must not shadow a visible base layer underneath it for hover.
+#[test]
+fn empty_or_missing_filter_overlay_falls_back_to_visible_hover_layer() {
+    for filter_line in ["filter: { sql: 'x > 100' }", "filter: nonexistent_col"] {
+        let yaml = format!(
+            "data:\n  pts:\n    - {{ x: 1, y: 2, label: A }}\n    - {{ x: 3, y: 4, label: B }}\n\
+             plot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: x\n    y: y\n\
+             \x20 - mark: text\n    data: {{ from: pts }}\n    x: x\n    y: y\n    text: label\n    {filter_line}\n"
+        );
+        let composed = compose_spec_str(&yaml, None).expect("spec composes");
+        let hover = composed.plots[0]
+            .hover
+            .as_ref()
+            .expect("base dot layer stays hoverable");
+        assert_eq!(
+            hover.mark, 0,
+            "hover must select the visible dot base layer when overlay has `{filter_line}`"
+        );
+    }
+}

@@ -1290,6 +1290,22 @@ fn array_truthiness(col: &dyn Array) -> Vec<bool> {
     }
 }
 
+/// Whether `batch` has at least one row that passes `channel_map`'s own
+/// `filter:` option (using the same predicate `render_entry` draws with).
+/// Returns `false` for an empty batch, a missing filter column, or a filter
+/// that evaluates falsy on every row.
+#[must_use]
+pub fn mark_draws_any_row(batch: &RecordBatch, channel_map: &ChannelMap) -> bool {
+    if batch.num_rows() == 0 {
+        return false;
+    }
+    match filter_rows_for_mark(batch, channel_map) {
+        MarkFilterRows::Unfiltered => true,
+        MarkFilterRows::MissingColumn(_) => false,
+        MarkFilterRows::Filtered { rows, .. } => !rows.is_empty(),
+    }
+}
+
 /// Filter `batch` to the rows passing `channel_map`'s own `filter:` column,
 /// keeping the original row indices for highlight remapping and element picking.
 pub(crate) fn filter_rows_for_mark<'a>(

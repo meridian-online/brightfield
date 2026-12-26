@@ -1460,10 +1460,8 @@ pub(super) fn compose_from_results(
                 .iter()
                 .copied()
                 .filter(|&mi| {
-                    !batches[mi].as_ref().is_some_and(|batch| {
-                        channel_maps[mi]
-                            .filter_column()
-                            .is_some_and(|col| batch.schema().index_of(col).is_err())
+                    batches[mi].as_ref().is_some_and(|batch| {
+                        brightfield_render::mark::mark_draws_any_row(batch, &channel_maps[mi])
                     })
                 })
                 .collect();
