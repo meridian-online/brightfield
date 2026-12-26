@@ -313,3 +313,272 @@ fn running_a_protocol_beside_a_conflicted_copy_shows_it_and_rerunning_after_remo
         "a clean run after removing the copies must dismiss the banner"
     );
 }
+
+#[test]
+fn saving_a_new_step_without_rerunning_keeps_the_possible_copies_banner_up() {
+    let tmp = TempDir::new("save-step-keeps-banner");
+    let csv = tmp.path().join("sales.csv");
+    std::fs::write(&csv, "item,amount\napple,10\npear,20\n").expect("write csv");
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open csv");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner()));
+    let ctx = egui::Context::default();
+    let _ = draw_text(&mut app, &ctx);
+
+    let copy = tmp.path().join("arcform (conflicted copy).yaml");
+    std::fs::write(&copy, "name: stale\nsteps: []\n").expect("write copy");
+
+    assert!(app.run_protocol(&ctx), "initial run starts");
+    wait_for_run(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_some(),
+        "initial run must raise the possible-copies banner"
+    );
+
+    // Record a new SQL step and save without re-running so the manifest's step
+    // set no longer matches the prior run record (`run()` becomes `None`).
+    app.keep_typed_step_for_test(brightfield_shell::typed_sql::TypedStep {
+        name: "big_sales".to_owned(),
+        statement: "SELECT item, amount FROM sales WHERE amount > 10".to_owned(),
+        reads: vec!["sales".to_owned()],
+        rows: None,
+        operation: None,
+        check: None,
+        patch: None,
+        operator: None,
+        join_config: None,
+        destination: None,
+        extensions: Vec::new(),
+    });
+    app.save_protocol(&ctx)
+        .expect("save returns result")
+        .expect("save succeeds");
+    let _ = draw_text(&mut app, &ctx);
+
+    assert!(
+        app.protocol_model().run().is_none(),
+        "saving a new step invalidates the adopted step-matching run"
+    );
+    let banner = possible_copies_banner(&app)
+        .expect("saving a new step without re-running must not dismiss the possible-copies banner");
+    assert!(
+        banner
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("arcform (conflicted copy).yaml")),
+        "banner must still name the copy: {:?}",
+        banner.body
+    );
+
+    // Reopening the Protocol folder before re-running still shows the warning.
+    let reopened = Boot::open(
+        &tmp.path().join("arcform.yaml").to_string_lossy(),
+        Flow::Vertical,
+        None,
+    )
+    .expect("reopen saved Protocol");
+    let reopened_app = MeridianApp::headless_with_layout(reopened, default_layout(), Mode::Light);
+    assert!(
+        possible_copies_banner(&reopened_app).is_some(),
+        "reopening a Protocol with a step-mismatched run record still shows possible copies"
+    );
+}
+
+#[test]
+fn dismissing_the_banner_persists_across_in_place_reload_and_reraises_on_a_newer_run() {
+    let tmp = TempDir::new("dismiss-and-reraise");
+    let csv = tmp.path().join("sales.csv");
+    std::fs::write(&csv, "item,amount\napple,10\npear,20\n").expect("write csv");
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open csv");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner()));
+    let ctx = egui::Context::default();
+    let _ = draw_text(&mut app, &ctx);
+
+    let copy = tmp.path().join("arcform (conflicted copy).yaml");
+    std::fs::write(&copy, "name: stale\nsteps: []\n").expect("write copy");
+
+    assert!(app.run_protocol(&ctx), "first run starts");
+    wait_for_run(&mut app, &ctx);
+    assert!(possible_copies_banner(&app).is_some());
+
+    // Dismiss the banner; saving/reloading over the same run keeps it dismissed.
+    assert!(app.dismiss_notification(NotificationId::new(POSSIBLE_COPIES_BANNER)));
+    assert!(possible_copies_banner(&app).is_none());
+
+    app.keep_typed_step_for_test(brightfield_shell::typed_sql::TypedStep {
+        name: "small_sales".to_owned(),
+        statement: "SELECT item, amount FROM sales WHERE amount > 5".to_owned(),
+        reads: vec!["sales".to_owned()],
+        rows: None,
+        operation: None,
+        check: None,
+        patch: None,
+        operator: None,
+        join_config: None,
+        destination: None,
+        extensions: Vec::new(),
+    });
+    app.save_protocol(&ctx)
+        .expect("save returns result")
+        .expect("save succeeds");
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "in-place reload over the same run id must not re-raise a dismissed banner"
+    );
+
+    // A newer run while the conflicted copy is still present raises it again.
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(app.run_protocol(&ctx), "second run starts");
+    wait_for_run(&mut app, &ctx);
+    let banner = possible_copies_banner(&app)
+        .expect("a newer run that still finds the copy must raise the banner again");
+    assert!(
+        banner
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("arcform (conflicted copy).yaml")),
+        "re-raised banner must name the copy: {:?}",
+        banner.body
+    );
+}
+
+#[test]
+fn model_pane_shows_possible_copies_preserves_dismissal_across_grid_and_clears_after_run() {
+    let tmp = TempDir::new("model-pane-copies");
+    let root = tmp.path();
+    for sub in ["config", "history", "db", "protocols", "sources"] {
+        std::fs::create_dir_all(root.join(sub)).expect("scratch subdir");
+    }
+    std::env::set_var(
+        brightfield_shell::startup::CONFIG_DIR_VAR,
+        root.join("config"),
+    );
+    std::env::set_var(
+        brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+        root.join("protocols"),
+    );
+    std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+    std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+
+    std::fs::write(
+        root.join("sources/customers.csv"),
+        "customer_id,name\n1,Ada\n2,Grace\n",
+    )
+    .expect("customers csv");
+    std::fs::write(
+        root.join("sources/orders.csv"),
+        "order_id,customer_id,total\n10,1,40\n11,2,75\n",
+    )
+    .expect("orders csv");
+
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()));
+    let ctx = egui::Context::default();
+    let _ = draw_text(&mut app, &ctx);
+
+    app.open_path_knowing(&ctx, &root.join("sources").to_string_lossy(), &[]);
+    let pane = app
+        .model_pane_mut()
+        .expect("two-file folder opens into the model pane");
+    pane.finish_discovery();
+    let proto_dir = pane.protocol.dir.clone();
+    let first_table = pane.model.datasets[0].name.clone();
+    let _ = draw_text(&mut app, &ctx);
+
+    // Place a conflicted copy beside arcform.yaml and run from the Model pane.
+    let copy = proto_dir.join("arcform (conflicted copy).yaml");
+    std::fs::write(&copy, "name: stale\nsteps: []\n").expect("write copy");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(app.run_protocol(&ctx), "model pane run lands");
+    let _ = draw_text(&mut app, &ctx);
+
+    let banner = possible_copies_banner(&app)
+        .expect("Model pane run beside a conflicted copy must raise the warning banner");
+    assert!(
+        banner
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("arcform (conflicted copy).yaml")),
+        "Model pane banner must name the copy: {:?}",
+        banner.body
+    );
+
+    // Switching Model -> Grid -> Model keeps an active banner up.
+    let table_sel = brightfield_render::model_scene::Selection::Dataset(first_table.clone());
+    assert!(
+        app.open_model_in_grid(&ctx, &table_sel),
+        "table opens in grid"
+    );
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_some(),
+        "active banner stays raised when opening a table in grid"
+    );
+    assert!(app.back_to_model(), "returns to model pane");
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_some(),
+        "active banner stays raised when returning to the model pane"
+    );
+
+    // Dismissing on the Model pane stays dismissed across Model -> Grid -> Model.
+    assert!(app.dismiss_notification(NotificationId::new(POSSIBLE_COPIES_BANNER)));
+    assert!(possible_copies_banner(&app).is_none());
+
+    assert!(
+        app.open_model_in_grid(&ctx, &table_sel),
+        "table opens in grid after dismiss"
+    );
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "dismissed banner must not re-raise when opening a table in grid over the same run"
+    );
+    assert!(app.back_to_model(), "returns to model pane after dismiss");
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "dismissed banner must stay dismissed when returning to the model pane"
+    );
+
+    // Removing the copy and running again clears it; placing a new copy raises it again.
+    std::fs::remove_file(&copy).expect("remove copy");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(app.run_protocol(&ctx), "clean model pane run lands");
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "clean model pane run keeps banner absent"
+    );
+
+    let copy2 = proto_dir.join("arcform-SECOND.yaml");
+    std::fs::write(&copy2, "name: stale2\nsteps: []\n").expect("write second copy");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(app.run_protocol(&ctx), "third model pane run lands");
+    let _ = draw_text(&mut app, &ctx);
+    let banner =
+        possible_copies_banner(&app).expect("new model pane run with a copy must raise the banner");
+    assert!(
+        banner
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("arcform-SECOND.yaml")),
+        "banner must name the new copy: {:?}",
+        banner.body
+    );
+
+    // Reopening the Protocol folder fresh into the Model pane also shows the banner.
+    app.open_protocol_path(&ctx, &proto_dir.to_string_lossy());
+    if let Some(pane) = app.model_pane_mut() {
+        pane.finish_discovery();
+    }
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_some(),
+        "reopening a multi-table Protocol into the Model pane must show the banner from its newest run"
+    );
+}

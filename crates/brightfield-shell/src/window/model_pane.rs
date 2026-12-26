@@ -725,18 +725,20 @@ pub(super) fn draw_model_navigator_rail(
 /// The model pane, framed with its header band, into the whole of `ui`: its empty state when
 /// the model names no table, its item's body otherwise. While `adding` says sources are being added
 /// to its Protocol, the pane is drawn but writes nothing.
+///
+/// Returns `true` when a file edit pause or discovery pass fired and may have run silver steps.
 pub(super) fn draw_model_pane(
     ui: &mut egui::Ui,
     model: &mut ModelDoc,
     mode: Mode,
     adding: bool,
     requests: &mut Vec<Request>,
-) {
+) -> bool {
     let key = PaneKey::new(crate::model_pane::MODEL);
     let ModelDoc { doc, items, .. } = model;
     let Some(pane) = items.get_mut(&key) else {
         chrome::orphan_pane(ui, key, mode);
-        return;
+        return false;
     };
     let subject = pane.subject(&*doc);
     let mut body = chrome::pane_frame(ui, &subject, true, mode);
@@ -755,13 +757,15 @@ pub(super) fn draw_model_pane(
     if adding {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
-        return;
+        return false;
     }
     // The file view's pause, on the frame clock: a read that changed the model draws again at
     // once, and a pause still running draws again when it is out.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // seconds since start
     let now_ms = (ui.input(|i| i.time) * 1000.0) as u64;
+    let mut silver_maybe_ran = false;
     if doc.tick_file_edit(now_ms).is_some() {
+        silver_maybe_ran = true;
         ui.ctx().request_repaint();
     }
     if doc.file_edit_armed() {
@@ -771,12 +775,14 @@ pub(super) fn draw_model_pane(
     // Discovery's running pass, on its worker: a fold draws again at once, and a pass still running
     // is looked for again shortly.
     if doc.poll_discovery(now_ms).is_some() {
+        silver_maybe_ran = true;
         ui.ctx().request_repaint();
     }
     if doc.discovering() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
     }
+    silver_maybe_ran
 }
 
 /// How often a frame looks for discovery's running pass, in milliseconds.
@@ -807,7 +813,10 @@ impl MeridianApp {
             return true;
         };
         match model.doc.save_draft() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.refresh_model_possible_copies();
+                true
+            }
             Err(why) => {
                 self.notifications.raise(
                     Notification::new(
@@ -891,6 +900,7 @@ impl MeridianApp {
             .doc
             .reshape_writes_protocol_db(longname)
             .then(|| model.doc.protocol.dir.clone());
+        let writes_db = drain_dir.is_some();
         if let Some(dir) = drain_dir {
             self.join_workbench.worker.drain_dir(&dir);
         }
@@ -899,6 +909,9 @@ impl MeridianApp {
         };
         if let Some(dispatched) = model.doc.perform_reshape(longname) {
             self.report_model_dispatch(ctx, dispatched);
+            if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+                self.refresh_model_possible_copies();
+            }
         }
     }
 
@@ -1334,7 +1347,8 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if action.writes_protocol_db() {
+        let writes_db = action.writes_protocol_db();
+        if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
                 self.join_workbench.worker.drain_dir(&dir);
             }
@@ -1344,6 +1358,9 @@ impl MeridianApp {
         };
         let dispatched = model.doc.dispatch(action);
         self.report_model_dispatch(ctx, dispatched);
+        if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+            self.refresh_model_possible_copies();
+        }
     }
 
     /// Carry out the organise sheet's changes: the model pane's own Keep and Drop, applied in
@@ -1357,10 +1374,10 @@ impl MeridianApp {
         if actions.is_empty() || self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if actions
+        let writes_db = actions
             .iter()
-            .any(crate::model_inspector::ModelAction::writes_protocol_db)
-        {
+            .any(crate::model_inspector::ModelAction::writes_protocol_db);
+        if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
                 self.join_workbench.worker.drain_dir(&dir);
             }
@@ -1371,6 +1388,25 @@ impl MeridianApp {
         for answer in model.doc.apply_joins(actions) {
             self.report_model_dispatch(ctx, answer);
         }
+        if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+            self.refresh_model_possible_copies();
+        }
+    }
+
+    /// Refresh the open model pane's observed possible copies from the newest
+    /// run record in its folder and sync the warning banner, leaving a
+    /// dismissed banner dismissed when the run id and file list have not
+    /// changed.
+    pub(super) fn refresh_model_possible_copies(&mut self) {
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        let dir = &model.doc.protocol.dir;
+        model.observed_run_copies = arc::spec::Manifest::load(dir)
+            .ok()
+            .and_then(|manifest| crate::run::records_newest_first(dir, &manifest.name).next())
+            .map(|view| (view.run.run_id, view.run.possible_copies));
+        self.say_possible_copies();
     }
 
     /// Say what came of a model action in a toast, or open the rows it names in the grid. A picker
@@ -1597,6 +1633,11 @@ impl MeridianApp {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),
                 };
+                let dismissed_possible_copies = self.last_possible_copies.clone().filter(|_| {
+                    !self.notifications.iter().any(|n| {
+                        n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER)
+                    })
+                });
                 let preserved_fold = self.protocol.doc.model.fold_state.clone();
                 let mut boot = Boot::of_opened_file(opened);
                 if has_saved_chart {
@@ -1656,8 +1697,21 @@ impl MeridianApp {
                 model.behind_step = None;
                 model.step_in_front = None;
                 model.grid_before_run = false;
+                if let Some((run_id, copies)) = self.protocol.doc.model.observed_run_copies() {
+                    model.observed_run_copies = Some((run_id.to_string(), copies.to_vec()));
+                }
                 model.in_grid = Some(showing);
                 self.model = Some(model);
+                let current_possible_copies = self.current_possible_copies();
+                if dismissed_possible_copies.is_some()
+                    && current_possible_copies == dismissed_possible_copies
+                {
+                    self.notifications
+                        .dismiss(NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER));
+                    self.last_possible_copies = dismissed_possible_copies;
+                } else {
+                    self.say_possible_copies();
+                }
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
                 self.notifications
@@ -1923,8 +1977,8 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
-        if let Some(run) = self.protocol.doc.model.run() {
-            model.observed_run_copies = Some((run.run_id.clone(), run.possible_copies.clone()));
+        if let Some((run_id, copies)) = self.protocol.doc.model.observed_run_copies() {
+            model.observed_run_copies = Some((run_id.to_string(), copies.to_vec()));
         }
         let dismissed_possible_copies = self.last_possible_copies.clone().filter(|_| {
             !self

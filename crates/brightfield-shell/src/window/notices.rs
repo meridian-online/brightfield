@@ -300,6 +300,23 @@ impl MeridianApp {
         }
     }
 
+    /// The `(run_id, files)` for the open Protocol's newest observed run record
+    /// when it lists at least one possible synced-drive copy.
+    pub(super) fn current_possible_copies(&self) -> Option<(String, Vec<String>)> {
+        self.protocol
+            .doc
+            .model
+            .observed_run_copies()
+            .map(|(run_id, copies)| (run_id.to_string(), possible_copy_files(copies)))
+            .or_else(|| {
+                self.model
+                    .as_ref()
+                    .and_then(|model| model.observed_run_copies.as_ref())
+                    .map(|(run_id, copies)| (run_id.clone(), possible_copy_files(copies)))
+            })
+            .filter(|(_, files)| !files.is_empty())
+    }
+
     /// Raise a warning banner naming every file beside `arcform.yaml` that the
     /// held run record lists under `run.protocol.possible_copies`, or take it
     /// down when the run record names none (or no run stands behind the window).
@@ -310,30 +327,11 @@ impl MeridianApp {
     /// again.
     pub(super) fn say_possible_copies(&mut self) {
         let banner = NotificationId::new(POSSIBLE_COPIES_BANNER);
-        let current = self
-            .protocol
-            .doc
-            .model
-            .run()
-            .map(|run| {
-                (
-                    run.run_id.clone(),
-                    possible_copy_files(&run.possible_copies),
-                )
-            })
-            .or_else(|| {
-                self.model
-                    .as_ref()
-                    .and_then(|model| model.observed_run_copies.as_ref())
-                    .map(|(run_id, copies)| (run_id.clone(), possible_copy_files(copies)))
-            })
-            .filter(|(_, files)| !files.is_empty());
-        let Some((run_id, files)) = current else {
+        let Some(next) = self.current_possible_copies() else {
             self.last_possible_copies = None;
             self.notifications.dismiss(banner);
             return;
         };
-        let next = (run_id, files);
         if self.last_possible_copies.as_ref() == Some(&next) {
             return;
         }

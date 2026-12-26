@@ -38,7 +38,7 @@ Why: the folder was readable, since its manifest was, so a refused file in it is
 
 ## A possible copy beside the Protocol file
 
-When a run's record lists files under `run.protocol.possible_copies` (other `.yaml` files beside `arcform.yaml` whose names start with `arcform`, such as a conflicted copy a synced drive set aside), the window raises a standing warning banner (`POSSIBLE_COPIES_BANNER`) naming every file the record lists (`MeridianApp::say_possible_copies`). The banner is synced on open, on every landed run (including the model pane and panel tiles), and on document swaps. Dismissing it stays dismissed across in-place reloads of the same run, and a newer run either raises it again if a copy still sits beside `arcform.yaml` or takes it down once none remain.
+When a run's record lists files under `run.protocol.possible_copies` (other `.yaml` files beside `arcform.yaml` whose names start with `arcform`, such as a conflicted copy a synced drive set aside), the window raises a standing warning banner (`POSSIBLE_COPIES_BANNER`) naming every file the record lists (`MeridianApp::say_possible_copies`). The banner is synced on open, on every landed run (including the model pane and panel tiles), and on document swaps, and stays up across saves that add steps before a re-run. Dismissing it stays dismissed across in-place reloads and Model/Grid switches over the same run, and a newer run either raises it again if a copy still sits beside `arcform.yaml` or takes it down once none remain.
 
 ## Two Brightfield processes over one folder
 
