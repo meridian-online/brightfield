@@ -375,25 +375,25 @@ impl ChartLayout {
     }
 
     /// The plot area x-start (left edge of the data region), bounded inside
-    /// `[0, width]` and never past [`Self::plot_x_end`].
+    /// `[0, width]` and at most [`Self::plot_x_end`].
     pub fn plot_x_start(&self) -> f64 {
         axis_span(self.width, self.margins.left, self.margins.right).0
     }
 
     /// The plot area x-end (right edge of the data region), bounded inside
-    /// `[0, width]` and never left of [`Self::plot_x_start`].
+    /// `[0, width]` and at least [`Self::plot_x_start`].
     pub fn plot_x_end(&self) -> f64 {
         axis_span(self.width, self.margins.left, self.margins.right).1
     }
 
     /// The plot area y-start (top edge of the data region), bounded inside
-    /// `[0, height]` and never past [`Self::plot_y_end`].
+    /// `[0, height]` and at most [`Self::plot_y_end`].
     pub fn plot_y_start(&self) -> f64 {
         axis_span(self.height, self.margins.top, self.margins.bottom).0
     }
 
     /// The plot area y-end (bottom edge of the data region), bounded inside
-    /// `[0, height]` and never above [`Self::plot_y_start`].
+    /// `[0, height]` and at least [`Self::plot_y_start`].
     pub fn plot_y_end(&self) -> f64 {
         axis_span(self.height, self.margins.top, self.margins.bottom).1
     }
@@ -416,8 +416,7 @@ impl ChartLayout {
     /// plot_x_end]` (hence inside `[0, width]`) with `start <= end` when a
     /// tile is narrower than its horizontal margins or insets. The plot rect
     /// itself (`plot_x_start`..`plot_x_end`) is un-inset, so the frame clip
-    /// and axis line stay put while the scale range — and thus every mark and
-    /// tick — sits inside them.
+    /// and axis line stay put while marks and ticks sit inside them.
     pub fn x_range(&self) -> (f64, f64) {
         let (x0, x1) = axis_span(self.width, self.margins.left, self.margins.right);
         inset_span(x0, x1, self.insets.left, self.insets.right)
