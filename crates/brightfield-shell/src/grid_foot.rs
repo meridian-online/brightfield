@@ -1514,56 +1514,86 @@ pub fn foot_band(
                 let paint_params =
                     MarkPaint::new(font.clone(), control::ICON_XS, MarkShape::Chip, mode);
                 let min_chip = ColumnMark::min_chip_width(&clip_painter, &font, control::ICON_XS);
-                let mut x = field_rect.left();
-                let mut cursor = 0usize;
-                for (span, mark) in &idle_col_tokens {
-                    if x >= field_rect.right() {
-                        break;
+                let first_prefix_w = idle_text
+                    .get(..idle_col_tokens[0].0.start)
+                    .filter(|s| !s.is_empty())
+                    .map_or(0.0, |prefix| {
+                        clip_painter
+                            .layout_no_wrap(prefix.to_owned(), font.clone(), ink)
+                            .size()
+                            .x
+                    });
+                if first_prefix_w + min_chip > field_rect.width() {
+                    // Narrow slot cannot fit even the first column chip: fall
+                    // back to elided plain clause text so the active filter or
+                    // sort stays legible rather than painting a blank slot.
+                    let g = text_ink::fit(
+                        &clip_painter,
+                        &idle_text,
+                        font.clone(),
+                        field_rect.width(),
+                        ink,
+                    );
+                    let sz = g.size();
+                    clip_painter.galley(
+                        egui::pos2(field_rect.left(), field_rect.center().y - sz.y / 2.0),
+                        g,
+                        ink,
+                    );
+                } else {
+                    let mut x = field_rect.left();
+                    let mut cursor = 0usize;
+                    for (span, mark) in &idle_col_tokens {
+                        if x >= field_rect.right() {
+                            break;
+                        }
+                        if span.start > cursor {
+                            if let Some(frag) = idle_text.get(cursor..span.start) {
+                                let room = (field_rect.right() - x).max(0.0);
+                                if room > 0.0 {
+                                    let g =
+                                        text_ink::fit(&clip_painter, frag, font.clone(), room, ink);
+                                    let sz = g.size();
+                                    clip_painter.galley(
+                                        egui::pos2(x, field_rect.center().y - sz.y / 2.0),
+                                        g,
+                                        ink,
+                                    );
+                                    x += sz.x;
+                                }
+                            }
+                        }
+                        let room = (field_rect.right() - x).max(0.0);
+                        if room < min_chip {
+                            // Let the trailing suffix branch elide `idle_text[cursor..]`
+                            // into the remaining room instead of dropping it silently.
+                            break;
+                        }
+                        let chip_slot = egui::Rect::from_min_max(
+                            egui::pos2(x, field_rect.top() + 1.0),
+                            egui::pos2(field_rect.right(), field_rect.bottom() - 1.0),
+                        );
+                        let chip = mark.with_label(mark.column.clone()).paint(
+                            &clip_painter,
+                            chip_slot,
+                            &paint_params,
+                        );
+                        x = chip.rect.right();
+                        field_marks[slot].push(chip);
+                        cursor = span.end;
                     }
-                    if span.start > cursor {
-                        if let Some(frag) = idle_text.get(cursor..span.start) {
+                    if cursor < idle_text.len() && x < field_rect.right() {
+                        if let Some(tail) = idle_text.get(cursor..) {
                             let room = (field_rect.right() - x).max(0.0);
                             if room > 0.0 {
-                                let g = text_ink::fit(&clip_painter, frag, font.clone(), room, ink);
+                                let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
                                 let sz = g.size();
                                 clip_painter.galley(
                                     egui::pos2(x, field_rect.center().y - sz.y / 2.0),
                                     g,
                                     ink,
                                 );
-                                x += sz.x;
                             }
-                        }
-                    }
-                    let room = (field_rect.right() - x).max(0.0);
-                    if room < min_chip {
-                        cursor = idle_text.len();
-                        break;
-                    }
-                    let chip_slot = egui::Rect::from_min_max(
-                        egui::pos2(x, field_rect.top() + 1.0),
-                        egui::pos2(field_rect.right(), field_rect.bottom() - 1.0),
-                    );
-                    let chip = mark.with_label(mark.column.clone()).paint(
-                        &clip_painter,
-                        chip_slot,
-                        &paint_params,
-                    );
-                    x = chip.rect.right();
-                    field_marks[slot].push(chip);
-                    cursor = span.end;
-                }
-                if cursor < idle_text.len() && x < field_rect.right() {
-                    if let Some(tail) = idle_text.get(cursor..) {
-                        let room = (field_rect.right() - x).max(0.0);
-                        if room > 0.0 {
-                            let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
-                            let sz = g.size();
-                            clip_painter.galley(
-                                egui::pos2(x, field_rect.center().y - sz.y / 2.0),
-                                g,
-                                ink,
-                            );
                         }
                     }
                 }
@@ -1935,5 +1965,69 @@ mod tests {
         let empty_job =
             sql_layout_job_with_marks("", &[], None, None, Some(&marks), cell_font(), false);
         assert_eq!(empty_job.sections.len(), 1);
+    }
+
+    #[test]
+    fn narrow_resting_where_falls_back_to_elided_plain_text_instead_of_blank() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("house_age", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        // Narrow band where `where` keeps its floor (40 pt) minus the 10 pt
+        // unrecorded dot (~30 pt), narrower than `ColumnMark::min_chip_width`.
+        let band_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(210.0, FOOT_BAND_HEIGHT));
+        let mut doc = ChartDoc::empty();
+        doc.apply_grid_view(RowsView {
+            condition: Some("house_age > 20".to_owned()),
+            order: None,
+        });
+        let mut state = FootState::default();
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(band_rect),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = foot_band(
+                    ui,
+                    band_rect,
+                    &mut doc,
+                    &mut state,
+                    FootBandInput {
+                        counts: (10, 1),
+                        fixed: None,
+                        mode: Mode::Light,
+                        column_marks: &marks,
+                    },
+                );
+            },
+        );
+        let drawn = state.drawn().expect("narrow foot band drawn");
+        assert!(drawn.where_dot, "unrecorded dot must be drawn");
+        assert!(
+            drawn.where_marks.is_empty(),
+            "narrow slot must fall back to plain text instead of painting a clipped chip"
+        );
+        let mut painted_clause = false;
+        fn visit(shape: &egui::Shape, found: &mut bool) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("house_age") => {
+                    *found = true;
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, found)),
+                _ => {}
+            }
+        }
+        for c in &out.shapes {
+            visit(&c.shape, &mut painted_clause);
+        }
+        assert!(
+            painted_clause,
+            "narrow resting where slot must still paint elided plain text for `house_age > 20`"
+        );
     }
 }

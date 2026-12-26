@@ -1039,6 +1039,7 @@ pub fn draw_column_band_with_role(
     role: ColumnRoleWash,
     frame: &ColumnHeaderFrame,
 ) -> ColumnBandDrawn {
+    let _ = tint;
     let mark = ColumnMark::from_facts_with_label(facts, frame.name_of(facts));
     let kind = mark.kind;
     let inks = mark.inks(frame.mode);
@@ -1046,7 +1047,6 @@ pub fn draw_column_band_with_role(
         painter.rect_filled(cell, 0.0, wash);
     } else {
         painter.rect_filled(cell, 0.0, frame.fill);
-        painter.rect_filled(cell, 0.0, frame.tint(tint));
     }
     let header_bar = resolve_header_bar(kind, role, frame.mode).map(|colour| {
         let rect =
