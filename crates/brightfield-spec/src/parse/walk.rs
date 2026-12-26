@@ -1292,7 +1292,8 @@ impl Walker {
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
             // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
             // For `filter:`, ask `resolve_mark_filter` directly so parser warnings
-            // and downstream lowering/rendering stay aligned on every shape and mark.
+            // and downstream lowering/rendering stay aligned
+            // (`aggregating_marks_and_unreadable_filter_shapes_still_warn`).
             let consumed = if key == crate::layout::MARK_FILTER_KEY {
                 crate::layout::resolve_mark_filter(mark).is_some()
             } else {
