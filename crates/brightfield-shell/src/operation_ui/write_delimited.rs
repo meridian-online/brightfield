@@ -296,13 +296,12 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
     let primary = chrome::colour(sem.text.primary);
     let muted = chrome::colour(sem.text.muted);
     let font = ui_font();
-    let known_columns = available_columns(cx);
 
     ui.add_space(spacing::SPACE_4);
     caption(ui, cx, "FIXED-WIDTH COLUMNS");
     let mut fields = parse_fields(draft.value("fields").unwrap_or_default());
     if fields.is_empty() {
-        fields = starter_fields(&known_columns);
+        fields = starter_fields(cx.begin.columns);
         changed = true;
     }
     let mut remove_at = None;
@@ -319,7 +318,7 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
                             .font(font.clone())
                             .color(muted),
                     );
-                    if known_columns.is_empty() {
+                    if cx.begin.columns.is_empty() {
                         let mut column = field.column.clone();
                         if ui
                             .add(
@@ -344,7 +343,7 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
                             )
                             .width(124.0)
                             .show_ui(ui, |ui| {
-                                for col in &known_columns {
+                                for col in cx.begin.columns {
                                     let active = field.column.eq_ignore_ascii_case(col);
                                     if ui
                                         .selectable_label(
@@ -421,10 +420,12 @@ fn draw_fixed_width_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_
         .button(egui::RichText::new("+ Add column").font(font))
         .clicked()
     {
-        let next_col = known_columns
+        let next_col = cx
+            .begin
+            .columns
             .iter()
             .find(|col| !fields.iter().any(|f| f.column.eq_ignore_ascii_case(col)))
-            .or_else(|| known_columns.first())
+            .or_else(|| cx.begin.columns.first())
             .cloned()
             .unwrap_or_else(|| format!("col_{}", fields.len() + 1));
         fields.push(FixedField {

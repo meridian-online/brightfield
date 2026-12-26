@@ -181,3 +181,75 @@ fn write_delimited_partition_by_writes_local_folder() {
         summary.target
     );
 }
+
+#[test]
+fn editing_fixed_width_sink_on_derived_table_keeps_column_text_editable() {
+    let mut win = OpWindow::on_inline_csv_prepared("orders.csv", ORDERS_CSV, |_| {});
+    win.cursor_on("region");
+
+    // Save a derived step (`limit-rows`), then save a `fixed_width`
+    // `write-delimited` step over it so `Edit step` opens with empty
+    // `cx.begin.columns` and receives the synthetic `["line"]` preview.
+    for _ in 0..600 {
+        win.palette("limit-rows");
+        if win.making().is_some() {
+            break;
+        }
+        assert!(reading_description(&win), "{:?}", win.said());
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    assert!(win.making().is_some(), "limit-rows draft never opened");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.settle();
+    let derived_name = win.kept()[0].name.clone();
+    win.save().expect("save derived step");
+    win.run_to_end();
+
+    win.show_grid_of(&derived_name);
+    win.settle();
+    start_from_palette(&mut win);
+    win.click_text("fixed width");
+    {
+        let making = win.app.chart_doc_mut().making_mut().expect("draft open");
+        making.draft.set("path", "exports/fixed.txt".to_string());
+        making.draft.set(
+            "fields",
+            r#"[{"column":"id","width":4,"align":"right"},{"column":"region","width":8}]"#
+                .to_string(),
+        );
+    }
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    win.settle();
+    let sink_name = win.kept()[0].name.clone();
+    win.save().expect("save fixed-width sink on derived table");
+
+    // Edit step on the saved fixed-width sink: the preview returns synthetic
+    // column `line`, which must not turn column editors into a `line`-only
+    // ComboBox or cause `+ Add column` to insert `"line"`.
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.start_edit_step(&sink_name, &ctx),
+        "{:?}",
+        win.said()
+    );
+    win.settle_reads();
+    assert_eq!(win.grid_columns(), vec!["line".to_string()]);
+
+    win.click_text("+ Add column");
+    win.settle();
+    let fields_json = win
+        .making()
+        .and_then(|d| d.value("fields").map(str::to_owned))
+        .expect("fields value after + Add column");
+    let parsed: Vec<serde_json::Value> =
+        serde_json::from_str(&fields_json).expect("valid fields JSON");
+    assert_eq!(parsed.len(), 3, "{fields_json}");
+    assert_eq!(
+        parsed[2].get("column").and_then(serde_json::Value::as_str),
+        Some("col_3"),
+        "+ Add column must not insert synthetic preview column 'line': {fields_json}"
+    );
+}

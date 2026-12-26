@@ -187,7 +187,7 @@ fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
     );
 
     // Click the `region` checklist row (sourced from the live preview page) to
-    // clear `partition_by`, then save with a single-file path.
+    // clear `partition_by`.
     let partition_y = win
         .text_rects
         .iter()

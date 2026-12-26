@@ -316,16 +316,28 @@ pub(super) fn column_checklist(
     clicked
 }
 
+fn is_fixed_width_preview(answer: &super::reads::DraftAnswer) -> bool {
+    answer.request.long_name == "write-delimited"
+        && answer
+            .request
+            .args
+            .iter()
+            .any(|(key, value)| key == "mode" && value.trim() == "fixed_width")
+}
+
 /// Resolve selectable table columns for a form field: prefer `cx.begin.columns`,
 /// falling back to the preview page's columns from `cx.answer` when `begin` had
-/// no schema (such as editing a saved sink step over a derived table;
-/// `editing_partitioned_sink_on_derived_table_exposes_partition_by`).
+/// no schema (`editing_partitioned_sink_on_derived_table_exposes_partition_by`),
+/// except for `write-delimited` `fixed_width` previews whose single synthetic
+/// `line` column is not an upstream table column
+/// (`editing_fixed_width_sink_on_derived_table_keeps_column_text_editable`).
 #[must_use]
 pub(super) fn available_columns(cx: &FormCx<'_>) -> Vec<String> {
     if !cx.begin.columns.is_empty() {
         return cx.begin.columns.to_vec();
     }
     cx.answer
+        .filter(|answer| !is_fixed_width_preview(answer))
         .map(|answer| {
             answer
                 .page
@@ -338,11 +350,10 @@ pub(super) fn available_columns(cx: &FormCx<'_>) -> Vec<String> {
 }
 
 /// Draw the `PARTITION BY (OPTIONAL)` picker for file-publishing sink forms:
-/// renders [`column_checklist`] when table columns are known (from `begin` or
-/// the live preview, appending any already-selected column names missing from
-/// the schema so they can be deselected) and falls back to a comma-separated
-/// [`text_field`] when no columns are available so a saved `partition_by` stays
-/// editable and clearable (`editing_partitioned_sink_on_derived_table_exposes_partition_by`).
+/// renders [`column_checklist`] when table columns are known from `begin` or
+/// the live preview (`editing_partitioned_sink_on_derived_table_exposes_partition_by`),
+/// appending any already-selected column names absent from the checklist, and
+/// renders a comma-separated [`text_field`] when no table columns are known.
 pub(super) fn partition_by_picker(
     ui: &mut egui::Ui,
     draft: &mut Draft,
