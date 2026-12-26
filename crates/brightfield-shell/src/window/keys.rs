@@ -902,11 +902,33 @@ impl MeridianApp {
     /// The key that performs `longname` where the keys are now, as its keycap
     /// reads.
     pub(super) fn keycap_of(&self, longname: &str) -> Option<String> {
-        crate::ribbon::keycap_of(
-            longname,
-            self.dispatch_context(),
-            brightfield_keys::KeyPlatform::host(),
-        )
+        self.keycap_of_in(longname, self.dispatch_context())
+    }
+
+    /// The key that performs `longname` in `dispatch`, as its keycap reads,
+    /// honouring [`Self::add_sources_takes_the_key_in`] so the ribbon, its
+    /// refusal popovers and the status band's key reminder agree on `A`.
+    pub(super) fn keycap_of_in(
+        &self,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) -> Option<String> {
+        let platform = brightfield_keys::KeyPlatform::host();
+        let keycap = crate::ribbon::keycap_of(longname, dispatch, platform);
+        let Some(token) = self.browser_binding else {
+            return keycap;
+        };
+        let browser_keycap = brightfield_keys::keys_label(token, platform);
+        let affected = longname == crate::protocol::OPEN_SOURCES_BROWSER
+            || keycap.as_ref() == Some(&browser_keycap);
+        if !affected || !self.add_sources_takes_the_key_in(dispatch) {
+            return keycap;
+        }
+        if longname == crate::protocol::OPEN_SOURCES_BROWSER {
+            Some(browser_keycap)
+        } else {
+            None
+        }
     }
 
     /// Split the canvas, or close the pane without focus, if the registry's
