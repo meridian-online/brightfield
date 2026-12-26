@@ -8,7 +8,8 @@ use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnd
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_categories_apply,
-    colour_log_quantile_applies, colour_override_applies, colour_reverse_applies,
+    colour_diverging_applies, colour_log_quantile_applies, colour_override_applies,
+    colour_reverse_applies, colour_steps_applies,
 };
 use brightfield_spec::ast::{
     Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
@@ -346,9 +347,27 @@ const DOMAIN_QUANTILE_SAYS: &str = "Which rows the quantiles are cut from. Auto 
     the rows drawn, so a sweep elsewhere re-cuts them; fixed holds the first draw's.";
 
 /// The values colour's scale row steps through, in the order `l` steps them.
-/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] leaves the last
-/// two off a chart whose colour they do not set.
+/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] keeps only the
+/// scales this chart's marks draw.
 pub const COLOUR_SCALE_STEPS: [&str; 5] = ["linear", "diverging", "steps", "quantile", "log"];
+
+/// The subset of [`COLOUR_SCALE_STEPS`] a chart's marks draw, in order.
+fn offered_colour_scales(
+    diverging: bool,
+    steps: bool,
+    log_quantile: bool,
+) -> &'static [&'static str] {
+    match (diverging, steps, log_quantile) {
+        (true, true, true) => &COLOUR_SCALE_STEPS,
+        (true, true, false) => &["linear", "diverging", "steps"],
+        (true, false, true) => &["linear", "diverging", "quantile", "log"],
+        (true, false, false) => &["linear", "diverging"],
+        (false, true, true) => &["linear", "steps", "quantile", "log"],
+        (false, true, false) => &["linear", "steps"],
+        (false, false, true) => &["linear", "quantile", "log"],
+        (false, false, false) => &["linear"],
+    }
+}
 
 /// What the scheme row reads on a diverging scale that names no scheme: the
 /// pair brightfield draws, which a file holds as its three colours.
@@ -1092,10 +1111,10 @@ impl SettingRow {
     pub fn steps(&self) -> bool {
         self.reason.is_none()
             && match self.name {
-                SCALE_ROW if self.colour.is_some() => self
-                    .colour
-                    .as_ref()
-                    .is_some_and(|f| f.offered().contains(&self.value.as_str())),
+                SCALE_ROW if self.colour.is_some() => self.colour.as_ref().is_some_and(|f| {
+                    let offered = f.offered();
+                    offered.len() > 1 && offered.contains(&self.value.as_str())
+                }),
                 SCALE_ROW if self.linear_only_scale => {
                     (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
                         || self.drawn_instead.is_some()
@@ -1368,11 +1387,11 @@ pub struct ColourScaleFacts {
     pub count: Option<usize>,
     /// Whether the scale is cut at the rows' quantiles, whose auto count is its own.
     pub quantile: bool,
-    /// Whether the chart's marks draw `log` and `quantile`, which the scale row
-    /// offers only then.
-    pub log_quantile: bool,
-    /// Whether the file's scale is a `log` or `quantile` that Brightfield draws
-    /// and this chart's marks do not, which the foot words as the chart's limit.
+    /// The scale words this chart's marks draw, in [`COLOUR_SCALE_STEPS`] order.
+    /// Always begins with `"linear"`.
+    pub offered_scales: &'static [&'static str],
+    /// Whether the file's scale is one Brightfield draws on other marks and
+    /// this chart's marks do not, which the foot words as the chart's limit.
     pub undrawn_here: bool,
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
@@ -1399,11 +1418,7 @@ impl ColourScaleFacts {
     /// The values the scale row steps through on this chart.
     #[must_use]
     pub fn offered(&self) -> &'static [&'static str] {
-        if self.log_quantile {
-            &COLOUR_SCALE_STEPS
-        } else {
-            &COLOUR_SCALE_STEPS[..3]
-        }
+        self.offered_scales
     }
 
     /// brightfield's own count for the scale: nine quantiles, else five steps.
@@ -1830,6 +1845,37 @@ fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
     }
 }
 
+/// The marks on `plot` whose colour reads data (excluding literal-ink backdrop
+/// or ghost layers), optionally restricted to the marks `drawn` rendered.
+///
+/// Transform-filled marks (`hexbin`, `raster`, `heatmap`) build a ramp even
+/// when the spec omits an explicit `fill:` key, so they count whenever `fill`
+/// is not a literal colour. Falls back to `drawn` (or all marks of `plot`) when
+/// no mark carries a data fill, as in unit fixtures that omit `fill:` on the
+/// spec and pass the mark kind explicitly.
+pub(crate) fn coloured_marks_of(plot: &PlotNode, drawn: Option<&[MarkKind]>) -> Vec<MarkKind> {
+    let coloured: Vec<MarkKind> = marks_of(plot)
+        .into_iter()
+        .filter(|mark| {
+            binding(mark, "fill") != Binding::Unset
+                || (matches!(
+                    mark.kind,
+                    MarkKind::Hexbin | MarkKind::Raster | MarkKind::Heatmap
+                ) && !mark.options.contains_key("fill"))
+        })
+        .map(|mark| mark.kind)
+        .filter(|kind| drawn.is_none_or(|marks| marks.contains(kind)))
+        .collect();
+    if coloured.is_empty() {
+        drawn.map_or_else(
+            || marks_of(plot).into_iter().map(|m| m.kind).collect(),
+            <[MarkKind]>::to_vec,
+        )
+    } else {
+        coloured
+    }
+}
+
 /// The rows of colour: the head rows scheme, scale, legend and reverse, in that
 /// order, each reading *auto* or the value the plot sets.
 ///
@@ -1874,29 +1920,32 @@ fn colour_rows(
     // A plot with nothing on colour has no scale, domain, pivot or steps to set:
     // those rows are muted with the reason, before any other they would give.
     let unbound = |reason: &str| (!bound).then(|| reason.to_string());
-    let diverging = resolve_colour_scale_diverging(plot, &spec.params);
-    let quantize = resolve_colour_scale_quantize(plot, &spec.params);
     // While no marks are handed in no judge speaks, and every scale is offered.
-    let log_quantile = marks.is_none_or(|marks| {
-        // A backdrop or ghost layer in a literal ink builds no ramp, so the marks
-        // whose fill reads data are the ones asked.
-        let coloured: Vec<MarkKind> = marks_of(plot)
-            .into_iter()
-            .filter(|mark| binding(mark, "fill") != Binding::Unset)
-            .map(|mark| mark.kind)
-            .filter(|kind| marks.contains(kind))
-            .collect();
-        colour_log_quantile_applies(if coloured.is_empty() {
-            marks
-        } else {
-            &coloured
-        })
-    });
+    let (diverging_applies, steps_applies, log_quantile_applies) = match marks {
+        Some(marks) => {
+            let judged = coloured_marks_of(plot, Some(marks));
+            (
+                colour_diverging_applies(&judged),
+                colour_steps_applies(&judged),
+                colour_log_quantile_applies(&judged),
+            )
+        }
+        None => (true, true, true),
+    };
+    let offered_scales =
+        offered_colour_scales(diverging_applies, steps_applies, log_quantile_applies);
+    let files_diverging = resolve_colour_scale_diverging(plot, &spec.params);
+    let files_quantize = resolve_colour_scale_quantize(plot, &spec.params);
     let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
     let files_log = resolve_colour_scale_log(plot, &spec.params);
-    let quantile = log_quantile && files_quantile;
-    let log = log_quantile && files_log;
-    let undrawn_here = bound && !log_quantile && (files_quantile || files_log);
+    let diverging = diverging_applies && files_diverging;
+    let quantize = steps_applies && files_quantize;
+    let quantile = log_quantile_applies && files_quantile;
+    let log = log_quantile_applies && files_log;
+    let undrawn_here = bound
+        && ((!diverging_applies && files_diverging)
+            || (!steps_applies && files_quantize)
+            || (!log_quantile_applies && (files_quantile || files_log)));
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         _ => None,
@@ -1921,7 +1970,7 @@ fn colour_rows(
                 .then(|| resolve_colour_steps(plot, &spec.params).unwrap_or(DEFAULT_COLOUR_STEPS))
         },
         quantile,
-        log_quantile,
+        offered_scales,
         undrawn_here,
         diverging,
         range: own_colour_range(spec, plot),
@@ -1929,14 +1978,11 @@ fn colour_rows(
     // With nothing on colour the file's scale and domain keys draw nothing, and
     // the muted rows offer no way to clear them: those rows read their auto,
     // unset, as the legend row does.
-    let files_scale = files_own_word(
-        plot.attributes.get("colorScale"),
-        if log_quantile {
-            &["linear", "diverging", "quantize", "quantile", "log"]
-        } else {
-            &["linear", "diverging", "quantize"]
-        },
-    );
+    let wire_offered: Vec<&'static str> = offered_scales
+        .iter()
+        .map(|&word| if word == "steps" { "quantize" } else { word })
+        .collect();
+    let files_scale = files_own_word(plot.attributes.get("colorScale"), &wire_offered);
     let scale_word = if !bound {
         "linear"
     } else if let Some(word) = files_scale.as_deref() {

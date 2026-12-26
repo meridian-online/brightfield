@@ -1274,6 +1274,31 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
     })
 }
 
+/// Whether a plot's `colorScale: diverging` sets its colour scale: when a dot
+/// is among `marks`, the one family `default_renderers_scaled` hands a
+/// diverging scale to that builds [`Scale::Diverging`]. A choropleth, a hexbin,
+/// a raster, a heatmap and a cell keep their linear ramp under `diverging`.
+///
+/// It is the judge an editor asks before it offers `diverging`, of the marks
+/// whose fill reads data: a dot in a literal ink builds no ramp.
+#[must_use]
+pub fn colour_diverging_applies(marks: &[MarkKind]) -> bool {
+    colour_reverse_applies(marks)
+}
+
+/// Whether a plot's `colorScale: quantize` (stepped colours) sets its colour
+/// scale: when a dot or a hexbin is among `marks`, the marks whose fill ramp
+/// `apply_colour_override` cuts into [`Scale::Quantized`] and whose renderers
+/// paint it. A choropleth, a raster, a heatmap and a cell keep their linear
+/// ramp under `quantize`.
+///
+/// It is the judge an editor asks before it offers `steps`, of the marks whose
+/// fill reads data: a dot in a literal ink builds no ramp.
+#[must_use]
+pub fn colour_steps_applies(marks: &[MarkKind]) -> bool {
+    colour_override_applies(marks)
+}
+
 /// Whether a plot's `colorScale: log` and `colorScale: quantile` set its colour
 /// scale: when a dot or a choropleth is among `marks`, the two renderers
 /// `default_renderers_scaled` hands the scale to. A hexbin, a raster and a cell

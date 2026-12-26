@@ -2321,6 +2321,9 @@ impl ChartDoc {
             };
             let diverging = edit::plot_at_path(before, &path.0).is_some_and(|plot| {
                 brightfield_spec::layout::resolve_colour_scale_diverging(plot, &before.params)
+                    && brightfield_render::scene::colour_diverging_applies(
+                        &crate::shelf::coloured_marks_of(plot, None),
+                    )
             });
             if let (true, Some(rdbu)) = (diverging, rdbu) {
                 let mut spec = before.clone();

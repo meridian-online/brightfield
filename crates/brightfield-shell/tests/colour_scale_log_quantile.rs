@@ -97,3 +97,42 @@ fn a_dot_fill_takes_the_same_scales() {
         Some(Scale::Quantile { colours, .. }) if colours.len() == 3
     ));
 }
+
+#[test]
+fn a_choropleth_keeps_linear_under_diverging_and_quantize() {
+    for keys in [
+        "colorScale: diverging\ncolorPivot: 10\n",
+        "colorScale: quantize\ncolorN: 5\n",
+    ] {
+        let composed =
+            compose_spec_str(&geo_spec(&[1.0, 10.0, 100.0], keys), None).expect("composes");
+        assert!(
+            matches!(
+                composed.plots[0].scales.get(Channel::Fill),
+                Some(Scale::Sequential { .. })
+            ),
+            "{keys}: expected linear sequential ramp on geo, got {:?}",
+            composed.plots[0].scales.get(Channel::Fill)
+        );
+    }
+}
+
+#[test]
+fn a_hexbin_keeps_linear_under_diverging_and_draws_quantize() {
+    let source = |keys: &str| {
+        format!(
+            "data:\n  t:\n    - {{ x: 1, y: 1 }}\n    - {{ x: 1, y: 1 }}\n    - {{ x: 20, y: 20 }}\nplot:\n  - mark: hexbin\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: {{ count: }}\n{keys}"
+        )
+    };
+    let diverging = compose_spec_str(&source("colorScale: diverging\n"), None).expect("composes");
+    assert!(matches!(
+        diverging.plots[0].scales.get(Channel::Fill),
+        Some(Scale::Sequential { .. })
+    ));
+    let quantize =
+        compose_spec_str(&source("colorScale: quantize\ncolorN: 4\n"), None).expect("composes");
+    assert!(matches!(
+        quantize.plots[0].scales.get(Channel::Fill),
+        Some(Scale::Quantized { colours, .. }) if colours.len() == 4
+    ));
+}

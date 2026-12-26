@@ -2003,7 +2003,7 @@ fn sentence_case(reason: &str) -> String {
 #[must_use]
 pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(drawn) = row.drawn_instead {
-        // Another mark draws a `log` or `quantile` this chart's do not.
+        // Another mark draws a scale this chart's marks do not.
         let who = if row.colour.as_ref().is_some_and(|facts| facts.undrawn_here) {
             "this chart"
         } else {
