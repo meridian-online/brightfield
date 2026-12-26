@@ -1740,7 +1740,6 @@ fn crumb_budgets(ui: &egui::Ui, crumbs: &[Crumb], room: f32) -> Vec<f32> {
     };
     let sep = width("\u{203a}") + 2.0 * spacing::ICON_LABEL_GAP;
     let mut budgets: Vec<f32> = crumbs.iter().map(|c| width(&c.label)).collect();
-    #[allow(clippy::cast_precision_loss)]
     let seps = sep * crumbs.len().saturating_sub(1) as f32;
     let mut excess = budgets.iter().sum::<f32>() + seps - room;
     let last = budgets.len() - 1;

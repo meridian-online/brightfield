@@ -1780,7 +1780,6 @@ fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
 /// The tinted rect for `part` on `channel`'s axis in window space, clamped
 /// strictly outside `data` so the axis line's 8 px hit reach into the data area
 /// draws no ink there.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_part_tint_rect(
     channel: Channel,
     part: AxisPart,
@@ -1897,7 +1896,6 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -
 
 /// Place the axis action tooltip hanging from `pointer`, clear of the axis's
 /// tick labels and strictly outside `data`.
-#[allow(clippy::cast_possible_truncation)]
 fn axis_tooltip_anchor(
     channel: Channel,
     pointer: egui::Pos2,
@@ -1999,7 +1997,6 @@ fn axis_tooltip(
 /// Returns early when [`ChartDoc::axis_targets_live`] is false (presentation,
 /// captures, bandless and published dashboards; held by
 /// `no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard`).
-#[allow(clippy::cast_possible_truncation)]
 fn draw_axis_chrome(
     doc: &mut ChartDoc,
     ui: &mut egui::Ui,
@@ -2801,7 +2798,6 @@ struct HeadBounds {
 }
 
 impl HeadBounds {
-    #[allow(clippy::cast_possible_truncation)]
     fn for_plot(tile: egui::Rect, plot: &PlotHandle) -> Self {
         Self {
             tile,
@@ -2822,7 +2818,6 @@ impl HeadBounds {
 /// span, drops below the title's measured ink box (`title_box.y1 + inset`) so
 /// the control sits in the clear top margin above the plot frame rather than
 /// painting over the heading.
-#[allow(clippy::cast_possible_truncation)]
 fn head_control_top(
     bounds: HeadBounds,
     left: f32,
@@ -3366,7 +3361,6 @@ fn draw_regions_switches(
         }
         // The axes report their parts in the plot's own pixels from its
         // top-left corner, which is where the tile's rect starts.
-        #[allow(clippy::cast_possible_truncation)]
         let placed = |r: kurbo::Rect| {
             egui::Rect::from_min_max(
                 tile.min + egui::vec2(r.x0 as f32, r.y0 as f32),
@@ -3375,7 +3369,6 @@ fn draw_regions_switches(
         };
         // Below the tick labels the axis reports, or, on a map, which reports
         // none, below its graticule labels, which sit where tick labels do.
-        #[allow(clippy::cast_possible_truncation)]
         let labels_bottom =
             tile.top() + brightfield_render::axis::x_tick_labels_bottom(&plot.layout) as f32;
         let x_axis = plot.axes.x;
@@ -3387,7 +3380,6 @@ fn draw_regions_switches(
         let title = x_axis.and_then(|axis| axis.title).map(placed);
         // A sampled plot paints its notice band across the tile's foot, below
         // the tick labels and any x title, so the switch stops at its top.
-        #[allow(clippy::cast_possible_truncation)]
         let floor = if plot.sample.is_some() {
             let band = brightfield_render::sample_notice::NOTICE_BAND;
             tile.bottom()

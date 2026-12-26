@@ -183,7 +183,6 @@ impl Window {
     fn hero_data_area(&self) -> egui::Rect {
         let hero = self.app.composed_plot_rects()[0];
         let layout = &self.app.chart_doc().composed.plots[0].layout;
-        #[allow(clippy::cast_possible_truncation)]
         egui::Rect::from_min_max(
             egui::pos2(
                 hero.left() + layout.plot_x_start() as f32,

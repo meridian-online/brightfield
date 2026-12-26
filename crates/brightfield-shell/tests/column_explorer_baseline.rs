@@ -250,7 +250,6 @@ fn capture(open: Open, mode: Mode, name: &str) -> image::RgbaImage {
     let whole = image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (x, y, cw, ch) = (
         rail.min.x.round() as u32,
         rail.min.y.round() as u32,
@@ -370,13 +369,9 @@ fn blend_over(fg: meridian_design::colour::Rgba, bg: meridian_design::colour::Rg
 /// differs noticeably from `ground`, confirming real visual marks or glyphs
 /// were rasterised rather than a blank box.
 fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
     let mut count = 0;
     for y in y0..y1 {
@@ -397,13 +392,9 @@ fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]
 /// matches `target` within a small anti-aliasing tolerance, confirming the
 /// expected semantic bar or histogram ink rather than a hairline or border.
 fn matching_pixels(image: &image::RgbaImage, rect: egui::Rect, target: [u8; 3]) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
     let mut count = 0;
     for y in y0..y1 {

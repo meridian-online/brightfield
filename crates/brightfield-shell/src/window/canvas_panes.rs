@@ -741,7 +741,6 @@ pub(super) fn draw_canvas_pane_group(
     );
     let sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
     if sb_reserve > 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = sb_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         if grid_here {
             // In split view the right-hand Grid header has no trailing size

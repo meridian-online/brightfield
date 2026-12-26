@@ -444,7 +444,6 @@ impl ColumnMoments {
                 let mut out = vec![0u64; columns];
                 for (v, n) in values {
                     let t = self.position_of(*v);
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let at = ((t * columns as f64) as usize).min(columns - 1);
                     out[at] = out[at].saturating_add(*n);
                 }
@@ -468,9 +467,7 @@ fn fold(source: &[u64], want: usize) -> Vec<u64> {
         return out;
     }
     for (i, n) in source.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
         let centre = (i as f64 + 0.5) / source.len() as f64;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let at = ((centre * want as f64) as usize).min(want - 1);
         out[at] = out[at].saturating_add(*n);
     }
