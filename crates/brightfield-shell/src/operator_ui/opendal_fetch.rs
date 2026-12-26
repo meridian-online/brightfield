@@ -49,8 +49,8 @@ fn step_name(draft: &OperatorDraft) -> String {
 }
 
 /// Whether `headers` or `headers_env` should be shown for the current draft:
-/// only for HTTP/HTTPS addresses, or when a value or validation fault is
-/// already present so the analyst can inspect or clear it.
+/// for HTTP/HTTPS addresses, or when a value or validation fault is already
+/// present (`http_headers_visibility_tracks_uri_scheme_and_existing_values`).
 #[must_use]
 pub fn show_http_headers(
     draft: &OperatorDraft,
