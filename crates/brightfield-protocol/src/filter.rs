@@ -91,7 +91,7 @@ pub struct FilterMatches {
     pub lineage_nodes: Option<BTreeSet<AssetId>>,
     /// Steps matched by a structured selector query (when `query` uses selector
     /// grammar), kept so [`step_matches_filter`] stays aligned with Graph
-    /// matches without re-parsing the selector on every row.
+    /// matches without re-parsing the selector per row.
     pub selector_matched_steps: Option<BTreeSet<StepId>>,
     /// Steps matched as marked edges (such as `op:<name>`, `step:<name>`, or a
     /// direct step name selector) whose routed edges stay full ink even when
@@ -1984,7 +1984,7 @@ steps:
         assert!(failed_cone.visible_matches.contains(&sink));
         assert!(!failed_cone.visible_matches.contains(&resolved_pq));
 
-        // Invalid syntax produces `SelectorIssue::Invalid` and dims everything.
+        // Invalid syntax produces `SelectorIssue::Invalid` and leaves no visible matches.
         let invalid = evaluate_filter(
             &full,
             &resting,
