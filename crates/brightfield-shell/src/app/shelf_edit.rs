@@ -303,7 +303,7 @@ pub(super) struct ShelfPreview {
     /// writes.
     edits: Vec<ChartEdit>,
     /// The page of the kept spec: its live session and its composition.
-    kept: (LiveDashboard, Composed),
+    pub(super) kept: (LiveDashboard, Composed),
 }
 
 /// One column kept from the shelf's list, or one step back to a saved version,
