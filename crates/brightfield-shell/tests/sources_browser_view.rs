@@ -960,7 +960,9 @@ fn a_folder_with_json_lists_it_unticked_and_checkbox_clicks_pick_files() {
         "clicking ticks events.json"
     );
 
-    // Click the confirm button ("Add 2 files").
+    // Tab into Pane::Places, then click the confirm button ("Add 2 files"): it must still confirm.
+    win.key(egui::Key::Tab);
+    assert_eq!(win.browser().focus, Pane::Places);
     let confirm = win
         .app
         .sources_browser()

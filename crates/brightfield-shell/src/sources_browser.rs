@@ -360,6 +360,10 @@ pub struct ProposedJoin {
     pub left: (String, String),
     /// The table and column it finds a row of for each.
     pub right: (String, String),
+    /// The owning source file of `left`, when known from discovery.
+    pub left_file: Option<PathBuf>,
+    /// The owning source file of `right`, when known from discovery.
+    pub right_file: Option<PathBuf>,
 }
 
 impl ProposedJoin {
@@ -369,7 +373,18 @@ impl ProposedJoin {
         Self {
             left: (left.0.to_string(), left.1.to_string()),
             right: (right.0.to_string(), right.1.to_string()),
+            left_file: None,
+            right_file: None,
         }
+    }
+
+    /// Record the source files owning `left` and `right` so folder-pick
+    /// filtering matches exact marked paths rather than stem heuristics.
+    #[must_use]
+    pub fn with_files(mut self, left_file: Option<PathBuf>, right_file: Option<PathBuf>) -> Self {
+        self.left_file = left_file;
+        self.right_file = right_file;
+        self
     }
 
     /// The join as one the analyst accepted.
@@ -558,6 +573,17 @@ impl Browser {
         }
         self.note = None;
         self.rebuild_joins();
+    }
+
+    /// Confirm the ticked files (and accepted joins) in folder-pick mode,
+    /// regardless of which pane holds keyboard focus. Outside folder-pick mode,
+    /// falls back to the focused pane's [`ADD`] verb.
+    pub fn confirm_picked_folder(&mut self, fs: &dyn Listing) -> Effect {
+        self.note = None;
+        if self.picking_in_folder() {
+            return self.add(fs);
+        }
+        self.key(ADD, fs)
     }
 
     /// [`Self::open_at`] over `places`, with `home` the folder it opens on when there is no
@@ -761,8 +787,19 @@ impl Browser {
             .iter()
             .filter(|join| {
                 !filter_by_marks
-                    || (table_in_marked_files(&join.left.0, folder, &self.marks)
-                        && table_in_marked_files(&join.right.0, folder, &self.marks))
+                    || (join_side_is_marked(
+                        &join.left.0,
+                        join.left_file.as_deref(),
+                        folder,
+                        &self.rows,
+                        &self.marks,
+                    ) && join_side_is_marked(
+                        &join.right.0,
+                        join.right_file.as_deref(),
+                        folder,
+                        &self.rows,
+                        &self.marks,
+                    ))
             })
             .map(|join| {
                 let accepted = kept.is_some_and(|k| k.contains(join));
@@ -1166,20 +1203,43 @@ impl Browser {
     }
 }
 
-/// Whether `table` (named as [`brightfield_engine::sources::discover`] names a
-/// table) belongs to one of the marked files at the top of `folder`.
-fn table_in_marked_files(table: &str, folder: &Path, marks: &BTreeSet<PathBuf>) -> bool {
+/// Normalized table stem for `path`, matching `brightfield_engine::sources`.
+fn clean_table_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// Whether one side of a proposed join belongs to a currently marked file in
+/// `folder`. Prefers exact source-file provenance (`file`) when present, and
+/// falls back to stem matching only when `file` is absent (synthetic joins).
+fn join_side_is_marked(
+    table: &str,
+    file: Option<&Path>,
+    folder: &Path,
+    rows: &[Entry],
+    marks: &BTreeSet<PathBuf>,
+) -> bool {
+    if let Some(file) = file {
+        return marks.contains(file);
+    }
+    let exact_owners: Vec<&PathBuf> = rows
+        .iter()
+        .filter(|e| e.kind == Kind::Data && e.path.parent() == Some(folder))
+        .filter(|e| clean_table_stem(&e.path) == table)
+        .map(|e| &e.path)
+        .collect();
+    if !exact_owners.is_empty() {
+        return exact_owners.into_iter().any(|p| marks.contains(p));
+    }
     marks
         .iter()
         .filter(|p| p.parent() == Some(folder))
         .any(|path| {
-            let stem: String = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
-                .chars()
-                .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                .collect();
+            let stem = clean_table_stem(path);
             if stem.is_empty() {
                 return false;
             }
@@ -2181,5 +2241,54 @@ mod tests {
         b.toggle_mark(Path::new("/home/ana/data/shop/products.parquet"));
         assert_eq!(b.canvas_joins().len(), 2);
         assert_eq!(answers(&b), [true, true]);
+    }
+
+    #[test]
+    fn folder_picker_distinguishes_shared_stem_prefixes_and_confirm_works_from_places() {
+        let fs = Memory::of(&[
+            "/drop/sales.csv",
+            "/drop/sales_2025.csv",
+            "/drop/sales.xlsx",
+            "/drop/orders.csv",
+            "/drop/orders.parquet",
+        ]);
+        let mut b = Browser::open_folder_picker_among(places_here(), Path::new("/drop"), &fs);
+        let join_2025 = ProposedJoin::new(("sales_2025", "order_id"), ("orders", "id")).with_files(
+            Some(path("/drop/sales_2025.csv")),
+            Some(path("/drop/orders.csv")),
+        );
+        let join_parquet = ProposedJoin::new(("orders_2", "sale_id"), ("sales", "id")).with_files(
+            Some(path("/drop/orders.parquet")),
+            Some(path("/drop/sales.csv")),
+        );
+        b.set_joins(
+            Path::new("/drop"),
+            vec![join_2025.clone(), join_parquet.clone()],
+        );
+        assert_eq!(b.canvas_joins().len(), 2);
+
+        // Unticking sales_2025.csv hides its join even though sales.csv and sales.xlsx stay ticked.
+        b.toggle_mark(Path::new("/drop/sales_2025.csv"));
+        assert_eq!(b.canvas_joins().len(), 1);
+        assert_eq!(b.canvas_joins()[0].0, join_parquet);
+
+        // Unticking orders.parquet hides orders_2's join even though orders.csv stays ticked.
+        b.toggle_mark(Path::new("/drop/orders.parquet"));
+        assert!(b.canvas_joins().is_empty());
+
+        // Focus Pane::Places via Tab: confirm_picked_folder still confirms the ticked files.
+        b.press("tab", &fs);
+        assert_eq!(b.focus, Pane::Places);
+        assert_eq!(
+            b.confirm_picked_folder(&fs),
+            Effect::Add(
+                vec![
+                    path("/drop/orders.csv"),
+                    path("/drop/sales.csv"),
+                    path("/drop/sales.xlsx"),
+                ],
+                Vec::new()
+            )
+        );
     }
 }

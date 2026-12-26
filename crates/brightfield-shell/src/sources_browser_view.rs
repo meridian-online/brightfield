@@ -1339,7 +1339,7 @@ fn foot(ui: &mut egui::Ui, sheet: &mut Sheet, fs: &dyn Listing) -> Option<Effect
             let confirm = ui.button(label);
             sheet.drawn.confirm_rect = Some(confirm.rect);
             if confirm.clicked() {
-                button_effect = Some(sheet.browser.key(ADD, fs));
+                button_effect = Some(sheet.browser.confirm_picked_folder(fs));
             }
             if ui.button("Cancel").clicked() {
                 button_effect = Some(Effect::Close);
@@ -1489,12 +1489,23 @@ pub fn propose_joins(
         crate::own_files::write_packages(&protocol)?;
         let dovetail = crate::discovery::Dovetail::new(runner);
         let model = crate::discovery::sample_pass(&dovetail, &protocol)?;
+        let table_files: HashMap<&str, PathBuf> = protocol
+            .sources
+            .tables
+            .iter()
+            .map(|t| (t.name.as_str(), t.file.clone()))
+            .collect();
         Ok(model
             .relationships
             .iter()
             .filter_map(
                 |r| match (r.from_columns.as_slice(), r.to_columns.as_slice()) {
-                    ([from], [to]) => Some(ProposedJoin::new((&r.from, from), (&r.to, to))),
+                    ([from], [to]) => {
+                        Some(ProposedJoin::new((&r.from, from), (&r.to, to)).with_files(
+                            table_files.get(r.from.as_str()).cloned(),
+                            table_files.get(r.to.as_str()).cloned(),
+                        ))
+                    }
                     _ => None,
                 },
             )
