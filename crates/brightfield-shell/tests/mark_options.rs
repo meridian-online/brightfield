@@ -481,3 +481,80 @@ yDomain: [0, 100]
         .sum();
     assert_eq!(drawn, 1, "frame-anchored inline text label must be drawn");
 }
+
+/// When a crossfilter selection empties a raster plot that also carries an
+/// unfiltered inline `frameAnchor` text mark, the plot still recovers its X/Y
+/// scales from the raster's unselected rows instead of dropping its axes.
+#[test]
+fn emptied_raster_beside_inline_frame_anchored_text_keeps_scales_and_axes() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::SqlPredicate;
+    use brightfield_shell::pipeline::LiveDashboard;
+
+    let yaml = r#"
+data:
+  pts:
+    - { px: 10.0, py: 20.0, hour: 1.0 }
+    - { px: 50.0, py: 50.0, hour: 2.0 }
+    - { px: 90.0, py: 80.0, hour: 3.0 }
+params:
+  filter: { select: crossfilter }
+vconcat:
+  - plot:
+      - mark: raster
+        data: { from: pts, filterBy: $filter }
+        x: px
+        y: py
+      - mark: text
+        data: [{ label: Taxi Pickups }]
+        dx: 10
+        dy: 10
+        text: label
+        frameAnchor: top-left
+    width: 335
+    height: 300
+    xDomain: [0, 100]
+    yDomain: [0, 100]
+  - plot:
+      - mark: rectY
+        data: { from: pts }
+        x: { bin: hour }
+        y: { count: }
+      - select: intervalX
+        as: $filter
+    width: 335
+    height: 100
+"#;
+
+    let mut dash = LiveDashboard::load_str(yaml, None).expect("loads");
+    dash.set_sample(None);
+    let initial = dash.present().expect("initial present");
+    assert!(initial.plots[0].scales.get(Channel::X).is_some());
+    assert!(initial.plots[0].scales.get(Channel::Y).is_some());
+
+    // Brush the hour plot to a range with zero rows, emptying the raster while
+    // the inline text mark still returns its 1 literal row.
+    dash.apply(Interaction::Select {
+        name: "filter".to_string(),
+        contributor: brightfield_spec::analysis::ComponentPath(initial.plots[1].path.clone()),
+        predicate: SqlPredicate::Expr("\"hour\" >= 100 AND \"hour\" <= 200".to_string()),
+    })
+    .expect("apply selection");
+    let emptied = dash.present().expect("emptied present");
+    let raster_rows: usize = dash
+        .coordinator()
+        .chart_rows(0)
+        .expect("raster rows")
+        .iter()
+        .map(|b| b.num_rows())
+        .sum();
+    assert_eq!(raster_rows, 0, "selection emptied the raster");
+    assert!(
+        emptied.plots[0].scales.get(Channel::X).is_some(),
+        "emptied raster plot must keep its X scale beside an inline text mark"
+    );
+    assert!(
+        emptied.plots[0].scales.get(Channel::Y).is_some(),
+        "emptied raster plot must keep its Y scale beside an inline text mark"
+    );
+}

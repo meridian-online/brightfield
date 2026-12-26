@@ -1225,10 +1225,11 @@ pub fn plan_for_mark_keyed(
         .expect("bounds checked by lower_mark_plan");
 
     // The sample, at the one position that is above the mark's projection and
-    // below the highlight projection. An aggregating plan is guarded out: its
-    // rows are bins, and sampling bins is not sampling data.
+    // below the highlight projection. Only source-backed row plans are sampled:
+    // aggregating plans return bins rather than rows, and literal mark plans
+    // (`InlineRows`, `Singleton`) carry fixed annotation or mesh rows.
     if let Some(rate) = sample {
-        if !plan_aggregates(&plan) {
+        if plan_returns_rows(&plan) {
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
@@ -1308,7 +1309,7 @@ pub fn plan_for_mark_keyed(
                     } else {
                         plan
                     }
-                } else {
+                } else if plan_returns_rows(&plan) {
                     QueryPlan::Projection {
                         input: Box::new(plan),
                         columns: vec![
@@ -1316,6 +1317,8 @@ pub fn plan_for_mark_keyed(
                             format!("({predicate}) AS {SELECTED_COLUMN}"),
                         ],
                     }
+                } else {
+                    plan
                 };
             }
         }
@@ -3161,5 +3164,55 @@ plot:
                 "structured Point and its string form emit byte-identical SQL"
             );
         }
+    }
+
+    #[test]
+    fn inline_rows_mark_is_not_sampled_or_highlight_projected() {
+        let yaml = r#"
+params:
+  hl: { select: crossfilter }
+data:
+  pts:
+    - { x: 1, y: 2 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: x
+    y: y
+  - mark: text
+    data: [{ label: Taxi Pickups }]
+    text: label
+    frameAnchor: top-left
+  - select: highlight
+    by: $hl
+"#;
+        let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+        let rate = SampleRate::from_modulus(8).expect("power of two");
+        let sels: Vec<SelectionPredicate> = vec![(
+            "hl".to_string(),
+            vec![("root".to_string(), Predicate::Expr("\"x\" > 0".to_string()))],
+        )];
+
+        // Mark 0 (source-backed dot) IS sampled and highlight-projected.
+        let dot =
+            emit_query_sampled(&spec, 0, None, Some(&sels), &[], Some(rate)).expect("emit dot");
+        assert!(
+            dot.sql.contains("hash(_s) % 8 = 0"),
+            "dot sampled: {}",
+            dot.sql
+        );
+        assert!(
+            dot.sql.contains("__bf_selected"),
+            "dot highlighted: {}",
+            dot.sql
+        );
+
+        // Mark 1 (inline-row text) is NEITHER sampled NOR highlight-projected.
+        let text = emit_query_sampled(&spec, 1, None, Some(&sels), &[], Some(rate))
+            .expect("emit inline text");
+        assert_eq!(
+            text.sql,
+            "SELECT * FROM (VALUES ('Taxi Pickups')) AS _i(\"label\")"
+        );
     }
 }

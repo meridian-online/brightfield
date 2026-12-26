@@ -38,7 +38,7 @@ use brightfield_render::scene::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{build_brushable_bindings, rows_page, ComponentPath};
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
@@ -300,13 +300,23 @@ fn describes_no_rows(kind: MarkKind, batches: &[RecordBatch]) -> bool {
     })
 }
 
+/// Whether `mark` is a decorative backdrop or literal annotation (countries
+/// map backdrop, `hexgrid` mesh, or inline-row mark carried on `data: [...]`)
+/// that keeps returning rows even when every source-backed data mark on the
+/// same plot has been emptied by a selection or navigation viewport.
+fn is_frame_backdrop(mark: &Mark) -> bool {
+    super::is_countries_backdrop(mark)
+        || mark.kind == MarkKind::Hexgrid
+        || matches!(mark.data, Some(MarkData::Inline(_)))
+}
+
 /// For each mark, what it draws without its selection, where that selection is
 /// what left its plot's data marks with no rows. `None` where the plot has
 /// rows, is not composed, or its source has no rows either.
 ///
 /// A mark the engine refused draws nothing with or without the selection, and
-/// `hexgrid` draws a mesh over no data, so neither keeps a plot from counting
-/// as emptied.
+/// backdrops, `hexgrid`, and inline-row annotation marks carry no filtered
+/// table rows, so none of them keeps a plot from counting as emptied.
 ///
 /// A plot with no rows has no values to place its axes by, so these stand in
 /// for them. The query is most often the one the page first drew, which the
@@ -326,9 +336,7 @@ pub(super) fn rows_without_selection(
         let answered: Vec<(usize, &Vec<RecordBatch>)> = group
             .mark_indices
             .iter()
-            .filter(|&&mi| {
-                !super::is_countries_backdrop(marks[mi]) && marks[mi].kind != MarkKind::Hexgrid
-            })
+            .filter(|&&mi| !is_frame_backdrop(marks[mi]))
             .filter_map(|&mi| Some((mi, results.get(mi)?.as_ref().ok()?)))
             .collect();
         if !answered
@@ -790,10 +798,8 @@ pub(super) fn compose_from_results(
             let has_non_backdrop = group
                 .mark_indices
                 .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
-            let non_backdrop_drawn = drawn
-                .iter()
-                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
+                .any(|&mi| !is_frame_backdrop(marks[mi]));
+            let non_backdrop_drawn = drawn.iter().any(|&mi| !is_frame_backdrop(marks[mi]));
             if chart_data.is_empty() || (has_non_backdrop && !non_backdrop_drawn) {
                 // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
