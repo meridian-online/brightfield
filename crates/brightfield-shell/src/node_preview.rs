@@ -620,10 +620,10 @@ pub fn sample_run(
                         sql.as_deref(),
                     )
                     .is_some()
-                        || crate::preview_connections::written_to(
+                        || crate::preview_connections::hook_written_to(
                             &manifest,
-                            &reading,
-                            &hook_step.name,
+                            hook_step,
+                            sql.as_deref(),
                         )
                         .is_some()
                     {

@@ -212,12 +212,9 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
     let Ok(original) = arc::spec::Manifest::load(dir) else {
         return false;
     };
-    let manifest = match crate::preview_writes::copy_manifest_yaml(dir) {
-        Ok(Some(yaml)) => match arc::spec::Manifest::from_yaml_str(&yaml) {
-            Ok(stripped) => stripped,
-            Err(_) => return true,
-        },
-        Ok(None) | Err(_) => original,
+    let Ok(manifest) = crate::preview_writes::strip_for_sample_secret_check(dir, &original, needs)
+    else {
+        return true;
     };
     let Ok(declared) = arc::spec::required_secrets(&manifest) else {
         return true;
@@ -439,5 +436,40 @@ mod tests {
             .map(|e| e.env_var.as_str())
             .collect();
         assert_eq!(names, vec!["MISSING"]);
+    }
+
+    #[test]
+    fn sample_needs_secrets_ignores_stripped_server_connection_even_with_inputs_or_unrelated_parent_path(
+    ) {
+        use crate::node_preview::Upstream;
+        let with_inputs = protocol(
+            "name: s\nengine: duckdb\ninputs:\n  given:\n    path: given.csv\nconnections:\n  shop_db:\n    type: postgres\n    host: 127.0.0.1\n    database: shop\n    credentials:\n      password: BF_SAMPLE_SERVER_PW\nsteps:\n  - name: pull\n    connection: shop_db\n    sql: models/pull.sql\n  - name: fetch\n    op: http_fetch@1\n    with:\n      url: http://127.0.0.1:9/x.csv\n      out: raw/x.csv\n  - name: clean\n    sql: models/clean.sql\n",
+        );
+        std::fs::create_dir_all(with_inputs.path().join("models")).unwrap();
+        std::fs::write(with_inputs.path().join("models/pull.sql"), "SELECT 1;\n").unwrap();
+        std::fs::write(
+            with_inputs.path().join("models/clean.sql"),
+            "CREATE TABLE clean AS FROM read_csv('raw/x.csv');\n",
+        )
+        .unwrap();
+        let branch = Upstream::new(["clean".to_string()], ["./raw/x.csv".to_string()]);
+        assert!(!sample_needs_secrets(with_inputs.path(), &branch));
+
+        let with_parent = protocol(
+            "name: s\nengine: duckdb\nconnections:\n  shop_db:\n    type: postgres\n    host: 127.0.0.1\n    database: shop\n    credentials:\n      password: BF_SAMPLE_SERVER_PW\nsteps:\n  - name: pull\n    connection: shop_db\n    sql: models/pull.sql\n  - name: outside\n    sql: models/outside.sql\n  - name: fetch\n    op: http_fetch@1\n    with:\n      url: http://127.0.0.1:9/x.csv\n      out: raw/x.csv\n  - name: clean\n    sql: models/clean.sql\n",
+        );
+        std::fs::create_dir_all(with_parent.path().join("models")).unwrap();
+        std::fs::write(with_parent.path().join("models/pull.sql"), "SELECT 1;\n").unwrap();
+        std::fs::write(
+            with_parent.path().join("models/outside.sql"),
+            "CREATE TABLE outside AS FROM read_csv('../other.csv');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            with_parent.path().join("models/clean.sql"),
+            "CREATE TABLE clean AS FROM read_csv('raw/x.csv');\n",
+        )
+        .unwrap();
+        assert!(!sample_needs_secrets(with_parent.path(), &branch));
     }
 }

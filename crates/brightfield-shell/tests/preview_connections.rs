@@ -724,3 +724,164 @@ steps:
         "joined table produced from local SQLite and DuckDB files"
     );
 }
+
+#[test]
+fn a_hook_writing_to_a_local_database_is_left_out_of_previews() {
+    let dir = protocol_dir(
+        "local-sqlite-hook-write",
+        r#"name: local_hook_write
+engine: duckdb
+db: local.duckdb
+connections:
+  app:
+    type: sqlite
+    path: app.sqlite
+    read_only: false
+hooks:
+  on_success:
+    name: write_audit
+    sql: models/audit.sql
+steps:
+  - name: local_ok
+    sql: models/local_ok.sql
+"#,
+        &[
+            ("models/audit.sql", "INSERT INTO app.audit VALUES (1);\n"),
+            (
+                "models/local_ok.sql",
+                "CREATE OR REPLACE TABLE local_ok AS SELECT 7 AS n;\n",
+            ),
+        ],
+    );
+    let sqlite_path = dir.join("app.sqlite");
+    make_sqlite_db(&sqlite_path, "CREATE TABLE sq.audit (id INTEGER);");
+    let before = sha256_file(&sqlite_path);
+
+    let finished = preview_writes::run(&dir, &runner());
+    assert!(
+        finished.succeeded,
+        "preview should omit a local-DB-writing hook and succeed on local steps: {}",
+        finished.log
+    );
+    assert_eq!(
+        query_i64(&dir.join("local.duckdb"), "SELECT n FROM local_ok"),
+        Some(7)
+    );
+    assert_eq!(
+        sha256_file(&sqlite_path),
+        before,
+        "local SQLite database must stay byte-identical when a hook writes to it"
+    );
+}
+
+#[test]
+fn preview_secret_check_fails_closed_when_database_cannot_be_read() {
+    let server = CountingServer::start();
+    let port = server.port;
+    let dir = protocol_dir(
+        "secret-check-fail-closed",
+        &format!(
+            r#"name: locked_secret
+engine: duckdb
+db: local.duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: 127.0.0.1
+    port: {port}
+    database: shop
+steps:
+  - name: pull_orders
+    connection: shop_db
+    sql: models/pull_orders.sql
+  - name: secret_step
+    command: echo ok
+    secrets: [BF_LOCKED_PREVIEW_TOKEN]
+"#
+        ),
+        &[(
+            "models/pull_orders.sql",
+            "CREATE TABLE orders AS SELECT 1 AS id;\n",
+        )],
+    );
+    // Corrupt the database file so reading landed relations fails with a
+    // transient/database error during `Without::of`.
+    std::fs::write(
+        dir.join("local.duckdb"),
+        "not a duckdb database".repeat(100),
+    )
+    .expect("write unreadable db");
+    assert!(
+        brightfield_shell::secret_check::preview_needs_secrets(&runner(), &dir),
+        "preview_needs_secrets must fail closed when the Protocol database cannot be inspected"
+    );
+    assert_eq!(server.hits(), 0);
+}
+
+#[test]
+fn reload_one_source_succeeds_beside_a_relative_local_sqlite_connection() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let parent = scenes::scratch().join("input").join(format!(
+        "reload-local-sqlite-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&parent);
+    std::fs::create_dir_all(&parent).expect("create parent");
+
+    let csv_path = parent.join("customers.csv");
+    std::fs::write(&csv_path, "id,name\n1,Alice\n").expect("write csv");
+
+    let mut protocol = own_files::create_empty(&parent).expect("create empty protocol");
+    own_files::add_sources_with(
+        &mut protocol,
+        std::slice::from_ref(&csv_path),
+        &[],
+        &runner(),
+        &brightfield_shell::discovery::StandIn,
+    )
+    .expect("add initial source");
+
+    let sqlite_path = protocol.dir.join("app.sqlite");
+    make_sqlite_db(&sqlite_path, "CREATE TABLE sq.items (id INTEGER);");
+    let before = sha256_file(&sqlite_path);
+
+    let manifest_path = protocol.dir.join("arcform.yaml");
+    let mut raw: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&manifest_path).expect("read manifest"))
+            .expect("parse manifest");
+    let conn_yaml: serde_yaml::Value = serde_yaml::from_str(
+        r#"app:
+  type: sqlite
+  path: app.sqlite
+  read_only: false
+"#,
+    )
+    .expect("parse connection");
+    raw.as_mapping_mut()
+        .expect("manifest map")
+        .insert("connections".into(), conn_yaml);
+    std::fs::write(
+        &manifest_path,
+        serde_yaml::to_string(&raw).expect("serialise manifest"),
+    )
+    .expect("write manifest");
+
+    // Update the CSV and reload the source.
+    std::fs::write(&csv_path, "id,name\n1,Alice\n2,Bob\n").expect("update csv");
+    own_files::reload_one_source(&protocol.dir, &runner())
+        .expect("reload_one_source must succeed beside a relative local SQLite connection");
+
+    let db = arc::spec::protocol_db_path(&protocol.dir).expect("protocol db path");
+    assert_eq!(
+        query_i64(&db, "SELECT count(*) FROM raw_customers"),
+        Some(2),
+        "reloaded CSV reflects updated row count"
+    );
+    assert_eq!(
+        sha256_file(&sqlite_path),
+        before,
+        "reload must leave the local SQLite database untouched"
+    );
+}

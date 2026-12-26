@@ -24,7 +24,10 @@ use std::path::Path;
 use arc::spec::{
     Connection, ConnectionType, Manifest, ProtocolReading, Step, StepKind, IMPLICIT_ENGINE_ALIAS,
 };
-use brightfield_protocol::sql_assets::{file_writes, mentions, string_literals};
+use brightfield_protocol::sql_assets::{
+    extract_statement_assets, file_writes, mentions, split_statements, string_literals,
+    StatementAssets,
+};
 use serde_yaml::Value;
 
 /// Whether `conn` is a local database file on this machine (`sqlite` or a
@@ -253,15 +256,113 @@ fn string_mentions_connection(
             return Some(orig.clone());
         }
     }
+    let bytes = lower.as_bytes();
     for (conn_lower, orig) in connections {
         let dotted = format!("{conn_lower}.");
-        if let Some(pos) = lower.find(&dotted) {
-            let before_ok = pos == 0 || {
-                let b = lower.as_bytes()[pos - 1];
+        let mut start = 0;
+        while let Some(pos) = lower[start..].find(&dotted) {
+            let abs = start + pos;
+            let before_ok = abs == 0 || {
+                let b = bytes[abs - 1];
                 !(b.is_ascii_alphanumeric() || b == b'_')
             };
             if before_ok {
                 return Some(orig.clone());
+            }
+            start = abs + 1;
+        }
+    }
+    None
+}
+
+/// Collect string values inside a YAML `with:` mapping at any depth.
+fn yaml_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(s) => out.push(s.as_str()),
+        Value::Sequence(items) => items.iter().for_each(|item| yaml_strings(item, out)),
+        Value::Mapping(map) => map.values().for_each(|item| yaml_strings(item, out)),
+        _ => {}
+    }
+}
+
+/// The first word of a SQL statement that may modify a database when targeting
+/// an attached connection.
+const SQL_WRITE_HEADS: [&str; 10] = [
+    "create", "insert", "update", "delete", "merge", "drop", "alter", "truncate", "replace", "call",
+];
+
+/// Whether `fragment` opens with a statement keyword that may modify a
+/// database (ignoring leading `--` / `/* */` comments and `EXPLAIN ANALYZE`).
+fn fragment_may_write(fragment: &str) -> bool {
+    let mut rest = fragment.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after
+                .find('\n')
+                .map_or("", |i| &after[i + 1..])
+                .trim_start();
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after
+                .find("*/")
+                .map_or("", |i| &after[i + 2..])
+                .trim_start();
+        } else {
+            break;
+        }
+    }
+    let words = rest
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    for word in words {
+        if word.eq_ignore_ascii_case("explain") || word.eq_ignore_ascii_case("analyze") {
+            continue;
+        }
+        if word.eq_ignore_ascii_case("with") {
+            // A `WITH ... INSERT/UPDATE/DELETE/MERGE` CTE can write; check if
+            // a write keyword appears as a bare word in the fragment.
+            return SQL_WRITE_HEADS
+                .iter()
+                .any(|kw| mentions(fragment, &BTreeSet::from([(*kw).to_string()])));
+        }
+        return SQL_WRITE_HEADS
+            .iter()
+            .any(|kw| word.eq_ignore_ascii_case(kw));
+    }
+    false
+}
+
+/// The connection a SQL fragment writes to, when a statement creates, alters,
+/// drops, or modifies an asset on a declared connection.
+fn sql_written_to(
+    sql: &str,
+    all_conns: &BTreeMap<String, String>,
+    local_paths: &BTreeMap<String, String>,
+) -> Option<String> {
+    if (all_conns.is_empty() && local_paths.is_empty()) || sql.trim().is_empty() {
+        return None;
+    }
+    for assets in extract_statement_assets(sql) {
+        if let StatementAssets::Parsed {
+            produced, changed, ..
+        } = assets
+        {
+            for asset in produced.iter().chain(&changed) {
+                if let Some(orig) = asset_connection(asset, all_conns) {
+                    return Some(orig);
+                }
+                if let Some(orig) = local_paths.get(&plain_path(asset).to_ascii_lowercase()) {
+                    return Some(orig.clone());
+                }
+            }
+        }
+    }
+    // `extract_statement_assets` does not extract targets for UPDATE, DELETE,
+    // MERGE, DROP, ALTER, TRUNCATE, or CALL; check each fragment that opens
+    // with a write keyword and mentions a declared connection.
+    for fragment in split_statements(sql) {
+        if fragment_may_write(&fragment.text) {
+            if let Some(orig) = sql_mentions_connection(&fragment.text, all_conns) {
+                return Some(orig);
             }
         }
     }
@@ -291,54 +392,65 @@ pub fn server_reached(
         }
     }
 
-    // 2. Operator `with.connection`.
+    // 2. Operator `with.connection` or any `with:` asset referencing a server
+    //    connection (catches operator hooks as well as pipeline operator steps).
     if step.op.is_some() {
-        if let Some(conn) = step
-            .with
-            .as_ref()
-            .and_then(|with| with.get("connection"))
-            .and_then(Value::as_str)
-        {
-            if let Some(orig) = servers.get(&conn.to_ascii_lowercase()) {
-                return Some(orig.clone());
+        if let Some(with) = step.with.as_ref() {
+            if let Some(conn) = with.get("connection").and_then(Value::as_str) {
+                if let Some(orig) = servers.get(&conn.to_ascii_lowercase()) {
+                    return Some(orig.clone());
+                }
+            }
+            let mut vals = Vec::new();
+            yaml_strings(with, &mut vals);
+            for val in vals {
+                if let Some(orig) = asset_connection(val, &servers) {
+                    return Some(orig);
+                }
             }
         }
     }
 
+    let pipeline_step = is_pipeline_step(manifest, step);
+
     // 3. Pipeline `sql:` step running on a server top-level `engine:`.
-    if step.connection.is_none() && step.sql.is_some() && is_pipeline_step(manifest, step) {
+    if step.connection.is_none() && step.sql.is_some() && pipeline_step {
         if let Some(engine) = &engine_server {
             return Some(engine.clone());
         }
     }
 
-    // 4. Assets and connection resolved by `arc::spec::read_protocol`.
-    if let Some(step_reading) = reading
-        .steps
-        .iter()
-        .find(|s| s.name == step.name && s.kind != StepKind::Hook)
-    {
-        if let Some(conn) = step_reading.connection.as_deref() {
-            if conn == IMPLICIT_ENGINE_ALIAS {
-                if let Some(engine) = &engine_server {
-                    return Some(engine.clone());
+    // 4. Assets and connection resolved by `arc::spec::read_protocol` (for
+    //    pipeline steps only, so a hook sharing a step's name does not match
+    //    the pipeline step's reading).
+    if pipeline_step {
+        if let Some(step_reading) = reading
+            .steps
+            .iter()
+            .find(|s| s.name == step.name && s.kind != StepKind::Hook)
+        {
+            if let Some(conn) = step_reading.connection.as_deref() {
+                if conn == IMPLICIT_ENGINE_ALIAS {
+                    if let Some(engine) = &engine_server {
+                        return Some(engine.clone());
+                    }
+                } else if let Some(orig) = servers.get(&conn.to_ascii_lowercase()) {
+                    return Some(orig.clone());
                 }
-            } else if let Some(orig) = servers.get(&conn.to_ascii_lowercase()) {
-                return Some(orig.clone());
             }
-        }
-        let step_assets = step_reading
-            .reads
-            .iter()
-            .chain(&step_reading.creates)
-            .chain(&step_reading.changes);
-        let stmt_assets = step_reading
-            .statements
-            .iter()
-            .flat_map(|stmt| stmt.reads.iter().chain(&stmt.creates).chain(&stmt.changes));
-        for asset in step_assets.chain(stmt_assets) {
-            if let Some(orig) = asset_connection(asset, &servers) {
-                return Some(orig);
+            let step_assets = step_reading
+                .reads
+                .iter()
+                .chain(&step_reading.creates)
+                .chain(&step_reading.changes);
+            let stmt_assets = step_reading
+                .statements
+                .iter()
+                .flat_map(|stmt| stmt.reads.iter().chain(&stmt.creates).chain(&stmt.changes));
+            for asset in step_assets.chain(stmt_assets) {
+                if let Some(orig) = asset_connection(asset, &servers) {
+                    return Some(orig);
+                }
             }
         }
     }
@@ -353,15 +465,30 @@ pub fn server_reached(
     None
 }
 
-/// The connection a step writes to, a local file included.
+/// The connection a lifecycle hook writes to, a local file included.
+/// `ProtocolReading` leaves hook statements empty, so this inspects the hook's
+/// `op:`, `produces:`, and SQL directly without colliding with pipeline steps
+/// that share the hook's name.
 #[must_use]
-pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) -> Option<String> {
-    let all_conns: BTreeMap<String, String> = manifest
+pub(crate) fn hook_written_to(
+    manifest: &Manifest,
+    hook: &Step,
+    sql: Option<&str>,
+) -> Option<String> {
+    let (all_conns, local_paths) = connection_maps(manifest);
+    if let Some(conn) = step_declared_write(hook, &all_conns, &local_paths) {
+        return Some(conn);
+    }
+    sql.and_then(|text| sql_written_to(text, &all_conns, &local_paths))
+}
+
+fn connection_maps(manifest: &Manifest) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let all_conns = manifest
         .connections
         .keys()
         .map(|name| (name.to_ascii_lowercase(), name.clone()))
         .collect();
-    let local_paths: BTreeMap<String, String> = manifest
+    let local_paths = manifest
         .connections
         .iter()
         .filter_map(|(name, conn)| {
@@ -373,41 +500,52 @@ pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) ->
             }
         })
         .collect();
+    (all_conns, local_paths)
+}
 
-    let all_steps = manifest
-        .steps
-        .iter()
-        .chain(manifest.hooks.on_init.iter())
-        .chain(manifest.hooks.on_success.iter())
-        .chain(manifest.hooks.on_failure.iter())
-        .chain(manifest.hooks.on_exit.iter());
-    if let Some(manifest_step) = all_steps.into_iter().find(|s| s.name == step) {
-        if manifest_step
-            .op
-            .as_deref()
-            .is_some_and(|op| op_name(op) == "database_write")
+fn step_declared_write(
+    step: &Step,
+    all_conns: &BTreeMap<String, String>,
+    local_paths: &BTreeMap<String, String>,
+) -> Option<String> {
+    if step
+        .op
+        .as_deref()
+        .is_some_and(|op| op_name(op) == "database_write")
+    {
+        if let Some(conn) = step
+            .with
+            .as_ref()
+            .and_then(|with| with.get("connection"))
+            .and_then(Value::as_str)
         {
-            if let Some(conn) = manifest_step
-                .with
-                .as_ref()
-                .and_then(|with| with.get("connection"))
-                .and_then(Value::as_str)
-            {
-                return Some(
-                    all_conns
-                        .get(&conn.to_ascii_lowercase())
-                        .cloned()
-                        .unwrap_or_else(|| conn.to_string()),
-                );
-            }
+            return Some(
+                all_conns
+                    .get(&conn.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| conn.to_string()),
+            );
         }
-        for produced in &manifest_step.produces {
-            if let Some(orig) = asset_connection(produced, &all_conns) {
-                return Some(orig);
-            }
-            if let Some(orig) = local_paths.get(&plain_path(produced).to_ascii_lowercase()) {
-                return Some(orig.clone());
-            }
+    }
+    for produced in &step.produces {
+        if let Some(orig) = asset_connection(produced, all_conns) {
+            return Some(orig);
+        }
+        if let Some(orig) = local_paths.get(&plain_path(produced).to_ascii_lowercase()) {
+            return Some(orig.clone());
+        }
+    }
+    None
+}
+
+/// The connection a step writes to, a local file included.
+#[must_use]
+pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) -> Option<String> {
+    let (all_conns, local_paths) = connection_maps(manifest);
+
+    if let Some(manifest_step) = manifest.steps.iter().find(|s| s.name == step) {
+        if let Some(conn) = step_declared_write(manifest_step, &all_conns, &local_paths) {
+            return Some(conn);
         }
     }
 
@@ -787,6 +925,65 @@ with:
         assert_eq!(
             written_to(&manifest, &empty_reading(), "send"),
             Some("app".to_string())
+        );
+    }
+
+    #[test]
+    fn string_literal_scan_checks_past_suffix_matches_and_hook_writes_are_detected() {
+        let manifest: Manifest = serde_yaml::from_str(
+            r#"name: p
+engine: duckdb
+connections:
+  shop_db:
+    type: postgres
+    host: 127.0.0.1
+    database: shop
+  app:
+    type: sqlite
+    path: app.sqlite
+    read_only: false
+steps: []
+"#,
+        )
+        .unwrap();
+        let step: Step = serde_yaml::from_str("name: q\nsql: models/q.sql\n").unwrap();
+        assert_eq!(
+            server_reached(
+                &manifest,
+                &empty_reading(),
+                &step,
+                Some(
+                    "SELECT * FROM query('SELECT * FROM my_shop_db.a JOIN shop_db.b USING (id)');"
+                )
+            ),
+            Some("shop_db".to_string())
+        );
+        assert_eq!(
+            server_reached(
+                &manifest,
+                &empty_reading(),
+                &step,
+                Some("SELECT * FROM query('SELECT * FROM my_shop_db.a');")
+            ),
+            None
+        );
+
+        let hook: Step = serde_yaml::from_str("name: audit\nsql: models/audit.sql\n").unwrap();
+        assert_eq!(
+            hook_written_to(&manifest, &hook, Some("INSERT INTO app.audit VALUES (1);")),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            hook_written_to(
+                &manifest,
+                &hook,
+                Some("CREATE TABLE app.audit AS SELECT 1 AS n;")
+            ),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            hook_written_to(&manifest, &hook, Some("SELECT count(*) FROM app.items;")),
+            None
         );
     }
 }
