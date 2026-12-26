@@ -1225,9 +1225,10 @@ pub fn plan_for_mark_keyed(
         .expect("bounds checked by lower_mark_plan");
 
     // The sample, at the one position that is above the mark's projection and
-    // below the highlight projection. Only source-backed row plans are sampled:
-    // aggregating plans return bins rather than rows, and literal mark plans
-    // (`InlineRows`, `Singleton`) carry fixed annotation or mesh rows.
+    // below the highlight projection. Guarded by `plan_returns_rows` so
+    // aggregating plans (bins) and literal mark plans (`InlineRows`,
+    // `Singleton`, checked in `inline_rows_mark_is_not_sampled_or_highlight_projected`)
+    // stay unsampled.
     if let Some(rate) = sample {
         if plan_returns_rows(&plan) {
             plan = QueryPlan::Sample {
