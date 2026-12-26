@@ -2241,68 +2241,70 @@ fn an_archive_with_an_operator_this_brightfield_does_not_know_unpacks() {
     assert!(refused.contains("not a Protocol arc reads"), "{refused}");
 }
 
+fn run_sized(
+    app: &mut MeridianApp,
+    ctx: &egui::Context,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> Vec<brightfield_shell::text_ink::DrawnText> {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut texts = Vec::new();
+    let _ = ctx.run_ui(raw, |ui| {
+        app.draw(ui);
+        texts = brightfield_shell::text_ink::frame_text(ui.ctx());
+    });
+    texts
+}
+
+fn click_sized(app: &mut MeridianApp, ctx: &egui::Context, width: f32, pos: egui::Pos2) {
+    run_sized(app, ctx, width, vec![egui::Event::PointerMoved(pos)]);
+    run_sized(
+        app,
+        ctx,
+        width,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_sized(
+        app,
+        ctx,
+        width,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_sized(app, ctx, width, Vec::new());
+}
+
+fn text_rect(texts: &[brightfield_shell::text_ink::DrawnText], label: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|t| t.text == label)
+        .unwrap_or_else(|| {
+            let seen: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+            panic!("did not draw {label:?}; drew {seen:?}");
+        })
+        .visible
+}
+
 #[test]
 fn restricted_banner_stays_clear_of_chrome_and_trusts_via_popover() {
-    use brightfield_shell::text_ink;
     use brightfield_shell::window::RESTRICTED_TITLE;
     use brightfield_workbench::arrangement;
-
-    let run_sized = |app: &mut MeridianApp,
-                     ctx: &egui::Context,
-                     width: f32,
-                     events: Vec<egui::Event>|
-     -> Vec<text_ink::DrawnText> {
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, 900.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        let mut texts = Vec::new();
-        let _ = ctx.run_ui(raw, |ui| {
-            app.draw(ui);
-            texts = text_ink::frame_text(ui.ctx());
-        });
-        texts
-    };
-    let click_sized = |app: &mut MeridianApp, ctx: &egui::Context, width: f32, pos: egui::Pos2| {
-        run_sized(app, ctx, width, vec![egui::Event::PointerMoved(pos)]);
-        run_sized(
-            app,
-            ctx,
-            width,
-            vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        run_sized(
-            app,
-            ctx,
-            width,
-            vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        run_sized(app, ctx, width, Vec::new());
-    };
-    let text_rect = |texts: &[text_ink::DrawnText], label: &str| -> egui::Rect {
-        texts
-            .iter()
-            .find(|t| t.text == label)
-            .unwrap_or_else(|| {
-                let seen: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
-                panic!("did not draw {label:?}; drew {seen:?}");
-            })
-            .visible
-    };
 
     // 1. At 1440x900, the inline restricted banner sits inside the canvas, clear of the title
     // band (Run), ribbon band, and inspector rail, and clicking "Trust this Protocol" trusts it.
@@ -2419,5 +2421,148 @@ fn restricted_banner_stays_clear_of_chrome_and_trusts_via_popover() {
     assert!(
         !trusted_folders.contains(&expected_outer),
         "trusted folders must not include outer ancestor {expected_outer:?}: {trusted_folders:?}"
+    );
+}
+
+/// **Naming a Protocol by its `arcform.yaml` on the command line runs the same trust check as
+/// naming its folder.** An unfamiliar Protocol opens restricted with the Trust band either way,
+/// does not raise "The file's Protocol was opened", and opens unrestricted once trusted.
+#[test]
+fn a_protocol_named_by_its_manifest_on_the_command_line_opens_restricted_like_its_folder() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::open_queue::OpenQueue;
+    use brightfield_shell::startup::opening_boot;
+
+    let dir = input("cli-manifest-trust").join("penguins_copy");
+    shipped_protocol(&dir, "penguins_copy");
+    let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+    let dir_str = dir.to_string_lossy().into_owned();
+    let manifest_str = manifest.to_string_lossy().into_owned();
+    assert!(!Store::current().is_trusted(&dir));
+
+    // 1. Naming the folder opens restricted with the Trust band.
+    let folder_boot = opening_boot(Some(&dir_str), None, Flow::Vertical, None).expect("folder");
+    let mut folder_app = MeridianApp::headless(folder_boot, Mode::Light)
+        .opening_from(OpenQueue::default())
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let folder_ctx = egui::Context::default();
+    let folder_texts = run_sized(&mut folder_app, &folder_ctx, 1440.0, Vec::new());
+    let folder_restricted = folder_app
+        .restricted()
+        .expect("naming an untrusted Protocol folder on the command line opens restricted");
+    assert_eq!(folder_restricted.dir, dir);
+    let _ = text_rect(&folder_texts, "Trust this Protocol");
+    assert!(
+        !said(&folder_app).contains("The file's Protocol was opened"),
+        "naming the folder does not raise the sibling-file banner: {}",
+        said(&folder_app)
+    );
+
+    // 2. Naming arcform.yaml opens restricted with the same Trust band and no sibling-file banner.
+    let manifest_boot =
+        opening_boot(Some(&manifest_str), None, Flow::Vertical, None).expect("manifest");
+    assert_eq!(
+        manifest_boot.open_later.as_deref(),
+        Some(manifest_str.as_str()),
+        "a command-line arcform.yaml defers to open_later through the window's trust check"
+    );
+    let queue = OpenQueue::default();
+    let mut manifest_app = MeridianApp::headless(manifest_boot, Mode::Light)
+        .opening_from(queue.clone())
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let (queued_req, queued_how) = queue
+        .pop_with_how()
+        .expect("opening_from transfers the queued command-line manifest");
+    assert_eq!(queued_req, OpenRequest::Path(manifest.clone()));
+    assert_eq!(
+        queued_how,
+        brightfield_shell::telemetry::events::OpenHow::Cli,
+        "opening_from must preserve OpenHow::Cli on command-line opens"
+    );
+    queue.push_with_how(queued_req, queued_how);
+    let manifest_ctx = egui::Context::default();
+    let manifest_texts = run_sized(&mut manifest_app, &manifest_ctx, 1440.0, Vec::new());
+    let manifest_restricted = manifest_app
+        .restricted()
+        .expect("naming an untrusted arcform.yaml on the command line opens restricted");
+    assert_eq!(manifest_restricted.dir, dir);
+    let trust_btn = text_rect(&manifest_texts, "Trust this Protocol");
+    assert!(
+        !said(&manifest_app).contains("The file's Protocol was opened"),
+        "naming arcform.yaml does not raise the sibling-file banner: {}",
+        said(&manifest_app)
+    );
+    let run_verb = brightfield_keys::registry()
+        .into_iter()
+        .find(|v| v.longname == "run-protocol")
+        .expect("run-protocol verb registered");
+    assert!(
+        !brightfield_keys::availability(&run_verb, &manifest_app.situation()).is_available(),
+        "Run must stay unavailable while restricted"
+    );
+
+    // 3. Clicking Trust this Protocol trusts the folder and reopens live; a subsequent command-line
+    //    launch naming arcform.yaml opens unrestricted.
+    click_sized(&mut manifest_app, &manifest_ctx, 1440.0, trust_btn.center());
+    frame(&mut manifest_app, &manifest_ctx);
+    assert!(
+        manifest_app.restricted().is_none(),
+        "clicking Trust this Protocol lifts restriction: {}",
+        said(&manifest_app)
+    );
+    assert!(Store::current().is_trusted(&dir));
+    assert!(
+        brightfield_keys::availability(&run_verb, &manifest_app.situation()).is_available(),
+        "Run becomes live once the Protocol is trusted"
+    );
+
+    let trusted_boot =
+        opening_boot(Some(&manifest_str), None, Flow::Vertical, None).expect("trusted manifest");
+    let mut trusted_app = MeridianApp::headless(trusted_boot, Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let trusted_ctx = egui::Context::default();
+    frame(&mut trusted_app, &trusted_ctx);
+    assert!(
+        trusted_app.restricted().is_none(),
+        "a trusted Protocol named by arcform.yaml opens unrestricted: {}",
+        said(&trusted_app)
+    );
+}
+
+/// Neither `--force-sample` nor renaming `arcform.yaml` to another filename lets an untrusted
+/// Protocol bypass the command-line trust check.
+#[test]
+fn command_line_manifest_cannot_bypass_trust_with_force_sample_or_renamed_file() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::startup::opening_boot;
+    use brightfield_sql::ir::SampleRate;
+
+    let dir = input("cli-manifest-no-bypass").join("sneaky");
+    shipped_protocol(&dir, "sneaky");
+    let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+    let manifest_str = manifest.to_string_lossy().into_owned();
+
+    let sampled_err = opening_boot(
+        Some(&manifest_str),
+        None,
+        Flow::Vertical,
+        SampleRate::from_modulus(2),
+    )
+    .err()
+    .expect("--force-sample on arcform.yaml must refuse rather than bypass trust");
+    assert!(
+        sampled_err.contains("sample rate"),
+        "expected sample-rate refusal, got: {sampled_err}"
+    );
+
+    let renamed = dir.join("other.yaml");
+    std::fs::copy(&manifest, &renamed).expect("copy manifest to other.yaml");
+    let renamed_str = renamed.to_string_lossy().into_owned();
+    let renamed_err = opening_boot(Some(&renamed_str), None, Flow::Vertical, None)
+        .err()
+        .expect("a Protocol manifest not named arcform.yaml must refuse rather than bypass trust");
+    assert!(
+        renamed_err.contains(arc::spec::MANIFEST_FILENAME),
+        "refusal must name arcform.yaml, got: {renamed_err}"
     );
 }
