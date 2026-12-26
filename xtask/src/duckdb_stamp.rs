@@ -2,9 +2,10 @@
 //!
 //! A cold build is 30 to 90 minutes, so the nightly keeps its output between
 //! runs and rebuilds only when an input moved. The inputs are the files
-//! `managed-duckdb.yml` keys its cache on. The stamp is a hash of them,
-//! written beside the build once it succeeds and removed before a rebuild
-//! starts, so a build that died half way is never taken for a current one.
+//! `managed-duckdb.yml` and `store.yml` key their `duckdb-managed-` caches on.
+//! The stamp is a hash of them, written beside the build once it succeeds and
+//! removed before a rebuild starts, so a build that died half way is never
+//! taken for a current one.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -14,9 +15,17 @@ use std::path::{Path, PathBuf};
 /// The stamp's file name inside the build directory.
 const STAMP: &str = "inputs.hash";
 
-/// A single file and a directory whose files, at any depth, decide what is
-/// built. These are the paths `managed-duckdb.yml` hashes for its cache key.
-const INPUT_FILES: &[&str] = &["scripts/build-duckdb.sh", "packaging/finetype-pin.env"];
+/// Individual files that decide what the managed DuckDB build produces.
+/// `managed-duckdb.yml` and `store.yml` hash these paths (alongside
+/// [`INPUT_DIRS`]) for their `duckdb-managed-` cache keys.
+const INPUT_FILES: &[&str] = &[
+    "scripts/build-duckdb.sh",
+    "packaging/finetype-pin.env",
+    "deny.toml",
+];
+
+/// Directories whose files, at any depth, decide what the managed DuckDB build
+/// produces. Each directory appears as `<dir>/**` in the workflow cache keys.
 const INPUT_DIRS: &[&str] = &["scripts/duckdb-managed"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -78,6 +87,8 @@ pub fn forget_build(dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn tree(name: &str) -> PathBuf {
@@ -88,8 +99,158 @@ mod tests {
         fs::write(root.join("scripts/build-duckdb.sh"), "build").unwrap();
         fs::write(root.join("scripts/duckdb-managed/x"), "one").unwrap();
         fs::write(root.join("packaging/finetype-pin.env"), "pin").unwrap();
+        fs::write(root.join("deny.toml"), "policy").unwrap();
         fs::write(root.join("README"), "unrelated").unwrap();
         root
+    }
+
+    fn expected_workflow_patterns() -> BTreeSet<String> {
+        INPUT_FILES
+            .iter()
+            .map(|f| (*f).to_owned())
+            .chain(INPUT_DIRS.iter().map(|d| format!("{d}/**")))
+            .collect()
+    }
+
+    /// Strip a trailing YAML comment (`#` outside quotes and preceded by
+    /// whitespace or at the start of the value).
+    fn strip_yaml_comment(value: &str) -> &str {
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut prev_space = true;
+        for (idx, ch) in value.char_indices() {
+            match ch {
+                '\'' if !in_double => in_single = !in_single,
+                '"' if !in_single => in_double = !in_double,
+                '#' if !in_single && !in_double && prev_space => return &value[..idx],
+                _ => {}
+            }
+            prev_space = ch.is_whitespace();
+        }
+        value
+    }
+
+    /// Unwrap one pair of matching single or double quotes around a YAML scalar.
+    fn unwrap_yaml_quotes(value: &str) -> &str {
+        if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            &value[1..value.len() - 1]
+        } else {
+            value
+        }
+    }
+
+    /// Parse comma-separated quoted string arguments inside `hashFiles(...)`.
+    fn parse_hash_files_args(args: &str, line_no: usize) -> Result<Vec<String>, String> {
+        let mut parts = Vec::new();
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut start = 0;
+        for (idx, ch) in args.char_indices() {
+            match ch {
+                '\'' if !in_double => in_single = !in_single,
+                '"' if !in_single => in_double = !in_double,
+                ',' if !in_single && !in_double => {
+                    parts.push(&args[start..idx]);
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        if in_single || in_double {
+            return Err(format!(
+                "line {line_no}: unterminated quote in hashFiles({args})"
+            ));
+        }
+        parts.push(&args[start..]);
+
+        let mut out = Vec::new();
+        for part in parts {
+            let trimmed = part.trim();
+            let quoted = (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+                || (trimmed.starts_with('"') && trimmed.ends_with('"'));
+            if !quoted || trimmed.len() < 3 {
+                return Err(format!(
+                    "line {line_no}: expected a non-empty quoted path in hashFiles({args}), found `{trimmed}`"
+                ));
+            }
+            out.push(trimmed[1..trimmed.len() - 1].to_owned());
+        }
+        Ok(out)
+    }
+
+    /// Find every `key: duckdb-managed-...` entry in `workflow_text` and parse
+    /// the path patterns passed to its `hashFiles(...)` call(s).
+    fn managed_duckdb_cache_keys(workflow_text: &str) -> Result<Vec<(usize, Vec<String>)>, String> {
+        let mut found = Vec::new();
+        for (idx, raw) in workflow_text.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let rest = trimmed
+                .strip_prefix("- ")
+                .map(str::trim_start)
+                .unwrap_or(trimmed);
+            let Some(after_key) = rest.strip_prefix("key:") else {
+                continue;
+            };
+            let value = unwrap_yaml_quotes(strip_yaml_comment(after_key).trim());
+            let Some(mut tail) = value.strip_prefix("duckdb-managed-") else {
+                continue;
+            };
+            let mut paths = Vec::new();
+            while let Some(pos) = tail.find("hashFiles(") {
+                let after_call = &tail[pos + "hashFiles(".len()..];
+                let mut in_single = false;
+                let mut in_double = false;
+                let mut close = None;
+                for (i, ch) in after_call.char_indices() {
+                    match ch {
+                        '\'' if !in_double => in_single = !in_single,
+                        '"' if !in_single => in_double = !in_double,
+                        ')' if !in_single && !in_double => {
+                            close = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(end) = close else {
+                    return Err(format!(
+                        "line {line_no}: unclosed hashFiles(...) in cache key `{value}`"
+                    ));
+                };
+                paths.extend(parse_hash_files_args(&after_call[..end], line_no)?);
+                tail = &after_call[end + 1..];
+            }
+            if paths.is_empty() {
+                return Err(format!(
+                    "line {line_no}: duckdb-managed cache key `{value}` has no hashFiles(...) call"
+                ));
+            }
+            found.push((line_no, paths));
+        }
+        Ok(found)
+    }
+
+    fn verify_cache_key_patterns(paths: &[String]) -> Result<(), String> {
+        let actual: BTreeSet<String> = paths.iter().cloned().collect();
+        if actual.len() != paths.len() {
+            return Err(format!("duplicate path in cache key: {paths:?}"));
+        }
+        let expected = expected_workflow_patterns();
+        if actual != expected {
+            let missing: Vec<&String> = expected.difference(&actual).collect();
+            let extra: Vec<&String> = actual.difference(&expected).collect();
+            return Err(format!(
+                "cache key paths do not match INPUT_FILES / INPUT_DIRS (missing: {missing:?}, extra: {extra:?})"
+            ));
+        }
+        Ok(())
     }
 
     #[test]
@@ -103,6 +264,100 @@ mod tests {
         fs::write(root.join("README"), "edited").unwrap();
         assert_eq!(second, inputs_hash(&root).unwrap());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hash_changes_when_deny_toml_or_any_input_file_changes() {
+        let root = tree("deny-toml");
+        let mut previous = inputs_hash(&root).unwrap();
+        for file in INPUT_FILES {
+            fs::write(root.join(file), format!("edited-{file}")).unwrap();
+            let next = inputs_hash(&root).unwrap();
+            assert_ne!(
+                previous, next,
+                "changing {file} must change the managed DuckDB inputs hash"
+            );
+            previous = next;
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_repository_inputs_exist_and_hash() {
+        let root = crate::repo_root();
+        let hash = inputs_hash(&root).expect("all INPUT_FILES and INPUT_DIRS exist in repo");
+        assert_eq!(hash.len(), 16);
+    }
+
+    #[test]
+    fn every_managed_duckdb_workflow_cache_key_matches_the_stamp_inputs() {
+        let root = crate::repo_root();
+        let workflows = crate::workflows::read_all(&root).expect("workflows read");
+        let mut checked = BTreeSet::new();
+        for workflow in &workflows {
+            let keys = managed_duckdb_cache_keys(&workflow.text)
+                .unwrap_or_else(|e| panic!("{}: {e}", workflow.path));
+            if keys.is_empty() {
+                continue;
+            }
+            checked.insert(workflow.path.clone());
+            for (line_no, paths) in keys {
+                verify_cache_key_patterns(&paths)
+                    .unwrap_or_else(|e| panic!("{}:{line_no}: {e}", workflow.path));
+            }
+        }
+        for required in [
+            ".github/workflows/managed-duckdb.yml",
+            ".github/workflows/store.yml",
+        ] {
+            assert!(
+                checked.contains(required),
+                "expected a duckdb-managed- cache key in {required}; checked {checked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cache_key_parser_rejects_drift_and_malformed_keys() {
+        let missing_deny = "\
+          # key: duckdb-managed-commented-out
+          key: duckdb-managed-${{ hashFiles('scripts/build-duckdb.sh', 'scripts/duckdb-managed/**', 'packaging/finetype-pin.env') }}
+          restore-keys: duckdb-managed-
+        ";
+        let keys = managed_duckdb_cache_keys(missing_deny).unwrap();
+        assert_eq!(keys.len(), 1);
+        let err = verify_cache_key_patterns(&keys[0].1).unwrap_err();
+        assert!(err.contains("deny.toml"), "{err}");
+
+        let extra_path = "\
+          key: \"duckdb-managed-${{ hashFiles('scripts/build-duckdb.sh', 'scripts/duckdb-managed/**', 'packaging/finetype-pin.env', 'deny.toml', 'Cargo.toml') }}\" # comment
+        ";
+        let keys = managed_duckdb_cache_keys(extra_path).unwrap();
+        let err = verify_cache_key_patterns(&keys[0].1).unwrap_err();
+        assert!(err.contains("Cargo.toml"), "{err}");
+
+        let duplicate = "\
+          key: duckdb-managed-${{ hashFiles('scripts/build-duckdb.sh', 'scripts/duckdb-managed/**', 'packaging/finetype-pin.env', 'deny.toml', 'deny.toml') }}
+        ";
+        let keys = managed_duckdb_cache_keys(duplicate).unwrap();
+        let err = verify_cache_key_patterns(&keys[0].1).unwrap_err();
+        assert!(err.contains("duplicate"), "{err}");
+
+        let no_hash_files = "key: duckdb-managed-static-v1\n";
+        assert!(managed_duckdb_cache_keys(no_hash_files).is_err());
+
+        let unquoted = "key: duckdb-managed-${{ hashFiles(deny.toml) }}\n";
+        assert!(managed_duckdb_cache_keys(unquoted).is_err());
+    }
+
+    #[test]
+    fn managed_duckdb_gate_paths_cover_every_stamp_input() {
+        for pattern in expected_workflow_patterns() {
+            assert!(
+                crate::gate::MANAGED_DUCKDB_PATHS.contains(&pattern.as_str()),
+                "gate::MANAGED_DUCKDB_PATHS is missing stamp input `{pattern}`"
+            );
+        }
     }
 
     #[test]
