@@ -632,6 +632,9 @@ pub(super) fn consumed_option_shape_is_readable(
         ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
         ("text", "dx" | "dy")
         | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        ("text", "frameAnchor") => val
+            .as_str()
+            .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
         ("text", "fontSize") => match val {
             serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
             serde_yaml::Value::String(s) => {

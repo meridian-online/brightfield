@@ -89,6 +89,9 @@ pub enum PreviewPlan {
     /// cannot read, so only a full run shows the node. `source` is its URL,
     /// or its step's name when it names no URL.
     CannotSample { source: String },
+    /// A step the node stands on reaches a server connection whose tables have
+    /// not landed in the Protocol's database, so only a full run shows it.
+    ReadsServer { connection: String },
 }
 
 /// **What a node stands on**: the steps that make it and everything upstream
@@ -214,7 +217,10 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 
 /// **How to run the Protocol in `dir`, whose manifest is `manifest`, to show
 /// a node no run has reached that stands on `needs`**: decided from the steps
-/// it needs that read over the network for a file not on disk. An
+/// it needs that reach a server database or read over the network for a file
+/// not on disk. A server step whose tables have not landed in the Protocol's
+/// database returns [`PreviewPlan::ReadsServer`] instead of running as a
+/// preview (`the_pane_names_the_database_and_says_to_click_run`). An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one
@@ -222,6 +228,56 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`).
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
+    let mut landed_server: Option<String> = None;
+    if crate::preview_connections::has_server_connection(manifest) {
+        let reading = arc::spec::read_protocol(
+            dir,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .unwrap_or_else(|_| arc::spec::ProtocolReading {
+            name: manifest.name.clone(),
+            steps: Vec::new(),
+            assets: Vec::new(),
+            warnings: Vec::new(),
+            connections: Vec::new(),
+        });
+        let landed = arc::spec::protocol_db_path(dir)
+            .ok()
+            .and_then(|db| crate::preview_connections::landed_relations(&db).ok())
+            .unwrap_or_default();
+        for step in &manifest.steps {
+            if !needs.needs(&step.name, file_written(dir, step).as_deref()) {
+                continue;
+            }
+            let sql = crate::preview_connections::step_sql_text(dir, step);
+            let Some(connection) = crate::preview_connections::server_reached(
+                manifest,
+                &reading,
+                step,
+                sql.as_deref(),
+            ) else {
+                continue;
+            };
+            let creates: &[String] = reading
+                .steps
+                .iter()
+                .find(|s| s.name == step.name && s.kind != arc::spec::StepKind::Hook)
+                .map_or(&[], |s| s.creates.as_slice());
+            let all_landed = !creates.is_empty()
+                && creates
+                    .iter()
+                    .all(|table| crate::preview_connections::is_landed(&landed, table));
+            if !all_landed {
+                return PreviewPlan::ReadsServer { connection };
+            }
+            if landed_server.is_none() {
+                landed_server = Some(connection);
+            }
+        }
+    }
+
     let mut fetches = Vec::new();
     for step in network_steps(dir, manifest, needs) {
         if !step.sampleable {
@@ -231,7 +287,7 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         }
         fetches.push(step.source);
     }
-    if !fetches.is_empty() {
+    let plan = if !fetches.is_empty() {
         PreviewPlan::Sample { fetches }
     } else if network_steps(dir, manifest, &Upstream::default()).is_empty()
         && !manifest
@@ -242,7 +298,15 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         PreviewPlan::Run
     } else {
         PreviewPlan::Isolated
+    };
+    // A scratch copy starts with an empty database, so a node depending on
+    // rows already landed by a server step cannot run inside a scratch copy.
+    if let (Some(connection), PreviewPlan::Sample { .. } | PreviewPlan::Isolated) =
+        (landed_server, &plan)
+    {
+        return PreviewPlan::ReadsServer { connection };
     }
+    plan
 }
 
 /// The path of `url`, its query string and fragment taken off.
@@ -513,6 +577,66 @@ pub fn sample_run(
     if !edits.is_empty() {
         arc::spec::edit_spec(&folder, &edits)
             .map_err(|e| format!("Could not take steps out of the sampled copy: {e}"))?;
+    }
+    // Never leave a server connection or writable local connection in the
+    // sampled copy's manifest.
+    if crate::preview_connections::has_server_connection(&manifest)
+        || crate::preview_connections::has_writable_local_connection(&manifest)
+    {
+        let copy_manifest_path = folder.join(arc::spec::MANIFEST_FILENAME);
+        let text = std::fs::read_to_string(&copy_manifest_path)
+            .map_err(|e| format!("Could not read the sampled copy's manifest: {e}"))?;
+        let mut raw: serde_yaml::Value = serde_yaml::from_str(&text)
+            .map_err(|e| format!("Could not parse the sampled copy's manifest: {e}"))?;
+        let reading = arc::spec::read_protocol(
+            &folder,
+            &arc::spec::ReadOptions {
+                duckdb: crate::run::reading_duckdb(),
+            },
+        )
+        .unwrap_or_else(|_| arc::spec::ProtocolReading {
+            name: manifest.name.clone(),
+            steps: Vec::new(),
+            assets: Vec::new(),
+            warnings: Vec::new(),
+            connections: Vec::new(),
+        });
+        if let Some(hooks) = raw
+            .get_mut("hooks")
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        {
+            for (hook_key, hook_step) in [
+                ("on_init", manifest.hooks.on_init.as_ref()),
+                ("on_success", manifest.hooks.on_success.as_ref()),
+                ("on_failure", manifest.hooks.on_failure.as_ref()),
+                ("on_exit", manifest.hooks.on_exit.as_ref()),
+            ] {
+                if let Some(hook_step) = hook_step {
+                    let sql = crate::preview_connections::step_sql_text(&folder, hook_step);
+                    if crate::preview_connections::server_reached(
+                        &manifest,
+                        &reading,
+                        hook_step,
+                        sql.as_deref(),
+                    )
+                    .is_some()
+                        || crate::preview_connections::hook_written_to(
+                            &manifest,
+                            hook_step,
+                            sql.as_deref(),
+                        )
+                        .is_some()
+                    {
+                        hooks.remove(hook_key);
+                    }
+                }
+            }
+        }
+        crate::preview_connections::without_servers(&mut raw);
+        let updated = serde_yaml::to_string(&raw)
+            .map_err(|e| format!("Could not write the sampled copy's manifest: {e}"))?;
+        std::fs::write(&copy_manifest_path, updated)
+            .map_err(|e| format!("Could not write the sampled copy's manifest: {e}"))?;
     }
 
     // A step the node needs may write outside the copy, so the copy's run leaves

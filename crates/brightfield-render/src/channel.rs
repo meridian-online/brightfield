@@ -10,9 +10,9 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
-    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
-    StackOffset,
+    plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
+    resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
+    PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -211,6 +211,7 @@ pub struct ChannelMap {
     dx: Option<f64>,
     dy: Option<f64>,
     font_size: Option<f32>,
+    frame_anchor: Option<FrameAnchor>,
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
@@ -226,6 +227,8 @@ pub struct ChannelMap {
     ordered_bands: Vec<Channel>,
     bar_stack: Option<BarStack>,
     facets: MarkFacets,
+    grid_bins: Option<i64>,
+    grid_cell_size: (Option<f64>, Option<f64>),
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -284,31 +287,39 @@ fn spec_number(val: &SpecValue) -> Option<f64> {
     }
 }
 
+/// Parse a CSS font-size string (`12`, `12px`, `9pt`, `1.2em`) into logical
+/// pixels, using the default text mark size (`11.0` px) for `em`.
+#[must_use]
+pub fn parse_font_size_str(s: &str) -> Option<f32> {
+    const DEFAULT_EM_PX: f64 = 11.0;
+    const PX_PER_PT: f64 = 96.0 / 72.0;
+    let trimmed = s.trim();
+    let px = if let Some(num) = trimmed.strip_suffix("px") {
+        num.trim().parse::<f64>().ok()
+    } else if let Some(num) = trimmed.strip_suffix("pt") {
+        num.trim().parse::<f64>().ok().map(|v| v * PX_PER_PT)
+    } else if let Some(num) = trimmed.strip_suffix("em") {
+        num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
+    } else {
+        trimmed.parse::<f64>().ok()
+    };
+    px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+}
+
 /// Parse a `fontSize` option value into logical pixels: a positive finite
 /// number, a plain numeric string, a `<n>px` string, a `<n>pt` string
 /// (`4/3 px` per CSS point), or a `<n>em` string scaled against the default
 /// text mark size (`11.0` px).
 fn parse_font_size(val: &SpecValue) -> Option<f32> {
-    const DEFAULT_EM_PX: f64 = 11.0;
-    const PX_PER_PT: f64 = 96.0 / 72.0;
-    let px = match val {
-        SpecValue::Integer(i) => Some(*i as f64),
-        SpecValue::Float(f) => Some(*f),
-        SpecValue::String(s) => {
-            let trimmed = s.trim();
-            if let Some(num) = trimmed.strip_suffix("px") {
-                num.trim().parse::<f64>().ok()
-            } else if let Some(num) = trimmed.strip_suffix("pt") {
-                num.trim().parse::<f64>().ok().map(|v| v * PX_PER_PT)
-            } else if let Some(num) = trimmed.strip_suffix("em") {
-                num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
+    match val {
+        SpecValue::Integer(i) => {
+            let v = *i as f64;
+            (v.is_finite() && v > 0.0).then_some(v as f32)
         }
+        SpecValue::Float(f) => (f.is_finite() && *f > 0.0).then_some(*f as f32),
+        SpecValue::String(s) => parse_font_size_str(s),
         _ => None,
-    };
-    px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+    }
 }
 
 /// Resolve a mark option to a `SpecValue`, dereferencing a `$param` through
@@ -626,6 +637,17 @@ impl ChannelMap {
         self.font_size
     }
 
+    /// Set the plot frame anchor (`frameAnchor:` mark option).
+    pub fn set_frame_anchor(&mut self, anchor: FrameAnchor) {
+        self.frame_anchor = Some(anchor);
+    }
+
+    /// Plot frame anchor (`frameAnchor:`), read by `crate::mark::TextRenderer`.
+    #[must_use]
+    pub fn frame_anchor(&self) -> Option<FrameAnchor> {
+        self.frame_anchor
+    }
+
     /// Set the rectangle inset in pixels (`inset:` mark option).
     pub fn set_inset(&mut self, inset: f64) {
         self.inset = Some(inset);
@@ -636,6 +658,21 @@ impl ChannelMap {
     #[must_use]
     pub fn facets(&self) -> &MarkFacets {
         &self.facets
+    }
+
+    /// Bin count used by a density-family lowerer (`raster`, `heatmap`,
+    /// `contour`, `density*`), when resolved from a spec mark.
+    #[must_use]
+    pub fn grid_bins(&self) -> Option<i64> {
+        self.grid_bins
+    }
+
+    /// Known data-unit cell pitch `(dx, dy)` for a density-family mark whose
+    /// enclosing plot fixed numeric `xDomain` / `yDomain` ends. `None` on axes
+    /// without fixed ends so renderers fall back to occupied-centre spacing.
+    #[must_use]
+    pub fn grid_cell_size(&self) -> (Option<f64>, Option<f64>) {
+        self.grid_cell_size
     }
 
     /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
@@ -1040,6 +1077,13 @@ impl ChannelMap {
                 cm.set_font_size(size);
             }
         }
+        // `frameAnchor:` plot frame anchor (read by TextRenderer).
+        if let Some(ValueOrParamRef::Value(SpecValue::String(s))) = mark.options.get("frameAnchor")
+        {
+            if let Some(anchor) = FrameAnchor::from_wire(s) {
+                cm.set_frame_anchor(anchor);
+            }
+        }
         // `inset:` in pixels (read by BarRenderer, RectRenderer, CellRenderer).
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("inset") {
             if let Some(inset) = spec_number(v) {
@@ -1257,6 +1301,13 @@ impl ChannelMap {
                 cm.set_font_size(size);
             }
         }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("frameAnchor") {
+            if let Some(SpecValue::String(s)) = resolve_option_value(opt, params) {
+                if let Some(anchor) = FrameAnchor::from_wire(s) {
+                    cm.set_frame_anchor(anchor);
+                }
+            }
+        }
         if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("inset") {
             if let Some(inset) = resolve_option_value(opt, params).and_then(spec_number) {
                 cm.set_inset(inset);
@@ -1288,6 +1339,51 @@ impl ChannelMap {
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),
         );
+        if matches!(
+            mark.kind,
+            MarkKind::Density
+                | MarkKind::DensityX
+                | MarkKind::DensityY
+                | MarkKind::Raster
+                | MarkKind::Heatmap
+                | MarkKind::Contour
+        ) {
+            // Keep literal-only `bins`/`thresholds` resolution in lockstep with
+            // `DensityLowerer::lower` (`opt_f64`), which ignores param refs.
+            let bin_opt = |key: &str| {
+                mark.options
+                    .get(key)
+                    .and_then(|o| match o {
+                        ValueOrParamRef::Value(v) => Some(v),
+                        ValueOrParamRef::Param(_) => None,
+                    })
+                    .and_then(spec_number)
+                    .map(|f| f as i64)
+                    .filter(|&n| n > 0)
+            };
+            let bins = if mark.kind == MarkKind::Contour {
+                bin_opt("bins").unwrap_or(100)
+            } else {
+                bin_opt("thresholds")
+                    .or_else(|| bin_opt("bins"))
+                    .unwrap_or(100)
+            };
+            cm.grid_bins = Some(bins);
+            if let Some(plot) = plot {
+                let domains = read_domains_in(plot, params);
+                let pitch = |reading: &brightfield_spec::layout::DomainReading,
+                             scale: ScaleType| {
+                    reading
+                        .ends()
+                        .filter(|&(lo, _)| !(scale == ScaleType::Log && lo <= 0.0))
+                        .map(|(lo, hi)| (hi - lo) / bins as f64)
+                };
+                cm.grid_cell_size = (
+                    pitch(&domains.x, cm.scale_types.x),
+                    pitch(&domains.y, cm.scale_types.y),
+                );
+            }
+        }
         if let Some(plot) = plot {
             if matches!(
                 mark.kind,
@@ -1690,5 +1786,38 @@ mod tests {
         let plain = ChannelMap::from_mark_in(&mark, Some(&plain_plot));
         assert_eq!(plain.get(Channel::Y), Some(AGGREGATE_COUNT_COL));
         assert!(!plain.has(Channel::Y1) && !plain.has(Channel::Y2));
+    }
+
+    #[test]
+    fn grid_bins_ignores_param_ref_to_match_density_lowerer() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+params:
+  n: 20
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+    bins: $n
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.grid_bins(), Some(100));
+        assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
     }
 }

@@ -32,6 +32,9 @@ pub(super) enum PreviewPane {
     /// A step the node stands on reads a secret, so no preview runs it: the analyst's Run does,
     /// asking for the secrets first ([`crate::secret_check::NEEDS_SECRETS_PREVIEW`]).
     NeedsSecrets,
+    /// A step the node stands on reaches a server database, so no preview runs it: the
+    /// explorer's Run does.
+    ReadsServer(String),
 }
 
 /// Why a preview landed without a run to read.
@@ -357,6 +360,11 @@ impl MeridianApp {
         let sample = match preview_plan(dir, &manifest, &needs) {
             PreviewPlan::CannotSample { source } => {
                 self.node_preview.shown = Some((node.clone(), PreviewPane::CannotSample(source)));
+                return;
+            }
+            PreviewPlan::ReadsServer { connection } => {
+                self.node_preview.shown =
+                    Some((node.clone(), PreviewPane::ReadsServer(connection)));
                 return;
             }
             PreviewPlan::Run => None,

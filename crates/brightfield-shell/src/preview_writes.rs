@@ -54,6 +54,18 @@ pub const NOT_PREVIEWED: &str =
     "This Protocol has a step that writes a file, so Brightfield could not preview it. Click Run \
      to run it.";
 
+/// What a preview says when it cannot run in a stand-in for a database
+/// connection (and no step writes a file).
+pub const NOT_PREVIEWED_DATABASE: &str =
+    "This Protocol connects to a database, so Brightfield could not preview it. Click Run to run \
+     it.";
+
+/// Whether `log` is one of the stand-in refusal sentences above.
+#[must_use]
+pub(crate) fn is_not_previewed(log: &str) -> bool {
+    log == NOT_PREVIEWED || log == NOT_PREVIEWED_DATABASE
+}
+
 /// The manifest's hooks, which may each run a SQL file.
 const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 
@@ -97,11 +109,11 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
             crate::run::mark_preview(dir, &finished);
             return finished;
         }
-        Err(why) => return held(dir, &why),
+        Err(err) => return held(dir, err.message(), err.writes_a_file()),
     };
     let before = match crate::own_files::step_records(&without.db) {
         Ok(before) => before,
-        Err(why) => return held(dir, &why),
+        Err(why) => return held(dir, &why, without.writes_a_file),
     };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
@@ -111,7 +123,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
-        Err(why) => return held(dir, &why),
+        Err(why) => return held(dir, &why, without.writes_a_file),
     };
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
@@ -156,13 +168,46 @@ fn not_skipped(finished: &Finished) -> Option<BTreeSet<String>> {
     )
 }
 
-/// A preview not run because it could write a file; `why` goes to the console.
-fn held(dir: &Path, why: &str) -> Finished {
+/// A preview not run because it could write a file or reach a database; `why`
+/// goes to the console.
+fn held(dir: &Path, why: &str, writes_a_file: bool) -> Finished {
     eprintln!("no preview of {}: {why}", dir.display());
     Finished {
         record: None,
-        log: NOT_PREVIEWED.to_string(),
+        log: if writes_a_file {
+            NOT_PREVIEWED.to_string()
+        } else {
+            NOT_PREVIEWED_DATABASE.to_string()
+        },
         succeeded: false,
+    }
+}
+
+/// Why [`Without::of`] could not build a stand-in manifest.
+#[derive(Debug)]
+enum WithoutErr {
+    /// Deterministic structural refusal (`inputs:`, `../`, `run_protocol`/`ydf`,
+    /// or unreadable SQL): `preview_writes::run` returns `NOT_PREVIEWED` without
+    /// spawning `arc`.
+    Structural { why: String, writes_a_file: bool },
+    /// Transient or database-read error (such as another process holding the
+    /// DuckDB write lock): secret checks must fail closed.
+    Transient { why: String, writes_a_file: bool },
+}
+
+impl WithoutErr {
+    fn message(&self) -> &str {
+        match self {
+            Self::Structural { why, .. } | Self::Transient { why, .. } => why,
+        }
+    }
+
+    fn writes_a_file(&self) -> bool {
+        match self {
+            Self::Structural { writes_a_file, .. } | Self::Transient { writes_a_file, .. } => {
+                *writes_a_file
+            }
+        }
     }
 }
 
@@ -177,6 +222,8 @@ struct Without {
     files: Vec<(String, String)>,
     /// The Protocol's database.
     db: PathBuf,
+    /// Whether any step or hook wrote a file (decides the refusal sentence).
+    writes_a_file: bool,
 }
 
 /// The operators that write a file or publish one for others to read, each with
@@ -306,17 +353,187 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-impl Without {
-    /// The manifest of the Protocol in `dir` without its writing, or `None`
-    /// when no step or hook writes a file, or when arc would refuse to load it.
-    /// In `a_copy`, a write that stays inside the folder is not left out.
-    fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, String> {
-        if arc::spec::Manifest::load(dir).is_err() {
-            return Ok(None);
+/// Whether a preview of `dir` would run any step or hook that declares a
+/// secret, asked of the manifest that is left after leaving out server
+/// connections, server-reaching steps, database writes, and file writes.
+///
+/// Acquires the Protocol's run lock before inspecting `db` so a concurrent
+/// Brightfield run never causes a transient lock error. Answers `None` when a
+/// preview runs `dir` as it stands (so the caller checks `dir` directly),
+/// `Some(false)` when the preview is deterministically refused as
+/// `NOT_PREVIEWED` (spawning no `arc` process) or when the remaining manifest
+/// declares no secrets, and `Some(true)` when the remaining manifest declares
+/// runnable secrets or when any transient, database-read, stand-in, or check
+/// error occurs (failing closed).
+pub(crate) fn preview_manifest_needs_secrets(runner: &Runner, dir: &Path) -> Option<bool> {
+    let _lock = crate::run_lock::wait(dir);
+    let without = match Without::of(dir, false) {
+        Ok(Some(without)) => without,
+        Ok(None) => return None,
+        // A deterministic structural refusal means `preview_writes::run`
+        // returns `NOT_PREVIEWED` without spawning `arc`.
+        Err(WithoutErr::Structural { .. }) => return Some(false),
+        // Any transient or database-read error fails closed.
+        Err(WithoutErr::Transient { .. }) => return Some(true),
+    };
+    let Ok(remaining) = arc::spec::Manifest::from_yaml_str(&without.manifest) else {
+        return Some(true);
+    };
+    let Ok(declared) = arc::spec::required_secrets(&remaining) else {
+        return Some(true);
+    };
+    if declared.is_empty() {
+        return Some(false);
+    }
+    let Ok(stand_in) = StandIn::make(dir, &without) else {
+        return Some(true);
+    };
+    let _values = crate::run_params::lend(dir, stand_in.folder());
+    Some(
+        crate::secret_check::check_runnable(runner, stand_in.folder())
+            .map_or(true, |report| !report.secrets.is_empty()),
+    )
+}
+
+/// Strip remote file-writing steps, server connections, server-reaching steps
+/// and hooks, and database-writing steps and hooks from `manifest` for a
+/// copy-based sample secret check, pruning steps outside `needs` first so
+/// unrelated `inputs:` or `../` paths never prevent stripping server
+/// connections.
+pub(crate) fn strip_for_sample_secret_check(
+    dir: &Path,
+    loaded: &arc::spec::Manifest,
+    needs: &crate::node_preview::Upstream,
+) -> Result<arc::spec::Manifest, String> {
+    let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+        .map_err(|e| e.to_string())?;
+    let mut raw: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
+    let has_server = crate::preview_connections::has_server_connection(loaded);
+    let has_writable_local = crate::preview_connections::has_writable_local_connection(loaded);
+    let has_db_write_op = loaded.steps.iter().any(|s| {
+        s.op.as_deref()
+            .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
+    });
+    let reading =
+        if !loaded.connections.is_empty() || has_server || has_writable_local || has_db_write_op {
+            reading_of(dir).unwrap_or_else(|_| arc::spec::ProtocolReading {
+                name: loaded.name.clone(),
+                steps: Vec::new(),
+                assets: Vec::new(),
+                warnings: Vec::new(),
+                connections: Vec::new(),
+            })
+        } else {
+            arc::spec::ProtocolReading {
+                name: loaded.name.clone(),
+                steps: Vec::new(),
+                assets: Vec::new(),
+                warnings: Vec::new(),
+                connections: Vec::new(),
+            }
+        };
+
+    let stays = |to: &str| crate::node_preview::writes_inside(to);
+    let writes_outside_copy = |step: &arc::spec::Step| -> bool {
+        if let Some(op) = step.op.as_deref() {
+            if let Some(keys) = published_by(op) {
+                if writes_elsewhere(op) {
+                    return true;
+                }
+                let with = step.with.as_ref();
+                let to: Vec<&str> = keys
+                    .iter()
+                    .filter_map(|key| with?.get(key)?.as_str())
+                    .collect();
+                return !to.iter().all(|to| stays(to));
+            }
         }
-        let text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
-            .map_err(|e| e.to_string())?;
-        let mut manifest: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
+        false
+    };
+
+    if let Some(hooks) = raw.get_mut("hooks").and_then(Value::as_mapping_mut) {
+        for (hook_key, hook_step) in [
+            ("on_init", loaded.hooks.on_init.as_ref()),
+            ("on_success", loaded.hooks.on_success.as_ref()),
+            ("on_failure", loaded.hooks.on_failure.as_ref()),
+            ("on_exit", loaded.hooks.on_exit.as_ref()),
+        ] {
+            if let Some(hook_step) = hook_step {
+                let sql = crate::preview_connections::step_sql_text(dir, hook_step);
+                if crate::preview_connections::server_reached(
+                    loaded,
+                    &reading,
+                    hook_step,
+                    sql.as_deref(),
+                )
+                .is_some()
+                    || crate::preview_connections::hook_written_to(
+                        loaded,
+                        hook_step,
+                        sql.as_deref(),
+                    )
+                    .is_some()
+                    || writes_outside_copy(hook_step)
+                {
+                    hooks.remove(hook_key);
+                }
+            }
+        }
+    }
+
+    let kept_steps: BTreeSet<&str> = loaded
+        .steps
+        .iter()
+        .filter(|step| {
+            let needed = needs.needs(
+                &step.name,
+                crate::node_preview::file_written(dir, step).as_deref(),
+            );
+            if !needed {
+                return false;
+            }
+            let sql = crate::preview_connections::step_sql_text(dir, step);
+            let touches_server =
+                crate::preview_connections::server_reached(loaded, &reading, step, sql.as_deref())
+                    .is_some();
+            let writes_db =
+                crate::preview_connections::written_to(loaded, &reading, &step.name).is_some();
+            !touches_server && !writes_db && !writes_outside_copy(step)
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+
+    if let Some(steps) = raw.get_mut("steps").and_then(Value::as_sequence_mut) {
+        steps.retain(|step| kept_steps.contains(name_of(step)));
+    }
+    crate::preview_connections::without_servers(&mut raw);
+    let yaml = serde_yaml::to_string(&raw).map_err(|e| e.to_string())?;
+    arc::spec::Manifest::from_yaml_str(&yaml).map_err(|e| e.to_string())
+}
+
+impl Without {
+    /// The manifest of the Protocol in `dir` without its writing or server
+    /// connections, or `None` when no step or hook writes a file or database,
+    /// no server connection or writable local connection is declared, or when
+    /// arc would refuse to load it. In `a_copy`, a file write that stays inside
+    /// the folder is not left out; server connections and database writes are
+    /// always left out.
+    fn of(dir: &Path, a_copy: bool) -> Result<Option<Self>, WithoutErr> {
+        let Ok(loaded) = arc::spec::Manifest::load(dir) else {
+            return Ok(None);
+        };
+        let text =
+            std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).map_err(|e| {
+                WithoutErr::Transient {
+                    why: e.to_string(),
+                    writes_a_file: false,
+                }
+            })?;
+        let mut manifest: Value =
+            serde_yaml::from_str(&text).map_err(|e| WithoutErr::Transient {
+                why: e.to_string(),
+                writes_a_file: false,
+            })?;
         let mut left_out = BTreeSet::new();
         let mut files = Vec::new();
         // The steps that write a file and also do more.
@@ -326,11 +543,74 @@ impl Without {
         // Where the statements left out write, when that is known.
         let mut unwritten = Vec::new();
         let mut writes_a_file = false;
+        let mut hook_stripped = false;
+
+        let has_server = crate::preview_connections::has_server_connection(&loaded);
+        let has_writable_local = crate::preview_connections::has_writable_local_connection(&loaded);
+        let has_db_write_op = loaded.steps.iter().any(|s| {
+            s.op.as_deref()
+                .is_some_and(|op| crate::preview_connections::op_name(op) == "database_write")
+        });
+        let has_connections =
+            !loaded.connections.is_empty() || has_server || has_writable_local || has_db_write_op;
+
+        let mut cached_reading: Option<arc::spec::ProtocolReading> = None;
+        let mut conn_left_out = BTreeSet::new();
+        let mut conn_hooks_out = BTreeSet::new();
+        if has_connections {
+            let protocol = reading_of(dir).map_err(|why| WithoutErr::Transient {
+                why,
+                writes_a_file: false,
+            })?;
+            let hook_entries: [(&str, Option<&arc::spec::Step>); 4] = [
+                ("on_init", loaded.hooks.on_init.as_ref()),
+                ("on_success", loaded.hooks.on_success.as_ref()),
+                ("on_failure", loaded.hooks.on_failure.as_ref()),
+                ("on_exit", loaded.hooks.on_exit.as_ref()),
+            ];
+            for (hook_key, hook_step) in hook_entries {
+                if let Some(hook_step) = hook_step {
+                    let sql = crate::preview_connections::step_sql_text(dir, hook_step);
+                    if crate::preview_connections::server_reached(
+                        &loaded,
+                        &protocol,
+                        hook_step,
+                        sql.as_deref(),
+                    )
+                    .is_some()
+                        || crate::preview_connections::hook_written_to(
+                            &loaded,
+                            hook_step,
+                            sql.as_deref(),
+                        )
+                        .is_some()
+                    {
+                        conn_hooks_out.insert(hook_key);
+                    }
+                }
+            }
+            for step in &loaded.steps {
+                let sql = crate::preview_connections::step_sql_text(dir, step);
+                if crate::preview_connections::server_reached(
+                    &loaded,
+                    &protocol,
+                    step,
+                    sql.as_deref(),
+                )
+                .is_some()
+                    || crate::preview_connections::written_to(&loaded, &protocol, &step.name)
+                        .is_some()
+                {
+                    conn_left_out.insert(step.name.clone());
+                }
+            }
+            cached_reading = Some(protocol);
+        }
 
         let stays = |to: &str| a_copy && crate::node_preview::writes_inside(to);
 
         // The step `step` without its writing; whether any of it is left.
-        let mut strip = |step: &mut Value| -> Result<bool, String> {
+        let mut strip = |step: &mut Value| -> Result<bool, WithoutErr> {
             let op = step.get("op").and_then(Value::as_str);
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
@@ -353,7 +633,10 @@ impl Without {
             let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
                 return Ok(true);
             };
-            let found = file_writes(&sql).ok_or_else(|| format!("{rel} could not be read"));
+            let found = file_writes(&sql).ok_or_else(|| WithoutErr::Structural {
+                why: format!("{rel} could not be read"),
+                writes_a_file: true,
+            });
             let mut found = match found {
                 Ok(found) => found,
                 // A file that says neither word writes none, whatever it is.
@@ -380,9 +663,15 @@ impl Without {
 
         if let Some(hooks) = manifest.get_mut("hooks").and_then(Value::as_mapping_mut) {
             for hook in HOOKS {
+                if conn_hooks_out.contains(hook) {
+                    hooks.remove(hook);
+                    hook_stripped = true;
+                    continue;
+                }
                 if let Some(step) = hooks.get_mut(hook) {
                     if !strip(step)? {
                         hooks.remove(hook);
+                        hook_stripped = true;
                     }
                 }
             }
@@ -390,10 +679,18 @@ impl Without {
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let mut kept = Vec::with_capacity(steps.len());
             for mut step in std::mem::take(steps) {
+                let step_name = name_of(&step).to_string();
+                if conn_left_out.contains(&step_name) {
+                    // Best-effort collection of any files this left-out step
+                    // would have written, so readers of those files wait too.
+                    let _ = strip(&mut step);
+                    left_out.insert(step_name);
+                    continue;
+                }
                 let sql = step.get("sql").cloned();
                 if strip(&mut step)? {
                     if step.get("sql") != sql.as_ref() {
-                        cut.insert(name_of(&step).to_string());
+                        cut.insert(step_name);
                         let whole = sql.as_ref().and_then(Value::as_str);
                         let whole =
                             whole.and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
@@ -403,12 +700,17 @@ impl Without {
                     }
                     kept.push(step);
                 } else {
-                    left_out.insert(name_of(&step).to_string());
+                    left_out.insert(step_name);
                 }
             }
             *steps = kept;
         }
-        if !writes_a_file {
+        if !writes_a_file
+            && !has_server
+            && !has_writable_local
+            && left_out.is_empty()
+            && !hook_stripped
+        {
             return Ok(None);
         }
 
@@ -416,7 +718,10 @@ impl Without {
         let (written, unwritten): (Vec<String>, Vec<String>) = unwritten
             .into_iter()
             .partition(|to| !to.contains("://") && dir.join(plain(to)).exists());
-        let db = arc::spec::protocol_db_path(dir).map_err(|e| e.to_string())?;
+        let db = arc::spec::protocol_db_path(dir).map_err(|e| WithoutErr::Transient {
+            why: e.to_string(),
+            writes_a_file,
+        })?;
         let sql_of = |step: &Value| -> String {
             let Some(rel) = ["sql", "check", "measure"]
                 .iter()
@@ -442,6 +747,49 @@ impl Without {
         };
         let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
+
+        // Steps downstream of a left-out server or database-write step run over
+        // already-landed tables when they exist in `db`, and wait otherwise.
+        if !conn_left_out.is_empty() {
+            let landed = if a_copy {
+                BTreeSet::new()
+            } else {
+                crate::preview_connections::landed_relations(&db)
+                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?
+            };
+            let protocol = match cached_reading.as_ref() {
+                Some(protocol) => protocol,
+                None => cached_reading.insert(
+                    reading_of(dir).map_err(|why| WithoutErr::Transient { why, writes_a_file })?,
+                ),
+            };
+            let mut conn_unmade = BTreeSet::new();
+            for step in &protocol.steps {
+                if step.kind == arc::spec::StepKind::Hook {
+                    continue;
+                }
+                let blocked = conn_left_out.contains(&step.name)
+                    || step
+                        .reads
+                        .iter()
+                        .chain(&step.changes)
+                        .any(|table| conn_unmade.contains(table));
+                if blocked {
+                    left_out.insert(step.name.clone());
+                    for table in &step.creates {
+                        if !crate::preview_connections::is_landed(&landed, table) {
+                            conn_unmade.insert(table.clone());
+                        }
+                    }
+                }
+            }
+            unmade.extend(conn_unmade);
+            cut.retain(|name| !left_out.contains(name));
+            if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
+                steps.retain(|step| !left_out.contains(name_of(step)));
+            }
+        }
+
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
             let reading = |files: &[String]| -> BTreeSet<String> {
                 steps
@@ -466,11 +814,19 @@ impl Without {
                 cut.clear();
             }
             if !(missing.is_empty() && there.is_empty() && cut.is_empty()) {
-                let ran = crate::own_files::recorded_steps(&db)?;
-                let protocol = reading_of(dir)?;
-                let held;
-                (held, unmade) = held_for_run(&protocol, missing, &there, &cut, &once, &ran);
+                let ran = crate::own_files::recorded_steps(&db)
+                    .map_err(|why| WithoutErr::Transient { why, writes_a_file })?;
+                let protocol = match cached_reading.as_ref() {
+                    Some(protocol) => protocol,
+                    None => cached_reading.insert(
+                        reading_of(dir)
+                            .map_err(|why| WithoutErr::Transient { why, writes_a_file })?,
+                    ),
+                };
+                let (held, file_unmade) =
+                    held_for_run(protocol, missing, &there, &cut, &once, &ran);
                 left_out.extend(held);
+                unmade.extend(file_unmade);
             }
             steps.retain(|step| !left_out.contains(name_of(step)));
         }
@@ -496,12 +852,18 @@ impl Without {
         {
             let op = step.get("op").and_then(Value::as_str).map(op_name);
             if op.is_some_and(|op| REFUSES_LINKS.contains(&op)) {
-                return Err(format!("{} does not run over links", name_of(step)));
+                return Err(WithoutErr::Structural {
+                    why: format!("{} does not run over links", name_of(step)),
+                    writes_a_file,
+                });
             }
             let mut read = vec![sql_of(step)];
             strings(step, &mut read);
             if read.iter().any(|text| text.contains("../")) {
-                return Err(format!("{} reads a path outside the folder", name_of(step)));
+                return Err(WithoutErr::Structural {
+                    why: format!("{} reads a path outside the folder", name_of(step)),
+                    writes_a_file,
+                });
             }
         }
         // arc stages an input in the folder it runs in, and refuses one that is
@@ -511,21 +873,31 @@ impl Without {
             .and_then(Value::as_mapping)
             .is_some_and(|inputs| !inputs.is_empty())
         {
-            return Err("it declares inputs".to_string());
+            return Err(WithoutErr::Structural {
+                why: "it declares inputs".to_string(),
+                writes_a_file,
+            });
         }
         // Neither is a preview's to make, and arc refuses each as a link.
         if let Some(manifest) = manifest.as_mapping_mut() {
             manifest.remove("outputs");
             manifest.remove("report");
         }
+        // A preview's manifest never holds a server connection, and every kept
+        // local connection is read-only.
+        crate::preview_connections::without_servers(&mut manifest);
 
         let db = std::path::absolute(&db).unwrap_or(db);
         manifest["db"] = db.to_string_lossy().into_owned().into();
         Ok(Some(Self {
-            manifest: serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?,
+            manifest: serde_yaml::to_string(&manifest).map_err(|e| WithoutErr::Transient {
+                why: e.to_string(),
+                writes_a_file,
+            })?,
             left_out,
             files,
             db,
+            writes_a_file,
         }))
     }
 
@@ -1168,7 +1540,10 @@ mod tests {
         );
         arc::spec::Manifest::load(dir.path()).expect("arc loads it");
         let held = Without::of(dir.path(), false).err();
-        assert_eq!(held.as_deref(), Some("child does not run over links"));
+        assert_eq!(
+            held.as_ref().map(WithoutErr::message),
+            Some("child does not run over links")
+        );
     }
 
     #[test]
