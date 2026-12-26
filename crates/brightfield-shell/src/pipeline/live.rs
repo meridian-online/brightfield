@@ -1613,6 +1613,7 @@ impl LiveDashboard {
     ) -> Result<Composed, String> {
         let prev_nav: HashMap<String, NavigationExtent> =
             self.coordinator.session().navigation_extents().clone();
+        let prev_view = self.view_extents.clone();
         let prev_selections: HashMap<String, Vec<(ComponentPath, Predicate)>> =
             self.coordinator.session().current_selections().clone();
         let prev_local = self.pan_zoom_local.clone();
@@ -1702,6 +1703,7 @@ impl LiveDashboard {
                 }
             }
             self.pan_zoom_local = prev_local;
+            self.view_extents = prev_view;
             self.coordinator.session_mut().set_sample(prev_sample);
             self.invalidate_mark_cache();
         }
@@ -2082,6 +2084,16 @@ impl LiveDashboard {
         presenting_rows_mark(&self.spec)
     }
 
+    /// Contributor path strings for all declared pan/zoom interactors in this
+    /// spec, so brush/click-only surfaces (`rows_narrowed`,
+    /// `chart_gesture_clauses`) can exclude pan/zoom viewport clauses.
+    fn pan_zoom_contributor_paths(&self) -> Vec<String> {
+        build_pan_zoom_bindings(&self.spec)
+            .into_iter()
+            .map(|b| b.contributor.0)
+            .collect()
+    }
+
     /// **Whether the rows read at [`Self::rows_mark`] are narrowed by a
     /// selection now**: that mark's `filterBy:` names a selection holding a
     /// clause ([`Self::selection_clauses`]). A selection that only highlights,
@@ -2092,9 +2104,14 @@ impl LiveDashboard {
         let Some((_, Some(by))) = self.rows_read() else {
             return false;
         };
-        // The grid's own clause is a filter the grid already shows, not a
-        // selection somebody made.
-        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
+        // The grid's own clause is a filter the grid already shows, and a
+        // pan/zoom viewport clause is cleared by Reset view rather than Clear
+        // selection.
+        let pz = self.pan_zoom_contributor_paths();
+        let mut skip: Vec<&str> = Vec::with_capacity(1 + pz.len());
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.extend(pz.iter().map(String::as_str));
+        self.clauses_apart_from(&skip)
             .iter()
             .any(|(name, _)| name == by)
     }
@@ -2154,14 +2171,17 @@ impl LiveDashboard {
     }
 
     /// The selection clauses held by gestures on charts alone: without the
-    /// grid's `where` and without the column explorer's condition
-    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]).
+    /// grid's `where`, without the column explorer's condition
+    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]), and without pan/zoom
+    /// viewport clauses (which are navigation state cleared by Reset view).
     #[must_use]
     pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(&[
-            crate::app::GRID_CONTRIBUTOR,
-            crate::explorer_filter::EXPLORER_CONTRIBUTOR,
-        ])
+        let pz = self.pan_zoom_contributor_paths();
+        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len());
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
+        skip.extend(pz.iter().map(String::as_str));
+        self.clauses_apart_from(&skip)
     }
 
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,

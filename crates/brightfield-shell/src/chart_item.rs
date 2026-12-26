@@ -1057,8 +1057,9 @@ impl ChartItem {
                             ))
                         });
                         if let Some(outcome) = outcome {
-                            doc.note_navigation(plot, &outcome);
-                            zoomed = true;
+                            if doc.note_navigation(plot, &outcome) {
+                                zoomed = true;
+                            }
                         }
                     }
                 }
@@ -2326,14 +2327,21 @@ impl Item<ChartDoc> for ChartItem {
         // went on filtering the picture, which is the one dismissal a readout
         // like this must not have.
         if let Some(text) = doc.selection_sql() {
+            let dismiss = if !doc.selection_active()
+                && doc
+                    .live_dashboard()
+                    .is_some_and(crate::pipeline::LiveDashboard::has_pan_zoom_selection)
+            {
+                Verb::new(RESET_EXTENT)
+            } else {
+                Verb::new("clear-selection")
+            };
             subject = subject.with_status(brightfield_workbench::subject::StatusEntry {
                 id: PREDICATE_READOUT,
                 side: brightfield_workbench::subject::StatusSide::Leading,
                 text,
                 tone: brightfield_workbench::subject::Tone::Neutral,
-                hide: brightfield_workbench::subject::HideAffordance::Verb(Verb::new(
-                    "clear-selection",
-                )),
+                hide: brightfield_workbench::subject::HideAffordance::Verb(dismiss),
             });
         }
         subject

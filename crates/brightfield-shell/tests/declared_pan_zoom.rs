@@ -526,3 +526,163 @@ hconcat:
     assert!(stage.held("xs").is_empty());
     assert_eq!(stage.rows(1), 10);
 }
+
+#[test]
+fn pan_zoom_and_toggle_on_one_plot_disambiguate_click_from_drag() {
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 2, b: 2 }
+    - { a: 5, b: 5 }
+    - { a: 8, b: 8 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 300
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b, r: 6 }
+      - { select: toggleX, as: $pick }
+      - { select: panZoomX, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t, filterBy: $pick }, x: a, y: b }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $xs }
+";
+    let mut stage = Stage::open(SPEC);
+    let p0_x0 = domain(&stage, 0, Channel::X);
+    let p2_x0 = domain(&stage, 2, Channel::X);
+
+    // Click within slop chooses the dot and does not pan.
+    let dot = stage.at(0, On::Number(5.0), On::Number(5.0));
+    stage.click(dot, PLAIN);
+    assert_eq!(stage.held("pick").len(), 1, "click toggled $pick");
+    assert_eq!(stage.rows(1), 1, "toggle filtered plot 1 to the chosen row");
+    assert!(stage.held("xs").is_empty(), "click must not pan");
+    assert!(close(domain(&stage, 0, Channel::X), p0_x0));
+    assert!(close(domain(&stage, 2, Channel::X), p2_x0));
+
+    // Drag past slop pans $xs and leaves $pick untouched.
+    let from = stage.at(0, On::Number(5.0), On::Number(5.0));
+    let to = stage.at(0, On::Number(8.0), On::Number(5.0));
+    stage.drag(from, to);
+    assert_eq!(stage.held("xs").len(), 1, "drag published $xs");
+    assert_eq!(stage.held("pick").len(), 1, "drag kept $pick intact");
+    assert_eq!(stage.rows(1), 1);
+    let p0_x1 = domain(&stage, 0, Channel::X);
+    assert!(!close(p0_x1, p0_x0));
+    assert!(close(domain(&stage, 2, Channel::X), p0_x1));
+}
+
+#[test]
+fn pan_zoom_with_unnamed_axis_updates_and_resets_locally() {
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 2, b: 2 }
+    - { a: 5, b: 5 }
+    - { a: 8, b: 8 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 320
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoom, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $xs }
+";
+    let mut stage = Stage::open(SPEC);
+    let p0_x0 = domain(&stage, 0, Channel::X);
+    let p0_y0 = domain(&stage, 0, Channel::Y);
+    let p1_x0 = domain(&stage, 1, Channel::X);
+    let p1_y0 = domain(&stage, 1, Channel::Y);
+
+    let from = stage.at(0, On::Number(5.0), On::Number(5.0));
+    let to = stage.at(0, On::Number(7.0), On::Number(7.0));
+    stage.drag(from, to);
+
+    let p0_x1 = domain(&stage, 0, Channel::X);
+    let p0_y1 = domain(&stage, 0, Channel::Y);
+    assert!(!close(p0_x1, p0_x0), "named x moved");
+    assert!(!close(p0_y1, p0_y0), "unnamed local y moved");
+    assert_eq!(stage.held("xs").len(), 1);
+    assert!(
+        close(domain(&stage, 1, Channel::X), p0_x1),
+        "plot 1 x followed $xs"
+    );
+    assert!(
+        close(domain(&stage, 1, Channel::Y), p1_y0),
+        "plot 1 y stayed at baseline"
+    );
+
+    // Reset view clears both the published $xs and the unnamed local y extent.
+    assert!(stage.app.chart_doc_mut().reset_navigation());
+    assert!(stage.held("xs").is_empty());
+    assert!(close(domain(&stage, 0, Channel::X), p0_x0));
+    assert!(close(domain(&stage, 0, Channel::Y), p0_y0));
+    assert!(close(domain(&stage, 1, Channel::X), p1_x0));
+    assert!(close(domain(&stage, 1, Channel::Y), p1_y0));
+}
+
+#[test]
+fn pan_zoom_clauses_stay_out_of_keep_as_filter_and_route_readout_dismiss_to_reset() {
+    use brightfield_shell::chart_item::{ChartItem, PREDICATE_READOUT};
+    use brightfield_shell::navigation::verb::RESET_EXTENT;
+    use brightfield_workbench::subject::HideAffordance;
+    use brightfield_workbench::{Item, Verb};
+
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 2, b: 2 }
+    - { a: 5, b: 5 }
+    - { a: 8, b: 8 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 320
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t, filterBy: $xs }, x: a, y: b }
+";
+    let mut stage = Stage::open(SPEC);
+    let from = stage.at(0, On::Number(5.0), On::Number(5.0));
+    let to = stage.at(0, On::Number(7.0), On::Number(5.0));
+    stage.drag(from, to);
+
+    let doc = stage.app.chart_doc();
+    assert!(
+        doc.brush_filter_sql().is_none(),
+        "pan/zoom clause must not leak into Keep as filter"
+    );
+    assert!(
+        !doc.live_dashboard().expect("live").rows_narrowed(),
+        "pan/zoom-only clause must not trigger grid Clear selection"
+    );
+    let subject = ChartItem::new().subject(doc);
+    let entry = subject
+        .status
+        .iter()
+        .find(|e| e.id == PREDICATE_READOUT)
+        .expect("predicate readout shown");
+    assert_eq!(
+        entry.hide,
+        HideAffordance::Verb(Verb::new(RESET_EXTENT)),
+        "pan/zoom-only readout dismiss must route to reset-extent"
+    );
+}
