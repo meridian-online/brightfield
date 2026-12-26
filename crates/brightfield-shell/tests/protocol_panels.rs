@@ -790,7 +790,7 @@ vconcat:
     )
     .unwrap();
 
-    // Unbound `$data` keeps reporting `$data` missing.
+    // Unbound `$data` keeps reporting `$data` missing, including when an input exists without `params.data`.
     std::fs::write(
         fixture.dir.join("panels/param_unbound.yaml"),
         "\
@@ -802,10 +802,68 @@ plot:
 ",
     )
     .unwrap();
+    std::fs::write(
+        fixture.dir.join("panels/param_input_only.yaml"),
+        "\
+vconcat:
+  - input: menu
+    as: $data
+    value: co2_per_capita_change
+    options: [co2_per_capita_change, co2_change_alt]
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+",
+    )
+    .unwrap();
+
+    // Missing column on a param-backed table reports `MissingColumn`, not a draw-time failure.
+    std::fs::write(
+        fixture.dir.join("panels/param_missing_col.yaml"),
+        "\
+params:
+  data: co2_per_capita_change
+plot:
+  - mark: barX
+    data: { from: $data }
+    x: change_percent
+    y: country
+    stroke: \"var(--plot-background)\"
+",
+    )
+    .unwrap();
+
+    // Derived menu backed by an inline choices table supplies the second Protocol table too.
+    std::fs::write(
+        fixture.dir.join("panels/param_derived_menu.yaml"),
+        "\
+data:
+  choices:
+    - { tbl: co2_per_capita_change }
+    - { tbl: co2_change_alt }
+params:
+  data: co2_per_capita_change
+vconcat:
+  - input: menu
+    as: { selection: data }
+    from: choices
+    column: tbl
+  - plot:
+      - mark: barX
+        data: { from: $data }
+        x: change_pct
+        y: country
+        fill: grouping
+",
+    )
+    .unwrap();
 
     let panels = loaded(&fixture.dir);
     assert_draws(&panels, "panels/param_switch.yaml");
     assert_draws(&panels, "panels/param_inline.yaml");
+    assert_draws(&panels, "panels/param_derived_menu.yaml");
 
     let snapshot: Vec<String> = std::fs::read_dir(panels.tables_dir())
         .unwrap()
@@ -843,6 +901,46 @@ plot:
             from: "$data".into(),
         }]
     );
+    assert_eq!(
+        problems(&panels, "panels/param_input_only.yaml"),
+        [PanelProblem::MissingTable {
+            from: "$data".into(),
+        }]
+    );
+    assert_eq!(
+        problems(&panels, "panels/param_missing_col.yaml"),
+        [PanelProblem::MissingColumn {
+            from: "co2_per_capita_change".into(),
+            column: "change_percent".into(),
+        }]
+    );
+
+    // Switching `$data` live on the derived-menu tile also works against `co2_change_alt`.
+    let derived_idx = panels
+        .tiles
+        .iter()
+        .position(|t| t.file == Path::new("panels/param_derived_menu.yaml"))
+        .expect("param_derived_menu tile");
+    let (mut derived_live, _) = panels.live_tile(derived_idx).expect("derived tile loads");
+    let derived_switched = derived_live
+        .apply(Interaction::SetParam {
+            name: "data".to_string(),
+            value: SpecValue::String("co2_change_alt".to_string()),
+        })
+        .expect("switching derived menu $data to co2_change_alt composes");
+    assert!(
+        derived_switched.mark_faults.is_empty(),
+        "{:?}",
+        derived_switched.mark_faults
+    );
+    let derived_rows: usize = derived_live
+        .coordinator()
+        .chart_rows(0)
+        .expect("derived switched rows")
+        .iter()
+        .map(|b| b.num_rows())
+        .sum();
+    assert_eq!(derived_rows, 3);
 
     // Switching `$data` live on the opened tile queries `co2_change_alt` without error.
     let idx = panels
@@ -941,8 +1039,14 @@ plot:
     )
     .err()
     .expect("missing resolved table must fail report chart check");
-    assert!(
-        report_err.iter().any(|line| line.contains("absent_table")),
-        "{report_err:?}"
+    assert_eq!(
+        report_err,
+        vec![format!(
+            "charts/param_missing.yaml: {}",
+            PanelProblem::MissingTable {
+                from: "absent_table".into(),
+            }
+            .message()
+        )]
     );
 }

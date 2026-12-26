@@ -645,7 +645,7 @@ pub(crate) fn load_in(
                 "Could not create a folder for the charts' tables: {e}"
             ))
         })?;
-    let (checked, skipped) = {
+    let (checked, skipped, db_columns) = {
         let _db_read = DbReadGuard::enter(dir);
         if cancel.is_cancelled() {
             return Err(cancelled_error());
@@ -660,6 +660,24 @@ pub(crate) fn load_in(
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
+        let has_param_table_finding = checked.iter().any(|(file, findings)| {
+            file.starts_with(PANELS_DIR)
+                && findings.iter().any(|finding| {
+                    matches!(
+                        finding,
+                        ChartFinding::MissingTable { from }
+                            if brightfield_spec::ast::table_param(from).is_some()
+                    )
+                })
+        });
+        let db_columns = if has_param_table_finding {
+            database_table_columns(&db)?
+        } else {
+            BTreeMap::new()
+        };
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let skipped = snapshot_tables_cancellable(
             &db,
             &wanted,
@@ -668,7 +686,7 @@ pub(crate) fn load_in(
             SnapshotColumns::All,
             cancel,
         )?;
-        (checked, skipped)
+        (checked, skipped, db_columns)
     };
     if cancel.is_cancelled() {
         return Err(cancelled_error());
@@ -685,10 +703,12 @@ pub(crate) fn load_in(
         }
         let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
         let parsed_yaml = serde_yaml::from_str::<Value>(&source).ok();
-        let findings = resolve_param_table_findings(findings, parsed_yaml.as_ref(), |table| {
-            let lowered = table.to_lowercase();
-            tables.path().join(parquet_name(&lowered)).is_file() || skipped.contains_key(&lowered)
-        });
+        let findings = resolve_param_table_findings(
+            findings,
+            parsed_yaml.as_ref(),
+            parsed_yaml.as_ref(),
+            |table| find_table_columns(&db_columns, table),
+        );
         let title = parsed_yaml
             .as_ref()
             .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
@@ -1063,7 +1083,7 @@ fn chart_problems(
     db: &Path,
     rel_path: &Path,
     rel_str: &str,
-    panel_source: &str,
+    context_source: &str,
     counts: impl Fn(&ChartFinding) -> bool,
 ) -> Vec<String> {
     let findings = match arc::spec::check_chart(dir, rel_path) {
@@ -1075,8 +1095,8 @@ fn chart_problems(
             )];
         }
     };
-    let parsed = serde_yaml::from_str::<Value>(panel_source).ok();
-    let needs_db_lookup = parsed.as_ref().is_some_and(|panel| {
+    let context_panel = serde_yaml::from_str::<Value>(context_source).ok();
+    let needs_db_lookup = context_panel.as_ref().is_some_and(|panel| {
         let inline = inline_tables(panel);
         findings.iter().any(|finding| match finding {
             ChartFinding::MissingTable { from } => brightfield_spec::ast::table_param(from)
@@ -1088,17 +1108,23 @@ fn chart_problems(
             _ => false,
         })
     });
-    let present = if needs_db_lookup {
-        match database_table_names(db) {
-            Ok(present) => present,
+    let db_columns = if needs_db_lookup {
+        match database_table_columns(db) {
+            Ok(columns) => columns,
             Err(problem) => return vec![format!("{rel_str}: {}", problem.message())],
         }
     } else {
-        Vec::new()
+        BTreeMap::new()
     };
-    resolve_param_table_findings(findings, parsed.as_ref(), |table| {
-        find_table(&present, table).is_some()
-    })
+    let own_panel = std::fs::read_to_string(dir.join(rel_path))
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Value>(&text).ok());
+    resolve_param_table_findings(
+        findings,
+        own_panel.as_ref().or(context_panel.as_ref()),
+        context_panel.as_ref(),
+        |table| find_table_columns(&db_columns, table),
+    )
     .into_iter()
     .filter(|finding| counts(finding))
     .map(|finding| {
@@ -1715,39 +1741,121 @@ fn inline_tables(panel: &Value) -> BTreeSet<&str> {
         .unwrap_or_default()
 }
 
+/// The Mosaic mark channel keys whose bare-string values name columns,
+/// matching `arc::spec::check_charts`.
+const MARK_CHANNEL_KEYS: [&str; 28] = [
+    "fill",
+    "fillOpacity",
+    "fontSize",
+    "fx",
+    "fy",
+    "geometry",
+    "height",
+    "href",
+    "length",
+    "opacity",
+    "path",
+    "r",
+    "rotate",
+    "src",
+    "stroke",
+    "strokeOpacity",
+    "strokeWidth",
+    "text",
+    "title",
+    "weight",
+    "width",
+    "x",
+    "x1",
+    "x2",
+    "y",
+    "y1",
+    "y2",
+    "z",
+];
+
+/// Channel keys where a bare string may be a CSS colour literal rather than a
+/// column name.
+const COLOUR_CHANNEL_KEYS: [&str; 2] = ["fill", "stroke"];
+
+/// Bare-string column references on `mark`, excluding `$param` refs and CSS
+/// colour literals on `fill`/`stroke`.
+fn mark_channel_columns(mark: &Value) -> Vec<String> {
+    MARK_CHANNEL_KEYS
+        .iter()
+        .filter_map(|key| {
+            let value = mark.get(*key)?.as_str()?;
+            let literal = value.starts_with('$')
+                || (COLOUR_CHANNEL_KEYS.contains(key)
+                    && brightfield_spec::vocab::is_colour_literal(value));
+            (!literal).then(|| value.to_string())
+        })
+        .collect()
+}
+
 /// Filter `arc::spec::check_charts` / `check_chart` findings for CSS variable
 /// colours and marks whose `from:` names a parameter (`data: { from: $param }`).
 ///
 /// `arc`'s chart check reads `$param` as a literal table name and reports it
-/// missing. When `panel` binds that parameter (in `params:` or via an input
-/// widget targeting `$param`) to one or more tables, replace the `$param`
-/// finding with a `MissingTable` for each resolved non-inline table not present
-/// in the Protocol's database (`exists_in_db`), leaving inline tables and
-/// present database tables clean. When `panel` binds the parameter to no table,
-/// keep the `$param` finding as written.
-fn resolve_param_table_findings(
+/// missing. When `context_panel` declares an initial table for `param` in
+/// `params:`, replace the `$param` finding with `MissingTable` for resolved
+/// non-inline database tables absent from the database, and `MissingColumn` for
+/// bare-string channel columns of `own_panel`'s marks reading `from` that a
+/// resolved database table lacks. When `params:` declares no starting table for
+/// `param`, keep the `$param` finding as written.
+fn resolve_param_table_findings<'a>(
     findings: Vec<ChartFinding>,
-    panel: Option<&Value>,
-    exists_in_db: impl Fn(&str) -> bool,
+    own_panel: Option<&Value>,
+    context_panel: Option<&Value>,
+    table_columns: impl Fn(&str) -> Option<&'a BTreeSet<String>>,
 ) -> Vec<ChartFinding> {
-    let inline = panel.map(inline_tables).unwrap_or_default();
+    let inline = context_panel.map(inline_tables).unwrap_or_default();
+    let mut own_marks = Vec::new();
+    if let Some(panel) = own_panel {
+        collect_marks(panel, &mut own_marks);
+    }
     let mut out = Vec::with_capacity(findings.len());
     for finding in findings {
         if is_css_variable_colour(&finding) {
             continue;
         }
-        if let (Some(panel), ChartFinding::MissingTable { from }) = (panel, &finding) {
+        if let (Some(context), ChartFinding::MissingTable { from }) = (context_panel, &finding) {
             if let Some(param) = brightfield_spec::ast::table_param(from) {
-                let candidates = param_table_values(panel, param);
+                let candidates = param_table_values(context, param);
                 if !candidates.is_empty() {
+                    let channels: Vec<String> = own_marks
+                        .iter()
+                        .filter(|mark| {
+                            mark.get("data")
+                                .and_then(|d| d.get("from"))
+                                .and_then(Value::as_str)
+                                == Some(from.as_str())
+                        })
+                        .flat_map(|mark| mark_channel_columns(mark))
+                        .collect();
                     for table in candidates {
-                        if !inline.contains(table.as_str())
-                            && table.matches('.').count() < 2
-                            && !exists_in_db(&table)
-                        {
-                            let replacement = ChartFinding::MissingTable { from: table };
-                            if !out.contains(&replacement) {
-                                out.push(replacement);
+                        if inline.contains(table.as_str()) || table.matches('.').count() >= 2 {
+                            continue;
+                        }
+                        match table_columns(&table) {
+                            None => {
+                                let replacement = ChartFinding::MissingTable { from: table };
+                                if !out.contains(&replacement) {
+                                    out.push(replacement);
+                                }
+                            }
+                            Some(columns) => {
+                                for column in &channels {
+                                    if !columns.contains(&column.to_lowercase()) {
+                                        let replacement = ChartFinding::MissingColumn {
+                                            from: table.clone(),
+                                            column: column.clone(),
+                                        };
+                                        if !out.contains(&replacement) {
+                                            out.push(replacement);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1762,18 +1870,21 @@ fn resolve_param_table_findings(
     out
 }
 
-/// The parameter name an input widget's `as:` targets (`$name` or
-/// `{ param: name }`).
+/// The parameter name an input widget's `as:` targets (`$name`,
+/// `{ param: name }`, or `{ selection: name }`).
 fn input_target_param(input: &Value) -> Option<&str> {
     match input.get("as")? {
         Value::String(s) => brightfield_spec::ast::table_param(s),
-        Value::Mapping(m) if m.len() == 1 => m.get("param").and_then(Value::as_str),
+        Value::Mapping(m) if m.len() == 1 => m
+            .get("param")
+            .or_else(|| m.get("selection"))
+            .and_then(Value::as_str),
         _ => None,
     }
 }
 
-/// Every input widget in `node` that writes a plain value (no `select:`): at
-/// the root or inside `hconcat`, `vconcat`, or `plot`.
+/// Input widgets in `node` that write a plain value (no `select:`): at the root
+/// or inside `hconcat`, `vconcat`, or `plot`.
 fn collect_inputs<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
     if node.get("input").is_some() && node.get("select").is_none() {
         into.push(node);
@@ -1790,24 +1901,63 @@ fn collect_inputs<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
     }
 }
 
-/// Every plain table name `param` resolves to in `panel`: the string declared
-/// under `params:`, plus every string `value` or `options` entry of an input
-/// widget whose `as:` targets `$param`.
+/// The initial table name `params:` declares for `param`, when it is a plain
+/// non-empty string (not a `$param` ref).
+fn declared_param_table(panel: &Value, param: &str) -> Option<String> {
+    let name = panel
+        .get("params")
+        .and_then(Value::as_mapping)?
+        .get(param)?
+        .as_str()?;
+    (!name.is_empty() && brightfield_spec::ast::table_param(name).is_none())
+        .then(|| name.to_string())
+}
+
+/// Distinct plain table names from an inline `data:` table backing a derived
+/// menu (`from:` + `column:`), ordered and capped at
+/// [`brightfield_model::menu_resolve::MENU_OPTIONS_CAP`].
+fn derived_inline_menu_tables(panel: &Value, source: &str, column: &str) -> Vec<String> {
+    let Some(entry) = panel
+        .get("data")
+        .and_then(Value::as_mapping)
+        .and_then(|data| data.get(source))
+    else {
+        return Vec::new();
+    };
+    let Some(rows) = entry
+        .as_sequence()
+        .or_else(|| entry.as_mapping()?.get("values")?.as_sequence())
+    else {
+        return Vec::new();
+    };
+    let distinct: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| row.as_mapping()?.get(column)?.as_str())
+        .filter(|name| !name.is_empty() && brightfield_spec::ast::table_param(name).is_none())
+        .map(str::to_string)
+        .collect();
+    distinct
+        .into_iter()
+        .take(brightfield_model::menu_resolve::MENU_OPTIONS_CAP)
+        .collect()
+}
+
+/// The plain table names `param` resolves to in `panel`: the starting table
+/// declared under `params:`, plus string tables an input widget targeting
+/// `$param` can switch to (from literal `options:`, `value:`, or an inline
+/// derived menu's `from:` + `column:`). Empty when `params:` declares no
+/// starting table for `param`.
 fn param_table_values(panel: &Value, param: &str) -> BTreeSet<String> {
+    let Some(initial) = declared_param_table(panel, param) else {
+        return BTreeSet::new();
+    };
     let mut out = BTreeSet::new();
+    out.insert(initial);
     let mut push_name = |name: &str| {
         if !name.is_empty() && brightfield_spec::ast::table_param(name).is_none() {
             out.insert(name.to_string());
         }
     };
-    if let Some(name) = panel
-        .get("params")
-        .and_then(Value::as_mapping)
-        .and_then(|m| m.get(param))
-        .and_then(Value::as_str)
-    {
-        push_name(name);
-    }
     let mut inputs = Vec::new();
     collect_inputs(panel, &mut inputs);
     for input in inputs {
@@ -1817,13 +1967,26 @@ fn param_table_values(panel: &Value, param: &str) -> BTreeSet<String> {
         if let Some(value) = input.get("value").and_then(Value::as_str) {
             push_name(value);
         }
-        if let Some(options) = input.get("options").and_then(Value::as_sequence) {
+        let literal_options = input
+            .get("options")
+            .and_then(Value::as_sequence)
+            .filter(|items| !items.is_empty());
+        if let Some(options) = literal_options {
             for option in options {
                 let value = option
                     .as_str()
                     .or_else(|| option.as_mapping()?.get("value")?.as_str());
                 if let Some(name) = value {
                     push_name(name);
+                }
+            }
+        } else if input.get("input").and_then(Value::as_str) == Some("menu") {
+            if let (Some(source), Some(column)) = (
+                input.get("from").and_then(Value::as_str),
+                input.get("column").and_then(Value::as_str),
+            ) {
+                for name in derived_inline_menu_tables(panel, source, column) {
+                    push_name(&name);
                 }
             }
         }
@@ -1833,10 +1996,10 @@ fn param_table_values(panel: &Value, param: &str) -> BTreeSet<String> {
 
 /// The tables `panel`'s marks read that its own `data:` does not define.
 ///
-/// A mark written `data: { from: $param }` resolves to the table `params:`
-/// names for `param` and every table an input widget targeting `$param` can
-/// switch to, leaving `$param` itself out so no `$param` entry is added to
-/// `data:`.
+/// A mark written `data: { from: $param }` resolves to the starting table
+/// `params:` declares for `param` and the tables an input widget targeting
+/// `$param` can switch to, omitting `$param` itself so no `$param` entry is
+/// added to `data:`.
 fn marked_tables(panel: &Value) -> BTreeSet<String> {
     let inline = inline_tables(panel);
     let mut marks = Vec::new();
@@ -2351,9 +2514,33 @@ fn find_table<'a>(present: &'a [(String, String)], name: &str) -> Option<&'a (St
     }
 }
 
-/// Every `(table_schema, table_name)` in the database at `db`, read through an
-/// in-memory attach/detach so the file is never held open.
-fn database_table_names(db: &Path) -> Result<Vec<(String, String)>, OpenProblem> {
+/// Look up the lower-cased column set of `name` in `tables` (keyed by
+/// lower-cased `(schema, table)`), using the same schema precedence as
+/// [`find_table`] and `arc`'s chart check.
+fn find_table_columns<'a>(
+    tables: &'a BTreeMap<(String, String), BTreeSet<String>>,
+    name: &str,
+) -> Option<&'a BTreeSet<String>> {
+    let lowered = name.to_lowercase();
+    match lowered.split_once('.') {
+        Some((schema, table)) => tables.get(&(schema.to_string(), table.to_string())),
+        None => tables
+            .get(&("main".to_string(), lowered.clone()))
+            .or_else(|| {
+                tables
+                    .iter()
+                    .find(|((_, t), _)| *t == lowered)
+                    .map(|(_, cols)| cols)
+            }),
+    }
+}
+
+/// Lower-cased `(table_schema, table_name) -> {column_name}` for tables in the
+/// database at `db`, read through an in-memory attach/detach so the file is
+/// released immediately.
+fn database_table_columns(
+    db: &Path,
+) -> Result<BTreeMap<(String, String), BTreeSet<String>>, OpenProblem> {
     let failed = |what: &str, e: duckdb::Error| {
         OpenProblem::Arc(format!(
             "Could not read the Protocol's database {}: {what}: {e}",
@@ -2368,25 +2555,39 @@ fn database_table_names(db: &Path) -> Result<Vec<(String, String)>, OpenProblem>
         quote(ATTACHED)
     ))
     .map_err(|e| database_problem(db, &e.to_string()))?;
-    let present = {
+    let columns = {
         let mut stmt = conn
             .prepare(
-                "SELECT table_schema, table_name FROM information_schema.tables \
-                 WHERE table_catalog = ? ORDER BY table_schema, table_name",
+                "SELECT table_schema, table_name, column_name \
+                 FROM information_schema.columns \
+                 WHERE table_catalog = ? \
+                 ORDER BY table_schema, table_name",
             )
             .map_err(|e| failed("listing its tables", e))?;
         let rows = stmt
-            .query_map([ATTACHED], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([ATTACHED], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(|e| failed("listing its tables", e))?;
-        rows.collect::<Result<Vec<(String, String)>, _>>()
-            .map_err(|e| failed("listing its tables", e))
+        let mut map: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+        for row in rows {
+            let (schema, table, column) = row.map_err(|e| failed("listing its tables", e))?;
+            map.entry((schema.to_lowercase(), table.to_lowercase()))
+                .or_default()
+                .insert(column.to_lowercase());
+        }
+        Ok::<_, OpenProblem>(map)
     };
     let detached = conn
         .execute_batch(&format!("DETACH {}", quote(ATTACHED)))
         .map_err(|e| failed("detaching it", e));
-    let present = present?;
+    let columns = columns?;
     detached?;
-    Ok(present)
+    Ok(columns)
 }
 
 /// Copy each wanted table the attached database holds into the in-memory one,
@@ -2614,10 +2815,33 @@ vconcat:
 ";
         assert_eq!(protocol_tables(switched), ["orders", "returns"]);
 
-        let plain_options = "\
+        // All three `as:` target spellings (`$data`, `{ param: data }`, `{ selection: data }`)
+        // discover the same switchable tables when `params.data` declares a starting table.
+        for target in ["$data", "{ param: data }", "{ selection: data }"] {
+            let panel = format!(
+                "\
+params:
+  data: alpha
 vconcat:
   - input: menu
-    as: { param: data }
+    as: {target}
+    options: [alpha, beta]
+  - plot:
+      - mark: dot
+        data: {{ from: $data }}
+        x: a
+        y: b
+"
+            );
+            assert_eq!(protocol_tables(&panel), ["alpha", "beta"], "{target}");
+        }
+
+        // Without `params.data`, an input-only panel has no initial table binding, so
+        // table discovery leaves it empty rather than hiding the missing starting param.
+        let input_only = "\
+vconcat:
+  - input: menu
+    as: $data
     value: alpha
     options: [alpha, beta]
   - plot:
@@ -2626,7 +2850,29 @@ vconcat:
         x: a
         y: b
 ";
-        assert_eq!(protocol_tables(plain_options), ["alpha", "beta"]);
+        assert!(protocol_tables(input_only).is_empty());
+
+        // A derived menu backed by an inline table discovers its distinct string options
+        // up to MENU_OPTIONS_CAP, while keeping the inline choices table itself inline.
+        let derived_inline = "\
+data:
+  choices:
+    - { tbl: orders }
+    - { tbl: returns }
+params:
+  data: orders
+vconcat:
+  - input: menu
+    as: $data
+    from: choices
+    column: tbl
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(derived_inline), ["orders", "returns"]);
 
         // An inline table named by the param stays inline; only database tables are listed.
         let mixed = "\
