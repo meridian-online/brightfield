@@ -333,6 +333,7 @@ fn each_built_operation_is_filed_under_its_stage() {
             "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
             | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
             | "read-html-table" => Stage::Connect,
+            "write-xlsx" | "write-xml" | "write-html-table" => Stage::Publish,
             "join-tables"
             | "append-rows"
             | "join-positional"
@@ -574,6 +575,10 @@ fn every_place_names_an_operation_by_its_title() {
         let title = expected_title(ui.long_name);
         let start = ui.starts.first().copied().unwrap_or(Start::Cell);
         start_when_described(&mut win, ui, start, Some("house_age"));
+        if win.app.open_overlay() == Some("destination") {
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
         if win.app.spine_pick().is_some() {
             // Wait for the second table's columns, then take it to open the form.
             for _ in 0..200 {

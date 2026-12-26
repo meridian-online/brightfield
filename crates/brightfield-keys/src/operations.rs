@@ -1058,7 +1058,7 @@ fn read_html_table() -> VerbEntry {
 }
 
 // ---- write-xlsx ----
-const WRITE_XLSX_BUILT: bool = false;
+const WRITE_XLSX_BUILT: bool = true;
 fn write_xlsx() -> VerbEntry {
     unbound_entry(
         "write-xlsx",
@@ -1069,7 +1069,7 @@ fn write_xlsx() -> VerbEntry {
 }
 
 // ---- write-xml ----
-const WRITE_XML_BUILT: bool = false;
+const WRITE_XML_BUILT: bool = true;
 fn write_xml() -> VerbEntry {
     unbound_entry(
         "write-xml",
@@ -1080,7 +1080,7 @@ fn write_xml() -> VerbEntry {
 }
 
 // ---- write-html-table ----
-const WRITE_HTML_TABLE_BUILT: bool = false;
+const WRITE_HTML_TABLE_BUILT: bool = true;
 fn write_html_table() -> VerbEntry {
     unbound_entry(
         "write-html-table",

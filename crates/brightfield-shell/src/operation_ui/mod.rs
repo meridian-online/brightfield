@@ -105,6 +105,9 @@ pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
 pub mod window_column;
+pub mod write_html_table;
+pub mod write_xlsx;
+pub mod write_xml;
 
 pub use reads::DraftAnswer;
 
@@ -658,9 +661,9 @@ pub const OPERATIONS: [(&str, Slot); 75] = [
     ("read-google-sheet", read_google_sheet::ui),
     ("read-xml", read_xml::ui),
     ("read-html-table", read_html_table::ui),
-    ("write-xlsx", unbuilt),
-    ("write-xml", unbuilt),
-    ("write-html-table", unbuilt),
+    ("write-xlsx", write_xlsx::ui),
+    ("write-xml", write_xml::ui),
+    ("write-html-table", write_html_table::ui),
     ("write-feed", unbuilt),
     ("write-map", unbuilt),
 ];
