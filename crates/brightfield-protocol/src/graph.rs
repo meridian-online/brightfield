@@ -1080,7 +1080,10 @@ fn decode_step_from_reading(
             if let Some(model) = sql_model {
                 let prefix = format!("could not read {model}: ");
                 if let Some(warning) = warnings.iter().find(|w| w.starts_with(&prefix)) {
-                    let tagged = if warning.contains("Permission denied") {
+                    let rest = &warning[prefix.len()..];
+                    let tagged = if tagged(rest).is_some() {
+                        rest.to_string()
+                    } else if warning.contains("Permission denied") {
                         format!("unreadable: {warning}")
                     } else if warning.contains("No such file") {
                         format!("absent: {warning}")
@@ -1499,7 +1502,8 @@ pub fn build_graph(
 }
 
 /// Build the typed asset graph from a parsed manifest and arc's own reading of
-/// the Protocol ([`arc::spec::read_protocol`]).
+/// the Protocol ([`arc::spec::read_protocol`]), without applying hand-written
+/// [`crate::marks::step_marks`] badges onto node issues.
 ///
 /// Each SQL statement is wired from arc's per-statement reads, creates and
 /// changes rather than re-parsed locally. A statement with `read_by == "nothing"`
@@ -1508,7 +1512,7 @@ pub fn build_graph(
 /// asset and records a change edge through the step on that same asset without
 /// creating a second node.
 #[must_use]
-pub fn build_graph_from_reading(
+pub fn build_graph_from_reading_unmarked(
     manifest: &Manifest,
     reading: &arc::spec::ProtocolReading,
 ) -> AssetGraph {
@@ -1538,7 +1542,18 @@ pub fn build_graph_from_reading(
             )
         })
         .collect();
-    let mut graph = build_graph_from_irs(proto, irs);
+    build_graph_from_irs(proto, irs)
+}
+
+/// Build the typed asset graph from a parsed manifest and arc's own reading of
+/// the Protocol ([`arc::spec::read_protocol`]), badging each node with the
+/// hand-written standard marks computed by [`crate::marks::step_marks`].
+#[must_use]
+pub fn build_graph_from_reading(
+    manifest: &Manifest,
+    reading: &arc::spec::ProtocolReading,
+) -> AssetGraph {
+    let mut graph = build_graph_from_reading_unmarked(manifest, reading);
     badge_marks(&mut graph, &crate::marks::step_marks(reading));
     graph
 }

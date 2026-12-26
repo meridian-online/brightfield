@@ -81,8 +81,8 @@ pub use filter::{
     LineageDirection,
 };
 pub use graph::{
-    build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
-    Edge, Seam, SeamKind,
+    build_graph_from_reading, build_graph_from_reading_unmarked, degrades, AssetGraph, AssetKind,
+    AssetNode, Degradation, Degrade, Edge, Seam, SeamKind,
 };
 pub use layout::{layout, Flow, Layout, LayoutConfig};
 pub use manifest::{

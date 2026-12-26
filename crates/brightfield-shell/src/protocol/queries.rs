@@ -2119,7 +2119,8 @@ COPY orders TO 'exports/orders.csv' (HEADER);
         let manifest = parse_manifest_str(yaml).expect("manifest parses");
         let sources = BTreeMap::from([("build_and_export".to_owned(), Ok(sql.to_owned()))]);
         let build = |run_is_preview: bool, with_file_asset: bool| {
-            let mut inputs = crate::protocol::load_manifest(&manifest, &sources);
+            let mut inputs = crate::protocol::load_manifest(&manifest, &sources)
+                .expect("load manifest through arc");
             inputs
                 .statuses
                 .insert("build_and_export".to_owned(), SeamStatus::Ok);

@@ -530,8 +530,15 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let reading = read_protocol_from_path(spec_path, &text, dir)?;
+    let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
-    let mut inputs = inputs_from(&manifest, &sources);
+    let mut inputs = inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &manifest_sql(&sources),
+        None,
+    );
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
         .map(|steps| steps.into_iter().collect())
@@ -809,10 +816,7 @@ pub fn load_protocol_str(text: &str, models: &[(&str, &str)]) -> Result<Protocol
     }
     let manifest = brightfield_protocol::parse_manifest_str(text)
         .map_err(|e| format!("protocol parse error: {e}"))?;
-    Ok(load_manifest(
-        &manifest,
-        &embedded_sources(&manifest, models)?,
-    ))
+    load_manifest(&manifest, &embedded_sources(&manifest, models)?)
 }
 
 /// The models of `manifest`'s `sql:` steps, each looked up in `models` by the
@@ -859,15 +863,55 @@ pub(crate) fn embedded_sources(
 }
 
 /// Load a manifest already parsed, with each `sql:` step's model text keyed by
-/// the step's name: the load [`load_protocol_str`] and
-/// [`load_protocol_offline`] end in, for a caller that has added steps to the
-/// manifest no text spells.
-#[must_use]
+/// the step's name: the load [`load_protocol_str`] ends in, reading the graph
+/// through arc's own SQL reader (`arc::spec::read_protocol`).
+///
+/// # Errors
+///
+/// Arc's refusal text if `arc::spec::read_protocol` refuses the staged manifest,
+/// or an I/O error if the temporary staging folder cannot be created.
 pub(crate) fn load_manifest(
     manifest: &brightfield_protocol::Manifest,
     sources: &BTreeMap<StepId, Result<String, String>>,
-) -> ProtocolInputs {
+) -> Result<ProtocolInputs, String> {
     inputs_from(manifest, sources)
+}
+
+/// [`load_manifest`], with `typed`, the steps kept in the window and not yet
+/// recorded, overlaid onto arc's reading after the base manifest's steps (as
+/// [`load_protocol_through_arc_with_typed`] does on the hand-written route).
+///
+/// # Errors
+///
+/// As [`load_manifest`], or if a kept step cannot form a manifest step.
+pub(crate) fn load_manifest_with_typed(
+    manifest: &brightfield_protocol::Manifest,
+    sources: &BTreeMap<StepId, Result<String, String>>,
+    typed: &[crate::typed_sql::TypedStep],
+) -> Result<ProtocolInputs, String> {
+    let mut reading = read_protocol_in_memory(manifest, sources)?;
+    let mut manifest = manifest.clone();
+    let mut sql_by_step = manifest_sql(sources);
+    for step in typed {
+        let manifest_step = if let Some(check) = &step.check {
+            sql_by_step.insert(step.name.clone(), step.statement.clone());
+            crate::one_step::check_manifest_step(&step.name, &check.risk, check.severity)?
+        } else if let Some(op) = &step.operator {
+            crate::one_step::operator_manifest_step(&step.name, op)?
+        } else {
+            sql_by_step.insert(step.name.clone(), crate::typed_sql::lineage_model(step));
+            crate::one_step::typed_manifest_step(&step.name)?
+        };
+        manifest.steps.push(manifest_step);
+        add_kept_step(&mut reading, step);
+    }
+    let graph_full = brightfield_protocol::build_graph_from_reading_unmarked(&manifest, &reading);
+    Ok(inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &sql_by_step,
+        None,
+    ))
 }
 
 /// Load an emitted **Protocol+Run contract** into [`ProtocolInputs`] — a
@@ -971,21 +1015,203 @@ pub fn outcome_word(outcome: Outcome) -> &'static str {
     }
 }
 
-/// Derive the panel's inputs from a parsed manifest and its models' sources —
-/// the half both loaders share, so a start that ships inside the binary and a
-/// manifest read off disk produce the same graph by construction rather than
-/// by two spellings agreeing.
+/// Derive the panel's inputs from a parsed manifest and its models' sources
+/// through arc's reading ([`arc::spec::read_protocol`] and
+/// [`brightfield_protocol::build_graph_from_reading_unmarked`]), so a start
+/// that ships inside the binary, an in-memory one-step Protocol, and a
+/// manifest read off disk all derive their graph from arc's single SQL reader.
 fn inputs_from(
     manifest: &brightfield_protocol::Manifest,
     sources: &BTreeMap<StepId, Result<String, String>>,
-) -> ProtocolInputs {
-    let graph_full = brightfield_protocol::graph::build_graph(manifest, sources);
-    inputs_from_graph(
-        manifest.name.clone(),
-        graph_full,
-        &manifest_sql(sources),
-        None,
+) -> Result<ProtocolInputs, String> {
+    load_manifest_with_typed(manifest, sources, &[])
+}
+
+/// Read a manifest file on disk through arc's reading without running any step.
+///
+/// When `spec_path` is `arcform.yaml`, reads `dir` directly so file and parent
+/// directory permissions are observed verbatim. When `spec_path` carries
+/// another filename (such as a standalone fixture like `degrade.yaml`), writes
+/// a scratch `arcform.yaml` pointing each SQL file at its absolute path under
+/// `dir`, then restores the manifest-relative paths in warnings and unread
+/// messages.
+fn read_protocol_from_path(
+    spec_path: &str,
+    text: &str,
+    dir: &Path,
+) -> Result<arc::spec::ProtocolReading, String> {
+    let options = arc::spec::ReadOptions {
+        duckdb: crate::run::reading_duckdb(),
+    };
+    if Path::new(spec_path)
+        .file_name()
+        .is_some_and(|name| name == arc::spec::MANIFEST_FILENAME)
+    {
+        return crate::unknown_operator::read_protocol(dir, &options).map_err(|e| e.to_string());
+    }
+    let abs_dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut raw: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("protocol parse error: {e}"))?;
+    let mut pointed: Vec<(String, String)> = Vec::new();
+    let rewrite_step = |step: &mut serde_yaml::Mapping, pointed: &mut Vec<(String, String)>| {
+        for key in ["sql", "check", "measure"] {
+            if let Some(serde_yaml::Value::String(file)) = step.get_mut(key) {
+                let path = abs_dir.join(&*file).to_string_lossy().into_owned();
+                pointed.push((path.clone(), std::mem::replace(file, path)));
+            }
+        }
+    };
+    if let Some(top) = raw.as_mapping_mut() {
+        if let Some(steps) = top
+            .get_mut("steps")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for step in steps
+                .iter_mut()
+                .filter_map(serde_yaml::Value::as_mapping_mut)
+            {
+                rewrite_step(step, &mut pointed);
+            }
+        }
+        if let Some(hooks) = top
+            .get_mut("hooks")
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        {
+            for key in ["on_init", "on_success", "on_failure", "on_exit"] {
+                if let Some(step) = hooks
+                    .get_mut(key)
+                    .and_then(serde_yaml::Value::as_mapping_mut)
+                {
+                    rewrite_step(step, &mut pointed);
+                }
+            }
+        }
+    }
+    pointed.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    let restore = |msg: &mut String| {
+        for (abs, rel) in &pointed {
+            *msg = msg.replace(abs.as_str(), rel);
+        }
+    };
+    let scratch = tempfile::tempdir().map_err(|e| format!("create scratch dir: {e}"))?;
+    let staged_yaml =
+        serde_yaml::to_string(&raw).map_err(|e| format!("serialise manifest: {e}"))?;
+    std::fs::write(
+        scratch.path().join(arc::spec::MANIFEST_FILENAME),
+        staged_yaml,
     )
+    .map_err(|e| format!("write scratch manifest: {e}"))?;
+    let mut reading =
+        crate::unknown_operator::read_protocol(scratch.path(), &options).map_err(|e| {
+            let mut msg = e.to_string();
+            restore(&mut msg);
+            msg
+        })?;
+    reading.warnings.iter_mut().for_each(&restore);
+    for stmt in reading
+        .steps
+        .iter_mut()
+        .flat_map(|s| s.statements.iter_mut())
+    {
+        if let Some(unread) = stmt.unread.as_mut() {
+            restore(unread);
+        }
+    }
+    Ok(reading)
+}
+
+/// Stage an in-memory `(manifest, sources)` pair into a temporary folder and
+/// read it through [`crate::unknown_operator::read_protocol`].
+///
+/// Each SQL step's model path is mapped to a collision-free file under the
+/// temporary folder and restored in warnings and unread messages afterwards.
+/// Pre-classified `Err` entries in `sources` (carrying `absent:`, `unreadable:`
+/// or `unavailable:` tags) are preserved in `reading.warnings` so
+/// [`brightfield_protocol::build_graph_from_reading_unmarked`] keeps the same
+/// degradation class.
+fn read_protocol_in_memory(
+    manifest: &brightfield_protocol::Manifest,
+    sources: &BTreeMap<StepId, Result<String, String>>,
+) -> Result<arc::spec::ProtocolReading, String> {
+    let scratch = tempfile::tempdir().map_err(|e| format!("create scratch dir: {e}"))?;
+    let models_dir = scratch.path().join("__bf_models");
+    let mut staged = manifest.clone();
+    let mut staged_paths: Vec<(String, String)> = Vec::new();
+    let mut source_errors: Vec<(String, String)> = Vec::new();
+
+    for (idx, step) in staged.steps.iter_mut().enumerate() {
+        let Some(slot) = step
+            .sql
+            .as_mut()
+            .or(step.check.as_mut())
+            .or(step.measure.as_mut())
+        else {
+            continue;
+        };
+        let orig = slot.clone();
+        let rel = format!("__bf_models/{idx}.sql");
+        *slot = rel.clone();
+        staged_paths.push((rel.clone(), orig.clone()));
+        match sources.get(&step.name) {
+            Some(Ok(sql)) => {
+                std::fs::create_dir_all(&models_dir)
+                    .map_err(|e| format!("create scratch models dir: {e}"))?;
+                std::fs::write(scratch.path().join(&rel), sql)
+                    .map_err(|e| format!("write scratch model {orig}: {e}"))?;
+            }
+            Some(Err(err)) => {
+                source_errors.push((orig, err.clone()));
+            }
+            None => {
+                source_errors.push((orig, "unavailable: model source not loaded".to_string()));
+            }
+        }
+    }
+
+    let staged_yaml =
+        serde_yaml::to_string(&staged).map_err(|e| format!("serialise manifest: {e}"))?;
+    std::fs::write(
+        scratch.path().join(arc::spec::MANIFEST_FILENAME),
+        staged_yaml,
+    )
+    .map_err(|e| format!("write scratch manifest: {e}"))?;
+
+    staged_paths.sort_by_key(|(rel, _)| std::cmp::Reverse(rel.len()));
+    let restore = |msg: &mut String| {
+        for (rel, orig) in &staged_paths {
+            *msg = msg.replace(rel.as_str(), orig);
+        }
+    };
+
+    let options = arc::spec::ReadOptions {
+        duckdb: crate::run::reading_duckdb(),
+    };
+    let mut reading =
+        crate::unknown_operator::read_protocol(scratch.path(), &options).map_err(|e| {
+            let mut msg = e.to_string();
+            restore(&mut msg);
+            msg
+        })?;
+    reading.warnings.iter_mut().for_each(&restore);
+    for stmt in reading
+        .steps
+        .iter_mut()
+        .flat_map(|s| s.statements.iter_mut())
+    {
+        if let Some(unread) = stmt.unread.as_mut() {
+            restore(unread);
+        }
+    }
+    for (orig, err) in source_errors {
+        let prefix = format!("could not read {orig}: ");
+        let replacement = format!("{prefix}{err}");
+        if let Some(existing) = reading.warnings.iter_mut().find(|w| w.starts_with(&prefix)) {
+            *existing = replacement;
+        } else {
+            reading.warnings.push(replacement);
+        }
+    }
+    Ok(reading)
 }
 
 pub(super) fn inputs_from_graph(
@@ -1087,6 +1313,89 @@ mod marked_step_staleness {
         assert_eq!(
             edits.apply("summarise_orders", RunState::Fresh),
             RunState::StaleUpstream
+        );
+    }
+
+    /// `load_protocol_str` reads through arc's reading rather than
+    /// `extract_statement_assets`: an `UPDATE` statement wires a change edge
+    /// into its target table (which `extract_statement_assets` does not
+    /// extract) and an `engine: postgres` step reads in Postgres dialect.
+    #[test]
+    fn load_protocol_str_uses_arc_reading_for_dml_and_non_duckdb_dialects() {
+        let update_yaml = "\
+name: mutating
+engine: duckdb
+steps:
+  - name: create_orders
+    sql: models/create.sql
+  - name: patch_orders
+    sql: models/patch.sql
+";
+        let inputs = super::load_protocol_str(
+            update_yaml,
+            &[
+                (
+                    "models/create.sql",
+                    "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id, 0 AS flag;\n",
+                ),
+                (
+                    "models/patch.sql",
+                    "UPDATE orders SET flag = 1 WHERE id = 1;\n",
+                ),
+            ],
+        )
+        .expect("loads through arc");
+        assert!(
+            inputs.degrade_report().is_empty(),
+            "no degrades: {:?}",
+            inputs.degrade_report()
+        );
+        assert!(
+            inputs.graph_full.edges.iter().any(|e| {
+                e.from == "asset.mutating.orders"
+                    && e.to == "asset.mutating.orders"
+                    && e.via.as_deref() == Some("patch_orders")
+            }),
+            "arc reading wires UPDATE change edge into orders: {:?}",
+            inputs.graph_full.edges
+        );
+        assert!(
+            inputs.marks.is_empty() && inputs.reading.is_none(),
+            "in-memory route stays unmarked"
+        );
+
+        let pg_yaml = "\
+name: pg_shop
+engine: postgres
+connections:
+  app_db:
+    type: postgres
+    host: db.example.com
+steps:
+  - name: recent
+    sql: models/recent.sql
+    connection: app_db
+";
+        let pg_inputs = super::load_protocol_str(
+            pg_yaml,
+            &[(
+                "models/recent.sql",
+                "SELECT DISTINCT ON (id) id, placed::date FROM orders;\n",
+            )],
+        )
+        .expect("postgres step reads through arc");
+        assert!(
+            pg_inputs.degrade_report().is_empty(),
+            "postgres step has no degrades: {:?}",
+            pg_inputs.degrade_report()
+        );
+        assert!(
+            pg_inputs
+                .graph_full
+                .nodes
+                .contains_key("asset.pg_shop.recent"),
+            "postgres passthrough step creates its target table: {:?}",
+            pg_inputs.graph_full.nodes.keys().collect::<Vec<_>>()
         );
     }
 }
