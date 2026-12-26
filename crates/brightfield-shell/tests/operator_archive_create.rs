@@ -249,14 +249,15 @@ fn archive_create_palette_browse_zip_run_summary_and_edit_to_tar_gz() {
     win.click(go);
     assert_eq!(win.app.open_overlay(), None);
 
-    // Add files to pack.
+    // Picking `exports/bundle.zip` via Browse must automatically recompute
+    // `step_name` from `archive_create`'s `name_rule` (`pack_bundle`).
     {
         let making = win.app.making_operator_mut().expect("form open");
+        assert_eq!(making.draft.step_name, "pack_bundle");
         making.draft.with.insert(
             "files".to_string(),
             serde_json::json!(["orders.csv", "notes.txt"]),
         );
-        making.draft.step_name = "pack_bundle".to_string();
         making.revalidate();
     }
     win.settle();

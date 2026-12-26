@@ -62,17 +62,21 @@ fn preferred_geometry_column<'a>(b: &'a Begin<'a>) -> Option<&'a str> {
     b.column.or_else(|| b.columns.first().map(String::as_str))
 }
 
-/// The map format extension currently selected by `path`, falling back to
-/// `"geojson"`.
-#[must_use]
-pub fn active_extension(path: &str) -> &'static str {
+/// The recognised map format extension carried by `path`, if any.
+fn matched_extension(path: &str) -> Option<&'static str> {
     let trimmed = path.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
     MAP_FORMATS
         .iter()
         .map(|(ext, _)| *ext)
         .find(|ext| lower.ends_with(&format!(".{ext}")))
-        .unwrap_or("geojson")
+}
+
+/// The map format extension currently selected by `path`, falling back to
+/// `"geojson"`.
+#[must_use]
+pub fn active_extension(path: &str) -> &'static str {
+    matched_extension(path).unwrap_or("geojson")
 }
 
 /// Rewrite `path` to carry `.{new_ext}`, preserving its folder and stem, or
@@ -140,9 +144,9 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
 fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     let mut event = FormEvent::None;
     scroll_form(ui, "op-write-map", |ui| {
-        let ext = active_extension(draft.value("path").unwrap_or_default());
+        let matched = matched_extension(draft.value("path").unwrap_or_default());
         caption(ui, cx, "FORMAT");
-        if let Some(next) = choice_row(ui, &MAP_FORMATS, ext) {
+        if let Some(next) = choice_row(ui, &MAP_FORMATS, matched.unwrap_or("")) {
             switch_format(draft, next);
             event = FormEvent::Changed;
         }

@@ -140,9 +140,10 @@ fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
     win.settle();
     let derived_name = win.kept()[0].name.clone();
     win.save().expect("save derived step");
-    win.run_to_end();
 
-    // Open the derived step in the grid and start a partitioned `write-json`.
+    // Leave the derived step unrun so no run database exists yet and
+    // `cx.begin.columns` is empty when editing the saved sink, exercising the
+    // live-preview `cx.answer` fallback in `available_columns` / `partition_by_picker`.
     win.show_grid_of(&derived_name);
     win.settle();
     start_from_palette(&mut win);
@@ -162,21 +163,40 @@ fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
     let sink_name = win.kept()[0].name.clone();
     win.save().expect("save partitioned sink on derived table");
 
-    // Edit step on the saved sink over the derived table: `PARTITION BY (OPTIONAL)`
-    // must remain visible and clearable even though `cx.begin.columns` is empty.
-    let ctx = win.ctx.clone();
+    // Reopen without running so neither `column_profiles` nor a run database
+    // holds the derived table yet: Edit step opens with empty `begin.columns`,
+    // exercising the live-preview `cx.answer` fallback in `available_columns`
+    // and `partition_by_picker`.
+    let mut reopened = win.reopen();
+    let ctx = reopened.ctx.clone();
+    for _ in 0..600 {
+        if reopened.app.start_edit_step(&sink_name, &ctx) {
+            break;
+        }
+        assert!(reading_description(&reopened), "{:?}", reopened.said());
+        std::thread::sleep(Duration::from_millis(20));
+        reopened.run(Vec::new());
+    }
     assert!(
-        win.app.start_edit_step(&sink_name, &ctx),
-        "{:?}",
-        win.said()
+        reopened
+            .app
+            .making()
+            .expect("edit making")
+            .with
+            .columns
+            .is_empty(),
+        "unrun reopened derived step must exercise the live-preview fallback in available_columns"
     );
-    win.settle_reads();
+    reopened.settle_reads();
     assert!(
-        win.texts.iter().any(|t| t == "PARTITION BY (OPTIONAL)"),
+        reopened
+            .texts
+            .iter()
+            .any(|t| t == "PARTITION BY (OPTIONAL)"),
         "expected PARTITION BY (OPTIONAL) while editing derived-table sink; drawn: {:?}",
-        win.texts
+        reopened.texts
     );
-    let initial_partition = win
+    let initial_partition = reopened
         .making()
         .and_then(|d| d.value("partition_by").map(str::to_owned));
     assert!(
@@ -188,28 +208,28 @@ fn editing_partitioned_sink_on_derived_table_exposes_partition_by() {
 
     // Click the `region` checklist row (sourced from the live preview page) to
     // clear `partition_by`.
-    let partition_y = win
+    let partition_y = reopened
         .text_rects
         .iter()
         .find(|(drawn, _)| drawn == "PARTITION BY (OPTIONAL)")
         .expect("PARTITION BY caption rect")
         .1
         .bottom();
-    let region_row = win
+    let region_row = reopened
         .text_rects
         .iter()
         .find(|(drawn, rect)| drawn == "region" && rect.top() >= partition_y)
         .unwrap_or_else(|| {
             panic!(
                 "expected 'region' row beneath PARTITION BY (OPTIONAL); drawn: {:?}",
-                win.texts
+                reopened.texts
             )
         })
         .1
         .center();
-    win.click(region_row);
-    win.settle_reads();
-    let remaining = win
+    reopened.click(region_row);
+    reopened.settle_reads();
+    let remaining = reopened
         .making()
         .and_then(|d| d.value("partition_by").map(str::to_owned));
     assert!(
