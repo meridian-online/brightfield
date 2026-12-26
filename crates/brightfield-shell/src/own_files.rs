@@ -1777,9 +1777,10 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
     if let Some(map) = manifest.as_mapping_mut() {
         map.insert("db".into(), db.to_string_lossy().into_owned().into());
         // Own-files load steps read their sources via absolute paths in
-        // `sources::load_sql` and never use manifest hooks or connections;
+        // `sources::load_sql` rather than manifest hooks or connections;
         // keeping relative local connections in `scratch` would fail to attach
-        // missing relative files.
+        // missing relative files
+        // (`reload_one_source_succeeds_beside_a_relative_local_sqlite_connection`).
         map.remove("hooks");
         map.remove("connections");
         map.insert("engine".into(), "duckdb".into());

@@ -420,9 +420,9 @@ pub fn server_reached(
         }
     }
 
-    // 4. Assets and connection resolved by `arc::spec::read_protocol` (for
-    //    pipeline steps only, so a hook sharing a step's name does not match
-    //    the pipeline step's reading).
+    // 4. Assets and connection resolved by `arc::spec::read_protocol` for
+    //    pipeline steps, so a hook sharing a step's name does not match the
+    //    pipeline step's reading.
     if pipeline_step {
         if let Some(step_reading) = reading
             .steps
