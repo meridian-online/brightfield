@@ -684,6 +684,18 @@ fn preferences_online_switch_refreshes_with_etag_persists_and_honours_offline_on
         assert_eq!(inms.get(1).and_then(Option::as_deref), Some("\"v1-etag\""));
     }
 
+    // Deleting index.json.gz while leaving etag.txt behind must omit
+    // If-None-Match so a 200 OK repopulates index.json.gz.
+    std::fs::remove_file(store.cache_path()).expect("remove cached index");
+    let repaired = store.refresh_blocking();
+    assert!(matches!(repaired, IndexRefreshOutcome::Updated(_)));
+    assert!(store.cache_path().is_file());
+    assert_eq!(server.hits(), 3);
+    {
+        let inms = server.if_none_matches.lock().unwrap();
+        assert_eq!(inms.get(2).and_then(Option::as_deref), None);
+    }
+
     // Open Preferences and click "Offline only".
     app.open_preferences();
     let texts = settle_text(&mut app, &ctx);

@@ -807,6 +807,18 @@ impl MeridianApp {
         let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
             return true;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("save-model"),
+                    Severity::Warning,
+                    "Could not save the model yet",
+                )
+                .body("A reference-join preview is running in this Protocol. Try again once it finishes."),
+            );
+            ctx.request_repaint();
+            return false;
+        }
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
@@ -902,6 +914,13 @@ impl MeridianApp {
             .then(|| model.doc.protocol.dir.clone());
         let writes_db = drain_dir.is_some();
         if let Some(dir) = drain_dir {
+            if self.reference_joins.preview_runs_in(&dir) {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    "Wait for the reference-join preview to finish, then try again.",
+                ));
+                return;
+            }
             self.join_workbench.worker.drain_dir(&dir);
             self.reference_joins.drain_dir(&dir);
         }
@@ -1353,6 +1372,14 @@ impl MeridianApp {
         let writes_db = action.writes_protocol_db();
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
                 self.reference_joins.drain_dir(&dir);
             }
@@ -1383,6 +1410,14 @@ impl MeridianApp {
             .any(crate::model_inspector::ModelAction::writes_protocol_db);
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                if self.reference_joins.preview_runs_in(&dir) {
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        "Wait for the reference-join preview to finish, then try again.",
+                    ));
+                    ctx.request_repaint();
+                    return;
+                }
                 self.join_workbench.worker.drain_dir(&dir);
                 self.reference_joins.drain_dir(&dir);
             }
@@ -2079,6 +2114,14 @@ impl MeridianApp {
         let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
             return false;
         };
+        if self.reference_joins.preview_runs_in(&dir) {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Wait for the reference-join preview to finish, then try again.",
+            ));
+            ctx.request_repaint();
+            return true;
+        }
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {

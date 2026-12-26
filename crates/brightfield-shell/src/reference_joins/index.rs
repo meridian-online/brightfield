@@ -571,10 +571,18 @@ impl IndexStore {
         let Some(url) = self.remote_url.as_deref() else {
             return IndexRefreshOutcome::Unavailable("remote index refresh disabled".to_string());
         };
-        let etag = std::fs::read_to_string(self.etag_path())
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        // Send `If-None-Match` when a valid cached index is on disk so an
+        // orphaned `etag.txt` cannot elicit a 304 and leave Brightfield on the
+        // bundled offline seed (`preferences_online_switch_refreshes_with_etag_persists_and_honours_offline_only`).
+        let has_valid_cache = self.load_initial().1 == IndexSource::Cached;
+        let etag = if has_valid_cache {
+            std::fs::read_to_string(self.etag_path())
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
 
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(CONNECT_TIMEOUT)

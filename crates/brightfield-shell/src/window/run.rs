@@ -843,7 +843,12 @@ impl MeridianApp {
     /// confirmation sheet's or Secrets for this run's answer is not.
     #[must_use]
     pub fn run_in_progress(&self) -> bool {
-        self.running_here().is_some() || self.asset_run_here() || self.secret_run_here()
+        self.running_here().is_some()
+            || self.asset_run_here()
+            || self.secret_run_here()
+            || self
+                .open_protocol_dir()
+                .is_some_and(|dir| self.reference_joins.preview_runs_in(&dir))
     }
 
     /// The run under way for the document this window holds now, if one is.
