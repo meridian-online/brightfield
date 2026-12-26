@@ -200,33 +200,54 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(wal)
 }
 
+/// Build `ARC_PARAM_<NAME_UPPERCASED>` substitution values for a `StepPane`
+/// preview: manifest defaults, overlaid with the last run's non-CLI recorded
+/// values (or any last-run value when the manifest declares no default), and
+/// finally overlaid with the values typed in the Inspector's Run parameters
+/// section ([`crate::run_params::given`]). Keys are uppercased to match how
+/// `arc` injects `ARC_PARAM_*` environment variables.
 fn load_step_preview_params(
     dir: &Path,
     last_run_params: &[(String, String)],
+    last_run_param_sources: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
-    let mut params = BTreeMap::new();
+    let mut raw = BTreeMap::new();
     if let Ok(manifest) = crate::unknown_operator::load_manifest(dir) {
         for (key, param) in manifest.params {
             if let Some(default) = param.default {
-                params.insert(key, default);
+                raw.insert(key, default);
             }
         }
     }
     for (key, raw_json) in last_run_params {
+        // A value from a past run's `--param` (`cli`) must not shadow a
+        // manifest default once the Run parameters field is cleared; the next
+        // Run will use the default (or a newly typed value overlaid below).
+        let from_cli = last_run_param_sources
+            .and_then(|sources| sources.get(key))
+            .is_some_and(|source| source == "cli");
+        if from_cli && raw.contains_key(key) {
+            continue;
+        }
         match serde_json::from_str::<serde_json::Value>(raw_json) {
             Ok(serde_json::Value::String(s)) => {
-                params.insert(key.clone(), s);
+                raw.insert(key.clone(), s);
             }
             Ok(serde_json::Value::Null) => {}
             Ok(other) => {
-                params.insert(key.clone(), other.to_string());
+                raw.insert(key.clone(), other.to_string());
             }
             Err(_) => {
-                params.insert(key.clone(), raw_json.clone());
+                raw.insert(key.clone(), raw_json.clone());
             }
         }
     }
-    params
+    for (key, value) in crate::run_params::given(dir) {
+        raw.insert(key, value);
+    }
+    raw.into_iter()
+        .map(|(key, value)| (key.to_uppercase(), value))
+        .collect()
 }
 
 /// Key deciding whether a live `WarmPreview` connection can be reused.
@@ -1629,6 +1650,26 @@ impl MeridianApp {
         self.schedule_preview_ask(ctx, step, Duration::ZERO, Some(byte));
     }
 
+    /// Refresh `StepPane`'s live preview after a Run parameter changes.
+    ///
+    /// While a previewable SQL, check, or measure step holds the canvas,
+    /// schedule a debounced preview immediately; otherwise drop
+    /// `last_step_drawn` so the next time `StepPane` is drawn it re-queries
+    /// with the updated values.
+    pub(super) fn refresh_step_preview_for_params(&mut self, ctx: &egui::Context) {
+        if let CanvasHolds::Step { step } = self.canvas_holds() {
+            let step = step.clone();
+            if !matches!(
+                self.protocol.doc.model.step_seam_kind(&step),
+                Some(SeamKind::Command | SeamKind::Opaque | SeamKind::Op { .. })
+            ) {
+                self.schedule_preview_ask(ctx, &step, EDIT_DEBOUNCE, None);
+            }
+        } else {
+            self.step_pane.hold_preview_until_drawn();
+        }
+    }
+
     /// Force an immediate preview request bypassing debounce for `step`.
     pub fn step_pane_trigger_preview_now(&mut self, ctx: &egui::Context, step: &str) {
         self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
@@ -1824,13 +1865,11 @@ impl MeridianApp {
             self.step_pane.status = StepPreviewStatus::Pending;
         }
 
-        let last_run_params = self
-            .protocol
-            .doc
-            .model
-            .run()
-            .map_or(&[][..], |r| r.params.as_slice());
-        let params = load_step_preview_params(&dir, last_run_params);
+        let (last_run_params, last_run_param_sources) =
+            self.protocol.doc.model.run().map_or((&[][..], None), |r| {
+                (r.params.as_slice(), Some(&r.param_sources))
+            });
+        let params = load_step_preview_params(&dir, last_run_params, last_run_param_sources);
         let granted_paths = paths_a_preview_may_read(&dir);
         let req = WorkerRequest {
             seq: 0,
@@ -3277,6 +3316,88 @@ mod tests {
         assert_eq!(
             missing_upstream_message(&["seed".to_owned()]),
             format!("Run seed first ({key}) to preview this step.")
+        );
+    }
+
+    #[test]
+    fn load_step_preview_params_overlays_given_values_and_uppercases_keys() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: regions\n\
+             engine: duckdb\n\
+             params:\n  \
+               region:\n    \
+                 default: north\n  \
+               env_only:\n    \
+                 default: fallback\n  \
+               required: {}\n\
+             steps:\n  \
+               - name: picked\n    \
+                 sql: models/picked.sql\n",
+        )
+        .expect("write manifest");
+        assert!(
+            crate::unknown_operator::load_manifest(dir.path()).is_ok(),
+            "test manifest must parse"
+        );
+
+        let last_run = vec![
+            ("region".to_owned(), "\"north\"".to_owned()),
+            ("env_only".to_owned(), "\"from-env\"".to_owned()),
+            ("required".to_owned(), "\"last-cli\"".to_owned()),
+        ];
+        let sources = BTreeMap::from([
+            ("region".to_owned(), "default".to_owned()),
+            ("env_only".to_owned(), "env".to_owned()),
+            ("required".to_owned(), "cli".to_owned()),
+        ]);
+
+        let initial = load_step_preview_params(dir.path(), &last_run, Some(&sources));
+        assert_eq!(initial.get("REGION").map(String::as_str), Some("north"));
+        assert_eq!(
+            initial.get("ENV_ONLY").map(String::as_str),
+            Some("from-env")
+        );
+        assert_eq!(
+            initial.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
+        );
+
+        crate::run_params::give(dir.path(), "region", "south");
+        crate::run_params::give(dir.path(), "env_only", "typed");
+        let overlaid = load_step_preview_params(dir.path(), &last_run, Some(&sources));
+        assert_eq!(overlaid.get("REGION").map(String::as_str), Some("south"));
+        assert_eq!(overlaid.get("ENV_ONLY").map(String::as_str), Some("typed"));
+        assert_eq!(
+            overlaid.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
+        );
+
+        // After a run with `--param region=south` (`cli`), clearing the field
+        // reverts the preview to the manifest default (`north`), while a value
+        // sourced from `.env` (`env`) remains in effect.
+        let after_cli_run = vec![
+            ("region".to_owned(), "\"south\"".to_owned()),
+            ("env_only".to_owned(), "\"from-env\"".to_owned()),
+            ("required".to_owned(), "\"last-cli\"".to_owned()),
+        ];
+        let cli_sources = BTreeMap::from([
+            ("region".to_owned(), "cli".to_owned()),
+            ("env_only".to_owned(), "env".to_owned()),
+            ("required".to_owned(), "cli".to_owned()),
+        ]);
+        crate::run_params::give(dir.path(), "region", "");
+        crate::run_params::give(dir.path(), "env_only", "");
+        let cleared = load_step_preview_params(dir.path(), &after_cli_run, Some(&cli_sources));
+        assert_eq!(cleared.get("REGION").map(String::as_str), Some("north"));
+        assert_eq!(
+            cleared.get("ENV_ONLY").map(String::as_str),
+            Some("from-env")
+        );
+        assert_eq!(
+            cleared.get("REQUIRED").map(String::as_str),
+            Some("last-cli")
         );
     }
 }
