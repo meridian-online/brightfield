@@ -218,6 +218,23 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Open the Credentials sheet with the **Add credential set** form active and
+    /// pre-seeded with `template`'s default slots (used by operator forms).
+    pub fn open_credentials_adding_group(
+        &mut self,
+        ctx: &egui::Context,
+        template: crate::secrets::GroupTemplate,
+    ) {
+        self.open_credentials(ctx);
+        if self.credentials_load_error.is_some() {
+            return;
+        }
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.begin_add_group(template);
+        }
+        ctx.request_repaint();
+    }
+
     /// Borrow the open Credentials sheet, when it is active.
     #[must_use]
     pub fn credentials_sheet(&self) -> Option<&CredentialsSheet> {
