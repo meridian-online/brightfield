@@ -153,7 +153,7 @@ fn runs_mark(dir: &Path) -> Option<(usize, Option<SystemTime>)> {
 }
 
 /// Cached answer to [`crate::secret_check::whole_run_needs_secrets`] for the model pane's
-/// Protocol, checked on a worker only while the model pane is shown and the manifest declares a
+/// Protocol, checked on a worker while the model pane is shown and the manifest declares a
 /// secret.
 #[derive(Default)]
 pub(super) struct ModelRunSecrets {
