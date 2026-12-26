@@ -2676,11 +2676,11 @@ pub enum PreviewStatistics {
 }
 
 impl PreviewStatistics {
-    /// The band of the statement rows `profile` describes. A column with the
-    /// name and storage type of one of the `loaded` table's keeps that
-    /// column's type, label and way of being shown, as the preview's cells do,
-    /// and takes its counts, range and shape from `profile`; any other column
-    /// is named by its storage type.
+    /// The band of the statement rows `profile` describes. A column taken from
+    /// one of the `loaded` table's, with its storage type, keeps that column's
+    /// type, label and way of being shown, as the preview's cells do, and takes
+    /// its counts, range and shape from `profile`; any other column is named by
+    /// its storage type.
     #[must_use]
     pub fn of(profile: &crate::typed_sql::TypedProfile, loaded: &ColumnBandFacts) -> Self {
         use crate::typed_sql::TypedProfile;
@@ -2689,32 +2689,38 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns, _) => {
+            TypedProfile::Read(columns, _, taken) => {
                 let columns: Vec<_> = columns
                     .iter()
-                    .map(|preview| match loaded.get(&preview.column) {
-                        Some(known) if known.storage == preview.storage => {
-                            // The loaded column's invalid count is of its own
-                            // rows: the statement's rows carry it at the same rate.
-                            crate::one_step::ColumnFacts {
-                                rows: preview.rows,
-                                nulls: preview.nulls,
-                                invalid: crate::column_header::invalid_share_of(
-                                    known.invalid,
-                                    known.rows.saturating_sub(known.nulls),
-                                    preview.rows.saturating_sub(preview.nulls),
-                                ),
-                                min: preview.min.clone(),
-                                max: preview.max.clone(),
-                                moments: preview.moments.clone(),
-                                distinct: preview.distinct,
-                                distinct_approximate: preview.distinct_approximate,
-                                top_values: preview.top_values.clone(),
-                                temporal: preview.temporal.clone(),
-                                ..known.clone()
+                    .map(|preview| {
+                        match taken
+                            .get(&preview.column.to_lowercase())
+                            .and_then(|source| loaded.get(source))
+                        {
+                            Some(known) if known.storage == preview.storage => {
+                                // The loaded column's invalid count is of its own
+                                // rows: the statement's rows carry it at the same rate.
+                                crate::one_step::ColumnFacts {
+                                    column: preview.column.clone(),
+                                    rows: preview.rows,
+                                    nulls: preview.nulls,
+                                    invalid: crate::column_header::invalid_share_of(
+                                        known.invalid,
+                                        known.rows.saturating_sub(known.nulls),
+                                        preview.rows.saturating_sub(preview.nulls),
+                                    ),
+                                    min: preview.min.clone(),
+                                    max: preview.max.clone(),
+                                    moments: preview.moments.clone(),
+                                    distinct: preview.distinct,
+                                    distinct_approximate: preview.distinct_approximate,
+                                    top_values: preview.top_values.clone(),
+                                    temporal: preview.temporal.clone(),
+                                    ..known.clone()
+                                }
                             }
+                            _ => preview.clone(),
                         }
-                        _ => preview.clone(),
                     })
                     .collect();
                 Self::Read(std::rc::Rc::new(ColumnBandFacts::new(&columns)))
@@ -3917,11 +3923,12 @@ fn read_preview(
         Some(detached),
         on_status,
         |preview_exts| {
-            brightfield_engine::preview_first_page_stoppable(
+            brightfield_engine::preview_first_page_traced(
                 &request.data,
                 reader,
                 &request.root_table,
                 &request.chain,
+                (&request.root_table, 0),
                 PREVIEW_ROWS,
                 brightfield_engine::PreviewBounds {
                     file_limit_bytes: limit,
@@ -3933,9 +3940,10 @@ fn read_preview(
         },
     ) {
         crate::extensions_ensure::GatedEnsure::Done(batches) => {
-            crate::extensions_ensure::GatedEnsure::Done(
-                batches.map(|batches| page_of(&batches, &request.shown)),
-            )
+            crate::extensions_ensure::GatedEnsure::Done(batches.map(|(batches, sources)| {
+                let shown = shown_by_source(&request.shown, &sources, &batches);
+                page_of(&batches, &shown)
+            }))
         }
         crate::extensions_ensure::GatedEnsure::Stopped => {
             crate::extensions_ensure::GatedEnsure::Stopped
@@ -3944,6 +3952,28 @@ fn read_preview(
             crate::extensions_ensure::GatedEnsure::Detached
         }
     }
+}
+
+/// The formats of `shown`, which are the loaded table's columns, for the columns of
+/// `batches`, keyed by the column each result column is taken from
+/// ([`brightfield_engine::ColumnSources`]) rather than by its name.
+pub(crate) fn shown_by_source(
+    shown: &Shown,
+    sources: &brightfield_engine::ColumnSources,
+    batches: &[RecordBatch],
+) -> Shown {
+    let Some(first) = batches.first() else {
+        return Shown::new();
+    };
+    first
+        .schema()
+        .fields()
+        .iter()
+        .filter_map(|field| {
+            let rep = shown.get(sources.get(&field.name().to_lowercase())?)?;
+            (*rep != Representation::default()).then(|| (field.name().clone(), rep.clone()))
+        })
+        .collect()
 }
 
 /// The first page of a preview, tabulated from the batches its read returned.
@@ -5739,9 +5769,9 @@ mod tests {
     }
 
     /// The band of typed rows takes its counts from their profile, and keeps
-    /// the loaded table's label for a column of the same name and storage
-    /// type; a column the statement made, or one whose type it changed, is
-    /// named by its storage type.
+    /// the loaded table's label for a column taken from one of its columns,
+    /// with its storage type; a column the statement made, or one whose type
+    /// it changed, is named by its storage type.
     #[test]
     fn typed_rows_band_counts_its_own_rows_and_keeps_a_known_columns_label() {
         use crate::typed_sql::TypedProfile;
@@ -5757,9 +5787,16 @@ mod tests {
                 column("age", "BIGINT", 12, 1),
                 column("price", "VARCHAR", 12, 0),
                 column("n", "BIGINT", 12, 0),
+                column("years", "BIGINT", 12, 0),
+                column("made", "BIGINT", 12, 0),
             ]
             .into(),
             Vec::new().into(),
+            std::sync::Arc::new(
+                [("age", "age"), ("price", "price"), ("years", "age")]
+                    .map(|(column, source)| (column.to_string(), source.to_string()))
+                    .into(),
+            ),
         );
         let statistics = PreviewStatistics::of(&profile, &loaded);
         let facts = statistics.facts().expect("read");
@@ -5773,6 +5810,12 @@ mod tests {
         assert_eq!(facts.get("price").expect("price").label, None);
         assert_eq!(facts.get("price").expect("price").leaf, "VARCHAR");
         assert_eq!(facts.get("n").expect("n").rows, 12);
+        assert_eq!(
+            facts.get("years").expect("years").leaf,
+            "integer_number",
+            "a column taken from `age` under another name keeps its label"
+        );
+        assert_eq!(facts.get("made").expect("made").label, None);
         assert_eq!(statistics.line(), PREVIEW_STATISTICS);
         assert!(matches!(
             statistics.header(Some(GridDensity::Full)),

@@ -541,7 +541,7 @@ impl MeridianApp {
                 _ => ExplorerTable::Typed(0),
             };
             let feed = match &self.typed_profile_in_grid {
-                Some(profile @ TypedProfile::Read(facts, profiles)) => {
+                Some(profile @ TypedProfile::Read(facts, profiles, _)) => {
                     let serial = match &self.explorer.typed_answer {
                         Some((held, serial)) if Arc::ptr_eq(held, facts) => *serial,
                         held => {
@@ -554,9 +554,9 @@ impl MeridianApp {
                     if !inputs.draws {
                         return (table, ExplorerFeed::Counted(profiles.len()));
                     }
-                    // The band's own facts for these rows: a column the loaded
-                    // table also has keeps its type and invalid rate, as the
-                    // grid's header band draws it.
+                    // The band's own facts for these rows: a column taken from
+                    // one of the loaded table's keeps its type and invalid
+                    // rate, as the grid's header band draws it.
                     let band = crate::data_grid::PreviewStatistics::of(
                         profile,
                         &self.charts.doc.column_facts(),
