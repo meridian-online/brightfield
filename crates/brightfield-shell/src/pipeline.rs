@@ -391,17 +391,18 @@ pub struct RowCount {
     pub total: u64,
 }
 
-/// The table a mark's `from` reads now: through `session` when one is live,
-/// else by the value `spec.params` declares.
+/// The table a mark's `from` reads now: the live session's current parameter
+/// value when a session is in scope, or the value declared in `params`
+/// otherwise.
 pub(super) fn resolved_table<'a>(
     source: &'a str,
-    spec: &'a Spec,
     session: Option<&'a Session>,
+    params: &'a indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
 ) -> &'a str {
-    match session {
-        Some(session) => session.table_read(source),
-        None => declared_table(source, &spec.params),
-    }
+    session.map_or_else(
+        || declared_table(source, params),
+        |session| session.table_read(source),
+    )
 }
 
 /// **The fault a map says when its table has no outlines and no key to a table of them**, in
@@ -414,7 +415,7 @@ pub(super) fn resolved_table<'a>(
 /// the layer would read an outline column the table does not have.
 fn unkeyed_outline_fault(
     mark: &brightfield_spec::ast::Mark,
-    spec: &Spec,
+    params: &indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
     session: Option<&Session>,
     error: &str,
 ) -> Option<String> {
@@ -424,7 +425,7 @@ fn unkeyed_outline_fault(
     let Some(MarkData::From { source, .. }) = &mark.data else {
         return None;
     };
-    let table = resolved_table(source, spec, session);
+    let table = resolved_table(source, session, params);
     if session.is_some_and(|s| s.geometry_keys().contains_key(table)) {
         return None;
     }

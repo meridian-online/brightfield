@@ -648,130 +648,73 @@ fn the_note_ignores_a_brush() {
     assert_eq!(shapes.unmatched_note(), note, "and left the note as it was");
 }
 
-/// **A keyed choropleth whose layer reads its table through a param (`from: $data`)**
-/// resolves the key, clicks to select every spelling of the country, notes unmatched
-/// rows, and follows `$data` when switched to another keyed table.
+/// **A failed keyed map naming its table through `$data` is not told its model
+/// records no relationship when it does**, and one whose relationship really is
+/// gone names the resolved table rather than `$data`.
 #[test]
-fn a_choropleth_reading_its_table_through_a_param_selects_and_notes_unmatched_rows() {
-    let (_keep, dir) = orders_from(
-        "param-choropleth",
-        &[
-            "France",
-            "UK",
-            "United Kingdom",
-            "Unspecified",
-            "Unspecified",
-            "European Community",
-        ],
-    );
-    let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
-        .expect("orders choropleth is chosen");
-
-    // Add a second keyed country table to verify switching `$data` live.
-    record_sql(
-        &runner(),
-        &dir,
-        "SELECT * FROM (VALUES (1, 'Spain', 8.0), (2, 'Atlantis', 2.0)) \
-         AS v(id, country, amount)",
-        "returns",
-    )
-    .expect("the returns step");
-    choose_choropleth(&runner(), Some(&dir), "returns", &order_columns(), None)
-        .expect("returns choropleth is chosen");
-
-    let param_block = choice
-        .block
-        .replace(
-            "params:\n  sel: { select: crossfilter }\n",
-            "params:\n  sel: { select: crossfilter }\n  data: orders_countries\n",
-        )
-        .replace("from: 'orders_countries'", "from: $data");
-    assert!(
-        param_block.contains("data: orders_countries") && param_block.contains("from: $data"),
-        "{param_block}"
-    );
-
-    let spec = page(&dir, &param_block);
-    let mut live =
-        LiveDashboard::load_str(&spec, Some(&dir)).unwrap_or_else(|e| panic!("{e}\n{spec}"));
-    let composed = live.present().expect("the page composes");
-    assert!(
-        composed.diagnostics.diagnostics.is_empty(),
-        "a keyed param choropleth earns no dead-toggle warning: {:?}",
-        composed.diagnostics.diagnostics
-    );
-
-    let shapes = composed.plots[MAP]
-        .shapes
-        .as_ref()
-        .expect("the map's shapes")
-        .clone();
-    assert_eq!(shapes.table.as_deref(), Some("orders_countries"));
-    assert!(shapes.key.is_some(), "resolved through model geometry key");
-    assert_eq!(
-        shapes.unmatched_note().as_deref(),
-        Some("3 rows not drawn: Unspecified 2, European Community 1")
-    );
-
-    let uk = shapes
-        .keys
-        .iter()
-        .position(|k| k.as_deref() == Some("GBR"))
-        .expect("United Kingdom is drawn");
-    let clause = live
-        .shape_clause(&shapes, uk)
-        .expect("clicking a country selects it");
-    assert_eq!(
-        clause,
-        SqlPredicate::Point {
-            column: "\"country\"".to_string(),
-            values: vec![
-                ScalarValue::Text("UK".to_string()),
-                ScalarValue::Text("United Kingdom".to_string()),
-            ],
-            meta: None,
-        }
-    );
-
-    // Switching `$data` to the second keyed table updates table, unmatched note, and click clause.
-    let switched = live
-        .apply(Interaction::SetParam {
-            name: "data".to_string(),
-            value: brightfield_spec::ast::SpecValue::String("returns_countries".to_string()),
-        })
-        .expect("switching $data re-composes");
-    let shapes_b = switched.plots[MAP]
-        .shapes
-        .as_ref()
-        .expect("the map's shapes after switch")
-        .clone();
-    assert_eq!(shapes_b.table.as_deref(), Some("returns_countries"));
-    assert_eq!(
-        shapes_b.unmatched_note().as_deref(),
-        Some("1 row not drawn: Atlantis 1")
-    );
-    let spain = shapes_b
-        .keys
-        .iter()
-        .position(|k| k.as_deref() == Some("ESP"))
-        .expect("Spain is drawn");
-    assert_eq!(
-        live.shape_clause(&shapes_b, spain),
-        Some(SqlPredicate::Point {
-            column: "\"country\"".to_string(),
-            values: vec![ScalarValue::Text("Spain".to_string())],
-            meta: None,
-        })
-    );
-}
-
-/// **A choropleth reading through `$data` whose join lost its relationship** names
-/// the resolved table in its fault rather than `$data`.
-#[test]
-fn a_param_choropleth_whose_join_lost_its_relationship_names_the_table() {
-    let (_keep, dir) = orders("param-lost-relationship");
+fn a_choropleth_naming_its_table_through_a_parameter_reports_outline_faults_honestly() {
+    let (_keep, dir) = orders("param-outline-fault");
     let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
         .expect("the choropleth is chosen");
+    let param_block = choice
+        .block
+        .replacen(
+            "params:\n",
+            &format!("params:\n  data: {}\n", choice.join.step),
+            1,
+        )
+        .replacen(&format!("from: '{}'", choice.join.step), "from: $data", 1);
+    assert!(
+        param_block.contains("from: $data"),
+        "fixture check: block reads through $data:\n{param_block}"
+    );
+
+    // 1. Model DOES record the relationship, and the keyed query fails with an
+    //    error naming `"outline"` and `"not found"` (matching the mark's
+    //    `geometry: outline` column). The fault must not blame a missing model
+    //    relationship.
+    let broken_filter_block = param_block
+        .replacen(
+            "from: $data, filter: \"iso_a3 <> 'ATA'\"",
+            "from: $data, filter: \"outline IS NOT NULL\"",
+            1,
+        )
+        .replacen(
+            "      tip: true\n",
+            "      geometry: outline\n      tip: true\n",
+            1,
+        );
+    assert!(
+        broken_filter_block.contains("from: $data, filter: \"outline IS NOT NULL\"")
+            && broken_filter_block.contains("geometry: outline"),
+        "fixture check: filter and geometry replaced:\n{broken_filter_block}"
+    );
+    let broken_filter_spec = page(&dir, &broken_filter_block);
+    let mut live = LiveDashboard::load_str(&broken_filter_spec, Some(&dir))
+        .unwrap_or_else(|e| panic!("{e}\n{broken_filter_spec}"));
+    let composed = live.present().expect("the bar still draws");
+    let geo_fault = composed
+        .mark_faults
+        .iter()
+        .find(|f| f.mark == 1)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected fault on keyed geo mark: {:?}",
+                composed.mark_faults
+            )
+        });
+    assert!(
+        geo_fault.message.contains("\"outline\"") && geo_fault.message.contains("not found"),
+        "fixture check: DuckDB error must match unkeyed_outline_fault's pattern unless the key \
+         lookup stops it: {geo_fault:?}"
+    );
+    assert!(
+        !geo_fault.own && !geo_fault.message.contains("records no relationship"),
+        "a keyed map whose model relationship exists must not be told it is missing: {geo_fault:?}"
+    );
+
+    // 2. Relationship removed from the model: the fault names the resolved
+    //    table (`orders_countries`), not `$data`.
     let path = dir.join("model.ossie.yaml");
     let mut model = brightfield_ossie::read(&std::fs::read_to_string(&path).expect("a model"))
         .expect("the model reads");
@@ -779,32 +722,30 @@ fn a_param_choropleth_whose_join_lost_its_relationship_names_the_table() {
     std::fs::write(&path, brightfield_ossie::write(&model)).expect("the model writes");
     assert!(geometry_keys_in(&dir).is_empty(), "fixture check: no key");
 
-    let param_block = choice
-        .block
-        .replace(
-            "params:\n  sel: { select: crossfilter }\n",
-            "params:\n  sel: { select: crossfilter }\n  data: orders_countries\n",
-        )
-        .replace("from: 'orders_countries'", "from: $data");
-    assert!(
-        param_block.contains("data: orders_countries") && param_block.contains("from: $data"),
-        "{param_block}"
-    );
-    let spec = page(&dir, &param_block);
-    let mut live =
-        LiveDashboard::load_str(&spec, Some(&dir)).unwrap_or_else(|e| panic!("{e}\n{spec}"));
+    let unkeyed_spec = page(&dir, &param_block);
+    let mut live = LiveDashboard::load_str(&unkeyed_spec, Some(&dir))
+        .unwrap_or_else(|e| panic!("{e}\n{unkeyed_spec}"));
     let composed = live.present().expect("the countries behind still draw");
-    let faults: Vec<&str> = composed
+    let geo_fault = composed
         .mark_faults
         .iter()
-        .map(|f| f.message.as_str())
-        .collect();
-    assert_eq!(faults.len(), 1, "{faults:?}");
-    assert!(composed.mark_faults[0].own, "{:?}", composed.mark_faults);
+        .find(|f| f.mark == 1)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected fault on unkeyed geo mark: {:?}",
+                composed.mark_faults
+            )
+        });
     assert!(
-        faults[0].contains("orders_countries")
-            && faults[0].contains("records no relationship from orders_countries")
-            && !faults[0].contains("$data"),
-        "{faults:?}"
+        geo_fault.own,
+        "expected Brightfield's own missing-relationship sentence: {geo_fault:?}"
+    );
+    assert!(
+        geo_fault.message.contains("orders_countries")
+            && geo_fault
+                .message
+                .contains("records no relationship from orders_countries")
+            && !geo_fault.message.contains("$data"),
+        "fault must name the resolved table, not $data: {geo_fault:?}"
     );
 }

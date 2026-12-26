@@ -364,7 +364,7 @@ pub struct ShapeLayer {
     pub mark: usize,
     /// The drawn shapes, as pixel paths in the plot's own coordinates.
     pub features: brightfield_render::mark::GeoFeatures,
-    /// The table the layer reads, when it names one.
+    /// The table the layer reads, with any `$param` resolved, when it names one.
     pub table: Option<String>,
     /// How the table takes its shapes from a table of shapes through a key,
     /// when the Protocol's model says so: what a click needs to name the
@@ -510,16 +510,17 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
 }
 
 /// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
-/// batches and channel maps they were drawn with, the plot's scales, the spec,
-/// and the live session (when one is present) holding the tables the Protocol's
-/// model says take their shapes through a key.
+/// batches and channel maps they were drawn with, the plot's scales, the
+/// spec's declared parameters, and the live session holding current parameter
+/// values and the tables the Protocol's model says take their shapes through a
+/// key.
 pub(super) fn shape_layer(
     drawn: &[usize],
     marks: &[&brightfield_spec::ast::Mark],
     batches: &[Option<RecordBatch>],
     maps: &[ChannelMap],
     scales: &ScaleSet,
-    spec: &brightfield_spec::Spec,
+    params: &indexmap::IndexMap<String, brightfield_spec::ast::ParamNode>,
     session: Option<&brightfield_engine::Session>,
 ) -> Option<ShapeLayer> {
     let geo: Vec<usize> = drawn
@@ -537,7 +538,7 @@ pub(super) fn shape_layer(
     let map = &maps[mark];
     let table = match &marks[mark].data {
         Some(MarkData::From { source, .. }) => {
-            Some(super::resolved_table(source, spec, session).to_string())
+            Some(super::resolved_table(source, session, params).to_string())
         }
         _ => None,
     };
