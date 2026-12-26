@@ -132,9 +132,22 @@ impl MeridianApp {
         }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
-        if let Some((paths, how)) = self.pending_open.take() {
-            self.telemetry_open_how = how;
-            self.open_paths_now(&ctx, &paths);
+        if let Some(pending) = self.pending_open.take() {
+            match pending {
+                super::open::PendingOpen::Paths { paths, how } => {
+                    self.telemetry_open_how = how;
+                    self.open_paths_now(&ctx, &paths);
+                }
+                super::open::PendingOpen::Selected {
+                    paths,
+                    joins,
+                    name_as,
+                    how,
+                } => {
+                    self.telemetry_open_how = how;
+                    self.open_selected_now(&ctx, paths, joins, name_as);
+                }
+            }
         }
         // The Protocol the last launch ended on, held aside until the app has finished launching,
         // by which the files the system launched it with are on the queue. A request that arrives
@@ -172,6 +185,9 @@ impl MeridianApp {
         } else if !matches!(
             self.overlay,
             Some(Overlay::CloseQuestion(_) | Overlay::WhichProtocol(_))
+        ) && !matches!(
+            &self.overlay,
+            Some(Overlay::SourcesBrowser(open)) if open.sheet.browser.picked_folder().is_some()
         ) && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && self.opening.is_none()
@@ -212,6 +228,10 @@ impl MeridianApp {
             && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && !matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
+            && !matches!(
+                &self.overlay,
+                Some(Overlay::SourcesBrowser(open)) if open.sheet.browser.picked_folder().is_some()
+            )
         {
             let Some((request, how)) = self.open_queue.pop_with_how() else {
                 break;

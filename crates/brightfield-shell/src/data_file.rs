@@ -398,6 +398,17 @@ const PATTERN_CHARACTERS: &[char] = &['*', '?', '[', ']', '{', '}'];
 /// (see `PATTERN_CHARACTERS`) or one carrying a control character; or a path
 /// naming something that is neither a file nor a folder.
 pub fn accept(chosen: &str) -> Result<PathBuf, String> {
+    accept_with_json(chosen, false)
+}
+
+/// [`accept`], also admitting `.json` and `.ndjson` source files explicitly
+/// chosen in the sources browser (outside the front door's `.json` chart-spec
+/// route).
+fn accept_source(chosen: &str) -> Result<PathBuf, String> {
+    accept_with_json(chosen, true)
+}
+
+fn accept_with_json(chosen: &str, allow_json: bool) -> Result<PathBuf, String> {
     if let Some(scheme) = url_scheme(chosen) {
         return Err(format!(
             "{chosen}: Brightfield opens files on this machine, and `{scheme}:` \
@@ -413,6 +424,7 @@ pub fn accept(chosen: &str) -> Result<PathBuf, String> {
         // A folder is opened for what is in it, whatever its name ends in.
         _ if path.is_dir() => {}
         Some(ext) if OPENABLE_EXTENSIONS.contains(&ext.as_str()) => {}
+        Some(ext) if allow_json && matches!(ext.as_str(), "json" | "ndjson") => {}
         Some(ext) => {
             return Err(format!(
                 "{chosen}: Brightfield opens {}; this is a .{ext}.",
@@ -1481,6 +1493,43 @@ fn open_all_with(
     )
 }
 
+/// Options shared by [`open_all_with_type_source`] and [`open_selected_in_mode`].
+struct OpenAllOptions<'a> {
+    joins: &'a [crate::own_files::AcceptedJoin],
+    name_as: Option<&'a Path>,
+    allow_json: bool,
+    type_source: Option<TypeSourceSpec>,
+    mode: Mode,
+}
+
+/// Open files explicitly selected in the sources browser as one new Protocol,
+/// accepting `.json`/`.ndjson` files, writing `joins` as decided by the analyst
+/// and naming the Protocol after `name_as` when given.
+///
+/// # Errors
+///
+/// As [`open_all`].
+pub(crate) fn open_selected_in_mode(
+    paths: &[PathBuf],
+    joins: &[crate::own_files::AcceptedJoin],
+    name_as: Option<&Path>,
+    runner: &crate::run::Runner,
+    mode: Mode,
+) -> Result<Opened, String> {
+    open_all_inner(
+        paths,
+        runner,
+        &crate::discovery::Dovetail::new(runner),
+        OpenAllOptions {
+            joins,
+            name_as,
+            allow_json: true,
+            type_source: LoadOptions::packaged().type_source,
+            mode,
+        },
+    )
+}
+
 /// [`open_all_with`] with an explicit semantic type source handed to both the raw-table profile
 /// and the opened grid copy.
 fn open_all_with_type_source(
@@ -1490,12 +1539,44 @@ fn open_all_with_type_source(
     type_source: Option<TypeSourceSpec>,
     mode: Mode,
 ) -> Result<Opened, String> {
+    open_all_inner(
+        paths,
+        runner,
+        dovetail,
+        OpenAllOptions {
+            joins: &[],
+            name_as: None,
+            allow_json: false,
+            type_source,
+            mode,
+        },
+    )
+}
+
+fn open_all_inner(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    dovetail: &dyn crate::discovery::Discovery,
+    options: OpenAllOptions<'_>,
+) -> Result<Opened, String> {
+    let OpenAllOptions {
+        joins,
+        name_as,
+        allow_json,
+        type_source,
+        mode,
+    } = options;
     // A path refused among several is passed over with its reason, as a folder passes over a file
     // it cannot read, and the rest open; only a gesture none of whose paths is accepted fails.
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
     for path in paths {
-        match accept(&path.to_string_lossy()) {
+        let checked = if allow_json {
+            accept_source(&path.to_string_lossy())
+        } else {
+            accept(&path.to_string_lossy())
+        };
+        match checked {
             Ok(path) => accepted.push(path),
             Err(why) if paths.len() > 1 => {
                 // Recorded as discovery records a file it passes over: the reason alone, since the
@@ -1518,7 +1599,7 @@ fn open_all_with_type_source(
     };
 
     use crate::own_files as own;
-    let mut protocol = own::create_all(&accepted, refused)?;
+    let mut protocol = own::create_all_named(&accepted, name_as, refused)?;
     // The folder is in the Protocols folder from here on, where the door lists it and the reopen
     // rule reads its sources, so an open that fails after this takes it away again rather than
     // leave a Protocol half made (`a_failed_open_leaves_no_protocol_behind`).
@@ -1536,10 +1617,14 @@ fn open_all_with_type_source(
         // pass runs dovetail again and says why in the status line if it fails too.
         let stand_in = crate::discovery::StandIn;
         let model = if one_part.is_none() {
-            crate::discovery::sample_pass(dovetail, &protocol).or_else(|e| {
+            let mut model = crate::discovery::sample_pass(dovetail, &protocol).or_else(|e| {
                 eprintln!("dovetail's sample pass failed, so the tables open unclear: {e}");
                 crate::discovery::sample_pass(&stand_in, &protocol)
-            })?
+            })?;
+            for join in joins {
+                model = own::accept_join_if_present(&model, join)?;
+            }
+            model
         } else {
             // The stand-in is the discoverer here, so its failure is the open's, not one to retry.
             crate::discovery::sample_pass(&stand_in, &protocol)?

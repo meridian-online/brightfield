@@ -828,7 +828,7 @@ pub struct MeridianApp {
     /// What was chosen to open and waits one frame, so a notice that a DuckDB extension is being
     /// fetched is drawn before the open blocks the thread: one path, or the several one gesture
     /// handed over.
-    pending_open: Option<(Vec<std::path::PathBuf>, crate::telemetry::events::OpenHow)>,
+    pending_open: Option<PendingOpen>,
     /// The Protocol folder the last launch ended on, held aside until the app has finished
     /// launching ([`Self::restoring_at_launch`]), and `None` once a frame has decided on it.
     restore: Option<std::path::PathBuf>,
@@ -3887,13 +3887,13 @@ pub use node_move::RunTableCopy;
 pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
-    OpeningProtocol, ProtocolOpenTelemetry,
+    OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,
 };
 pub use operation_host::{
     KEEPING_ONCE_READ, NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN,
 };
 use overlay::{
-    BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
+    BrowserOverlay, BrowserTarget, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
 };
 pub use overlay::{DEFAULT_APP_NOT_NOW, KEYS_SHEET_TITLE, WHICH_PROTOCOL_NEW};

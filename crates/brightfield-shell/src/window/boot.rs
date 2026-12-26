@@ -1293,6 +1293,34 @@ impl Boot {
         )
     }
 
+    /// A new Protocol made from files explicitly chosen in the sources browser
+    /// (with `.json` allowed, accepted joins recorded as decided by the
+    /// analyst, and named after `name_as` when given).
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::data_file::open_all`], and a chart file that will not parse or load.
+    pub(super) fn make_protocol_of_selected(
+        paths: &[PathBuf],
+        joins: &[crate::own_files::AcceptedJoin],
+        name_as: Option<&std::path::Path>,
+        runner: &crate::run::Runner,
+        mode: Mode,
+    ) -> Result<MadeRead, String> {
+        Ok(
+            match crate::data_file::open_selected_in_mode(paths, joins, name_as, runner, mode)? {
+                crate::data_file::Opened::OneTable(opened, protocol) => {
+                    let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
+                    MadeRead::OneTable(
+                        Box::new(Self::of_one_source(opened, protocol, None, mode)?),
+                        skipped,
+                    )
+                }
+                crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
+            },
+        )
+    }
+
     /// The own-files Protocol of one source in `dir` opened again where it is, as far as it goes
     /// without a window: its Protocol run, which rereads the source file where it changed, its
     /// table's grid copy written afresh and opened, and its saved chart drawn. A worker's open

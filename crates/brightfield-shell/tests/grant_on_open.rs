@@ -952,3 +952,53 @@ fn a_drop_waits_for_the_grant_panel_to_answer_on_a_later_frame() {
         said(&app)
     );
 }
+
+/// Opening a folder with two or more data files asks for access to that folder
+/// itself in the managed edition (never its parent), then opens the Add sources
+/// sheet directly on the folder's own files in both editions.
+#[test]
+fn a_multi_file_folder_opens_the_add_sources_list_after_grant() {
+    let dir = folder("multi-folder");
+    std::fs::write(dir.join("alpha.csv"), "id,val\n1,10\n2,20\n").expect("alpha csv");
+    std::fs::write(dir.join("beta.csv"), "id,name\n1,a\n2,b\n").expect("beta csv");
+    std::fs::write(dir.join("meta.json"), "{\"v\":1}\n").expect("meta json");
+
+    let panel = Panel::default();
+    panel.choose(true);
+    let mut app = app(&panel);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.open_queue().push(OpenRequest::Path(dir.clone()));
+    for _ in 0..4 {
+        frame(&mut app, &ctx);
+    }
+    if managed() {
+        assert_eq!(
+            panel.asked(),
+            vec![dir.clone()],
+            "access is asked for the folder itself, not its parent"
+        );
+    }
+    assert_eq!(
+        app.open_overlay(),
+        Some("sources-browser"),
+        "Add sources list opens in both editions: {}",
+        said(&app)
+    );
+    assert_eq!(browser(&app).dir(), dir.as_path());
+    assert_eq!(
+        browser(&app).marks.len(),
+        2,
+        "alpha.csv and beta.csv start ticked; meta.json starts unticked"
+    );
+    assert!(!browser(&app).marks.contains(&dir.join("meta.json")));
+
+    // Confirm with Enter: creates the Protocol and lands on the Model diagram.
+    press(&mut app, &ctx, egui::Key::Enter);
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(app.open_overlay(), None, "{}", said(&app));
+    let pane = app.model_pane().expect("two ticked files open the model");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}

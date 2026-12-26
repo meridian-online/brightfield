@@ -100,10 +100,29 @@ pub fn create_all(
     opened: &[std::path::PathBuf],
     refused: Vec<(std::path::PathBuf, String)>,
 ) -> Result<OwnProtocol, String> {
+    create_all_named(opened, None, refused)
+}
+
+/// [`create_all`], naming the new Protocol after `name_as` when given (such as
+/// the dropped or opened folder whose files were ticked) rather than the first
+/// file in `opened`.
+///
+/// # Errors
+///
+/// As [`create_all`].
+pub(crate) fn create_all_named(
+    opened: &[std::path::PathBuf],
+    name_as: Option<&Path>,
+    refused: Vec<(std::path::PathBuf, String)>,
+) -> Result<OwnProtocol, String> {
     let first = opened.first().ok_or("nothing was given to open")?;
     let mut found = sources::discover_all(opened)?;
     found.skipped.extend(refused);
-    create_of(&protocols_dir::new_protocol_parent(), first, found)
+    create_of(
+        &protocols_dir::new_protocol_parent(),
+        name_as.unwrap_or(first),
+        found,
+    )
 }
 
 /// The Protocol folder for `sources`, in `parent`, named after `named`, recorded in the trust
@@ -332,6 +351,24 @@ pub fn add_sources_with(
     runner: &Runner,
     discovery: &dyn crate::discovery::Discovery,
 ) -> Result<Added, String> {
+    add_sources_named_with(p, paths, joins, None, runner, discovery)
+}
+
+/// [`add_sources_with`], naming an untitled Protocol after `name_as` when given
+/// (such as the dropped folder whose files were ticked) rather than the first
+/// path in `paths`.
+///
+/// # Errors
+///
+/// As [`add_sources_with`].
+pub(crate) fn add_sources_named_with(
+    p: &mut OwnProtocol,
+    paths: &[PathBuf],
+    joins: &[AcceptedJoin],
+    name_as: Option<&Path>,
+    runner: &Runner,
+    discovery: &dyn crate::discovery::Discovery,
+) -> Result<Added, String> {
     let first = paths.first().ok_or("Nothing was given to add.")?;
     // In the managed edition a source no grant covers is refused before anything is read; the
     // window asks for its folder before it gets here.
@@ -436,7 +473,7 @@ pub fn add_sources_with(
                 crate::discovery::sample_pass(&stand_in, &next)
             })?;
             for join in &joins {
-                model = accept_join(&model, join)?;
+                model = accept_join_if_present(&model, join)?;
             }
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;
             model
@@ -455,7 +492,7 @@ pub fn add_sources_with(
 
     let mut added = Added::default();
     if untitled {
-        match crate::rename::rename_claiming(&next.dir, &slug_of(first)) {
+        match crate::rename::rename_claiming(&next.dir, &slug_of(name_as.unwrap_or(first))) {
             Ok(moved) => {
                 next.dir = moved.to;
                 added.warnings = moved.warnings;
@@ -627,6 +664,16 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 
 /// `model` with the join `join` in it as the analyst's: a join it has already, either way round,
 /// is marked as decided by the analyst, and any other is added.
+/// Apply `join` to `model` as decided by the analyst when both of its tables
+/// exist in `model.datasets`; ignores joins whose table was unticked or skipped.
+pub(crate) fn accept_join_if_present(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
+    let has = |table: &str| model.datasets.iter().any(|d| d.name == table);
+    if !has(&join.left.0) || !has(&join.right.0) {
+        return Ok(model.clone());
+    }
+    accept_join(model, join)
+}
+
 fn accept_join(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
     let (from, from_column) = &join.left;
     let (to, to_column) = &join.right;

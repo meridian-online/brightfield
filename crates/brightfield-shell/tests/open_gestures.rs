@@ -242,9 +242,47 @@ fn a_folder_with_a_join_dropped_on_an_open_protocol_opens_the_browser_on_it() {
     assert_eq!(
         app.open_overlay(),
         Some("sources-browser"),
-        "the browser opens on the dropped folder: {}",
+        "the browser opens on the dropped folder before adding: {}",
         said(&app)
     );
+    assert_eq!(
+        app.open_protocol_dir(),
+        Some(scratch().join("protocols").join("dropped_joined")),
+        "the Protocol that was open stays open while picking files"
+    );
+    assert!(
+        app.model_pane().is_none(),
+        "nothing has been added before the user confirms"
+    );
+    {
+        let b = &app
+            .sources_browser()
+            .unwrap_or_else(|| panic!("the browser is open: {}", said(&app)))
+            .browser;
+        assert_eq!(b.dir(), folder.as_path());
+        assert_eq!(b.focus, Pane::List);
+        assert_eq!(b.marks.len(), 3, "all three CSVs start ticked");
+    }
+
+    // Confirming with Enter adds the ticked files to the open Protocol.
+    frame(
+        &mut app,
+        &ctx,
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    frame(&mut app, &ctx, egui::RawInput::default());
+    frame(&mut app, &ctx, egui::RawInput::default());
+
+    assert_eq!(app.open_overlay(), None, "{}", said(&app));
     assert_eq!(
         app.open_protocol_dir(),
         Some(scratch().join("protocols").join("dropped_joined")),
@@ -253,27 +291,7 @@ fn a_folder_with_a_join_dropped_on_an_open_protocol_opens_the_browser_on_it() {
     assert_eq!(
         model_tables(&app),
         ["dropped_joined", "customers", "loyalty_visits", "stores"],
-        "the folder's tables are added at once, before its joins are decided"
-    );
-    let b = &app
-        .sources_browser()
-        .unwrap_or_else(|| panic!("the browser is open: {}", said(&app)))
-        .browser;
-    assert_eq!(b.canvas_folder(), Some(folder.as_path()));
-    assert_eq!(b.focus, Pane::Canvas, "its canvas holds the keys");
-    let inside = ["customers", "loyalty_visits", "stores"];
-    assert!(
-        !b.canvas_joins().is_empty(),
-        "dovetail's joins are on its canvas"
-    );
-    assert!(
-        b.canvas_joins().iter().all(|(join, accepted)| {
-            !accepted
-                && inside.contains(&join.left.0.as_str())
-                && inside.contains(&join.right.0.as_str())
-        }),
-        "each a join between the folder's tables, none accepted yet: {:?}",
-        b.canvas_joins()
+        "the folder's ticked tables are added to the Protocol"
     );
 }
 

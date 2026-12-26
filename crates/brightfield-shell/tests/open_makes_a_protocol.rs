@@ -153,11 +153,16 @@ impl Window {
     }
 
     /// Ask the window's queue to open `path`, and run the frames that take it.
+    /// When opening a folder of two or more data files raises the Add sources
+    /// sheet, confirms the pre-ticked files with Enter.
     fn open(&mut self, path: &Path) {
         self.app
             .open_queue()
             .push(OpenRequest::Path(path.to_path_buf()));
         self.frame();
+        if self.app.sources_browser().is_some() {
+            self.key(egui::Key::Enter);
+        }
         self.frame();
     }
 
@@ -1939,11 +1944,22 @@ impl Window {
 
     /// Ask the queue to open `path`, run the one frame that takes it, and say what the window
     /// shows while the open runs: whether it began on a worker, and the banners it raised.
+    /// Confirms the Add sources sheet when opening a folder of two or more data files.
     fn begin(&mut self, path: &Path) -> (bool, Vec<String>) {
         self.app
             .open_queue()
             .push(OpenRequest::Path(path.to_path_buf()));
         self.frame();
+        if self.app.sources_browser().is_some() {
+            self.frame_with(vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            self.frame();
+        }
         let titles = self
             .app
             .notifications()
