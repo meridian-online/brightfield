@@ -606,7 +606,13 @@ pub fn load_protocol_through_arc_with_typed(
         manifest.steps.push(manifest_step);
         add_kept_step(&mut reading, step);
     }
-    let graph_full = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
+    let graph_full = if sources.values().any(Result::is_err) {
+        let mut graph_reading = reading.clone();
+        overlay_source_errors(&mut graph_reading, &manifest, &sources);
+        brightfield_protocol::build_graph_from_reading(&manifest, &graph_reading)
+    } else {
+        brightfield_protocol::build_graph_from_reading(&manifest, &reading)
+    };
     let mut inputs = inputs_from_graph(
         manifest.name.clone(),
         graph_full,
@@ -1497,5 +1503,64 @@ steps:
             "chip label keeps manifest path: {}",
             omitted_node.label
         );
+    }
+
+    /// Both `load_protocol_offline` and `load_protocol_through_arc` classify a
+    /// missing model inside an execute-only (`0111`) directory (where `open`
+    /// returns `ENOENT` but `read_dir` returns `PermissionDenied`) as
+    /// `Degradation::ModelUnreadable` and surface its path in `refusals()`.
+    #[cfg(unix)]
+    #[test]
+    fn offline_and_arc_routes_classify_unreadable_parent_dir_as_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use brightfield_protocol::graph::{degrades, Degradation};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).expect("create models dir");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "name: hidden_parent\nengine: duckdb\nsteps:\n  - name: step_a\n    sql: models/missing.sql\n",
+        )
+        .expect("write manifest");
+
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        std::fs::set_permissions(&models, std::fs::Permissions::from_mode(0o111))
+            .expect("chmod 0111");
+        let _guard = Restore(models.clone());
+
+        if std::fs::read_dir(&models).is_ok() {
+            return;
+        }
+
+        let spec = dir.path().join("arcform.yaml");
+        let offline = super::load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("offline route opens");
+        let through_arc =
+            super::load_protocol_through_arc(dir.path(), None).expect("through-arc route opens");
+
+        for (label, inputs) in [("offline", offline), ("through_arc", through_arc)] {
+            let found = degrades(&inputs.graph_full);
+            assert_eq!(found.len(), 1, "{label}: {found:?}");
+            assert_eq!(
+                found[0].class,
+                Degradation::ModelUnreadable,
+                "{label}: execute-only parent dir must classify as ModelUnreadable: {:?}",
+                found[0]
+            );
+            let refusals = inputs.refusals();
+            assert_eq!(refusals.len(), 1, "{label}: {refusals:?}");
+            assert_eq!(
+                refusals[0].path,
+                dir.path().join("models/missing.sql"),
+                "{label}: {refusals:?}"
+            );
+        }
     }
 }
