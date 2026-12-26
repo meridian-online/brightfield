@@ -287,9 +287,24 @@ fn name_of(step: &Value) -> &str {
     step.get("name").and_then(Value::as_str).unwrap_or_default()
 }
 
+/// A destination a left-out step would write to.
+struct WrittenTarget {
+    path: String,
+    is_dir: bool,
+}
+
 /// Whether the literal `read` names the written `file`: the same path, a file
 /// inside it when it is a folder, or a glob it may match.
+#[cfg(test)]
 fn names(read: &str, file: &str) -> bool {
+    names_target(read, file, file.ends_with('/'))
+}
+
+/// Whether the literal `read` names the written target `file` (which writes a
+/// directory when `is_dir` is true): the same path, a path inside it, or a glob
+/// that matches it (or, for a directory target, any strict prefix of the glob's
+/// segments matching the directory).
+fn names_target(read: &str, file: &str, is_dir: bool) -> bool {
     let (read, file) = (plain(read), plain(file));
     let folder = file.trim_end_matches('/');
     read == file
@@ -298,16 +313,19 @@ fn names(read: &str, file: &str) -> bool {
                 || read
                     .strip_prefix(folder)
                     .is_some_and(|rest| rest.starts_with('/'))))
-        || glob_matches_path(read, folder)
+        || glob_matches_path(read, folder, is_dir)
 }
 
 /// Whether the glob `pattern` matches `path`, segment by segment, supporting
-/// `*`, `?`, `[...]` classes, and `**` across folders.
+/// `*`, `?`, `[...]` classes, and `**` across folders. When `is_dir` is true,
+/// a trailing `/` on `pattern` is trimmed and any strict leading prefix of
+/// `pattern` matching `path` also counts (so `out/*/*.parquet`, `*/*.parquet`,
+/// and `**/*.parquet` match an exported directory `out/2025` or `exports`).
 ///
 /// Bare `*` or `**` literals (common in SQL such as `replace(x, '*', '')`) are
 /// not treated as file globs, and relative globs do not match absolute paths
 /// or remote URLs.
-fn glob_matches_path(pattern: &str, path: &str) -> bool {
+fn glob_matches_path(pattern: &str, path: &str, is_dir: bool) -> bool {
     if path.is_empty()
         || !pattern.contains(['*', '?', '['])
         || pattern.bytes().all(|b| b == b'*')
@@ -316,9 +334,20 @@ fn glob_matches_path(pattern: &str, path: &str) -> bool {
     {
         return false;
     }
+    let pattern = if is_dir {
+        pattern.trim_end_matches('/')
+    } else {
+        pattern
+    };
     let pattern_parts: Vec<&str> = pattern.split('/').collect();
     let path_parts: Vec<&str> = path.split('/').collect();
-    crate::share_protocol::glob_parts_match(&pattern_parts, &path_parts)
+    if crate::share_protocol::glob_parts_match(&pattern_parts, &path_parts) {
+        return true;
+    }
+    is_dir
+        && (1..pattern_parts.len()).any(|prefix_len| {
+            crate::share_protocol::glob_parts_match(&pattern_parts[..prefix_len], &path_parts)
+        })
 }
 
 /// Candidate path and glob tokens from a shell `command:` string: unquoted and
@@ -453,7 +482,7 @@ const FOLDER_SCHEMES: [&str; 4] = ["ftp", "sftp", "webhdfs", "swebhdfs"];
 /// is the start of that address in a bucket, or a folder above it on a server
 /// that keeps folders
 /// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
-fn lists_above(step: &Value, files: &[String]) -> bool {
+fn lists_above(step: &Value, files: &[WrittenTarget]) -> bool {
     let lists = step
         .get("op")
         .and_then(Value::as_str)
@@ -468,11 +497,12 @@ fn lists_above(step: &Value, files: &[String]) -> bool {
     };
     let from = from.unwrap_or_default();
     if !FOLDER_SCHEMES.contains(&scheme) {
-        return files.iter().any(|to| to.starts_with(from));
+        return files.iter().any(|to| to.path.starts_with(from));
     }
     let folder = from.trim_end_matches('/');
     files.iter().any(|to| {
-        to.strip_prefix(folder)
+        to.path
+            .strip_prefix(folder)
             .is_some_and(|rest| rest.starts_with('/'))
     })
 }
@@ -748,16 +778,29 @@ impl Without {
             let op = step.get("op").and_then(Value::as_str);
             if let Some(keys) = op.and_then(published_by) {
                 let with = step.get("with");
-                let to: Vec<&str> = keys
+                let to: Vec<(&str, &str)> = keys
                     .iter()
-                    .filter_map(|key| with?.get(key)?.as_str())
+                    .filter_map(|key| Some((*key, with?.get(key)?.as_str()?)))
                     .collect();
                 let elsewhere = op.is_some_and(writes_elsewhere);
-                if a_copy && !elsewhere && to.iter().all(|to| stays(to)) {
+                if a_copy && !elsewhere && to.iter().all(|(_, to)| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
-                unwritten.extend(to.into_iter().map(str::to_string));
+                let op_str = op.unwrap_or_default();
+                unwritten.extend(to.into_iter().map(|(key, path)| {
+                    let is_dir = path.ends_with('/')
+                        || (op_name(op_str) == "lake_descriptor" && key == "all")
+                        || (op_name(op_str) == "parquet_export"
+                            && key == "dest"
+                            && with
+                                .and_then(|w| w.get("partition_by"))
+                                .is_some_and(|v| !v.is_null()));
+                    WrittenTarget {
+                        path: path.to_string(),
+                        is_dir,
+                    }
+                }));
                 return Ok(false);
             }
             let Some(rel) = step.get("sql").and_then(Value::as_str) else {
@@ -785,7 +828,12 @@ impl Without {
                 return Ok(true);
             }
             writes_a_file = true;
-            unwritten.extend(found.writes.iter().filter_map(|w| w.to.clone()));
+            unwritten.extend(found.writes.iter().filter_map(|w| {
+                Some(WrittenTarget {
+                    path: w.to.clone()?,
+                    is_dir: w.is_dir,
+                })
+            }));
             if !found.makes_more {
                 return Ok(false);
             }
@@ -849,9 +897,15 @@ impl Without {
         }
 
         // An address cannot be looked for, so it counts as not there.
-        let (written, unwritten): (Vec<String>, Vec<String>) = unwritten
+        let (written, unwritten): (Vec<WrittenTarget>, Vec<WrittenTarget>) = unwritten
             .into_iter()
-            .partition(|to| !to.contains("://") && dir.join(plain(to)).exists());
+            .map(|mut target| {
+                if !target.path.contains("://") && dir.join(plain(&target.path)).is_dir() {
+                    target.is_dir = true;
+                }
+                target
+            })
+            .partition(|to| !to.path.contains("://") && dir.join(plain(&to.path)).exists());
         let db = arc::spec::protocol_db_path(dir).map_err(|e| WithoutErr::Transient {
             why: e.to_string(),
             writes_a_file,
@@ -868,7 +922,7 @@ impl Without {
                 |(_, text)| text.clone(),
             )
         };
-        let reads_one_of = |step: &Value, files: &[String]| {
+        let reads_one_of = |step: &Value, files: &[WrittenTarget]| {
             let mut read = string_literals(&sql_of(step));
             for key in ["with", "depends_on"] {
                 if let Some(value) = step.get(key) {
@@ -878,9 +932,11 @@ impl Without {
             if let Some(command) = step.get("command").and_then(Value::as_str) {
                 command_words(command, &mut read);
             }
-            read.iter()
-                .any(|read| files.iter().any(|to| names(read, to)))
-                || lists_above(step, files)
+            read.iter().any(|read| {
+                files
+                    .iter()
+                    .any(|to| names_target(read, &to.path, to.is_dir))
+            }) || lists_above(step, files)
         };
         let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
@@ -928,7 +984,7 @@ impl Without {
         }
 
         if let Some(steps) = manifest.get_mut("steps").and_then(Value::as_sequence_mut) {
-            let reading = |files: &[String]| -> BTreeSet<String> {
+            let reading = |files: &[WrittenTarget]| -> BTreeSet<String> {
                 steps
                     .iter()
                     .filter(|step| reads_one_of(step, files))
@@ -1877,6 +1933,67 @@ mod tests {
     }
 
     #[test]
+    fn a_glob_reading_an_unwritten_directory_export_is_left_out() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: partitioned\n    \
+             sql: models/partitioned.sql\n  - name: dump\n    sql: models/dump.sql\n  \
+             - name: read_sub\n    sql: models/read_sub.sql\n  - name: read_deep\n    \
+             sql: models/read_deep.sql\n  - name: read_dump_star\n    \
+             sql: models/read_dump_star.sql\n  - name: read_dump_deep\n    \
+             sql: models/read_dump_deep.sql\n  - name: unrelated\n    \
+             sql: models/unrelated.sql\n",
+            &[
+                (
+                    "a.sql",
+                    "CREATE OR REPLACE TABLE a AS SELECT 'north' AS region;",
+                ),
+                (
+                    "partitioned.sql",
+                    "COPY a TO 'out/2025' (FORMAT PARQUET, PARTITION_BY (region));",
+                ),
+                ("dump.sql", "EXPORT DATABASE 'exports' (FORMAT PARQUET);"),
+                (
+                    "read_sub.sql",
+                    "CREATE OR REPLACE TABLE r1 AS FROM read_parquet('out/*/*.parquet');",
+                ),
+                (
+                    "read_deep.sql",
+                    "CREATE OR REPLACE TABLE r2 AS FROM read_parquet('out/**/*.parquet');",
+                ),
+                (
+                    "read_dump_star.sql",
+                    "CREATE OR REPLACE TABLE r3 AS FROM read_parquet('*/*.parquet');",
+                ),
+                (
+                    "read_dump_deep.sql",
+                    "CREATE OR REPLACE TABLE r4 AS FROM read_parquet('**/*.parquet');",
+                ),
+                (
+                    "unrelated.sql",
+                    "CREATE OR REPLACE TABLE u AS FROM read_parquet('other/*/*.parquet');",
+                ),
+            ],
+        );
+        let without = Without::of(dir.path(), false)
+            .unwrap()
+            .expect("it writes files");
+        assert_eq!(
+            without.left_out,
+            BTreeSet::from(
+                [
+                    "dump",
+                    "partitioned",
+                    "read_deep",
+                    "read_dump_deep",
+                    "read_dump_star",
+                    "read_sub",
+                ]
+                .map(String::from)
+            )
+        );
+    }
+
+    #[test]
     fn a_literal_names_the_file_the_folder_or_a_glob_over_it() {
         for (read, file, expected) in [
             ("ducklake:./l.ducklake", "l.ducklake", true),
@@ -1886,6 +2003,7 @@ mod tests {
             ("out/partsy", "out/parts", false),
             ("out/*.csv", "./out/a.csv", true),
             ("out/*.csv", "out/a.parquet", false),
+            ("**/*.csv", "out/a.parquet", false),
             ("in/*.csv", "out/a.csv", false),
             ("*.csv", "big.csv", true),
             ("*.csv", "out/big.csv", false),
@@ -1897,6 +2015,14 @@ mod tests {
             ("[^0-9]", "big.csv", false),
             ("*", "big.csv", false),
             ("**", "big.csv", false),
+            ("out/*/*.parquet", "out/2025/", true),
+            ("out/**/*.parquet", "out/2025/", true),
+            ("out/*/", "out/2025/", true),
+            ("*/*.parquet", "exports/", true),
+            ("**/*.parquet", "exports/", true),
+            ("*/", "exports/", true),
+            ("in/*/*.parquet", "out/2025/", false),
+            ("[^0-9]", "exports/", false),
         ] {
             assert_eq!(names(read, file), expected, "{read} {file}");
         }
