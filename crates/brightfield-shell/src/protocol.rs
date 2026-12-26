@@ -95,12 +95,14 @@ pub use inspector_pane::{
     ASKING_STEP_VALUES, CHECKS_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, MEASURES_LABEL,
     REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
+#[cfg(test)]
+pub(crate) use load::load_manifest;
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
     load_protocol_through_arc, load_protocol_through_arc_with_typed, offline_optin, outcome_word,
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
-pub(crate) use load::{embedded_sources, load_manifest};
+pub(crate) use load::{embedded_sources, load_manifest_with_typed};
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
     PUT_COLUMN_VERBS, REMOVE_STEP,
