@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 use crate::support::harness::runner;
 use crate::support::scenes;
 
-/// A local TCP listener that counts every connection attempt and closes it
-/// straight away. No database protocol is spoken: any contact at all increments
+/// A local TCP listener that counts accepted connections and closes each
+/// straight away. No database protocol is spoken; each connection increments
 /// `hits`.
 struct CountingServer {
     port: u16,

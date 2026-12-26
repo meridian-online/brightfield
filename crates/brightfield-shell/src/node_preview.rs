@@ -219,7 +219,8 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// a node no run has reached that stands on `needs`**: decided from the steps
 /// it needs that reach a server database or read over the network for a file
 /// not on disk. A server step whose tables have not landed in the Protocol's
-/// database is never run as a preview ([`PreviewPlan::ReadsServer`]). An
+/// database returns [`PreviewPlan::ReadsServer`] instead of running as a
+/// preview (`the_pane_names_the_database_and_says_to_click_run`). An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
 /// sampled; any other such step can only be run in full. A Protocol with such
 /// steps the node does not need runs without them, in a copy, and so does one

@@ -8,9 +8,10 @@
 //! This module provides the three predicates and rewrites that keep previews
 //! local and read-only:
 //!
-//! - [`without_servers`] removes every server connection from a preview
-//!   manifest (and resets a server `engine:` to `duckdb`) and marks every kept
-//!   local connection `read_only: true`.
+//! - [`without_servers`] strips non-local connections from a preview
+//!   manifest (and resets a server `engine:` to `duckdb`) and marks kept local
+//!   connections `read_only: true`
+//!   (`without_servers_removes_servers_and_marks_local_read_only`).
 //! - [`server_reached`] finds the server connection a step or hook reaches, by
 //!   its `connection:`, a server `engine:`, an operator's `with.connection`,
 //!   `arc`'s asset reading (`reads`, `creates`, `changes`), or its name in SQL.
