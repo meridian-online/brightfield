@@ -4,9 +4,14 @@
 
 use meridian_design::spacing;
 
-use super::form::{caption, choice_row, column_single_select, note, scroll_form, text_field};
+use super::form::{
+    available_columns, caption, choice_row, column_single_select, note, scroll_form, text_field,
+};
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 use crate::destination_picker::{default_destination, draft_field, DestinationOptions};
+
+/// Widget id for the fallback geometry column text input when no table schema is loaded yet.
+pub const GEOMETRY_FIELD: &str = "op-write-map-geometry-text";
 
 /// Widget id for the optional coordinate reference system input (`crs`).
 pub const CRS_FIELD: &str = "op-write-map-crs";
@@ -173,11 +178,8 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
         ui.add_space(spacing::SPACE_3);
         caption(ui, cx, "GEOMETRY COLUMN");
-        let has_geom = cx
-            .begin
-            .columns
-            .iter()
-            .any(|col| is_geometry_column(cx.begin, col));
+        let mut columns = available_columns(cx);
+        let has_geom = columns.iter().any(|col| is_geometry_column(cx.begin, col));
         if !cx.begin.facts.is_empty() && !has_geom {
             note(
                 ui,
@@ -186,16 +188,32 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                  ST_GeomFromText before running.",
             );
         }
-        if let Some(picked) = column_single_select(
-            ui,
-            cx,
-            "op-write-map-geometry",
-            cx.begin.columns,
-            draft.value("geometry"),
-            None,
-        ) {
-            draft.set("geometry", picked.unwrap_or_default());
-            event = FormEvent::Changed;
+        if columns.is_empty() {
+            if let Some(geom) = text_field(ui, draft, "geometry", GEOMETRY_FIELD, "Column name") {
+                draft.set("geometry", geom);
+                event = FormEvent::Changed;
+            }
+        } else {
+            if let Some(current) = draft
+                .value("geometry")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                if !columns.iter().any(|c| c.eq_ignore_ascii_case(current)) {
+                    columns.push(current.to_string());
+                }
+            }
+            if let Some(picked) = column_single_select(
+                ui,
+                cx,
+                "op-write-map-geometry",
+                &columns,
+                draft.value("geometry"),
+                None,
+            ) {
+                draft.set("geometry", picked.unwrap_or_default());
+                event = FormEvent::Changed;
+            }
         }
 
         ui.add_space(spacing::SPACE_3);

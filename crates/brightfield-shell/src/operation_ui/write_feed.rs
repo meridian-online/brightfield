@@ -134,15 +134,16 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
         ui.add_space(spacing::SPACE_3);
         caption(ui, cx, "ITEM TITLE COLUMN");
-        if let Some(picked) = column_single_select(
+        if draw_column_field(
             ui,
+            draft,
             cx,
             "op-write-feed-item-title",
-            cx.begin.columns,
-            draft.value("item_title"),
+            "op-write-feed-item-title-text",
+            "item_title",
             None,
+            "Column name",
         ) {
-            draft.set("item_title", picked.unwrap_or_default());
             event = FormEvent::Changed;
         }
 
@@ -156,29 +157,31 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 "ITEM LINK COLUMN (OPTIONAL)"
             },
         );
-        if let Some(picked) = column_single_select(
+        if draw_column_field(
             ui,
+            draft,
             cx,
             "op-write-feed-item-link",
-            cx.begin.columns,
-            draft.value("item_link"),
+            "op-write-feed-item-link-text",
+            "item_link",
             Some("None"),
+            "Column name (optional)",
         ) {
-            draft.set("item_link", picked.unwrap_or_default());
             event = FormEvent::Changed;
         }
 
         ui.add_space(spacing::SPACE_2);
         caption(ui, cx, "ITEM DESCRIPTION COLUMN (OPTIONAL)");
-        if let Some(picked) = column_single_select(
+        if draw_column_field(
             ui,
+            draft,
             cx,
             "op-write-feed-item-description",
-            cx.begin.columns,
-            draft.value("item_description"),
+            "op-write-feed-item-description-text",
+            "item_description",
             Some("None"),
+            "Column name (optional)",
         ) {
-            draft.set("item_description", picked.unwrap_or_default());
             event = FormEvent::Changed;
         }
 
@@ -192,33 +195,76 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 "ITEM DATE COLUMN (OPTIONAL)"
             },
         );
-        if let Some(picked) = column_single_select(
+        if draw_column_field(
             ui,
+            draft,
             cx,
             "op-write-feed-item-date",
-            cx.begin.columns,
-            draft.value("item_date"),
+            "op-write-feed-item-date-text",
+            "item_date",
             if atom { None } else { Some("None") },
+            if atom {
+                "Timestamp or date column"
+            } else {
+                "Column name (optional)"
+            },
         ) {
-            draft.set("item_date", picked.unwrap_or_default());
             event = FormEvent::Changed;
         }
 
         ui.add_space(spacing::SPACE_2);
         caption(ui, cx, "ITEM ID COLUMN (OPTIONAL)");
-        if let Some(picked) = column_single_select(
+        if draw_column_field(
             ui,
+            draft,
             cx,
             "op-write-feed-item-id",
-            cx.begin.columns,
-            draft.value("item_id"),
+            "op-write-feed-item-id-text",
+            "item_id",
             Some("None"),
+            "Column name (optional)",
         ) {
-            draft.set("item_id", picked.unwrap_or_default());
             event = FormEvent::Changed;
         }
     });
     event
+}
+
+/// Draw a column selector when `cx.begin.columns` is populated, or fall back to
+/// a plain text input when no upstream table schema is loaded yet (for example
+/// editing a saved feed step on an unrun derived table, where `write-feed`'s
+/// preview emits a synthetic `line` column rather than upstream columns).
+#[allow(clippy::too_many_arguments)]
+fn draw_column_field(
+    ui: &mut egui::Ui,
+    draft: &mut Draft,
+    cx: &FormCx<'_>,
+    select_id: &str,
+    text_id: &str,
+    key: &'static str,
+    none_label: Option<&str>,
+    hint: &str,
+) -> bool {
+    if cx.begin.columns.is_empty() {
+        if let Some(typed) = text_field(ui, draft, key, text_id, hint) {
+            draft.set(key, typed);
+            return true;
+        }
+        return false;
+    }
+    let mut columns = cx.begin.columns.to_vec();
+    if let Some(current) = draft.value(key).map(str::trim).filter(|v| !v.is_empty()) {
+        if !columns.iter().any(|c| c.eq_ignore_ascii_case(current)) {
+            columns.push(current.to_string());
+        }
+    }
+    if let Some(picked) =
+        column_single_select(ui, cx, select_id, &columns, draft.value(key), none_label)
+    {
+        draft.set(key, picked.unwrap_or_default());
+        return true;
+    }
+    false
 }
 
 /// The `write-feed` operation in the window.
