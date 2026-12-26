@@ -375,34 +375,37 @@ impl TypedReads {
         let (over, stopped) = (self.over.clone(), stop.clone());
         let (held, warm) = (Arc::clone(&self.profiles_held), Arc::clone(&self.warm));
         self.workers.retain(|worker| !worker.is_finished());
-        self.workers.push(std::thread::spawn(move || {
-            // A part that does not parse reads no table, so it is refused in
-            // DuckDB's words before the shared connection is asked for, and
-            // the steps loaded for the text that parsed last stay loaded.
-            if statement_reading(&sql).is_err() {
-                if let Err(why) = brightfield_engine::read_only_statement(&sql) {
-                    let why = PreviewRefusal::Engine(why).to_string();
-                    let _ = send.send(PartLanded::Page(Err(why)));
-                    wake();
+        self.workers
+            .push(crate::window::spawn_worker("typed-sql-part", move || {
+                // A part that does not parse reads no table, so it is refused in
+                // DuckDB's words before the shared connection is asked for, and
+                // the steps loaded for the text that parsed last stay loaded.
+                if statement_reading(&sql).is_err() {
+                    if let Err(why) = brightfield_engine::read_only_statement(&sql) {
+                        let why = PreviewRefusal::Engine(why).to_string();
+                        let _ = send.send(PartLanded::Page(Err(why)));
+                        wake();
+                        return;
+                    }
+                }
+                let of = part_of(&source, &text, &sql);
+                let Some(page) = read_part_page(&hooks, &source, &warm, &of, &over, &stopped)
+                else {
+                    return;
+                };
+                let read = page.is_ok();
+                let _ = send.send(PartLanded::Page(page));
+                wake();
+                if !read {
                     return;
                 }
-            }
-            let of = part_of(&source, &text, &sql);
-            let Some(page) = read_part_page(&hooks, &source, &warm, &of, &over, &stopped) else {
-                return;
-            };
-            let read = page.is_ok();
-            let _ = send.send(PartLanded::Page(page));
-            wake();
-            if !read {
-                return;
-            }
-            if let Some(profile) = profile_rows(&hooks, &source, &warm, &of, &held, &over, &stopped)
-            {
-                let _ = send.send(PartLanded::Profile(profile));
-                wake();
-            }
-        }));
+                if let Some(profile) =
+                    profile_rows(&hooks, &source, &warm, &of, &held, &over, &stopped)
+                {
+                    let _ = send.send(PartLanded::Profile(profile));
+                    wake();
+                }
+            }));
         self.parts.in_flight = Some(PartRead {
             key: (self.text.clone(), part.sql.clone()),
             part,

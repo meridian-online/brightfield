@@ -384,7 +384,7 @@ impl MeridianApp {
         }
         let graph_on_canvas = self.graph_on_canvas();
         let (node, activity): (String, &'static str) =
-            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            if self.model.as_deref().is_some_and(ModelDoc::shown) {
                 (self.subject_title(), "Model")
             } else if let Some(showing) = self.model_rows_on_canvas() {
                 (showing.to_string(), "Grid")
@@ -453,7 +453,7 @@ impl MeridianApp {
                                 .then(|| "filtered - Esc to clear".to_string())
                         })
                 })
-        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        } else if self.model.as_deref().is_some_and(ModelDoc::shown) {
             None
         } else if self.model_rows_on_canvas().is_some() {
             self.charts
@@ -518,7 +518,7 @@ impl MeridianApp {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return None;
         }
         if self.model_rows_on_canvas().is_some() {
@@ -577,7 +577,7 @@ impl MeridianApp {
     /// order the frame asks after them.
     pub(super) fn draws_the_rails(&self) -> bool {
         !self.front_door_is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && self.empty_protocol.is_none()
     }
 

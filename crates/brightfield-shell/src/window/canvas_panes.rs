@@ -1440,7 +1440,7 @@ impl MeridianApp {
     #[must_use]
     pub fn canvas_header_for(&self, holds: &CanvasHolds) -> NodeHeader {
         let breadcrumb = self.header_crumb_line_for(holds);
-        let shown = if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        let shown = if self.model.as_deref().is_some_and(ModelDoc::shown) {
             Some(crate::node_activity::NodeActivity::Model)
         } else {
             match holds {
@@ -1610,7 +1610,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return None;
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(FocusedNode::Model);
         }
         let model = &self.protocol.doc.model;
@@ -1804,7 +1804,7 @@ impl MeridianApp {
                     None => false,
                 }
             }
-            RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
+            RELATE => self.model.as_deref().is_some_and(ModelDoc::shown) || self.back_to_model(),
             _ => false,
         };
         if taken {
@@ -1836,7 +1836,7 @@ impl MeridianApp {
     /// canvas would hold.
     fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
         if self.tiles.is_some()
-            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
         {
@@ -1882,7 +1882,7 @@ impl MeridianApp {
     fn standalone_chart_can_split(&self) -> bool {
         self.is_standalone_chart()
             && self.charts.doc.is_live()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1897,7 +1897,7 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
             && self.charts.doc.is_live()
             && self.charts.doc.stacked_tiles().is_some()
-            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model.as_deref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
     }
 
@@ -1942,7 +1942,7 @@ impl MeridianApp {
     #[must_use]
     pub fn focused_canvas_pane(&self) -> Option<crate::node_activity::NodeActivity> {
         use crate::node_activity::NodeActivity;
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some(NodeActivity::Model);
         }
         match &self.canvas_holds {

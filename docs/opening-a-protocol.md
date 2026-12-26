@@ -87,7 +87,7 @@ Previews never contact a database server and never write to any attached databas
 
 ## The read runs on a worker
 
-An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.
+An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`, spawned with an 8 MiB stack to match macOS's main thread rather than Rust's 2 MiB worker default so SQL parsing and DuckDB reads never overflow off the UI thread). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.
 
 What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder.
 

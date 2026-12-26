@@ -373,6 +373,7 @@ impl FourSquareWorker {
         let busy = Arc::clone(&self.busy);
         let spawned = std::thread::Builder::new()
             .name("four-square-preview".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || Self::serve(&next, &busy));
         match spawned {
             Ok(worker) => {

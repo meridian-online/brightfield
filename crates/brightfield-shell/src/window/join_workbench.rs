@@ -1595,7 +1595,7 @@ impl MeridianApp {
     /// (`TabMode::ReadOnlySubGrid`).
     #[must_use]
     pub fn is_join_subgrid_readonly(&self) -> bool {
-        if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(super::ModelDoc::shown) {
             return false;
         }
         let grid_visible = matches!(

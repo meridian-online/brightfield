@@ -1275,7 +1275,7 @@ impl MeridianApp {
     ) {
         if graph_on_canvas
             || self.front_door_is_live()
-            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.model.as_deref().is_some_and(ModelDoc::shown)
             || self.keyboard_held
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()

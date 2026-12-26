@@ -208,10 +208,11 @@ impl TypedReads {
         }
         let (send, answer) = channel();
         let wake = self.wake.clone();
-        self.workers.push(std::thread::spawn(move || {
-            let _ = send.send(duckdb::Connection::open_in_memory().ok());
-            wake();
-        }));
+        self.workers
+            .push(crate::window::spawn_worker("typed-sql-parser", move || {
+                let _ = send.send(duckdb::Connection::open_in_memory().ok());
+                wake();
+            }));
         self.names.parser = Parser::Opening(answer);
     }
 
@@ -236,34 +237,37 @@ impl TypedReads {
         let (slot, over) = (Arc::clone(&self.warm), self.over.clone());
         let (tables, stopped) = (of.iter().cloned().collect::<Vec<_>>(), stop.clone());
         self.workers.retain(|worker| !worker.is_finished());
-        self.workers.push(std::thread::spawn(move || {
-            let (root, upstream) = source.read_over(source.chain_reading(&tables));
-            let required = source.extensions_for_chain(&upstream, &[], None);
-            let hidden = source.raw_columns();
-            let read = on_warm(
-                &WarmAsk {
-                    hooks: &hooks,
-                    slot: &slot,
-                    source: &source,
-                    root: &root,
-                    upstream: &upstream,
-                    required_extensions: &required,
-                    over: &over,
-                    stop: &stopped,
-                    only_if_empty: false,
-                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
-                },
-                |preview| Ok(preview.table_columns()),
-            );
-            let _ = send.send(read.map(|mut held| {
-                held.retain(|(name, _)| tables.contains(&name.to_lowercase()));
-                for (_, columns) in &mut held {
-                    columns.retain(|(column, _)| !hidden.contains(column));
-                }
-                held
-            }));
-            wake();
-        }));
+        self.workers.push(crate::window::spawn_worker(
+            "typed-sql-columns",
+            move || {
+                let (root, upstream) = source.read_over(source.chain_reading(&tables));
+                let required = source.extensions_for_chain(&upstream, &[], None);
+                let hidden = source.raw_columns();
+                let read = on_warm(
+                    &WarmAsk {
+                        hooks: &hooks,
+                        slot: &slot,
+                        source: &source,
+                        root: &root,
+                        upstream: &upstream,
+                        required_extensions: &required,
+                        over: &over,
+                        stop: &stopped,
+                        only_if_empty: false,
+                        file_limit: PREVIEW_FILE_LIMIT_BYTES,
+                    },
+                    |preview| Ok(preview.table_columns()),
+                );
+                let _ = send.send(read.map(|mut held| {
+                    held.retain(|(name, _)| tables.contains(&name.to_lowercase()));
+                    for (_, columns) in &mut held {
+                        columns.retain(|(column, _)| !hidden.contains(column));
+                    }
+                    held
+                }));
+                wake();
+            },
+        ));
         self.names.loading = Some(Loading { of, stop, answer });
     }
 

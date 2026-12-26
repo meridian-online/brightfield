@@ -258,6 +258,7 @@ impl RunnableCheck {
         let dir = dir.to_path_buf();
         let spawned = std::thread::Builder::new()
             .name("secrets-check".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 tx.send(check_runnable(&runner, &dir)).ok();
                 wake();

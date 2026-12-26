@@ -125,7 +125,7 @@ fn add_and_open(
     } else {
         crate::data_file::open_one_table_in_mode(&protocol, job.mode)
             .and_then(|opened| Boot::of_one_source(opened, protocol.clone(), None, job.mode))
-            .map(|read| AddedCanvas::OneTable(Box::new(read)))
+            .map(AddedCanvas::OneTable)
     };
     Ok(AddedProtocol {
         protocol,
@@ -320,7 +320,7 @@ impl MeridianApp {
         use brightfield_keys::{Condition, DispatchContext, Need};
         if self.front_door_is_live()
             || self.protocol_taking_sources().is_none()
-            || self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            || self.model.as_deref().is_some_and(super::ModelDoc::shown)
         {
             return false;
         }

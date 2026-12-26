@@ -635,7 +635,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return None;
         }
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return Some((Context::Model, String::new()));
         }
         let model = &self.protocol.doc.model;

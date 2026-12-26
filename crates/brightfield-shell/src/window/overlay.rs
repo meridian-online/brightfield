@@ -430,7 +430,7 @@ impl MeridianApp {
     /// pane, the Protocol's over the graph, the chart's otherwise. The key and
     /// the menu both open it here.
     pub(super) fn open_palette_for_canvas(&mut self, graph_on_canvas: bool) {
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             self.open_model_palette();
         } else if graph_on_canvas {
             self.open_protocol_palette();
@@ -557,7 +557,7 @@ impl MeridianApp {
     /// stays up, each with the table selected behind it.
     fn quick_open_to(&mut self, node: AssetId) {
         self.protocol.doc.model.select_id(node.clone());
-        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if self.model.as_deref().is_some_and(ModelDoc::shown) {
             return;
         }
         if self.model.is_none() && self.protocol.doc.model.is_report_node(&node) {
@@ -772,7 +772,7 @@ impl MeridianApp {
                     // stands; until then the read is started without waiting
                     // out the pause, and the form stays.
                     Some(CardEvent::Keep) => {
-                        match self.typed.as_ref().and_then(TypedReads::current) {
+                        match self.typed.as_deref().and_then(TypedReads::current) {
                             Some(answer) => {
                                 match self.typed_where(answer) {
                                     Some(condition) => where_kept = Some(condition.to_owned()),
