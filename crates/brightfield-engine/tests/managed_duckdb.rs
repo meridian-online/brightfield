@@ -2,11 +2,11 @@
 //!
 //! Built with `--features managed-duckdb`, the engine runs on the library
 //! `scripts/build-duckdb.sh` builds: DuckDB v2.0.1 with autocomplete, excel,
-//! sqlite, httpfs, ducklake, spatial and FineType compiled in, linked by its
-//! install name `@rpath/libduckdb.dylib`. These tests hold the two properties the
-//! Mac App Store build rests on: the extensions are there in process with no
-//! extension file and no network, and the binary carries no DuckDB of its own
-//! beside the library.
+//! sqlite, postgres, mysql, httpfs, ducklake, spatial and FineType compiled in,
+//! linked by its install name `@rpath/libduckdb.dylib`. These tests hold the
+//! two properties the Mac App Store build rests on: the extensions are there in
+//! process with no extension file and no network, and the binary carries no
+//! DuckDB of its own beside the library.
 //!
 //! Without the feature this file compiles to nothing, so the full edition's test
 //! run is unchanged.
@@ -15,12 +15,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The seven extensions the managed edition compiles in, by the names
-/// `duckdb_extensions()` reports. `sqlite_scanner` is the sqlite extension.
-const BUILT_IN: [&str; 7] = [
+/// The nine extensions the managed edition compiles in, by the names
+/// `duckdb_extensions()` reports. `sqlite_scanner`, `postgres_scanner` and
+/// `mysql_scanner` are the SQLite, Postgres and MySQL extensions.
+const BUILT_IN: [&str; 9] = [
     "autocomplete",
     "excel",
     "sqlite_scanner",
+    "postgres_scanner",
+    "mysql_scanner",
     "httpfs",
     "ducklake",
     "spatial",
@@ -59,7 +62,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// **The seven extensions are loaded in process, and a workbook and a SQLite
+/// **The nine extensions are loaded in process, and a workbook and a SQLite
 /// file read with no extension file and the network denied.**
 ///
 /// The test re-runs itself under `sandbox-exec` with the network denied and
@@ -72,7 +75,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 /// both directories to still be empty.
 ///
 /// Linked against duckdb-rs's bundled DuckDB instead, the child fails at the
-/// extension list: the bundled build links none of the seven.
+/// extension list: the bundled build links none of the nine.
 #[test]
 fn managed_duckdb_has_the_extensions_in_process() {
     const NAME: &str = "managed_duckdb_has_the_extensions_in_process";
@@ -148,6 +151,9 @@ fn managed_duckdb_has_the_extensions_in_process() {
             (total - 29.5).abs() < 1e-9,
             "shop.sqlite's orders total 29.5, read {total}"
         );
+
+        conn.execute_batch("LOAD postgres; LOAD postgres_scanner; LOAD mysql; LOAD mysql_scanner;")
+            .expect("load built-in postgres and mysql extensions with no network");
         return;
     }
 

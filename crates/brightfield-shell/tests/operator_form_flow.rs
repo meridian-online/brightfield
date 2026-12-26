@@ -13,8 +13,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::destination_picker;
 use brightfield_shell::operator_form::{create_notice, field_id, OperatorFormMode};
 use brightfield_shell::operator_ui::{
-    slug_step_name, with_test_slots, OperatorBegin, OperatorDraft, OperatorFieldCx, OperatorStart,
-    OperatorUi, Stage,
+    with_test_slots, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage,
 };
 use brightfield_shell::protocol::OFFLINE_VAR;
 use brightfield_shell::run::Runner;
@@ -161,39 +160,6 @@ impl Window {
     }
 }
 
-fn parquet_defaults(begin: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
-    let mut map = BTreeMap::new();
-    let table = begin.table.unwrap_or("table");
-    map.insert(
-        "dest".to_string(),
-        serde_json::Value::String(format!("build/{table}.parquet")),
-    );
-    map
-}
-
-fn parquet_name(draft: &OperatorDraft) -> String {
-    let table = draft
-        .with
-        .get("input")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("table");
-    slug_step_name(&format!("export_{table}"))
-}
-
-static PARQUET_SLOT: OperatorUi = OperatorUi {
-    op_name: "parquet_export",
-    op_ref: "parquet_export@1",
-    verb: "op-parquet-export",
-    stage: Stage::Publish,
-    icon: "download",
-    start: OperatorStart::Table { role: "input" },
-    binding_specs: &[],
-    defaults: parquet_defaults,
-    field_widget: None,
-    name_rule: parquet_name,
-    follow: None,
-};
-
 fn dlt_defaults(_: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -293,130 +259,108 @@ fn table_scoped_operator_from_palette_prefills_validates_keeps_on_enter_and_save
     let csv = folder.join("orders.csv");
     std::fs::write(&csv, "id,amount\n1,10\n2,20\n").expect("orders.csv");
 
-    static SLOTS: [&OperatorUi; 1] = [&PARQUET_SLOT];
-    with_test_slots(&SLOTS, || {
-        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
-        let mut win = Window::over(boot, &root.join("history"), runner());
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
+    let mut win = Window::over(boot, &root.join("history"), runner());
 
-        // Open the command palette (Space), search for "parquet_export", and press Enter.
-        win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
-        win.settle();
-        assert_eq!(win.app.open_overlay(), Some("palette"));
-        win.run(vec![egui::Event::Text("parquet_export".to_string())]);
-        win.settle();
-        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
-        win.wait_for_operator_form();
+    // Open the command palette (Space), search for "parquet_export", and press Enter.
+    win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("palette"));
+    win.run(vec![egui::Event::Text("parquet_export".to_string())]);
+    win.settle();
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.wait_for_operator_form();
 
-        {
-            let making = win.app.making_operator().expect("operator form open");
-            assert_eq!(making.mode, OperatorFormMode::Create);
-            assert_eq!(
-                making
-                    .draft
-                    .with
-                    .get("input")
-                    .and_then(serde_json::Value::as_str),
-                Some("orders"),
-                "Table-scoped slot must pre-fill its input role from the table in view"
-            );
-            assert_eq!(
-                making
-                    .draft
-                    .with
-                    .get("dest")
-                    .and_then(serde_json::Value::as_str),
-                Some("build/orders.parquet")
-            );
-            assert!(
-                making.can_keep(),
-                "seeded parquet_export draft must pass live check_operator_with: {:?}",
-                making.first_fault()
-            );
-        }
-        assert!(
-            win.last_text
-                .iter()
-                .any(|(_, t)| t.contains("No live preview")),
-            "calm no-live-preview notice must draw; text={:?}",
-            win.last_text
-        );
-        assert!(create_notice().contains("No live preview"));
-
-        // Clear required `dest` -> live validation blocks Keep and Enter refuses.
-        {
-            let making = win.app.making_operator_mut().expect("form open");
-            making.draft.with.remove("dest");
-            making.revalidate();
-            assert!(!making.can_keep());
-        }
-        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
-        win.settle();
-        assert!(
-            win.app.making_operator().is_some(),
-            "Enter on invalid form must leave the form open"
-        );
-        assert!(
-            win.app.operation_said().is_some(),
-            "refused Enter must report fault on status band"
-        );
-
-        // Restore `dest`, keep on Enter, and save on Cmd+S.
-        {
-            let making = win.app.making_operator_mut().expect("form open");
-            making.draft.with.insert(
-                "dest".to_string(),
-                serde_json::Value::String("build/orders.parquet".to_string()),
-            );
-            making.revalidate();
-            assert!(making.can_keep());
-        }
-        win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
-        win.settle();
-        assert!(
-            win.app.making_operator().is_none(),
-            "Enter on valid form must keep and close the form"
-        );
-        assert_eq!(win.app.chart_doc().typed_steps().len(), 1);
+    {
+        let making = win.app.making_operator().expect("operator form open");
+        assert_eq!(making.mode, OperatorFormMode::Create);
         assert_eq!(
-            win.app.chart_doc().typed_steps()[0]
-                .operator
-                .as_ref()
-                .map(|o| o.op_ref.as_str()),
-            Some("parquet_export@1")
+            making
+                .draft
+                .with
+                .get("input")
+                .and_then(serde_json::Value::as_str),
+            Some("orders"),
+            "Table-scoped slot must pre-fill its input role from the table in view"
         );
-
-        win.cmd_s();
-        let manifest = std::fs::read_to_string(folder.join(arc::spec::MANIFEST_FILENAME))
-            .expect("arcform.yaml written by Cmd+S");
+        assert_eq!(
+            making
+                .draft
+                .with
+                .get("dest")
+                .and_then(serde_json::Value::as_str),
+            Some("exports/orders.parquet")
+        );
         assert!(
-            manifest.contains("op: parquet_export@1"),
-            "saved manifest must hold op: parquet_export@1:\n{manifest}"
+            making.can_keep(),
+            "seeded parquet_export draft must pass live check_operator_with: {:?}",
+            making.first_fault()
         );
-        assert!(
-            manifest.contains("build/orders.parquet"),
-            "saved manifest must hold dest:\n{manifest}"
+    }
+    assert!(
+        win.last_text
+            .iter()
+            .any(|(_, t)| t.contains("No live preview")),
+        "calm no-live-preview notice must draw; text={:?}",
+        win.last_text
+    );
+    assert!(create_notice().contains("No live preview"));
+
+    // Clear required `dest` -> live validation blocks Keep and Enter refuses.
+    {
+        let making = win.app.making_operator_mut().expect("form open");
+        making.draft.with.remove("dest");
+        making.revalidate();
+        assert!(!making.can_keep());
+    }
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert!(
+        win.app.making_operator().is_some(),
+        "Enter on invalid form must leave the form open"
+    );
+    assert!(
+        win.app.operation_said().is_some(),
+        "refused Enter must report fault on status band"
+    );
+
+    // Restore `dest`, keep on Enter, and save on Cmd+S.
+    {
+        let making = win.app.making_operator_mut().expect("form open");
+        making.draft.with.insert(
+            "dest".to_string(),
+            serde_json::Value::String("exports/orders.parquet".to_string()),
         );
-    });
-}
+        making.revalidate();
+        assert!(making.can_keep());
+    }
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert!(
+        win.app.making_operator().is_none(),
+        "Enter on valid form must keep and close the form"
+    );
+    assert_eq!(win.app.chart_doc().typed_steps().len(), 1);
+    assert_eq!(
+        win.app.chart_doc().typed_steps()[0]
+            .operator
+            .as_ref()
+            .map(|o| o.op_ref.as_str()),
+        Some("parquet_export@1")
+    );
 
-fn parquet_dest_field(key: &str, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) -> bool {
-    key == "dest" && destination_picker::operator_field(key, cx, ui, "parquet", false)
+    win.cmd_s();
+    let manifest = std::fs::read_to_string(folder.join(arc::spec::MANIFEST_FILENAME))
+        .expect("arcform.yaml written by Cmd+S");
+    assert!(
+        manifest.contains("op: parquet_export@1"),
+        "saved manifest must hold op: parquet_export@1:\n{manifest}"
+    );
+    assert!(
+        manifest.contains("exports/orders.parquet"),
+        "saved manifest must hold dest:\n{manifest}"
+    );
 }
-
-/// The export slot with its destination drawn by the shared picker.
-static PARQUET_PICKED_SLOT: OperatorUi = OperatorUi {
-    op_name: "parquet_export",
-    op_ref: "parquet_export@1",
-    verb: "op-parquet-export",
-    stage: Stage::Publish,
-    icon: "download",
-    start: OperatorStart::Table { role: "input" },
-    binding_specs: &[],
-    defaults: parquet_defaults,
-    field_widget: Some(parquet_dest_field),
-    name_rule: parquet_name,
-    follow: None,
-};
 
 #[test]
 fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
@@ -426,83 +370,80 @@ fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
     let csv = folder.join("orders.csv");
     std::fs::write(&csv, "id,amount\n1,10\n2,20\n").expect("orders.csv");
 
-    static SLOTS: [&OperatorUi; 1] = [&PARQUET_PICKED_SLOT];
-    with_test_slots(&SLOTS, || {
-        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
-        let mut win = Window::over(boot, &root.join("history"), runner());
-        let ctx = win.ctx.clone();
-        assert!(win.app.start_operator("op-parquet-export", &ctx));
-        win.wait_for_operator_form();
-        assert!(
-            win.text_pos(destination_picker::BROWSE_REMOTE).is_none(),
-            "an operator writes only inside the Protocol's folder"
-        );
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open orders.csv");
+    let mut win = Window::over(boot, &root.join("history"), runner());
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-parquet-export", &ctx));
+    win.wait_for_operator_form();
+    assert!(
+        win.text_pos(destination_picker::BROWSE_REMOTE).is_none(),
+        "an operator writes only inside the Protocol's folder"
+    );
 
-        let browse = win
-            .text_pos(destination_picker::BROWSE)
-            .expect("the destination has a Browse button");
-        win.click(browse);
-        assert_eq!(win.app.open_overlay(), Some("destination"));
-        let held = win.app.held_protocol_dir().expect("a Protocol folder");
-        let modal = win.app.destination_modal_mut().expect("the modal");
-        assert_eq!(modal.local_path(), "build/orders.parquet");
+    let browse = win
+        .text_pos(destination_picker::BROWSE)
+        .expect("the destination has a Browse button");
+    win.click(browse);
+    assert_eq!(win.app.open_overlay(), Some("destination"));
+    let held = win.app.held_protocol_dir().expect("a Protocol folder");
+    let modal = win.app.destination_modal_mut().expect("the modal");
+    assert_eq!(modal.local_path(), "exports/orders.parquet");
 
-        // Neither a path elsewhere nor one that climbs out can be continued with.
-        for outside in ["elsewhere/all.parquet", "elsewhere/../../all.parquet"] {
-            modal.take_local_pick(&root.join(outside), Some(&held));
-            assert_eq!(
-                modal.destination(Some(&held)),
-                Err(destination_picker::INSIDE_ONLY)
-            );
-            assert_eq!(modal.outside(Some(&held)), None, "no folder is asked for");
-        }
-        win.settle();
-        let go = win
-            .text_pos(destination_picker::CONTINUE)
-            .expect("Continue is drawn");
-        win.click(go);
-        assert_eq!(win.app.open_overlay(), Some("destination"));
-        assert!(win.text_pos(destination_picker::INSIDE_ONLY).is_some());
-
-        let modal = win.app.destination_modal_mut().expect("the modal");
-        modal.take_local_pick(&held.join("out/all.parquet"), Some(&held));
-        win.settle();
-        let go = win
-            .text_pos(destination_picker::CONTINUE)
-            .expect("Continue is drawn");
-        win.click(go);
-
-        assert_eq!(win.app.open_overlay(), None);
-        let making = win.app.making_operator().expect("the form is still open");
+    // Neither a path elsewhere nor one that climbs out can be continued with.
+    for outside in ["elsewhere/all.parquet", "elsewhere/../../all.parquet"] {
+        modal.take_local_pick(&root.join(outside), Some(&held));
         assert_eq!(
-            making.draft.with.get("dest"),
-            Some(&serde_json::json!("out/all.parquet"))
+            modal.destination(Some(&held)),
+            Err(destination_picker::INSIDE_ONLY)
         );
-        assert!(making.can_keep(), "{:?}", making.first_fault());
+        assert_eq!(modal.outside(Some(&held)), None, "no folder is asked for");
+    }
+    win.settle();
+    let go = win
+        .text_pos(destination_picker::CONTINUE)
+        .expect("Continue is drawn");
+    win.click(go);
+    assert_eq!(win.app.open_overlay(), Some("destination"));
+    assert!(win.text_pos(destination_picker::INSIDE_ONLY).is_some());
 
-        // The form holds a path typed in its own field to the same rule.
-        let elsewhere = root.join("all.parquet").to_string_lossy().into_owned();
-        let as_address = format!("file://{}/out/all.parquet", held.display());
-        for (path, keeps) in [
-            (elsewhere.as_str(), false),
-            ("s3://bucket/all.parquet", false),
-            (as_address.as_str(), false),
-            ("out/again.parquet", true),
-            ("~/all.parquet", false),
-            ("../all.parquet", false),
-            ("out/all.parquet", true),
-        ] {
-            let making = win.app.making_operator_mut().expect("the form is open");
-            making.take_destination("dest", path);
-            win.settle();
-            let making = win.app.making_operator().expect("the form is open");
-            assert_eq!(making.can_keep(), keeps, "{path}");
-            if !keeps {
-                let why = making.first_fault().expect("a refusal");
-                assert!(why.contains(destination_picker::INSIDE_ONLY), "{why}");
-            }
+    let modal = win.app.destination_modal_mut().expect("the modal");
+    modal.take_local_pick(&held.join("out/all.parquet"), Some(&held));
+    win.settle();
+    let go = win
+        .text_pos(destination_picker::CONTINUE)
+        .expect("Continue is drawn");
+    win.click(go);
+
+    assert_eq!(win.app.open_overlay(), None);
+    let making = win.app.making_operator().expect("the form is still open");
+    assert_eq!(
+        making.draft.with.get("dest"),
+        Some(&serde_json::json!("out/all.parquet"))
+    );
+    assert!(making.can_keep(), "{:?}", making.first_fault());
+
+    // The form holds a path typed in its own field to the same rule.
+    let elsewhere = root.join("all.parquet").to_string_lossy().into_owned();
+    let as_address = format!("file://{}/out/all.parquet", held.display());
+    for (path, keeps) in [
+        (elsewhere.as_str(), false),
+        ("s3://bucket/all.parquet", false),
+        (as_address.as_str(), false),
+        ("out/again.parquet", true),
+        ("~/all.parquet", false),
+        ("../all.parquet", false),
+        ("out/all.parquet", true),
+    ] {
+        let making = win.app.making_operator_mut().expect("the form is open");
+        making.take_destination("dest", path);
+        win.settle();
+        let making = win.app.making_operator().expect("the form is open");
+        assert_eq!(making.can_keep(), keeps, "{path}");
+        if !keeps {
+            let why = making.first_fault().expect("a refusal");
+            assert!(why.contains(destination_picker::INSIDE_ONLY), "{why}");
         }
-    });
+    }
 }
 
 #[test]

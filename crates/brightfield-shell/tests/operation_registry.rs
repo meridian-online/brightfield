@@ -250,15 +250,15 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
     }
 
     // Exercise the per-slot derivation check immediately via scoped test slots
-    // so `verb_entry` drift against `all_operator_entries` is caught even while
-    // production `OPERATORS` is empty.
-    static TEST_PARQUET: OperatorUi = OperatorUi {
-        op_name: "parquet_export",
-        op_ref: "parquet_export@1",
-        verb: "op-parquet-export",
+    // so `verb_entry` drift against `all_operator_entries` is caught on unbuilt
+    // Publish and Connect slots as well as production built slots.
+    static TEST_DUCKLAKE: OperatorUi = OperatorUi {
+        op_name: "ducklake_publish",
+        op_ref: "ducklake_publish@1",
+        verb: "op-ducklake-publish",
         stage: Stage::Publish,
-        icon: "download",
-        start: OperatorStart::Table { role: "input" },
+        icon: "upload",
+        start: OperatorStart::Protocol,
         binding_specs: &[],
         defaults: empty_registry_test_defaults,
         field_widget: None,
@@ -278,7 +278,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         name_rule: registry_test_step_name,
         follow: None,
     };
-    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_DUCKLAKE, &TEST_FETCH];
     operator_ui::with_test_slots(&TEST_SLOTS, || {
         let test_reg = registry();
         for ui in &TEST_SLOTS {
@@ -333,9 +333,6 @@ fn each_built_operation_is_filed_under_its_stage() {
             "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar"
             | "read-yaml" | "read-log" | "read-ods" | "read-google-sheet" | "read-xml"
             | "read-html-table" => Stage::Connect,
-            "write-xlsx" | "write-xml" | "write-html-table" | "write-feed" | "write-map" => {
-                Stage::Publish
-            }
             "join-tables"
             | "append-rows"
             | "join-positional"
@@ -356,6 +353,8 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "classify-neighbours"
             | "resample-series"
             | "tokenise-text" => Stage::Model,
+            "write-file" | "write-delimited" | "write-json" | "write-columnar" | "write-xlsx"
+            | "write-xml" | "write-html-table" | "write-feed" | "write-map" => Stage::Publish,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);
@@ -595,6 +594,10 @@ fn every_place_names_an_operation_by_its_title() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
+        if win.app.open_overlay() == Some("destination") {
             win.key(egui::Key::Enter);
             win.settle();
         }
