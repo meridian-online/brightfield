@@ -582,3 +582,117 @@ fn model_pane_shows_possible_copies_preserves_dismissal_across_grid_and_clears_a
         "reopening a multi-table Protocol into the Model pane must show the banner from its newest run"
     );
 }
+
+#[test]
+fn silver_run_behind_grid_updates_possible_copies_banner() {
+    let tmp = TempDir::new("silver-run-behind-grid");
+    let root = tmp.path();
+    for sub in ["config", "history", "db", "protocols", "sources"] {
+        std::fs::create_dir_all(root.join(sub)).expect("scratch subdir");
+    }
+    std::env::set_var(
+        brightfield_shell::startup::CONFIG_DIR_VAR,
+        root.join("config"),
+    );
+    std::env::set_var(
+        brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+        root.join("protocols"),
+    );
+    std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+    std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+
+    std::fs::write(
+        root.join("sources/customers.csv"),
+        "customer_id,name\n1,Ada\n2,Grace\n",
+    )
+    .expect("customers csv");
+    std::fs::write(
+        root.join("sources/orders.csv"),
+        "order_id,customer_id,total\n10,1,40\n11,2,75\n",
+    )
+    .expect("orders csv");
+
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+        .running_with(Some(runner()));
+    let ctx = egui::Context::default();
+    let _ = draw_text(&mut app, &ctx);
+
+    app.open_path_knowing(&ctx, &root.join("sources").to_string_lossy(), &[]);
+    let pane = app
+        .model_pane_mut()
+        .expect("two-file folder opens into the model pane");
+    pane.finish_discovery();
+    let proto_dir = pane.protocol.dir.clone();
+    let first_table = pane.model.datasets[0].name.clone();
+    let first_field = pane.model.datasets[0].fields[0].name.clone();
+    let _ = draw_text(&mut app, &ctx);
+
+    // Open a table into Grid so the Model pane waits behind it (`model_behind_grid() == true`).
+    let table_sel = brightfield_render::model_scene::Selection::Dataset(first_table.clone());
+    assert!(
+        app.open_model_in_grid(&ctx, &table_sel),
+        "table opens in grid"
+    );
+    let _ = draw_text(&mut app, &ctx);
+    assert!(app.is_model_behind_grid());
+    assert!(possible_copies_banner(&app).is_none());
+
+    // Place a conflicted copy and trigger a silver run through `perform_model_action`
+    // while the Model pane is waiting behind the Grid.
+    let copy = proto_dir.join("arcform-BEHIND-GRID.yaml");
+    std::fs::write(&copy, "name: stale\nsteps: []\n").expect("write copy");
+    std::thread::sleep(Duration::from_millis(1100));
+    app.perform_model_action(
+        &ctx,
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+            dataset: first_table.clone(),
+            field: first_field.clone(),
+            finetype: "representation.text.plain_text".to_string(),
+        }),
+    );
+    let _ = draw_text(&mut app, &ctx);
+
+    let banner = possible_copies_banner(&app).expect(
+        "silver run triggered while Model pane is behind Grid must raise the banner immediately",
+    );
+    assert!(
+        banner
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("arcform-BEHIND-GRID.yaml")),
+        "banner must name the copy: {:?}",
+        banner.body
+    );
+
+    // Returning to the Model pane preserves the updated banner.
+    assert!(app.back_to_model(), "returns to model pane");
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_some(),
+        "banner stays raised after back_to_model"
+    );
+
+    // Remove the copy and trigger another silver run while back behind Grid: banner clears.
+    assert!(app.open_model_in_grid(&ctx, &table_sel));
+    std::fs::remove_file(&copy).expect("remove copy");
+    std::thread::sleep(Duration::from_millis(1100));
+    app.perform_model_action(
+        &ctx,
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+            dataset: first_table,
+            field: first_field,
+            finetype: "representation.numeric.integer_number".to_string(),
+        }),
+    );
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "clean silver run behind Grid must dismiss the banner immediately"
+    );
+    assert!(app.back_to_model());
+    let _ = draw_text(&mut app, &ctx);
+    assert!(
+        possible_copies_banner(&app).is_none(),
+        "banner stays dismissed after back_to_model"
+    );
+}

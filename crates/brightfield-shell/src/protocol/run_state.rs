@@ -419,6 +419,16 @@ impl ProtocolModel {
             })
     }
 
+    /// Update [`Self::observed_run_copies`] after an out-of-band run (such as a
+    /// silver run driven by the waiting model pane) wrote a newer run record
+    /// into this Protocol's folder.
+    pub fn set_observed_run_copies(
+        &mut self,
+        observed: Option<(String, Vec<brightfield_protocol::PossibleCopy>)>,
+    ) {
+        self.observed_run_copies = observed;
+    }
+
     /// Whether the run behind this Protocol is a preview Brightfield started itself, not a run the
     /// analyst asked for — see [`super::ProtocolInputs::run_is_preview`].
     #[must_use]

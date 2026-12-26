@@ -871,6 +871,7 @@ impl MeridianApp {
                      edits, then open {dataset} in the grid again to see its new values."
                 )),
             );
+            self.refresh_model_possible_copies();
             return;
         }
         self.notifications.dismiss(banner);

@@ -909,7 +909,7 @@ impl MeridianApp {
         };
         if let Some(dispatched) = model.doc.perform_reshape(longname) {
             self.report_model_dispatch(ctx, dispatched);
-            if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+            if writes_db {
                 self.refresh_model_possible_copies();
             }
         }
@@ -1358,7 +1358,7 @@ impl MeridianApp {
         };
         let dispatched = model.doc.dispatch(action);
         self.report_model_dispatch(ctx, dispatched);
-        if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if writes_db {
             self.refresh_model_possible_copies();
         }
     }
@@ -1388,7 +1388,7 @@ impl MeridianApp {
         for answer in model.doc.apply_joins(actions) {
             self.report_model_dispatch(ctx, answer);
         }
-        if writes_db && self.model.as_ref().is_some_and(ModelDoc::shown) {
+        if writes_db {
             self.refresh_model_possible_copies();
         }
     }
@@ -1396,16 +1396,34 @@ impl MeridianApp {
     /// Refresh the open model pane's observed possible copies from the newest
     /// run record in its folder and sync the warning banner, leaving a
     /// dismissed banner dismissed when the run id and file list have not
-    /// changed.
+    /// changed. When a table grid is open over the same folder (with the model
+    /// pane waiting behind it), updates the grid's protocol model as well so
+    /// the banner reflects the new run immediately and after `back_to_model`.
     pub(super) fn refresh_model_possible_copies(&mut self) {
         let Some(model) = self.model.as_mut() else {
             return;
         };
-        let dir = &model.doc.protocol.dir;
-        model.observed_run_copies = arc::spec::Manifest::load(dir)
+        let dir = model.doc.protocol.dir.clone();
+        let observed = arc::spec::Manifest::load(&dir)
             .ok()
-            .and_then(|manifest| crate::run::records_newest_first(dir, &manifest.name).next())
+            .and_then(|manifest| crate::run::records_newest_first(&dir, &manifest.name).next())
             .map(|view| (view.run.run_id, view.run.possible_copies));
+        model.observed_run_copies.clone_from(&observed);
+        let same_dir = self
+            .protocol
+            .doc
+            .model
+            .manifest_dir()
+            .is_some_and(|held| held == dir)
+            || self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.dir == dir);
+        if same_dir {
+            self.protocol.doc.model.set_observed_run_copies(observed);
+        }
         self.say_possible_copies();
     }
 
