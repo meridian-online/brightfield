@@ -2,11 +2,13 @@
 //! `with:` names a logical environment variable (such as `encrypt_column`'s
 //! `key_env` and `google_sheets_write`'s `credentials_env`).
 //!
-//! Writes only the environment-variable name into `arcform.yaml` and stages
+//! Writes the logical environment-variable name into `arcform.yaml` and stages
 //! explicit per-Protocol Keychain bindings in memory (`OperatorFieldCx::secret_picks`),
-//! persisted to `credentials.json` only after `arc operator record` or
-//! `arc operator update` succeeds. Never reads Keychain secret values while
-//! drawing the form.
+//! persisted to `credentials.json` after `arc operator record` or
+//! `arc operator update` succeeds
+//! (`encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly`
+//! in `tests/operator_column_forms.rs`). Keychain secret values are not read
+//! while drawing the form.
 
 use std::collections::BTreeMap;
 
