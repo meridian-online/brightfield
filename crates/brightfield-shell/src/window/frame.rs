@@ -1322,10 +1322,7 @@ impl MeridianApp {
                                 let full = ui.max_rect();
                                 let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
                                     if s.expanded {
-                                        s.height.clamp(
-                                            crate::join_profile_ui::MIN_WORKBENCH_HEIGHT,
-                                            crate::join_profile_ui::MAX_WORKBENCH_HEIGHT,
-                                        )
+                                        s.expanded_height(full.height() * 0.55)
                                     } else {
                                         crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT
                                     }
@@ -1335,10 +1332,7 @@ impl MeridianApp {
                                 } else {
                                     0.0
                                 };
-                                let wb_h = (base_h + extra_h).min(
-                                    (full.height() * 0.55)
-                                        .max(crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT),
-                                );
+                                let wb_h = (base_h + extra_h).min(full.height());
                                 let split_y = (full.max.y - wb_h).max(full.min.y + 80.0);
                                 let top_rect = egui::Rect::from_min_max(
                                     full.min,
