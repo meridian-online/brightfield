@@ -554,7 +554,6 @@ impl<'u> EguiOverlay<'u> {
 /// the paint until the day it does not; see
 /// [`ChartDoc::gesture_ink`](crate::app::ChartDoc::gesture_ink).
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn overlay_rect(origin: egui::Vec2, r: SurfaceRect) -> egui::Rect {
     egui::Rect::from_min_size(
         egui::pos2(r.x as f32 + origin.x, r.y as f32 + origin.y),

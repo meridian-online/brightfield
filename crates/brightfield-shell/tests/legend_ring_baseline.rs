@@ -201,28 +201,25 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
             let doc = app.chart_doc();
             let hero = app.composed_plot_rects()[0];
             let layout = &doc.composed.plots[0].layout;
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                seen.data = Some(egui::Rect::from_min_max(
-                    egui::pos2(
-                        hero.left() + layout.plot_x_start() as f32,
-                        hero.top() + layout.plot_y_start() as f32,
-                    ),
-                    egui::pos2(
-                        hero.left() + layout.plot_x_end() as f32,
-                        hero.top() + layout.plot_y_end() as f32,
-                    ),
-                ));
-                seen.below =
-                    doc.raster_rect
-                        .zip(doc.composed.plots[0].legend_below)
-                        .map(|(raster, r)| {
-                            egui::Rect::from_min_size(
-                                raster.min + egui::vec2(r.x as f32, r.y as f32),
-                                egui::vec2(r.width as f32, r.height as f32),
-                            )
-                        });
-            }
+            seen.data = Some(egui::Rect::from_min_max(
+                egui::pos2(
+                    hero.left() + layout.plot_x_start() as f32,
+                    hero.top() + layout.plot_y_start() as f32,
+                ),
+                egui::pos2(
+                    hero.left() + layout.plot_x_end() as f32,
+                    hero.top() + layout.plot_y_end() as f32,
+                ),
+            ));
+            seen.below =
+                doc.raster_rect
+                    .zip(doc.composed.plots[0].legend_below)
+                    .map(|(raster, r)| {
+                        egui::Rect::from_min_size(
+                            raster.min + egui::vec2(r.x as f32, r.y as f32),
+                            egui::vec2(r.width as f32, r.height as f32),
+                        )
+                    });
             seen.right = doc.legend_rect;
             seen.hero_pane = doc.hero_pane;
             seen.open = doc.colour_list_open;

@@ -96,7 +96,6 @@ fn plot_data_point(app: &MeridianApp, index: usize, fx: f64, fy: f64) -> egui::P
     let drawn = app.composed_plot_rects()[index];
     let doc = app.chart_doc();
     let l = &doc.composed.plots[index].layout;
-    #[allow(clippy::cast_possible_truncation)]
     egui::pos2(
         drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx) as f32,
         drawn.top() + (l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy) as f32,
@@ -119,7 +118,6 @@ fn pan_the_map(app: &mut MeridianApp, ctx: &egui::Context) {
         ],
     );
     for step in 1..=4 {
-        #[allow(clippy::cast_precision_loss)]
         let t = step as f32 / 4.0;
         let at = from + (to - from) * t;
         frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
@@ -231,7 +229,6 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
         ],
     );
     for step in 1..=4 {
-        #[allow(clippy::cast_precision_loss)]
         let t = step as f32 / 4.0;
         let at = back_from + (back_to - back_from) * t;
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);

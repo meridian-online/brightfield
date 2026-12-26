@@ -622,7 +622,6 @@ fn the_compact_bands_own_row_states_the_distinct_count() {
         .band_named("house_age")
         .unwrap_or_else(|| panic!("the compact band drew no cell for house_age"));
     assert_eq!(cell.density, GridDensity::Compact);
-    #[allow(clippy::cast_possible_truncation)]
     let want_distinct = want.distinct as u64;
     assert_eq!(
         cell.distinct,

@@ -592,10 +592,7 @@ fn rows_in_grid(batches: &[RecordBatch], extent: &GridExtent) -> u64 {
         .map(|(_, _, n)| n.max(0.0))
         .sum();
     // A sum of row counts: a whole number, not negative.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        total.round() as u64
-    }
+    total.round() as u64
 }
 
 /// The smoothed density over `extent` from the grid query's counts.
@@ -612,15 +609,9 @@ fn density_grid(batches: &[RecordBatch], extent: &GridExtent, scale: f64) -> Den
     let (mut xs, mut ys) = (Vec::new(), Vec::new());
     for (col, row, count) in grid_cells(batches, extent) {
         // A row count, so a whole number well inside u32.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            counts[row * bins + col] = count.round().max(0.0) as u32;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        {
-            xs.push((extent.x.0 + (col as f64 + 0.5) * dx, count));
-            ys.push((extent.y.0 + (row as f64 + 0.5) * dy, count));
-        }
+        counts[row * bins + col] = count.round().max(0.0) as u32;
+        xs.push((extent.x.0 + (col as f64 + 0.5) * dx, count));
+        ys.push((extent.y.0 + (row as f64 + 0.5) * dy, count));
     }
     let density = if xs.is_empty() {
         vec![0.0; bins * bins]

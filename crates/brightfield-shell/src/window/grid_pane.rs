@@ -707,7 +707,6 @@ pub(super) fn draw_canvas_grid_pane(
     );
     let badge_reserve = quarantine_header_width(ui, quarantine) + header_buttons_width(ui, buttons);
     if badge_reserve > 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         subject = subject.with_trailing_reserve(reserve_pts);
     }

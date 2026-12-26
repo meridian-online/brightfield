@@ -1250,7 +1250,6 @@ fn paint_row_marks(
         if !marks.has(mark) {
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let centre = egui::pos2(row.left() + pad / 2.0, row.top() + step * (at as f32 + 0.5));
         match mark {
             Mark::Selected => {
@@ -1646,9 +1645,7 @@ impl MeridianTableDelegate<'_> {
         let mut sentinel_pill = None;
         if value.ink == CellInk::Sentinel {
             let pill_fill = sentinel_pill_fill(self.mode);
-            #[allow(clippy::cast_possible_truncation)]
             let pad_x = spacing::SPACE_2 as i8;
-            #[allow(clippy::cast_possible_truncation)]
             let pad_y = spacing::SPACE_1 as i8;
             self.cell_layout(ui, numeric, |ui| {
                 let frame_resp = egui::Frame::NONE
@@ -4329,7 +4326,6 @@ pub fn show_sample(
     source: &mut SampleRows,
 ) -> TableDrawn {
     let row = control::binding(spacing::ROW_DENSE).row;
-    #[allow(clippy::cast_precision_loss)]
     let height = row * (source.total_rows() as f32 + 1.0) + spacing::SPACE_4;
     let width = ui.available_width();
     ui.allocate_ui(egui::vec2(width, height), |ui| {

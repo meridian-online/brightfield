@@ -528,7 +528,6 @@ impl<S: FnMut(&image::RgbaImage) -> Result<(), String>> Take<'_, S> {
         let page = doc.raster_rect?;
         let plot = doc.composed.plots.iter().find(|p| !p.gestures.is_empty())?;
         let (rect, layout) = (plot.rect, plot.layout);
-        #[allow(clippy::cast_possible_truncation)]
         let at = |x: f64, y: f64| {
             egui::pos2(
                 page.min.x + (rect.x + x) as f32,

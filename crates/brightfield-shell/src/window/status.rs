@@ -152,7 +152,6 @@ pub const STATUS_LEAD_ID: &str = "status-lead";
 /// How long a taught command's key stays in the status band after a pointer
 /// use: matches the design system's default toast lifetime
 /// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
     (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
 );

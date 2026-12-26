@@ -222,11 +222,9 @@ fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
 /// included.
 fn samples(lo: f64, hi: f64) -> Vec<f64> {
     let n = GRATICULE_SAMPLES;
-    #[allow(clippy::cast_precision_loss)]
     let last = (n - 1) as f64;
     (0..n)
         .map(|i| {
-            #[allow(clippy::cast_precision_loss)]
             let t = i as f64 / last;
             lo + (hi - lo) * t
         })

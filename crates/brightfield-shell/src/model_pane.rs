@@ -1984,7 +1984,6 @@ impl ModelPane {
             .collect();
         let area = ui.available_rect_before_wrap();
         let note_h = ui.text_style_height(&egui::TextStyle::Body) + spacing::SPACE_1;
-        #[allow(clippy::cast_precision_loss)] // a handful of notes
         let notes_h = note_h * notes.len() as f32;
         let editor_rect = egui::Rect::from_min_max(
             area.min,
@@ -2008,7 +2007,6 @@ impl ModelPane {
         );
         self.file_focused = surface.focused;
         for (i, (note, ink)) in notes.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)] // a handful of notes
             let y = editor_rect.bottom() + note_h * (i as f32 + 0.5);
             ui.painter().text(
                 egui::pos2(area.left(), y),

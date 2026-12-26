@@ -518,7 +518,6 @@ fn drawn_note(live: LiveDashboard) -> (Option<String>, Option<[egui::Rect; 3]>) 
         .raster_rect
         .expect("a settled frame presented the raster");
     let plot = &doc.composed.plots[MAP];
-    #[allow(clippy::cast_possible_truncation)]
     let placed = |r: brightfield_spec::layout::Rect| {
         egui::Rect::from_min_size(
             raster.min + egui::vec2(r.x as f32, r.y as f32),

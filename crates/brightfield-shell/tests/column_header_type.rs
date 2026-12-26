@@ -220,7 +220,6 @@ fn snapshot(mode: Mode, name: &str) {
             brightfield_shell::design::apply(ui.ctx(), mode);
             let frame = column_header_frame(GridDensity::Compact, mode);
             for (i, column) in columns.iter().enumerate() {
-                #[allow(clippy::cast_precision_loss)]
                 let left = 8.0 + i as f32 * 232.0;
                 let cell = egui::Rect::from_min_size(
                     egui::pos2(left, 8.0),

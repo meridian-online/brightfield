@@ -92,7 +92,6 @@ impl Window {
     fn hero_point(&self, fx: f64, fy: f64) -> egui::Pos2 {
         let drawn = self.app.composed_plot_rects()[0];
         let l = &self.app.chart_doc().composed.plots[0].layout;
-        #[allow(clippy::cast_possible_truncation)]
         egui::pos2(
             drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx) as f32,
             drawn.top() + (l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy) as f32,

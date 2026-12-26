@@ -55,7 +55,6 @@ fn step_frame(app: &mut MeridianApp, ctx: &egui::Context) {
 }
 
 fn rgba_to_hex(c: [f32; 4]) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }

@@ -295,7 +295,6 @@ fn summary_label(v: f64) -> Option<String> {
     if v == 0.0 {
         return Some("0".to_string());
     }
-    #[allow(clippy::cast_possible_truncation)]
     let magnitude = v.abs().log10().floor() as i32;
     let decimals = usize::try_from(2 - magnitude).unwrap_or(0).min(12);
     let written = format!("{v:.decimals$}");

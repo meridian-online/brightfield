@@ -581,7 +581,6 @@ pub fn code_surface_at(
     if let Some(line) = scroll_to {
         // The layouter does not wrap, so each buffer line is one monospace row.
         let row_h = inner.text_style_height(&egui::TextStyle::Monospace);
-        #[allow(clippy::cast_precision_loss)] // line counts are far below f32's mantissa
         let offset = row_h * line.saturating_sub(1) as f32;
         area = area.vertical_scroll_offset(offset);
     }
@@ -618,12 +617,10 @@ fn gutter_and_edit(
         // galley row IS a buffer line.
         let digits = n_lines.to_string().len();
         let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
-        #[allow(clippy::cast_precision_loss)] // line counts are far below f32's mantissa
         let gutter_size = egui::vec2(digits as f32 * char_w, row_h * n_lines as f32);
         let (gutter_rect, _) = ui.allocate_exact_size(gutter_size, egui::Sense::hover());
         let painter = ui.painter();
         for i in 0..n_lines {
-            #[allow(clippy::cast_precision_loss)]
             let y = gutter_rect.min.y + (i as f32 + 0.5) * row_h;
             painter.text(
                 egui::pos2(gutter_rect.max.x, y),

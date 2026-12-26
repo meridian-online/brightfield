@@ -166,7 +166,6 @@ pub fn cell_widths(band_width: f32, cells: usize, last_small: bool) -> Vec<f32> 
     let mark = MARK_CELL_WIDTH.min(band_width.max(0.0));
     let others = cells.saturating_sub(1);
     let left = (band_width - mark).max(0.0);
-    #[allow(clippy::cast_precision_loss)]
     let share = |of: f32, among: usize| of / among.max(1) as f32;
     let mut widths = vec![mark; cells.min(1)];
     if last_small && others > 1 {

@@ -744,7 +744,6 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
         frame, raised,
         "the two tones are one, so this reads nothing"
     );
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let px = |points: f32| (points * SCALE).round() as u32;
     let tone_in = |x: std::ops::Range<u32>, y: std::ops::Range<u32>, token| {
         let mut all = 0usize;
@@ -841,7 +840,6 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
             if !is_mark_ink(p) {
                 continue;
             }
-            #[allow(clippy::cast_precision_loss)]
             let at = egui::pos2(x as f32 / SCALE, y as f32 / SCALE);
             if bodies.iter().any(|body| body.expand(1.0).contains(at)) {
                 ink += 1;
@@ -908,7 +906,6 @@ fn is_mark_ink(p: &image::Rgba<u8>) -> bool {
 }
 
 /// Whether `p` is exactly `token`, alpha ignored.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn is_token(p: &image::Rgba<u8>, token: meridian_design::colour::Rgba) -> bool {
     p.0[0] == (token.r * 255.0).round() as u8
         && p.0[1] == (token.g * 255.0).round() as u8

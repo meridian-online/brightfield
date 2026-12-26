@@ -360,7 +360,6 @@ impl Window {
     fn middle_of(&self, index: usize) -> egui::Pos2 {
         let drawn = self.app.composed_plot_rects()[index];
         let l = &self.app.chart_doc().composed.plots[index].layout;
-        #[allow(clippy::cast_possible_truncation)]
         egui::pos2(
             drawn.left() + ((l.plot_x_start() + l.plot_x_end()) / 2.0) as f32,
             drawn.top() + ((l.plot_y_start() + l.plot_y_end()) / 2.0) as f32,
