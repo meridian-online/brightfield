@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use brightfield_render::channel::parse_font_size_str;
 use brightfield_render::mark::parse_colour_literal;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_spec::vocab::is_colour_literal;
@@ -314,7 +315,12 @@ fn constant(
         let written = text(theirs);
         let same = same_value(theirs, mine)
             || parse_colour_literal(&written)
-                .is_some_and(|c| json!(encode::hex(c.components)) == *mine);
+                .is_some_and(|c| json!(encode::hex(c.components)) == *mine)
+            || (channel == "fontSize"
+                && theirs
+                    .as_str()
+                    .and_then(parse_font_size_str)
+                    .is_some_and(|px| same_value(&json!(f64::from(px)), mine)));
         return (!same).then(|| (written, text(mine)));
     }
     if let Some(column) = aliased(&ours.columns, channel) {

@@ -68,6 +68,50 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
     Some(min_gap)
 }
 
+/// Resolve the data-unit cell pitch for one raster axis.
+///
+/// When unnavigated and the enclosing plot fixed numeric ends on this axis, the
+/// SQL lowerer binned into `grid_bins` equal cells over those bounds, so the
+/// pitch is known even for a single occupied cell or widely spaced cells
+/// (`sparse_and_single_cell_raster_uses_declared_grid_cell_size`). While
+/// navigated (including live zoom previews where the rendered scale moves ahead
+/// of a settled batch), occupied-centre `bin_step` takes precedence so cells do
+/// not shrink or overlap, falling back to the scale span divided by `grid_bins`
+/// for a single occupied cell (`navigated_raster_keeps_batch_cell_pitch_during_live_zoom`).
+fn raster_cell_pitch(
+    channel: Channel,
+    centres: &[f64],
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<f64> {
+    let known = match channel {
+        Channel::X => channel_map.grid_cell_size().0,
+        Channel::Y => channel_map.grid_cell_size().1,
+        _ => None,
+    };
+    let is_time = matches!(scales.get(channel), Some(Scale::Time { .. }));
+    if !is_time {
+        if let Some(step) = known {
+            if !scales.axis_navigated(channel) {
+                return Some(step);
+            }
+            if let Some(observed) = bin_step(centres) {
+                return Some(observed);
+            }
+            if let Some(scale) = scales.get(channel) {
+                if let (Some(lo), Some(hi)) = (scale.domain_min(), scale.domain_max()) {
+                    let bins = channel_map.grid_bins().unwrap_or(100);
+                    if bins > 0 && hi > lo {
+                        return Some((hi - lo) / bins as f64);
+                    }
+                }
+            }
+            return Some(step);
+        }
+    }
+    bin_step(centres)
+}
+
 /// Renders a 2D count heatmap. The density lowerer emits `(x_centre, y_centre,
 /// count)` for each OCCUPIED bin; this draws one filled cell per bin coloured by
 /// its raw count through a sequential colour ramp — a true count → gradient
@@ -107,10 +151,11 @@ impl MarkRenderer for RasterRenderer {
             return;
         };
 
-        // Bin pitch from the unique centres on each axis.
+        // Bin pitch from the plot's declared grid domain when known, otherwise
+        // recovered from the unique centres on each axis.
         let (Some(dx), Some(dy)) = (
-            bin_step(&sorted_unique(&x_vals)),
-            bin_step(&sorted_unique(&y_vals)),
+            raster_cell_pitch(Channel::X, &sorted_unique(&x_vals), channel_map, scales),
+            raster_cell_pitch(Channel::Y, &sorted_unique(&y_vals), channel_map, scales),
         ) else {
             return;
         };
@@ -192,9 +237,11 @@ impl MarkRenderer for RasterRenderer {
                 continue;
             };
             let centres = sorted_unique(&vals);
-            if let (Some(step), Some(&lo), Some(&hi)) =
-                (bin_step(&centres), centres.first(), centres.last())
-            {
+            if let (Some(step), Some(&lo), Some(&hi)) = (
+                raster_cell_pitch(channel, &centres, channel_map, scales),
+                centres.first(),
+                centres.last(),
+            ) {
                 merge_cell_extent(scales, channel, lo - step / 2.0, hi + step / 2.0, range);
             }
         }
@@ -651,5 +698,170 @@ mod tests {
         // The x/y half-bin widening still holds.
         assert_eq!(scales.get(Channel::X).unwrap().domain_min(), Some(-0.5));
         assert_eq!(scales.get(Channel::Y).unwrap().domain_max(), Some(2.5));
+    }
+
+    // Regression: when a plot fixes numeric xDomain/yDomain ends on a raster,
+    // `grid_cell_size` gives the exact SQL bin pitch so sparse or single-cell
+    // rasters paint 1-cell rectangles instead of slabs spanning the gap.
+    #[test]
+    fn sparse_and_single_cell_raster_uses_declared_grid_cell_size() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 10, py: 20 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
+
+        // Single occupied cell at (10.5, 20.5): with `grid_cell_size`, 1 cell
+        // paints instead of bailing out on a missing bin pitch.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("px", DataType::Float64, false),
+            Field::new("py", DataType::Float64, false),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+        ]));
+        let single = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Float64Array::from(vec![10.5])),
+                Arc::new(Float64Array::from(vec![20.5])),
+                Arc::new(Float64Array::from(vec![3.0])),
+            ],
+        )
+        .unwrap();
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        RasterRenderer::default().augment_scales(
+            &mut scales,
+            &single,
+            &cm,
+            (0.0, 100.0),
+            (100.0, 0.0),
+        );
+        let mut scene = Scene::new();
+        RasterRenderer::default().render(&mut scene, &single, &cm, &scales, None);
+        assert_eq!(
+            scene.encoding().draw_tags.len(),
+            1,
+            "single occupied cell must render when grid_cell_size is known"
+        );
+
+        // Two widely separated cells at 10.5 and 50.5: pitch stays 1.0 (not 40.0).
+        let sparse = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![10.5, 50.5])),
+                Arc::new(Float64Array::from(vec![20.5, 60.5])),
+                Arc::new(Float64Array::from(vec![1.0, 2.0])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            super::raster_cell_pitch(Channel::X, &[10.5, 50.5], &cm, &scales),
+            Some(1.0)
+        );
+        let mut sparse_scales = infer_scales(&sparse, &cm, (0.0, 100.0), (100.0, 0.0));
+        RasterRenderer::default().augment_scales(
+            &mut sparse_scales,
+            &sparse,
+            &cm,
+            (0.0, 100.0),
+            (100.0, 0.0),
+        );
+        assert_eq!(
+            sparse_scales.get(Channel::X).unwrap().domain_min(),
+            Some(10.0),
+            "half-bin widening uses pitch 1.0 (10.5 - 0.5), not 40.0"
+        );
+    }
+
+    #[test]
+    fn navigated_raster_keeps_batch_cell_pitch_during_live_zoom() {
+        let yaml = r#"
+data:
+  pts:
+    - { px: 40, py: 40 }
+plot:
+  - mark: raster
+    data: { from: pts }
+    x: px
+    y: py
+xDomain: [0, 100]
+yDomain: [0, 100]
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 37.5,
+                domain_max: 62.5,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales.set_navigated();
+        // Batch still holds [0, 100]-binned centres spaced by 1.0 during live zoom.
+        assert_eq!(
+            super::raster_cell_pitch(Channel::X, &[40.5, 41.5, 42.5], &cm, &scales),
+            Some(1.0),
+            "live zoom must preserve the batch's 1.0 bin pitch rather than shrinking to 0.25"
+        );
+
+        // Single-axis navigation (X navigated, Y unnavigated): sparse Y centres
+        // at 10.5 and 60.5 still keep Y's declared 1.0 pitch instead of 50.0.
+        let mut x_only = ScaleSet::new();
+        x_only.set_navigated_axes(true, false);
+        assert_eq!(
+            super::raster_cell_pitch(Channel::Y, &[10.5, 60.5], &cm, &x_only),
+            Some(1.0),
+            "unnavigated Y axis retains its declared grid_cell_size under X-only navigation"
+        );
     }
 }
