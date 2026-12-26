@@ -1775,6 +1775,9 @@ impl MeridianApp {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
                         Some(preview_run::PreviewPane::NeedsSecrets) => UnheldGrid::NeedsSecrets,
+                        Some(preview_run::PreviewPane::ReadsServer(connection)) => {
+                            UnheldGrid::ReadsServer(connection.clone())
+                        }
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
                         None if self
