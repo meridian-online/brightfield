@@ -211,10 +211,10 @@ pub const fn kept_window_geometry(outcome: LoadOutcome) -> bool {
 ///
 /// # Errors
 ///
-/// Only from `spec`: a file that cannot be read, a Protocol manifest not named
-/// `arcform.yaml` (without `BRIGHTFIELD_PROTOCOL_OFFLINE`), a Protocol manifest
-/// named alongside `--force-sample`, or a spec the pipeline rejects. Those are
-/// worth failing on, because the user named them.
+/// Errors come from `spec`: a file that cannot be read, a Protocol manifest not
+/// named `arcform.yaml` (without `BRIGHTFIELD_PROTOCOL_OFFLINE`), a Protocol
+/// manifest named alongside `--force-sample`, or a spec the pipeline rejects.
+/// Those are worth failing on, because the user named them.
 ///
 /// A Protocol manifest (`arcform.yaml`) named on the command line defers to
 /// [`Boot::open_later`](crate::window::Boot::open_later) just like naming its
