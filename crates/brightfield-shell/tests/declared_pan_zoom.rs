@@ -686,3 +686,72 @@ hconcat:
         "pan/zoom-only readout dismiss must route to reset-extent"
     );
 }
+
+#[test]
+fn single_axis_pan_zoom_keeps_written_domain_axis_unnavigated_for_grid_marks() {
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 10.5, b: 10.5 }
+    - { a: 50.5, b: 10.5 }
+    - { a: 50.5, b: 60.5 }
+    - { a: 90.5, b: 60.5 }
+width: 320
+height: 240
+xDomain: [0, 100]
+yDomain: [0, 100]
+plot:
+  - { mark: raster, data: { from: t }, x: a, y: b }
+  - { select: panZoomX, x: $xs }
+";
+    let mut stage = Stage::open(SPEC);
+    let y0 = domain(&stage, 0, Channel::Y);
+    assert!(close(y0, (0.0, 100.0)));
+
+    let aim = stage.at(0, On::Number(50.0), On::Number(50.0));
+    stage.zoom(aim, 120.0);
+
+    let scales = &stage.app.chart_doc().composed.plots[0].scales;
+    assert!(
+        scales.axis_navigated(Channel::X),
+        "zoomed x axis should be marked navigated"
+    );
+    assert!(
+        !scales.axis_navigated(Channel::Y),
+        "untouched y axis with written yDomain must stay unnavigated so grid cell pitch holds"
+    );
+    assert!(
+        close(domain(&stage, 0, Channel::Y), (0.0, 100.0)),
+        "written yDomain must stay at [0, 100]"
+    );
+}
+
+#[test]
+fn zero_delta_pan_along_undeclared_axis_does_not_publish_or_navigate() {
+    let spec = single_plot_spec("{ select: panX, x: $xs }");
+    let mut stage = Stage::open(&spec);
+    let x0 = domain(&stage, 0, Channel::X);
+
+    // Purely vertical drag on a panX plot moves no allowed axis.
+    let from = stage.at(0, On::Number(5.0), On::Number(2.0));
+    let to = stage.at(0, On::Number(5.0), On::Number(8.0));
+    stage.drag(from, to);
+
+    assert!(
+        !stage.app.chart_doc().navigated(),
+        "vertical-only drag on panX must not mark the view navigated"
+    );
+    assert!(
+        stage.held("xs").is_empty(),
+        "vertical-only drag on panX must not publish $xs"
+    );
+    assert!(close(domain(&stage, 0, Channel::X), x0));
+
+    // Keyboard pan along y only on a panX plot does nothing.
+    assert!(
+        !stage.app.chart_doc_mut().pan_view(0.0, 0.15),
+        "vertical-only pan_view on panX must return false"
+    );
+    assert!(!stage.app.chart_doc().navigated());
+    assert!(stage.held("xs").is_empty());
+}

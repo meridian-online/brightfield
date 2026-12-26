@@ -439,6 +439,11 @@ impl ChartDoc {
             self.axis_lock
         };
         let (dx, dy) = (handle.rect.width * fx, handle.rect.height * fy);
+        if !((lock.moves_x() && dx.abs() > f64::EPSILON)
+            || (lock.moves_y() && dy.abs() > f64::EPSILON))
+        {
+            return false;
+        }
         let outcome = crate::navigation::pan(&handle.scales, lock, dx, dy);
         self.discrete_navigation(plot, &outcome)
     }

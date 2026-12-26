@@ -900,7 +900,9 @@ impl ChartItem {
                         self.drag = None;
                         let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
                             let lock = handle.declared_pan_lock()?;
-                            Some(navigation::pan(&handle.scales, lock, dx, dy))
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
                         });
                         if let Some(outcome) = outcome {
                             if doc.note_navigation(pan.plot, &outcome) {
@@ -984,18 +986,16 @@ impl ChartItem {
                     if let (Some(mut pan), Some(p)) = (self.pan.filter(|p| !p.primary), pan_pointer)
                     {
                         let fallback = doc.axis_lock;
+                        let (dx, dy) = (p.x - pan.last.x, p.y - pan.last.y);
                         let outcome = doc.composed.plots.get(pan.plot).and_then(|handle| {
                             let lock = if !handle.pan_zoom.is_empty() {
                                 handle.declared_pan_lock()?
                             } else {
                                 fallback
                             };
-                            Some(navigation::pan(
-                                &handle.scales,
-                                lock,
-                                p.x - pan.last.x,
-                                p.y - pan.last.y,
-                            ))
+                            let moves_allowed = (lock.moves_x() && dx.abs() > f64::EPSILON)
+                                || (lock.moves_y() && dy.abs() > f64::EPSILON);
+                            moves_allowed.then(|| navigation::pan(&handle.scales, lock, dx, dy))
                         });
                         if let Some(outcome) = outcome {
                             if doc.note_navigation(pan.plot, &outcome) {
