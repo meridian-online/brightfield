@@ -2021,6 +2021,7 @@ impl MeridianApp {
                 .any(|n| n.id == NotificationId::new(super::notices::POSSIBLE_COPIES_BANNER))
         });
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
+        let preserved_ref_undo = self.reference_joins.take_undo_for(&model.doc.protocol.dir);
         self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
@@ -2033,6 +2034,7 @@ impl MeridianApp {
         model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.reference_joins.restore_undo(preserved_ref_undo);
         self.last_possible_copies = dismissed_possible_copies;
         self.say_possible_copies();
         self.ribbon

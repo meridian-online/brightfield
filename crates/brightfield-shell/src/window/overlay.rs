@@ -1082,7 +1082,9 @@ impl MeridianApp {
             }
             Overlay::DownloadedAssets(sheet) => {
                 let active_transfers = self.all_active_asset_downloads();
-                let run_in_progress = self.run_outstanding() || self.asset_run_outstanding();
+                let run_in_progress = self.run_outstanding()
+                    || self.asset_run_outstanding()
+                    || self.reference_preview_under_way();
                 let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
                     ctx,
                     sheet,

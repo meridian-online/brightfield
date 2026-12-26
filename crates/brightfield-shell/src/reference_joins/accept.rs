@@ -502,7 +502,7 @@ fn acquire_reference_table(
         let load_name = free_step_name(manifest, &written.steps, &format!("ref_{slug}"), sha8);
         let load_sql = load_parquet_sql(&existing_out);
         let meta = StepMetadata {
-            stage: Some("ingest"),
+            stage: Some("acquire"),
             group: None,
             tags: &[],
         };
@@ -545,7 +545,7 @@ fn acquire_reference_table(
 
     let load_sql = load_parquet_sql(&out_str);
     let load_meta = StepMetadata {
-        stage: Some("ingest"),
+        stage: Some("acquire"),
         group: None,
         tags: &[],
     };

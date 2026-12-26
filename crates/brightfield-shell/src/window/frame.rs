@@ -1278,10 +1278,10 @@ impl MeridianApp {
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
-            let adding = self
-                .model
-                .as_ref()
-                .is_some_and(|m| self.adding_to(&m.doc.protocol.dir));
+            let adding = self.model.as_ref().is_some_and(|m| {
+                self.adding_to(&m.doc.protocol.dir)
+                    || self.reference_joins.preview_runs_in(&m.doc.protocol.dir)
+            });
             let model_ref_suggestions = {
                 let target = self.model.as_ref().and_then(|m| {
                     let brightfield_render::model_scene::Selection::Dataset(name) =

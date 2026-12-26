@@ -210,12 +210,34 @@ impl ReferenceJoinsHost {
         }
     }
 
-    /// Stop background matching and index refreshes on window teardown.
+    /// Stop background matching (joining active scan threads) and cancel index
+    /// refreshes on window teardown.
     pub(super) fn stop_all(&mut self) {
-        self.matcher.clear();
+        self.matcher.stop_all();
         self.joined_cache = None;
         if let Some(refresh) = self.pending_refresh.take() {
             refresh.cancel();
+        }
+    }
+
+    /// Extract `last_written` if it belongs to `dir`, so [`MeridianApp::back_to_model`]
+    /// can restore single-action Undo after transiently adopting an empty boot.
+    pub(super) fn take_undo_for(&mut self, dir: &Path) -> Option<ReferenceJoinWritten> {
+        if self
+            .last_written
+            .as_ref()
+            .is_some_and(|w| same_protocol_dir(&w.dir, dir))
+        {
+            self.last_written.take()
+        } else {
+            None
+        }
+    }
+
+    /// Restore a saved `last_written` after a same-Protocol transition.
+    pub(super) fn restore_undo(&mut self, written: Option<ReferenceJoinWritten>) {
+        if let Some(w) = written {
+            self.last_written = Some(w);
         }
     }
 
@@ -519,7 +541,12 @@ impl MeridianApp {
         if self.runner.is_none() {
             return Some("Brightfield's engine is not available in this window.".to_string());
         }
-        if self.reference_joins.pending_preview.is_some() || self.run_outstanding() {
+        if self.reference_joins.pending_preview.is_some()
+            || self.run_outstanding()
+            || self.runs_folder(dir)
+            || self.node_preview.runs_in(dir)
+            || self.open_writing()
+        {
             return Some("Wait for the current run to finish, then try again.".to_string());
         }
         if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
