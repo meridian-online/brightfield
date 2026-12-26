@@ -380,6 +380,13 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Under a `single` selection this pan/zoom clause may have
+                // evicted a brush or click contributor from the same selection.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 self.interaction_fault = None;
                 true
             }
@@ -413,6 +420,13 @@ impl ChartDoc {
             Ok(composed) => {
                 self.composed = composed;
                 self.canvas.invalidate();
+                // Resetting pan/zoom clauses may clear a shared `single`
+                // selection; prune any retired contributors from tracking.
+                if let Some(live) = &self.live {
+                    self.active_selections.retain(|(name, contributor)| {
+                        live.held_clause(name, contributor).is_some()
+                    });
+                }
                 self.interaction_fault = None;
                 true
             }

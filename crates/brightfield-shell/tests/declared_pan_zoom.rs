@@ -796,3 +796,136 @@ hconcat:
         "yDomain: Fixed axis must keep its initial domain"
     );
 }
+
+#[test]
+fn fixed_log_axis_keeps_log_scale_and_domain_when_panning_x_on_subset_and_past_data() {
+    use brightfield_render::scale::Scale;
+
+    const SPEC: &str = "\
+data:
+  t:
+    - { a: 1, b: 1 }
+    - { a: 5, b: 10 }
+    - { a: 10, b: 1000 }
+hconcat:
+  - width: 300
+    height: 240
+    yScale: log
+    yDomain: Fixed
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $xs }
+  - width: 240
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+";
+    let mut stage = Stage::open(SPEC);
+    let y0 = domain(&stage, 0, Channel::Y);
+    assert!(matches!(
+        stage.app.chart_doc().composed.plots[0]
+            .scales
+            .get(Channel::Y),
+        Some(Scale::Log { .. })
+    ));
+
+    // Zoom x onto a strict subset excluding the high y point (a=10, b=1000).
+    let low = stage.at(0, On::Number(3.0), On::Number(10.0));
+    stage.zoom(low, 240.0);
+    assert!(
+        matches!(
+            stage.app.chart_doc().composed.plots[0]
+                .scales
+                .get(Channel::Y),
+            Some(Scale::Log { .. })
+        ),
+        "yScale: log with yDomain: Fixed must remain Scale::Log on subset"
+    );
+    assert!(
+        close(domain(&stage, 0, Channel::Y), y0),
+        "yDomain: Fixed log axis must hold its initial domain on subset"
+    );
+
+    // Pan x far past all data into the empty-under-navigation fallback.
+    let from = stage.at(0, On::Number(5.0), On::Number(10.0));
+    let to = egui::pos2(from.x - 500.0, from.y);
+    stage.drag(from, to);
+    assert!(
+        matches!(
+            stage.app.chart_doc().composed.plots[0]
+                .scales
+                .get(Channel::Y),
+            Some(Scale::Log { .. })
+        ),
+        "yScale: log with yDomain: Fixed must remain Scale::Log when panned past data"
+    );
+    assert!(
+        close(domain(&stage, 0, Channel::Y), y0),
+        "yDomain: Fixed log axis must keep its initial domain when panned past data"
+    );
+}
+
+#[test]
+fn single_selection_shared_by_brush_and_pan_zoom_prunes_evicted_brush() {
+    use brightfield_shell::chart_item::{ChartItem, PREDICATE_READOUT};
+    use brightfield_shell::navigation::verb::RESET_EXTENT;
+    use brightfield_workbench::subject::HideAffordance;
+    use brightfield_workbench::{Item, Verb};
+
+    const SPEC: &str = "\
+params:
+  shared: { select: single }
+data:
+  t:
+    - { a: 0, b: 0 }
+    - { a: 2, b: 2 }
+    - { a: 5, b: 5 }
+    - { a: 8, b: 8 }
+    - { a: 10, b: 10 }
+hconcat:
+  - width: 280
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: intervalX, as: $shared }
+  - width: 280
+    height: 240
+    plot:
+      - { mark: dot, data: { from: t }, x: a, y: b }
+      - { select: panZoomX, x: $shared }
+";
+    let mut stage = Stage::open(SPEC);
+
+    // 1. Brush plot 0 on the shared `single` selection.
+    let b_from = stage.at(0, On::Number(1.0), On::Number(5.0));
+    let b_to = stage.at(0, On::Number(6.0), On::Number(5.0));
+    stage.drag(b_from, b_to);
+    assert!(stage.app.chart_doc().selection_active());
+
+    // 2. Pan plot 1 on the same `single` selection, evicting the brush.
+    let p_from = stage.at(1, On::Number(5.0), On::Number(5.0));
+    let p_to = stage.at(1, On::Number(7.0), On::Number(5.0));
+    stage.drag(p_from, p_to);
+
+    let p1_x_after_pan = domain(&stage, 1, Channel::X);
+    assert!(
+        !stage.app.chart_doc().selection_active(),
+        "evicted brush must be pruned from active_selections"
+    );
+    let subject = ChartItem::new().subject(stage.app.chart_doc());
+    let entry = subject
+        .status
+        .iter()
+        .find(|e| e.id == PREDICATE_READOUT)
+        .expect("predicate readout shown");
+    assert_eq!(
+        entry.hide,
+        HideAffordance::Verb(Verb::new(RESET_EXTENT)),
+        "readout dismiss must route to reset-extent once pan/zoom owns $shared"
+    );
+
+    // 3. Clear selection must leave the pan/zoom clause and viewport intact.
+    stage.app.chart_doc_mut().clear_selection();
+    assert_eq!(stage.held("shared").len(), 1);
+    assert!(close(domain(&stage, 1, Channel::X), p1_x_after_pan));
+}
