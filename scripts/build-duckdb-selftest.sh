@@ -8,7 +8,7 @@
 #
 #   1. the shell's `--version` is exactly what the pinned release prints, which
 #      arc compares with its table of known DuckDB release commits;
-#   2. the seven built-in extensions are loaded and statically linked, read
+#   2. the nine built-in extensions are loaded and statically linked, read
 #      from `duckdb_extensions()`, in the shell and so in the library it loads,
 #      and a database opened read-only is read, with FineType registering its
 #      table macros in DuckDB's system catalog under the v2 C API;
@@ -30,13 +30,15 @@
 #      from the output layout (bin/ beside lib/) and from an app bundle's
 #      (Contents/Helpers/ beside Contents/Frameworks/);
 #   6. the library's install name is @rpath/libduckdb.dylib;
-#   7. GEOS, which is LGPL-2.1, is a library of its own beside DuckDB's, which
-#      links it by @rpath and carries none of GEOS's code itself, and from an app
-#      bundle the shell loads it from Contents/Frameworks/;
-#   8. licenses/ holds the notices the Store bundle carries: GEOS's LGPL-2.1
-#      text and a SOURCE.txt naming each GEOS library in lib/ and the commit
-#      its source is at, the C libraries' licences, DuckDB's, FineType's, and
-#      FineType's Rust crates.
+#   7. GEOS (LGPL-2.1) and libmariadb (LGPL-2.1-or-later) are libraries of their
+#      own beside DuckDB's, which links them by @rpath and carries none of their
+#      code itself, and from an app bundle the shell loads them from
+#      Contents/Frameworks/;
+#   8. licenses/ holds the notices the Store bundle carries: GEOS's and
+#      libmariadb's LGPL-2.1 texts and SOURCE.txt files naming each shared
+#      library in lib/ and the commit its source is at, the C libraries'
+#      licences (including libpq), DuckDB's, FineType's, and FineType's Rust
+#      crates.
 #
 # It ends by printing the library's and the shell's sizes.
 set -euo pipefail
@@ -47,7 +49,7 @@ LIB="${DIR}/lib/libduckdb.dylib"
 CLI="${DIR}/bin/duckdb"
 
 EXPECTED_VERSION="v2.0.1 (Cyanoptera) 8d78114e90"
-BUILT_IN="autocomplete excel sqlite_scanner httpfs ducklake spatial finetype"
+BUILT_IN="autocomplete excel sqlite_scanner postgres_scanner mysql_scanner httpfs ducklake spatial finetype"
 
 failures=0
 pass() { echo "ok   $*"; }
@@ -165,9 +167,9 @@ if [ -z "$written" ]; then
 else
   fail "the refused statements wrote: ${written}"
 fi
-loaded=$(duck -c "LOAD excel; LOAD spatial; SELECT 'loaded';" 2>&1) || true
+loaded=$(duck -c "LOAD excel; LOAD spatial; LOAD postgres; LOAD postgres_scanner; LOAD mysql; LOAD mysql_scanner; SELECT 'loaded';" 2>&1) || true
 if [ "$loaded" = "loaded" ]; then
-  pass "a LOAD of a built-in extension succeeds"
+  pass "a LOAD of a built-in extension (including postgres and mysql) succeeds"
 else
   fail "a LOAD of a built-in extension: ${loaded}"
 fi
@@ -283,6 +285,27 @@ else
   fail "in an app bundle, GEOS loads from: ${geos_loaded:-nowhere}"
 fi
 
+# 7b. libmariadb, its own library (LGPL-2.1-or-later, used by mysql_scanner).
+mariadb_links=$(otool -L "$LIB" | tail -n +2 | awk '{print $1}' | grep -i mariadb || true)
+if [ -n "$mariadb_links" ] && ! printf '%s\n' "$mariadb_links" | grep -qv '^@rpath/libmariadb'; then
+  pass "the library links libmariadb by rpath: $(printf '%s' "$mariadb_links" | tr '\n' ' ')"
+else
+  fail "the library links libmariadb as: ${mariadb_links:-nothing}"
+fi
+if nm -gUj "$LIB" | grep -qE '^_(mysql_init|mariadb_connect|mysql_real_connect)$'; then
+  fail "the library defines libmariadb's functions itself, so libmariadb is linked into it"
+else
+  pass "the library carries none of libmariadb's code"
+fi
+mariadb_loaded=$(DYLD_PRINT_LIBRARIES=1 HOME="${SCRATCH}/home" DUCKDB_AGENT_MODE=0 "${BUNDLE}/Helpers/duckdb" -no-init -batch \
+  -c "LOAD mysql; SELECT 1;" 2>&1 >/dev/null \
+  | sed -n 's/^dyld\[[0-9]*\]: <[^>]*> //p' | grep -i '/libmariadb[^/]*$' || true)
+if [ -n "$mariadb_loaded" ] && ! printf '%s\n' "$mariadb_loaded" | grep -qv "^${frameworks}/"; then
+  pass "in an app bundle, libmariadb loads from Contents/Frameworks"
+else
+  fail "in an app bundle, libmariadb loads from: ${mariadb_loaded:-nowhere}"
+fi
+
 # 8. The licence notices.
 NOTICES="${DIR}/licenses"
 geos_named=1
@@ -295,8 +318,23 @@ if [ "$geos_named" = 1 ] && grep -q 'Version 2.1' "${NOTICES}/GEOS/COPYING" 2>/d
 else
   fail "licenses/GEOS does not hold the LGPL-2.1 and a source notice naming each GEOS library in lib/"
 fi
+mariadb_named=1
+mariadb_libs=0
+for lib in "${DIR}"/lib/libmariadb*.dylib; do
+  [ -f "$lib" ] || continue
+  mariadb_libs=$((mariadb_libs + 1))
+  grep -qF "Contents/Frameworks/$(basename "$lib")" "${NOTICES}/libmariadb/SOURCE.txt" 2>/dev/null || mariadb_named=0
+done
+if [ "$mariadb_libs" -gt 0 ] && [ "$mariadb_named" = 1 ] \
+   && grep -q 'Version 2.1' "${NOTICES}/libmariadb/COPYING" 2>/dev/null \
+   && grep -Eq 'mariadb-corporation/mariadb-connector-c/tree/[0-9a-f]{40}' "${NOTICES}/libmariadb/SOURCE.txt" \
+   && grep -q 'OFFER OF THE SOURCE' "${NOTICES}/libmariadb/SOURCE.txt"; then
+  pass "licenses/libmariadb holds the LGPL-2.1 and a source notice naming each libmariadb library, its commit and the offer"
+else
+  fail "licenses/libmariadb does not hold the LGPL-2.1 and a source notice naming each libmariadb library in lib/"
+fi
 missing_notices=""
-for path in duckdb/LICENSE finetype/LICENSE c-libraries/gdal.txt rust-crates/finetype-in-libduckdb.txt rust-crates/finetype-command-line.txt; do
+for path in duckdb/LICENSE finetype/LICENSE c-libraries/gdal.txt c-libraries/libpq.txt rust-crates/finetype-in-libduckdb.txt rust-crates/finetype-command-line.txt; do
   [ -s "${NOTICES}/${path}" ] || missing_notices="${missing_notices} ${path}"
 done
 if [ -z "$missing_notices" ]; then

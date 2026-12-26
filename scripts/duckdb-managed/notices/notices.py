@@ -66,9 +66,10 @@ DUCKDB_LINUX_CLI_ONLY = {
 TARGET = "aarch64-apple-darwin"
 
 # The vcpkg ports the managed build installs, by what happens to them. A port
-# that ships is compiled into libduckdb.dylib, or, for GEOS, beside it; a
-# build tool runs only while the build does. A port in neither list stops the
-# build, so a library whose licence nobody has read cannot reach the bundle.
+# that ships is compiled into libduckdb.dylib, or, for GEOS and libmariadb,
+# beside it; a build tool runs only while the build does. A port in neither
+# list stops the build, so a library whose licence nobody has read cannot reach
+# the bundle.
 SHIPPED_PORTS = {
     "curl": "curl",
     "expat": "MIT",
@@ -76,6 +77,9 @@ SHIPPED_PORTS = {
     "geos": "LGPL-2.1-only",
     "libjpeg-turbo": "IJG AND BSD-3-Clause",
     "liblzma": "0BSD",
+    "libmariadb": "LGPL-2.1-or-later",
+    "libpq": "PostgreSQL",
+    "lz4": "BSD-2-Clause",
     "minizip-ng": "Zlib",
     "nlohmann-json": "MIT",
     "openssl": "Apache-2.0",
@@ -84,6 +88,15 @@ SHIPPED_PORTS = {
     "sqlite3": "blessing (public domain)",
     "tiff": "libtiff",
     "zlib": "Zlib",
+}
+# Verified git commits for mariadb-connector-c release tags pinned by
+# mysql_scanner's overlay portfile (keyed by (tag, archive_sha512)), so
+# SOURCE.txt cites the exact commit and fails loudly if the overlay port moves.
+LIBMARIADB_COMMITS = {
+    (
+        "v3.4.8",
+        "7283ade71a80fb577558e36405621c51caf268ea96b501c9d98c1bb40c474e037a66fccca61a274b358ee2dbb5133e2458cb12dda3a349a3390ef40eb9f3c4b1",
+    ): "46880b003653a000e9588bd73c8b1dd65088c686",
 }
 BUILD_TOOL_PORTS = {
     "pkgconf",
@@ -163,7 +176,7 @@ def installed_ports(installed):
 
 def c_libraries(out, triplet_dir, ports):
     for name in sorted(ports):
-        if name in BUILD_TOOL_PORTS or name == "geos":
+        if name in BUILD_TOOL_PORTS or name in ("geos", "libmariadb"):
             continue
         if name not in SHIPPED_PORTS:
             fail(
@@ -286,6 +299,120 @@ For at least three years from the last day Meridian distributes this version
 of Brightfield, Meridian will give anyone who asks a complete, machine-readable
 copy of the source code of the GEOS in it, with the changes above, for no more
 than the cost of making and sending the copy. Ask at
+https://github.com/meridian-online/brightfield/issues.
+""",
+    )
+
+
+def libmariadb(out, duckdb_src, triplet_dir, lib_dir, ports, extensions_cmake, vcpkg_commit):
+    """MariaDB Connector/C's licence, where its source is, and Meridian's offer of a copy.
+
+    libmariadb is LGPL-2.1-or-later, shipped beside libduckdb.dylib as its own
+    replaceable library alongside GEOS.
+    """
+    if "libmariadb" not in ports:
+        fail("vcpkg installed no libmariadb, which mysql_scanner needs")
+    port_dir = os.path.join(
+        duckdb_src, "extension", "external", "mysql_scanner", "vcpkg_ports", "libmariadb"
+    )
+    portfile_path = os.path.join(port_dir, "portfile.cmake")
+    if not os.path.isfile(portfile_path):
+        fail(
+            f"no libmariadb port at {port_dir}: the source offer below names mysql_scanner's "
+            "overlay port, so read which port the build used and say so"
+        )
+    meta = json.loads(read(os.path.join(port_dir, "vcpkg.json")))
+    port_version = meta.get("version-semver") or meta.get("version")
+    if port_version != ports["libmariadb"].split("#")[0]:
+        fail(
+            f"vcpkg installed libmariadb {ports['libmariadb']}, "
+            f"but mysql_scanner's overlay port is {port_version}"
+        )
+    portfile = read(portfile_path)
+    repo = cmake_arg(portfile, "REPO")
+    raw_ref = cmake_arg(portfile, "REF")
+    sha512 = cmake_arg(portfile, "SHA512")
+    if repo != "mariadb-corporation/mariadb-connector-c" or not raw_ref:
+        fail(
+            f"mysql_scanner's libmariadb port does not fetch mariadb-corporation/mariadb-connector-c "
+            f"({repo} {raw_ref}); rewrite the source offer for it"
+        )
+    resolved_ref = raw_ref.replace("${VERSION}", port_version)
+    if re.fullmatch(r"[0-9a-f]{40}", resolved_ref):
+        commit = resolved_ref
+    else:
+        commit = LIBMARIADB_COMMITS.get((resolved_ref, sha512))
+        if not commit:
+            fail(
+                f"mysql_scanner's libmariadb port pins ({resolved_ref}, {sha512}), "
+                "which is not in LIBMARIADB_COMMITS; verify the tag's commit and update LIBMARIADB_COMMITS"
+            )
+    patches_match = re.search(r"PATCHES((?:\s+[\w.\-/]+\.(?:patch|diff))+)", portfile)
+    patches = patches_match.group(1).split() if patches_match else []
+    mysql_url, mysql_commit = extension_commit(extensions_cmake, "mysql_scanner")
+
+    dest = os.path.join(out, "libmariadb")
+    copying = read(os.path.join(triplet_dir, "share", "libmariadb", "copyright"))
+    if "GNU LESSER GENERAL PUBLIC LICENSE" not in copying or "Version 2.1" not in copying:
+        fail("libmariadb's licence file is not the LGPL version 2.1; read it and rewrite this notice")
+    write(os.path.join(dest, "COPYING"), copying)
+    for patch in patches:
+        source = os.path.join(port_dir, patch)
+        if not os.path.isfile(source):
+            fail(f"mysql_scanner's libmariadb port names a patch it does not hold: {patch}")
+        patch_dest = os.path.join(dest, "patches", patch)
+        os.makedirs(os.path.dirname(patch_dest), exist_ok=True)
+        shutil.copyfile(source, patch_dest)
+
+    libraries = sorted(
+        f for f in os.listdir(lib_dir) if f.startswith("libmariadb") and f.endswith(".dylib")
+    )
+    if not libraries:
+        fail(f"no libmariadb library in {lib_dir}")
+    patch_lines = (
+        "".join(f"  patches/{p}\n" for p in patches)
+        if patches
+        else "  (none)\n"
+    )
+    write(
+        os.path.join(dest, "SOURCE.txt"),
+        f"""MariaDB Connector/C (libmariadb)
+================================
+
+This app carries MariaDB Connector/C (libmariadb), which DuckDB's MySQL
+extension uses, as a shared library of its own:
+
+{"".join(f"  Contents/Frameworks/{lib}{chr(10)}" for lib in libraries)}
+MariaDB Connector/C is free software, licensed under the GNU Lesser General
+Public License, version 2.1 or later (LGPL-2.1-or-later). Its text is in
+COPYING, beside this file. The rest of the app is not covered by that licence:
+it uses MariaDB Connector/C only through this library, which you may replace
+with a MariaDB Connector/C of your own build.
+
+WHERE ITS SOURCE IS
+
+The library was built from MariaDB Connector/C {resolved_ref} at commit
+
+  https://github.com/mariadb-corporation/mariadb-connector-c/tree/{commit}
+
+with these changes applied, which DuckDB's MySQL extension carries in its
+libmariadb port ({mysql_url}/tree/{mysql_commit}/vcpkg_ports/libmariadb):
+
+{patch_lines}
+The patches are in this directory too. Brightfield's managed build keeps the
+authentication plugins compiled into libmariadb (since no-dlopen.diff disables
+dynamic plugin loading) via scripts/duckdb-managed/patches/mysql_scanner/.
+vcpkg (https://github.com/microsoft/vcpkg at commit {vcpkg_commit}) built it as
+a shared library with the triplet in Brightfield's own source,
+scripts/duckdb-managed/triplets/arm64-osx-brightfield.cmake
+(https://github.com/meridian-online/brightfield).
+
+OFFER OF THE SOURCE
+
+For at least three years from the last day Meridian distributes this version
+of Brightfield, Meridian will give anyone who asks a complete, machine-readable
+copy of the source code of the MariaDB Connector/C in it, with the changes
+above, for no more than the cost of making and sending the copy. Ask at
 https://github.com/meridian-online/brightfield/issues.
 """,
     )
@@ -570,6 +697,7 @@ def managed(args):
     ports = installed_ports(installed)
     c_libraries(out, triplet_dir, ports)
     geos(out, args.duckdb_src, triplet_dir, args.lib_dir, ports, args.extensions_cmake, args.vcpkg_commit)
+    libmariadb(out, args.duckdb_src, triplet_dir, args.lib_dir, ports, args.extensions_cmake, args.vcpkg_commit)
     duckdb(out, args.duckdb_src)
     verify_duckdb_bundled(args.duckdb_src)
 
@@ -598,6 +726,7 @@ def index(args):
             fail("--duckdb-cli and --finetype apply to full-edition indexes only")
         entries = [
             ("GEOS/", "GEOS, under the LGPL version 2.1: its licence, where its source is, and Meridian's offer of a copy (SOURCE.txt)"),
+            ("libmariadb/", "MariaDB Connector/C (libmariadb), under the LGPL version 2.1 or later: its licence, where its source is, and Meridian's offer of a copy (SOURCE.txt)"),
             ("c-libraries/", "the C libraries compiled into libduckdb.dylib, each with the licence file its vcpkg port installs"),
             ("duckdb/", "DuckDB's licence, and those of the code DuckDB and its extensions carry, at their paths in DuckDB's source"),
             ("finetype/", "FineType's licence"),
@@ -608,9 +737,10 @@ def index(args):
         own_licence = "Contents/Resources/LICENSE"
         container = "This app"
         footer = [
-            "GEOS is the one library here under the GNU LGPL. It ships as its own",
-            "libraries in Contents/Frameworks, so it can be replaced; GEOS/SOURCE.txt",
-            "says where its source is and how to ask Meridian for a copy. A Rust crate",
+            "GEOS and MariaDB Connector/C (libmariadb) are the libraries here under",
+            "the GNU LGPL. They ship as their own libraries in Contents/Frameworks,",
+            "so each can be replaced; GEOS/SOURCE.txt and libmariadb/SOURCE.txt say",
+            "where their source is and how to ask Meridian for a copy. A Rust crate",
             "under the Mozilla Public License 2.0 is unchanged from the version its",
             "entry names, and its source is at the address the entry gives.",
         ]
