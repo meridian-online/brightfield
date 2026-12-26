@@ -1238,12 +1238,14 @@ fn widest_per_column(
 /// and the widest held value, plus the cell padding either side, clamped.
 ///
 /// Reuses the source's cached content widths for the currently held window when
-/// the draw inputs ([`NaturalWidthKey`]) match, so steady
-/// frames drawn from held rows pay no per-cell measurement cost. When the cache
-/// is cold (a new held window landed, or a source without a cache),
-/// [`measure_content_widths`] scans each column using per-glyph advance widths
-/// under one font-lock acquisition and calls `layout_no_wrap` only on headers
-/// and winning candidates, keeping widths exact without shaping every held cell.
+/// the draw inputs ([`NaturalWidthKey`]) match, so steady frames drawn from
+/// held rows skip per-cell measurement
+/// (`natural_column_widths_are_cached_per_held_window_and_invalidated_on_changes`
+/// in `tests/grid_fast_scroll.rs`). When the cache is cold (a new held window
+/// landed, or a source without a cache), [`measure_content_widths`] scans each
+/// column using per-glyph advance widths under one font-lock acquisition and
+/// shapes headers and winning candidates with `layout_no_wrap`
+/// (`measure_content_widths_matches_naive_layout_no_wrap`).
 fn natural_widths(
     ui: &egui::Ui,
     source: &mut dyn RowSource,
@@ -1395,9 +1397,9 @@ impl TopWidthCandidates {
 ///
 /// Acquires `ui.fonts_mut` once, precomputes printable ASCII glyph advances,
 /// scans each column to track the top [`TOP_WIDTH_CANDIDATES`] rows by unkerned
-/// advance without allocating or shaping every cell, short-circuits as soon as
-/// a column reaches the natural ceiling, and shapes only the header and winning
-/// candidate(s) with `layout_no_wrap`.
+/// advance, short-circuits once a column reaches the natural ceiling, and
+/// shapes the header and winning candidates with `layout_no_wrap`
+/// (`measure_content_widths_matches_naive_layout_no_wrap`).
 fn measure_content_widths(
     ui: &egui::Ui,
     source: &dyn RowSource,
@@ -1406,7 +1408,7 @@ fn measure_content_widths(
 ) -> Vec<f32> {
     let font = cell_font();
     let max_content = (NATURAL_MAX_COLUMN_WIDTH - 2.0 * pad_x).max(0.0);
-    // Only test ceiling early-exit inline when the unkerned estimate clears
+    // Test ceiling early-exit inline when the unkerned estimate clears
     // `max_content` with room for kerning, avoiding repeated shaping of rows
     // hovering right below the ceiling.
     let eager_ceiling = max_content * 1.15;
