@@ -786,13 +786,14 @@ impl MeridianApp {
                 .to_string_lossy()
                 .into_owned();
             let how = self.telemetry_open_how;
-            let read = Box::new(move || {
-                let read = Boot::make_protocol_of_selected(
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                let read = Boot::make_protocol_of_selected_cancellable(
                     &paths,
                     &joins,
                     name_as.as_deref(),
                     &runner,
                     mode,
+                    cancel,
                 );
                 OpenRead::Made(paths, read, runner)
             });
@@ -921,8 +922,8 @@ impl MeridianApp {
             };
             let first = first.to_string_lossy().into_owned();
             let how = self.telemetry_open_how;
-            let read = Box::new(move || {
-                let read = Boot::make_protocol_of(&paths, &runner, mode);
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                let read = Boot::make_protocol_of_cancellable(&paths, &runner, mode, cancel);
                 OpenRead::Made(paths, read, runner)
             });
             self.begin_opening(
@@ -1815,25 +1816,29 @@ impl MeridianApp {
                 return false;
             };
             let mode = self.mode;
-            let read: Box<dyn FnOnce() -> OpenRead + Send> = if one_source {
-                Box::new(move || {
-                    let read = Boot::reopen_one_source(&dir, &runner, mode);
-                    OpenRead::OneSource(dir, read)
-                })
-            } else {
-                Box::new(move || {
-                    let read = crate::own_files::reopen(&dir, &runner);
-                    OpenRead::Model(dir, read, runner)
-                })
-            };
+            let read: Box<dyn FnOnce(&crate::own_files::OpenCancel) -> OpenRead + Send> =
+                if one_source {
+                    Box::new(move |cancel| {
+                        let read = Boot::reopen_one_source_cancellable(&dir, &runner, mode, cancel);
+                        OpenRead::OneSource(dir, read)
+                    })
+                } else {
+                    Box::new(move |cancel| {
+                        let read = crate::own_files::reopen_cancellable(&dir, &runner, cancel);
+                        OpenRead::Model(dir, read, runner)
+                    })
+                };
             return self.begin_opening(ctx, path, read, true, telemetry, then);
         }
         let flow = self.protocol.doc.model.flow();
         let mode = self.mode;
         if let Some(then) = then {
             let asked = path.to_string();
-            let read =
-                Box::new(move || OpenRead::Saved(Boot::open_in_mode(&asked, flow, None, mode)));
+            let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
+                OpenRead::Saved(Boot::open_in_mode_cancellable(
+                    &asked, flow, None, mode, cancel,
+                ))
+            });
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
         let opened = Boot::open_in_mode(path, flow, None, mode);
@@ -1849,7 +1854,7 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         path: &str,
-        read: Box<dyn FnOnce() -> OpenRead + Send>,
+        read: Box<dyn FnOnce(&crate::own_files::OpenCancel) -> OpenRead + Send>,
         writes: bool,
         telemetry: ProtocolOpenTelemetry,
         then: AfterOpen,
@@ -1864,6 +1869,8 @@ impl MeridianApp {
         }
         let (send, answer) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let cancel = crate::own_files::OpenCancel::default();
+        let worker_cancel = cancel.clone();
         // Taken back from the worker when no thread could be made for it, to run here.
         let read = std::sync::Arc::new(std::sync::Mutex::new(Some(read)));
         let on_the_worker = std::sync::Arc::clone(&read);
@@ -1882,26 +1889,32 @@ impl MeridianApp {
                 // Declared after the guard so it drops first: the frame the guard wakes finds
                 // the channel closed, and reports a panic then rather than at the next input.
                 let send = send;
+                if worker_cancel.is_cancelled() {
+                    return;
+                }
                 let read = on_the_worker.lock().ok().and_then(|mut read| read.take());
                 // A window that moved on has dropped the receiver, and the document with it.
                 if let Some(read) = read {
-                    let _ = send.send(read());
+                    let _ = send.send(read(&worker_cancel));
                 }
             });
         let worker = match spawned {
-            Ok(worker) => worker,
+            Ok(worker) => super::OpenWorker {
+                handle: worker,
+                cancel,
+            },
             Err(e) => {
                 // No thread to open on: it opens here, as it did before there was one.
                 eprintln!("warning: {path}: opening on the window's thread: {e}");
                 let read = read.lock().ok().and_then(|mut read| read.take());
                 if let Some(read) = read {
-                    self.land_opened(ctx, path, telemetry, read(), then);
+                    self.land_opened(ctx, path, telemetry, read(&cancel), then);
                 }
                 return false;
             }
         };
-        self.open_writers.retain(|w| !w.is_finished());
-        self.open_readers.retain(|w| !w.is_finished());
+        self.open_writers.retain(|w| !w.handle.is_finished());
+        self.open_readers.retain(|w| !w.handle.is_finished());
         if writes {
             self.open_writers.push(worker);
         } else {
@@ -2541,6 +2554,6 @@ impl MeridianApp {
     /// folder, so a rename, a move or a source added waits for it as it waits for a run.
     #[must_use]
     pub fn open_writing(&self) -> bool {
-        self.adding_sources() || self.open_writers.iter().any(|w| !w.is_finished())
+        self.adding_sources() || self.open_writers.iter().any(|w| !w.handle.is_finished())
     }
 }
