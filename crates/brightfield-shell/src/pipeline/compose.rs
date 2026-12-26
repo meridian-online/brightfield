@@ -429,8 +429,7 @@ pub(super) fn compose_from_results(
                 // rides out on the composition so the window can say which
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
-                let keys = session.map(Session::geometry_keys);
-                let own = unkeyed_outline_fault(marks[i], keys, &e.to_string());
+                let own = unkeyed_outline_fault(marks[i], &spec.params, session, &e.to_string());
                 mark_faults.push(MarkFault {
                     mark: i,
                     own: own.is_some(),
@@ -1486,7 +1485,8 @@ pub(super) fn compose_from_results(
                 &batches,
                 &channel_maps,
                 &scales,
-                session.map(Session::geometry_keys),
+                &spec.params,
+                session,
             );
             // A map keeps its shape, so in a box taller than it needs it sits
             // lower than the box's top, and the band at its right starts level
