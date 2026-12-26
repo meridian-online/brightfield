@@ -32,7 +32,7 @@ use brightfield_render::scale::{
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
-    plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
+    layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
     unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
@@ -1271,7 +1271,7 @@ pub(super) fn compose_from_results(
             // and why, on the tile and on an export's stderr alike.
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
-                .filter(|&&k| refs[k].batch.num_rows() > 0)
+                .filter(|&&k| layer_has_rows_to_draw(refs[k]))
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),

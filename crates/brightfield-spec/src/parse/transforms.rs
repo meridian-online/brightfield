@@ -617,6 +617,19 @@ pub(super) fn consumed_option_shape_is_readable(
                 serde_yaml::Value::Null | serde_yaml::Value::Bool(false)
             ) || matches!(val.as_str(), Some("auto" | "include"))
         }
+        "filter" => {
+            if maybe_lift(val).is_some() {
+                return false;
+            }
+            return match val {
+                serde_yaml::Value::String(s) => !s.is_empty(),
+                serde_yaml::Value::Mapping(m) if m.len() == 1 => m
+                    .get(serde_yaml::Value::String("sql".to_string()))
+                    .and_then(serde_yaml::Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty()),
+                _ => false,
+            };
+        }
         _ => {}
     }
     if maybe_lift(val).is_some() {
