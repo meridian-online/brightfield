@@ -403,10 +403,6 @@ pub(super) struct PlotEditSnapshot {
     pub(super) summary: String,
 }
 
-/// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
-/// columns the binding names (a bin's operand, an aggregate's column, the quoted or bare
-/// identifiers of an SQL expression) are `column` and no other. `{ bin: { sql: '"revenue" / 1e9' } }`
-/// qualifies for `revenue`, `"revenue" / "units"` does not, and `{ count: }` names no column.
 /// The single plain column binned by `channel` across `layer`'s marks on `plot`
 /// (`{ bin: col }`), or `None` when no mark in `layer` bins a plain column on `channel`, or when
 /// a mark binds a SQL expression or a different column.
@@ -441,6 +437,10 @@ fn plain_bin_column<'a>(
     found
 }
 
+/// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
+/// columns the binding names (a bin's operand, an aggregate's column, the quoted or bare
+/// identifiers of an SQL expression) are `column` and no other. `{ bin: { sql: '"revenue" / 1e9' } }`
+/// qualifies for `revenue`, `"revenue" / "units"` does not, and `{ count: }` names no column.
 fn expression_names_only(
     plot: &brightfield_spec::ast::PlotNode,
     channel: &str,
