@@ -165,10 +165,12 @@ pub fn representation_of(
 }
 
 /// Smallest magnitude whose exponent reaches fixed-point precision in d3-format's
-/// default `f` (`1e-6`). Values below this round to `"0"` under `decade_format`
-/// on a log axis, while `to_precision` only switches to positive-exponent
-/// scientific notation (`1e+1`) once a tick reaches `10.0`.
+/// default `f` (`1e-6`); smaller magnitudes round to `"0"` under `decade_format`
+/// on a log axis (`sub_micro_decimal_number_keeps_distinct_log_decades`).
 const SUB_MICRO_FLOOR: f64 = 1e-6;
+
+/// Smallest magnitude at which `to_precision` switches to positive-exponent
+/// scientific notation (`1e+1`) under precision 1.
 const POSITIVE_EXPONENT_FLOOR: f64 = 10.0;
 
 /// A d3-format specifier safe for a linear axis's ticks.
