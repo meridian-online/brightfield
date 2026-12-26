@@ -181,12 +181,12 @@ pub use settings::{
     auto_pivot, diverging_strip, end_number, end_text, format_preset, format_specifier,
     opacity_number, own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip,
     size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, ColourScaleWrite,
-    Ends, FormatFacts, Number, RangeFacts, RowEdit, RowStep, SettingKind, SettingRow, SettingValue,
-    AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE, DEFAULT_FORMAT, DOMAIN_ROW,
-    FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW, LEGEND_STEPS, LOG_CANNOT,
-    MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW, RANGE_ROW, REVERSE_ROW,
-    SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TICKS_ROW, TIME_SCALE,
-    TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
+    Ends, FormatFacts, FormatPreferenceOffer, Number, RangeFacts, RowEdit, RowStep, SettingKind,
+    SettingRow, SettingValue, AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE,
+    DEFAULT_FORMAT, DOMAIN_ROW, FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW,
+    LEGEND_STEPS, LOG_CANNOT, MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW,
+    RANGE_ROW, REVERSE_ROW, SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW,
+    TICKS_ROW, TIME_SCALE, TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
 };
 
 /// What a channel with no column reads.
