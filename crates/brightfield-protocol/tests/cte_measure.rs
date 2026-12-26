@@ -321,3 +321,135 @@ fn missing_database_returns_error() {
     assert!(err.contains("failed to open"), "unexpected error: {err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sandboxed read-only connection blocks out-of-folder local paths (both
+/// absolute and `..` traversal), remote URLs, and uninstalled extension
+/// functions while still allowing files inside `protocol_dir`.
+#[test]
+fn sandboxed_connection_blocks_outside_files_remote_urls_and_uninstalled_extensions() {
+    let root = scratch_dir("sandbox");
+    let proto_dir = root.join("proto");
+    let build_dir = proto_dir.join("build");
+    let outside_dir = root.join("outside");
+    std::fs::create_dir_all(&build_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let db_path = proto_dir.join("sandbox.duckdb");
+    let outside_pq = outside_dir.join("secret.parquet");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        let in_pq = build_dir.join("allowed.parquet");
+        let in_esc = in_pq.to_string_lossy().replace('\'', "''");
+        let out_esc = outside_pq.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!(
+            "COPY (SELECT i AS id FROM range(7) t(i)) TO '{in_esc}' (FORMAT PARQUET); \
+             COPY (SELECT i AS secret_id FROM range(99) t(i)) TO '{out_esc}' (FORMAT PARQUET);"
+        ))
+        .unwrap();
+    }
+
+    let out_abs = outside_pq.to_string_lossy().replace('\'', "''");
+    let mut sql_by_step = BTreeMap::new();
+    sql_by_step.insert(
+        "allowed_step".to_string(),
+        "CREATE TABLE ok_tbl AS \
+         WITH inside AS (SELECT id FROM read_parquet('build/allowed.parquet')) \
+         SELECT * FROM inside;"
+            .to_string(),
+    );
+    sql_by_step.insert(
+        "outside_abs_step".to_string(),
+        format!(
+            "CREATE TABLE out_abs AS \
+             WITH leak_abs AS (SELECT secret_id FROM read_parquet('{out_abs}')) \
+             SELECT * FROM leak_abs;"
+        ),
+    );
+    sql_by_step.insert(
+        "outside_rel_step".to_string(),
+        "CREATE TABLE out_rel AS \
+         WITH leak_rel AS (SELECT secret_id FROM read_parquet('../outside/secret.parquet')) \
+         SELECT * FROM leak_rel;"
+            .to_string(),
+    );
+    sql_by_step.insert(
+        "remote_step".to_string(),
+        "CREATE TABLE rem AS \
+         WITH remote_cte AS (SELECT * FROM read_parquet('https://example.invalid/data.parquet')) \
+         SELECT * FROM remote_cte;"
+            .to_string(),
+    );
+    sql_by_step.insert(
+        "ext_step".to_string(),
+        "CREATE TABLE ext AS \
+         WITH ext_cte AS (SELECT * FROM ST_Read('build/allowed.parquet')) \
+         SELECT * FROM ext_cte;"
+            .to_string(),
+    );
+
+    let measurements = measure_ctes_in_db(&db_path, Some(&proto_dir), "sb", &sql_by_step)
+        .expect("sandboxed read-only measurement succeeds");
+
+    let inside = measurements
+        .get(&cte_id("sb", "ok_tbl", "inside"))
+        .expect("file inside protocol_dir still measures");
+    assert_eq!(inside.columns.len(), 1);
+    assert_eq!(inside.estimated_rows, Some(7));
+
+    assert!(
+        !measurements.contains_key(&cte_id("sb", "out_abs", "leak_abs")),
+        "absolute path outside protocol_dir must be blocked"
+    );
+    assert!(
+        !measurements.contains_key(&cte_id("sb", "out_rel", "leak_rel")),
+        "relative traversal outside protocol_dir must be blocked"
+    );
+    assert!(
+        !measurements.contains_key(&cte_id("sb", "rem", "remote_cte")),
+        "remote URL must be blocked under enable_external_access = false"
+    );
+    assert!(
+        !measurements.contains_key(&cte_id("sb", "ext", "ext_cte")),
+        "uninstalled extension function must fail closed without downloading"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A signalled stop flag returns `CteMeasureOutcome::Stopped` immediately
+/// without blocking or executing probes.
+#[test]
+fn cancellable_measurement_honours_stop_flag() {
+    use brightfield_protocol::{
+        measure_ctes_in_db_cancellable, CteMeasureOutcome, DEFAULT_CTE_MEASURE_DEADLINE,
+    };
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let dir = scratch_dir("stop");
+    let db_path = dir.join("stop.duckdb");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE t AS SELECT 1 AS id;")
+            .unwrap();
+    }
+    let mut sql_by_step = BTreeMap::new();
+    sql_by_step.insert(
+        "s".to_string(),
+        "CREATE TABLE out AS WITH c AS (SELECT id FROM t) SELECT * FROM c;".to_string(),
+    );
+
+    let stop = Arc::new(AtomicBool::new(true));
+    let outcome = measure_ctes_in_db_cancellable(
+        &db_path,
+        Some(&dir),
+        "p",
+        &sql_by_step,
+        Some(&stop),
+        DEFAULT_CTE_MEASURE_DEADLINE,
+    )
+    .expect("stopped returns Ok(Stopped)");
+    assert_eq!(outcome, CteMeasureOutcome::Stopped);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

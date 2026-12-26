@@ -4,15 +4,18 @@
 //! Only runs when the open Protocol is trusted (neither restricted nor
 //! untrusted), has at least one SQL step with expanded CTEs, and has a DuckDB
 //! file on disk. Coordinates with concurrent `arc run` writes through
-//! [`ProtocolDbGate`] so read-only attaches serialise with writers.
+//! [`ProtocolDbGate`] with a registered [`PreviewStop`] and bounded deadline so
+//! a run interrupts in-flight read-only probes promptly without stalling the UI.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
 
-use brightfield_engine::ProtocolDbGate;
-use brightfield_protocol::cte_measure::{measure_ctes_in_db, CteMeasurement};
+use brightfield_engine::{PreviewStop, ProtocolDbGate};
+use brightfield_protocol::cte_measure::{
+    measure_ctes_in_db_cancellable, CteMeasureOutcome, CteMeasurement, DEFAULT_CTE_MEASURE_DEADLINE,
+};
 use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_protocol::sql_assets::{extract_statement_assets, StatementAssets};
 
@@ -31,10 +34,10 @@ struct CteMeasureKey {
 }
 
 enum CteMeasureReply {
-    /// A Protocol run claimed the DB gate before our read-only attach ran;
-    /// retry on a later frame once the run finishes.
+    /// A Protocol run claimed or interrupted the DB gate before measurement
+    /// completed; retry on a later frame once the run finishes.
     Deferred,
-    /// Measurement finished (or failed to open the database read-only).
+    /// Measurement finished (or failed to open/harden the database read-only).
     Done(Result<BTreeMap<AssetId, CteMeasurement>, String>),
 }
 
@@ -46,15 +49,15 @@ struct InFlight {
 /// Window-owned cache and worker slot for background CTE measurements.
 #[derive(Default)]
 pub(super) struct CteMeasureHost {
-    settled_key: Option<CteMeasureKey>,
+    settled: Option<(CteMeasureKey, BTreeMap<AssetId, CteMeasurement>)>,
     in_flight: Option<InFlight>,
 }
 
 impl CteMeasureHost {
-    /// Drop any in-flight measurement and cached key (called on document swaps
-    /// and reloads).
+    /// Drop any in-flight measurement and cached results (called on document
+    /// swaps and reloads).
     pub(super) fn reset(&mut self) {
-        self.settled_key = None;
+        self.settled = None;
         self.in_flight = None;
     }
 
@@ -183,10 +186,9 @@ impl MeridianApp {
             match flight.rx.try_recv() {
                 Ok(CteMeasureReply::Done(res)) => {
                     if flight.key == key {
-                        self.cte_measure.settled_key = Some(flight.key);
                         let measurements = res.unwrap_or_default();
-                        self.protocol.doc.model.set_cte_measurements(measurements);
-                        ctx.request_repaint();
+                        self.cte_measure.settled = Some((flight.key, measurements.clone()));
+                        self.apply_cte_measurements(measurements, ctx);
                         return;
                     }
                     // Key moved on while the worker ran; drop stale result and
@@ -207,8 +209,16 @@ impl MeridianApp {
             }
         }
 
-        if self.cte_measure.settled_key.as_ref() == Some(&key) {
-            return;
+        // Re-apply settled measurements whenever an in-place reload
+        // (`ProtocolDoc::open_for_reload`) rebuilt `ProtocolModel` with an
+        // empty map while leaving the database, SQL, and read files unchanged
+        // (`in_place_reload_with_unchanged_db_preserves_cte_measurements_and_inspector`).
+        if let Some((settled_key, cached)) = &self.cte_measure.settled {
+            if settled_key == &key {
+                let cached = cached.clone();
+                self.apply_cte_measurements(cached, ctx);
+                return;
+            }
         }
 
         let gate = ProtocolDbGate::for_db(&db_path);
@@ -222,16 +232,28 @@ impl MeridianApp {
         std::thread::Builder::new()
             .name("bf-cte-measure".to_string())
             .spawn(move || {
+                let stop = PreviewStop::default();
+                let _stop_guard = gate.register_stop_guard(&stop);
                 let _attach_guard = gate.lock_attach();
-                let reply = if gate.is_run_active() {
+                let reply = if gate.is_run_active() || stop.is_stopped() {
                     CteMeasureReply::Deferred
                 } else {
-                    CteMeasureReply::Done(measure_ctes_in_db(
+                    let raw_stop = stop.raw_flag();
+                    match measure_ctes_in_db_cancellable(
                         &spawn_key.db_path,
                         spawn_key.protocol_dir.as_deref(),
                         &spawn_key.protocol,
                         &spawn_key.expanded_sql,
-                    ))
+                        Some(&raw_stop),
+                        DEFAULT_CTE_MEASURE_DEADLINE,
+                    ) {
+                        Ok(CteMeasureOutcome::Completed(map)) => CteMeasureReply::Done(Ok(map)),
+                        Ok(CteMeasureOutcome::Stopped) => CteMeasureReply::Deferred,
+                        Ok(CteMeasureOutcome::TimedOut) => {
+                            CteMeasureReply::Done(Ok(BTreeMap::new()))
+                        }
+                        Err(err) => CteMeasureReply::Done(Err(err)),
+                    }
                 };
                 if tx.send(reply).is_ok() {
                     wake_ctx.request_repaint();
@@ -241,5 +263,21 @@ impl MeridianApp {
             .inspect(|_| {
                 self.cte_measure.in_flight = Some(InFlight { key, rx });
             });
+    }
+
+    fn apply_cte_measurements(
+        &mut self,
+        mut measurements: BTreeMap<AssetId, CteMeasurement>,
+        ctx: &egui::Context,
+    ) {
+        if let Some(working) = self.protocol.doc.model.folded.cte_working_graph() {
+            measurements.retain(|id, _| working.nodes.contains_key(id));
+        } else {
+            measurements.clear();
+        }
+        if self.protocol.doc.model.cte_measurements() != &measurements {
+            self.protocol.doc.model.set_cte_measurements(measurements);
+            ctx.request_repaint();
+        }
     }
 }

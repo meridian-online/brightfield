@@ -3373,6 +3373,12 @@ impl MeridianApp {
         &self.protocol.doc
     }
 
+    /// The protocol document, mutably, for tests driving in-place reloads
+    /// (`ProtocolDoc::open_for_reload`) between frames.
+    pub fn protocol_doc_mut(&mut self) -> &mut ProtocolDoc {
+        &mut self.protocol.doc
+    }
+
     /// The chart document, mutably — the seam an embedder (or a test)
     /// reaches the document's own state through between frames: its activity
     /// log, its file watcher, a param. Never handed to an [`Item`] — the

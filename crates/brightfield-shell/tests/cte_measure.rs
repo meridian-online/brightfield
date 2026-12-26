@@ -486,3 +486,62 @@ SELECT * FROM raw_items;"#;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn in_place_reload_with_unchanged_db_preserves_cte_measurements_and_inspector() {
+    let dir = scratch_dir("reload_preserves");
+    let manifest_path = write_cte_protocol(&dir);
+    populate_db(&dir, 100);
+
+    let mut win = Live::open(&manifest_path);
+    {
+        let model = win.app.protocol_model_mut();
+        model.fold_state.toggle_cte("summary");
+        model.rebuild_folded();
+    }
+    win.settle_cte_measurements();
+
+    let filtered_id = cte_id("cte_shell_demo", "regional_summary", "filtered");
+    let before = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&filtered_id)
+        .cloned()
+        .expect("filtered CTE measured before reload");
+
+    // Simulate an in-place reload (`ProtocolDoc::open_for_reload`) that rebuilds
+    // `ProtocolModel` with an empty `cte_measurements` map while preserving
+    // `fold_state.cte_expanded` and leaving the DB, SQL, and read files unchanged.
+    let reloaded =
+        load_protocol_offline(&manifest_path.to_string_lossy()).expect("reload protocol");
+    win.app.protocol_doc_mut().open_for_reload(reloaded, false);
+    assert!(
+        win.app.protocol_model().cte_measurements().is_empty(),
+        "fresh model after open_for_reload starts empty before poll_cte_measurements"
+    );
+
+    win.settle_cte_measurements();
+    let after = win
+        .app
+        .protocol_model()
+        .cte_measurements()
+        .get(&filtered_id)
+        .cloned()
+        .expect("poll_cte_measurements must repopulate measurements after in-place reload");
+    assert_eq!(after, before);
+
+    win.app.protocol_model_mut().select_id(filtered_id);
+    let shapes = win.frame();
+    let texts = drawn_texts(&shapes);
+    assert!(
+        texts.iter().any(|t| t == "ESTIMATED ROWS"),
+        "Inspector still displays ESTIMATED ROWS after in-place reload: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "3 columns"),
+        "Inspector still displays Schema column count after in-place reload: {texts:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

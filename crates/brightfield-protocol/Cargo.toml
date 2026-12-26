@@ -14,9 +14,10 @@ description = "Protocol+Run contract -> typed asset graph -> deterministic layou
 # dependency".
 arc = { workspace = true }
 # Used directly by `cte_measure` for read-only CTE `DESCRIBE` and `EXPLAIN`
-# introspection, and also switches `libduckdb-sys` to its `bundled` build via
-# feature unification so `arc`'s embedded DuckDB links hermetically everywhere.
-duckdb = { workspace = true }
+# introspection; `json` and `parquet` link those built-in readers so local
+# JSON/Parquet CTE probes bind under `enable_external_access = false` without
+# loading external extensions, matching `brightfield-engine`.
+duckdb = { workspace = true, features = ["json", "parquet"] }
 # The Meridian design tokens. Dependency-free by its own contract (ADR 0003) and
 # framework-neutral — plain floats — so it costs this crate none of its
 # no-UI-framework, no-vello property. It is here for one reason: the layout's

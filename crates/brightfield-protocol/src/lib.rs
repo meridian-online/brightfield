@@ -76,8 +76,9 @@ pub use contract_graph::{
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use cte_measure::{
-    cte_probes, format_estimated_rows, measure_ctes_in_db, measure_ctes_on_connection, CteColumn,
-    CteMeasurement, CteProbe,
+    cte_probes, format_estimated_rows, measure_ctes_in_db, measure_ctes_in_db_cancellable,
+    measure_ctes_on_connection, CteColumn, CteMeasureOutcome, CteMeasurement, CteProbe,
+    DEFAULT_CTE_MEASURE_DEADLINE,
 };
 pub use error::Error;
 pub use filter::{

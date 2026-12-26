@@ -4,24 +4,59 @@
 //! Each top-level CTE declared in a relation-producing SQL statement is probed
 //! by keeping its declaring statement's `WITH` prefix up through that CTE and
 //! selecting `SELECT * FROM "<cte>"`. Both `DESCRIBE` and `EXPLAIN` plan that
-//! rewritten query without executing the CTE body and without ever injecting
+//! rewritten query without executing the CTE body and without injecting
 //! `AS MATERIALIZED`.
 //!
-//! **Honesty ladder:** a CTE whose upstream table or file is missing, or whose
-//! body fails to parse or bind, produces no measurement rather than fabricating
-//! columns or row counts. Any row count from `EXPLAIN` is always represented as
-//! [`CteMeasurement::estimated_rows`], distinct from an exact materialised
-//! `row_count`, and formatted with an explicit estimate marker (`~N rows (est.)`).
+//! **Sandboxed read-only connection:** [`measure_ctes_in_db`] and
+//! [`measure_ctes_in_db_cancellable`] disable extension auto-install, point the
+//! extension repository at an unresolvable path, confine filesystem access via
+//! `allowed_directories` and `enable_external_access = false`, and lock
+//! configuration before planning any probe. Relative local paths inside
+//! `read_*` table functions are resolved against `protocol_dir` so files inside
+//! the Protocol folder bind while out-of-folder paths, remote URLs, and
+//! uninstalled extension downloads fail closed.
+//!
+//! **Honesty ladder:** a CTE whose upstream table or file is missing, blocked,
+//! or whose body fails to parse or bind produces no measurement rather than
+//! fabricating columns or row counts. Any row count from `EXPLAIN` is always
+//! represented as [`CteMeasurement::estimated_rows`], distinct from an exact
+//! materialised `row_count`, and formatted with an explicit estimate marker
+//! (`~N rows (est.)`).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use duckdb::{AccessMode, Config, Connection};
 use serde_json::Value;
+use sqlparser::dialect::DuckDbDialect;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::cte::cte_id;
 use crate::graph::{AssetId, StepId};
 use crate::sql_assets::{extract_statement_assets, CteBody, StatementAssets};
+
+/// Default wall-clock budget for measuring expanded CTEs on one read-only
+/// DuckDB connection.
+pub const DEFAULT_CTE_MEASURE_DEADLINE: Duration = Duration::from_secs(5);
+
+const STOP_POLL: Duration = Duration::from_millis(10);
+const NOT_FIRED: u8 = 0;
+const FIRED_BY_DEADLINE: u8 = 1;
+const FIRED_BY_STOP: u8 = 2;
+
+/// Local file-reading table functions whose relative literal path argument is
+/// rewritten against `protocol_dir` under DuckDB's `allowed_directories` gate.
+const READ_FNS: &[&str] = &[
+    "read_parquet",
+    "read_csv",
+    "read_csv_auto",
+    "read_xlsx",
+    "read_json",
+    "read_json_auto",
+];
 
 /// One column of a CTE's `DESCRIBE` schema.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -70,6 +105,17 @@ impl CteMeasurement {
     pub fn estimated_rows_label(&self) -> Option<String> {
         self.estimated_rows.map(format_estimated_rows)
     }
+}
+
+/// Result of a bounded, cancellable CTE measurement pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CteMeasureOutcome {
+    /// Finished probing the CTEs within the deadline without interruption.
+    Completed(BTreeMap<AssetId, CteMeasurement>),
+    /// Interrupted by the caller's stop switch (such as a concurrent run).
+    Stopped,
+    /// Interrupted by the wall-clock deadline before all probes finished.
+    TimedOut,
 }
 
 /// Format an `EXPLAIN` row estimate with thousands separators and an explicit
@@ -182,6 +228,200 @@ pub fn cte_probes(protocol: &str, sql_by_step: &BTreeMap<StepId, String>) -> Vec
     probes
 }
 
+struct LineStarts(Vec<usize>);
+
+impl LineStarts {
+    fn new(src: &str) -> Self {
+        let mut starts = vec![0usize];
+        for (idx, ch) in src.char_indices() {
+            if ch == '\n' {
+                starts.push(idx + ch.len_utf8());
+            }
+        }
+        Self(starts)
+    }
+
+    fn offset(&self, src: &str, line: u64, column: u64) -> usize {
+        let line_idx = usize::try_from(line)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1);
+        let Some(&line_start) = self.0.get(line_idx) else {
+            return src.len();
+        };
+        let col_idx = usize::try_from(column).unwrap_or(1).saturating_sub(1);
+        src[line_start..]
+            .char_indices()
+            .nth(col_idx)
+            .map_or(src.len(), |(i, _)| line_start + i)
+    }
+}
+
+/// Rewrite relative literal path arguments inside `read_*` table function calls
+/// against `base_dir` so DuckDB's `allowed_directories` + `enable_external_access = false`
+/// check resolves them relative to the Protocol folder instead of the process
+/// working directory. Any `..` escape remains checked and rejected by DuckDB.
+fn rewrite_relative_readers(sql: &str, base_dir: &Path) -> String {
+    let dialect = DuckDbDialect {};
+    let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize_with_location() else {
+        return sql.to_string();
+    };
+    let lines = LineStarts::new(sql);
+    let code: Vec<_> = tokens
+        .iter()
+        .filter(|t| !matches!(t.token, Token::Whitespace(_)))
+        .collect();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    for idx in 0..code.len().saturating_sub(2) {
+        let Token::Word(w) = &code[idx].token else {
+            continue;
+        };
+        if !READ_FNS
+            .iter()
+            .any(|name| w.value.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if !matches!(code[idx + 1].token, Token::LParen) {
+            continue;
+        }
+        let Token::SingleQuotedString(raw_path) = &code[idx + 2].token else {
+            continue;
+        };
+        if raw_path.contains("://") || Path::new(raw_path).is_absolute() {
+            continue;
+        }
+        let start = lines.offset(
+            sql,
+            code[idx + 2].span.start.line,
+            code[idx + 2].span.start.column,
+        );
+        let end = lines.offset(
+            sql,
+            code[idx + 2].span.end.line,
+            code[idx + 2].span.end.column,
+        );
+        if start < end && end <= sql.len() {
+            let joined = base_dir.join(raw_path);
+            replacements.push((start, end, quote_duckdb_string(&joined.to_string_lossy())));
+        }
+    }
+    if replacements.is_empty() {
+        return sql.to_string();
+    }
+    let mut out = String::with_capacity(sql.len() + replacements.len() * 64);
+    let mut cursor = 0usize;
+    for (start, end, repl) in replacements {
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&sql[cursor..start]);
+        out.push_str(&repl);
+        cursor = end;
+    }
+    out.push_str(&sql[cursor..]);
+    out
+}
+
+fn dir_entry_with_trailing_sep(dir: &Path) -> String {
+    let mut text = dir.to_string_lossy().into_owned();
+    if !text.ends_with(std::path::MAIN_SEPARATOR) {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    quote_duckdb_string(&text)
+}
+
+/// Apply read-only sandboxing to `conn` before planning any CTE probe:
+/// disables network extension acquisition, confines local filesystem reads to
+/// `protocol_dir` (if provided) via `allowed_directories` plus
+/// `enable_external_access = false`, and locks configuration.
+fn harden_readonly_connection(
+    conn: &Connection,
+    protocol_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let mut allowed: Vec<String> = Vec::new();
+    let canonical_base = protocol_dir.map(|dir| {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let canon_entry = dir_entry_with_trailing_sep(&canon);
+        allowed.push(canon_entry.clone());
+        let raw_entry = dir_entry_with_trailing_sep(dir);
+        if raw_entry != canon_entry {
+            allowed.push(raw_entry);
+        }
+        canon
+    });
+    let folders = allowed.join(", ");
+    let sql = format!(
+        "SET autoinstall_known_extensions = false; \
+         SET custom_extension_repository = '/dev/null/brightfield-no-network'; \
+         SET allowed_directories = [{folders}]; \
+         SET enable_external_access = false; \
+         SET lock_configuration = true;"
+    );
+    conn.execute_batch(&sql)
+        .map_err(|e| format!("failed to harden read-only DuckDB connection: {e}"))?;
+    Ok(canonical_base)
+}
+
+/// Interrupts a DuckDB connection if `stop` flips or `deadline` expires,
+/// repeating the interrupt every 5 ms until the worker finishes and drops this
+/// guard.
+struct ProbeWatchdog {
+    fired: Arc<AtomicU8>,
+    done: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ProbeWatchdog {
+    fn start(conn: &Connection, deadline: Duration, stop: Option<Arc<AtomicBool>>) -> Self {
+        let handle = conn.interrupt_handle();
+        let fired = Arc::new(AtomicU8::new(NOT_FIRED));
+        let (done, over) = mpsc::channel::<()>();
+        let flag = Arc::clone(&fired);
+        let thread = std::thread::spawn(move || {
+            let started = Instant::now();
+            let why = loop {
+                if stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    break FIRED_BY_STOP;
+                }
+                let left = deadline.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    break FIRED_BY_DEADLINE;
+                }
+                if over.recv_timeout(left.min(STOP_POLL)) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
+            };
+            flag.store(why, Ordering::SeqCst);
+            loop {
+                handle.interrupt();
+                if over.recv_timeout(Duration::from_millis(5))
+                    != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    return;
+                }
+            }
+        });
+        Self {
+            fired,
+            done: Some(done),
+            thread: Some(thread),
+        }
+    }
+
+    fn fired_reason(&self) -> u8 {
+        self.fired.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for ProbeWatchdog {
+    fn drop(&mut self) {
+        self.done.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Parse the root estimated cardinality from one `EXPLAIN (FORMAT JSON)`
 /// `explain_value` payload.
 fn parse_explain_json_cardinality(json_text: &str) -> Option<u64> {
@@ -278,35 +518,116 @@ pub fn measure_ctes_on_connection(
     out
 }
 
-/// Open `db_path` in strictly read-only mode, optionally set DuckDB's
-/// `file_search_path` to `protocol_dir` so relative file readers inside CTEs
-/// bind against the Protocol folder, and measure resolvable CTEs in
-/// `sql_by_step`.
+/// Open `db_path` in strictly read-only sandboxed mode and measure resolvable
+/// CTEs in `sql_by_step`, honouring `stop` cancellation and `deadline` via
+/// DuckDB's `InterruptHandle`.
 ///
 /// # Errors
-/// Returns an error string when `db_path` cannot be opened read-only.
+/// Returns an error string when `db_path` cannot be opened read-only or its
+/// read-only sandbox configuration cannot be applied.
+pub fn measure_ctes_in_db_cancellable(
+    db_path: &Path,
+    protocol_dir: Option<&Path>,
+    protocol: &str,
+    sql_by_step: &BTreeMap<StepId, String>,
+    stop: Option<&Arc<AtomicBool>>,
+    deadline: Duration,
+) -> Result<CteMeasureOutcome, String> {
+    if sql_by_step.is_empty() {
+        return Ok(CteMeasureOutcome::Completed(BTreeMap::new()));
+    }
+    if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+        return Ok(CteMeasureOutcome::Stopped);
+    }
+    let started = Instant::now();
+    let config = Config::default()
+        .access_mode(AccessMode::ReadOnly)
+        .map_err(|e| format!("failed to configure read-only DuckDB access: {e}"))?;
+    let conn = Connection::open_with_flags(db_path, config)
+        .map_err(|e| format!("failed to open {} read-only: {e}", db_path.display()))?;
+    let canonical_base = harden_readonly_connection(&conn, protocol_dir)?;
+    let remaining = deadline.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Ok(CteMeasureOutcome::TimedOut);
+    }
+    let watchdog = ProbeWatchdog::start(&conn, remaining, stop.map(Arc::clone));
+    let mut out = BTreeMap::new();
+    for probe in cte_probes(protocol, sql_by_step) {
+        if stop.is_some_and(|s| s.load(Ordering::SeqCst))
+            || watchdog.fired_reason() == FIRED_BY_STOP
+        {
+            return Ok(CteMeasureOutcome::Stopped);
+        }
+        if started.elapsed() >= deadline || watchdog.fired_reason() == FIRED_BY_DEADLINE {
+            return Ok(CteMeasureOutcome::TimedOut);
+        }
+        let query = match canonical_base.as_deref() {
+            Some(base) => rewrite_relative_readers(&probe.query, base),
+            None => probe.query,
+        };
+        let Some(columns) = describe_probe(&conn, &query) else {
+            if watchdog.fired_reason() == FIRED_BY_STOP
+                || stop.is_some_and(|s| s.load(Ordering::SeqCst))
+            {
+                return Ok(CteMeasureOutcome::Stopped);
+            }
+            if watchdog.fired_reason() == FIRED_BY_DEADLINE {
+                return Ok(CteMeasureOutcome::TimedOut);
+            }
+            continue;
+        };
+        if stop.is_some_and(|s| s.load(Ordering::SeqCst))
+            || watchdog.fired_reason() == FIRED_BY_STOP
+        {
+            return Ok(CteMeasureOutcome::Stopped);
+        }
+        if started.elapsed() >= deadline || watchdog.fired_reason() == FIRED_BY_DEADLINE {
+            return Ok(CteMeasureOutcome::TimedOut);
+        }
+        let estimated_rows = explain_probe_estimated_rows(&conn, &query);
+        if watchdog.fired_reason() == FIRED_BY_STOP
+            || stop.is_some_and(|s| s.load(Ordering::SeqCst))
+        {
+            return Ok(CteMeasureOutcome::Stopped);
+        }
+        if watchdog.fired_reason() == FIRED_BY_DEADLINE {
+            return Ok(CteMeasureOutcome::TimedOut);
+        }
+        let measurement = CteMeasurement {
+            columns,
+            estimated_rows,
+        };
+        if !measurement.is_empty() {
+            out.entry(probe.node_id).or_insert(measurement);
+        }
+    }
+    Ok(CteMeasureOutcome::Completed(out))
+}
+
+/// Open `db_path` in strictly read-only sandboxed mode, confining local file
+/// reads to `protocol_dir`, and measure resolvable CTEs in `sql_by_step` within
+/// [`DEFAULT_CTE_MEASURE_DEADLINE`].
+///
+/// # Errors
+/// Returns an error string when `db_path` cannot be opened read-only or its
+/// read-only sandbox configuration cannot be applied.
 pub fn measure_ctes_in_db(
     db_path: &Path,
     protocol_dir: Option<&Path>,
     protocol: &str,
     sql_by_step: &BTreeMap<StepId, String>,
 ) -> Result<BTreeMap<AssetId, CteMeasurement>, String> {
-    if sql_by_step.is_empty() {
-        return Ok(BTreeMap::new());
+    match measure_ctes_in_db_cancellable(
+        db_path,
+        protocol_dir,
+        protocol,
+        sql_by_step,
+        None,
+        DEFAULT_CTE_MEASURE_DEADLINE,
+    )? {
+        CteMeasureOutcome::Completed(map) => Ok(map),
+        CteMeasureOutcome::Stopped | CteMeasureOutcome::TimedOut => Ok(BTreeMap::new()),
     }
-    let config = Config::default()
-        .access_mode(AccessMode::ReadOnly)
-        .map_err(|e| format!("failed to configure read-only DuckDB access: {e}"))?;
-    let conn = Connection::open_with_flags(db_path, config)
-        .map_err(|e| format!("failed to open {} read-only: {e}", db_path.display()))?;
-    if let Some(dir) = protocol_dir {
-        let sql = format!(
-            "SET file_search_path = {}",
-            quote_duckdb_string(&dir.to_string_lossy()),
-        );
-        let _ = conn.execute_batch(&sql);
-    }
-    Ok(measure_ctes_on_connection(&conn, protocol, sql_by_step))
 }
 
 #[cfg(test)]
@@ -340,6 +661,19 @@ mod tests {
                 probe.query
             );
         }
+    }
+
+    #[test]
+    fn rewrite_relative_readers_rewrites_relative_paths_and_leaves_urls_and_abs_alone() {
+        let base = Path::new("/tmp/proto");
+        let sql = "WITH a AS (SELECT * FROM read_parquet('build/in.parquet')), \
+                   b AS (SELECT * FROM read_csv('/abs/x.csv')), \
+                   c AS (SELECT * FROM read_parquet('https://example.com/r.parquet')) \
+                   SELECT * FROM a";
+        let rewritten = rewrite_relative_readers(sql, base);
+        assert!(rewritten.contains("read_parquet('/tmp/proto/build/in.parquet')"));
+        assert!(rewritten.contains("read_csv('/abs/x.csv')"));
+        assert!(rewritten.contains("read_parquet('https://example.com/r.parquet')"));
     }
 
     #[test]
