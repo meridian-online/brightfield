@@ -393,8 +393,9 @@ fn extract_local_reader_specs(
                     }
                     continue;
                 }
-                // Glob path: keep `canon_root` literal and parse only the
-                // relative remainder's components for wildcards.
+                // Glob path: keep `canon_root` literal and inspect the
+                // relative remainder's components for wildcards
+                // (`bracketed_protocol_dir_name_preserves_literal_and_glob_stamps`).
                 let rel_path: &Path = if raw_path.is_absolute() {
                     if let Ok(rel) = raw_path.strip_prefix(&canon_root) {
                         rel
