@@ -11,8 +11,13 @@ use brightfield_engine::{
 use brightfield_workbench::chrome;
 use meridian_design::{control, radius, scales, semantic, spacing, typography, Elevation, Rgba};
 
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint, MarkShape};
 use crate::design::{to_color32, Mode};
 use crate::editor::{treatment, Access};
+
+/// Height of the referenced-columns chip strip rendered above the status bar
+/// when known columns are referenced in the SQL text.
+const REFERENCED_STRIP_HEIGHT: f32 = 22.0;
 
 /// Maximum number of completion rows shown in the floating popup at once.
 pub(crate) const MAX_VISIBLE_COMPLETIONS: usize = 12;
@@ -87,10 +92,13 @@ pub struct StepEditorInput<'a> {
     pub analysis: Option<&'a CursorAnalysis>,
     /// Whether SQL completions popup is enabled for this frame.
     pub completions_available: bool,
+    /// Table column marks for kind-coloured SQL tokens, completions, and the
+    /// referenced-columns chip strip.
+    pub column_marks: Option<&'a ColumnMarkIndex>,
 }
 
 /// Outcome reported by one rendered frame of [`draw_step_sql_editor`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepEditorOutcome {
     /// True when the SQL text changed this frame (typing or completion insert).
     pub changed: bool,
@@ -104,6 +112,8 @@ pub struct StepEditorOutcome {
     pub run_requested: bool,
     /// Label of the completion inserted this frame, if any.
     pub completion_accepted: Option<String>,
+    /// Shared column mark chips drawn for columns referenced in the SQL text.
+    pub column_marks: Vec<ColumnMarkDrawn>,
 }
 
 /// Palette resolved from Meridian semantic tokens and 12-step scales.
@@ -170,11 +180,37 @@ pub fn sql_layout_job(
     font: egui::FontId,
     dark: bool,
 ) -> egui::text::LayoutJob {
+    sql_layout_job_with_marks(
+        sql,
+        tokens,
+        active_select_span,
+        active_expr_span,
+        None,
+        font,
+        dark,
+    )
+}
+
+/// Build an egui [`egui::text::LayoutJob`] highlighting `sql` with Meridian
+/// semantic tokens, optional `active_select_span` focus wash, optional
+/// `active_expr_span` warm highlight, and kind-coloured column references from
+/// `column_marks`.
+#[must_use]
+pub fn sql_layout_job_with_marks(
+    sql: &str,
+    tokens: &[SqlToken],
+    active_select_span: Option<&Range<usize>>,
+    active_expr_span: Option<&Range<usize>>,
+    column_marks: Option<&ColumnMarkIndex>,
+    font: egui::FontId,
+    dark: bool,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     if sql.is_empty() {
         return job;
     }
     let inks = sql_inks(dark);
+    let mode = if dark { Mode::Dark } else { Mode::Light };
     let owned_tokens;
     let tok_slice = if tokens_valid_for(sql, tokens) {
         tokens
@@ -182,6 +218,10 @@ pub fn sql_layout_job(
         owned_tokens = lex_sql(sql);
         &owned_tokens
     };
+    let col_tokens = column_marks
+        .filter(|m| !m.is_empty())
+        .map(|m| m.sql_column_tokens(sql, tok_slice))
+        .unwrap_or_default();
 
     let clamp = |b: usize| clamp_char_boundary(sql, b);
     let select = active_select_span
@@ -211,6 +251,7 @@ pub fn sql_layout_job(
     bounds.dedup();
 
     let mut tok_idx = 0usize;
+    let mut col_idx = 0usize;
     for pair in bounds.windows(2) {
         let start = pair[0];
         let end = pair[1];
@@ -220,17 +261,34 @@ pub fn sql_layout_job(
         while tok_idx < tok_slice.len() && tok_slice[tok_idx].span.end <= start {
             tok_idx += 1;
         }
-        let fg = tok_slice
-            .get(tok_idx)
-            .filter(|t| t.span.start <= start && start < t.span.end)
-            .map_or(inks.plain, |t| inks.for_kind(t.kind));
+        while col_idx < col_tokens.len() && col_tokens[col_idx].0.end <= start {
+            col_idx += 1;
+        }
+        let col_mark = col_tokens
+            .get(col_idx)
+            .filter(|(span, _)| span.start <= start && end <= span.end)
+            .map(|(_, mark)| *mark);
+        let (fg_color, underline) = if let Some(mark) = col_mark {
+            let col_inks = mark.inks(mode);
+            (
+                chrome::colour(col_inks.text),
+                egui::Stroke::new(1.0, chrome::colour(col_inks.bar)),
+            )
+        } else {
+            let fg = tok_slice
+                .get(tok_idx)
+                .filter(|t| t.span.start <= start && start < t.span.end)
+                .map_or(inks.plain, |t| inks.for_kind(t.kind));
+            (to_color32(fg), egui::Stroke::NONE)
+        };
         let in_expr = expr
             .as_ref()
             .is_some_and(|r| r.start <= start && end <= r.end);
         let in_select = select
             .as_ref()
             .is_some_and(|r| r.start <= start && end <= r.end);
-        let mut format = egui::TextFormat::simple(font.clone(), to_color32(fg));
+        let mut format = egui::TextFormat::simple(font.clone(), fg_color);
+        format.underline = underline;
         if in_expr {
             format.background = to_color32(inks.expr_wash);
         } else if in_select {
@@ -439,12 +497,34 @@ pub fn draw_step_sql_editor(
     let treat = treatment(input.access, dark);
     let status_h = control::binding(spacing::ROW_DENSE).row;
     let avail = ui.available_rect_before_wrap();
+    let referenced_marks: Vec<ColumnMark> = input
+        .column_marks
+        .map(|m| {
+            m.referenced_in_sql(input.text)
+                .into_iter()
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let show_chip_strip =
+        !referenced_marks.is_empty() && avail.height() >= status_h + REFERENCED_STRIP_HEIGHT + 24.0;
+    let chip_h = if show_chip_strip {
+        REFERENCED_STRIP_HEIGHT
+    } else {
+        0.0
+    };
     let editor_rect = egui::Rect::from_min_max(
         avail.min,
-        egui::pos2(avail.max.x, (avail.max.y - status_h).max(avail.min.y)),
+        egui::pos2(
+            avail.max.x,
+            (avail.max.y - status_h - chip_h).max(avail.min.y),
+        ),
     );
-    let status_rect =
-        egui::Rect::from_min_max(egui::pos2(avail.min.x, editor_rect.max.y), avail.max);
+    let chip_rect = egui::Rect::from_min_max(
+        egui::pos2(avail.min.x, editor_rect.max.y),
+        egui::pos2(avail.max.x, (editor_rect.max.y + chip_h).min(avail.max.y)),
+    );
+    let status_rect = egui::Rect::from_min_max(egui::pos2(avail.min.x, chip_rect.max.y), avail.max);
 
     let mut outcome = StepEditorOutcome::default();
     let manual_open = intercept_editor_keys(ui, state, &mut input, &mut outcome);
@@ -520,12 +600,14 @@ pub fn draw_step_sql_editor(
                 let hl_tokens = tokens_owned.clone();
                 let hl_select = active_select.clone();
                 let hl_expr = active_expr.clone();
+                let hl_marks = input.column_marks.cloned();
                 let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                    let job = sql_layout_job(
+                    let job = sql_layout_job_with_marks(
                         buf.as_str(),
                         &hl_tokens,
                         hl_select.as_ref(),
                         hl_expr.as_ref(),
+                        hl_marks.as_ref(),
                         hl_font.clone(),
                         dark,
                     );
@@ -687,9 +769,15 @@ pub fn draw_step_sql_editor(
 
     if state.completion_open && !state.completions.is_empty() {
         state.last_popup_rect = prev_popup_rect;
-        if let Some(accepted) =
-            draw_completions_popup(ui, editor_rect, edit_id, state, input.text, input.mode)
-        {
+        if let Some(accepted) = draw_completions_popup(
+            ui,
+            editor_rect,
+            edit_id,
+            state,
+            input.text,
+            input.column_marks,
+            input.mode,
+        ) {
             outcome.changed = true;
             outcome.completion_accepted = Some(accepted);
             outcome.cursor_byte = state.cursor_byte;
@@ -701,9 +789,57 @@ pub fn draw_step_sql_editor(
         }
     }
 
+    if show_chip_strip {
+        outcome.column_marks =
+            draw_referenced_column_strip(ui, chip_rect, &referenced_marks, &treat, input.mode);
+    }
+
     draw_status_line(ui, status_rect, input.text, &treat, state, input.mode);
     ui.advance_cursor_after_rect(avail);
     outcome
+}
+
+/// Paint referenced columns as a compact horizontal row of shared column mark
+/// chips above the SQL editor status bar.
+fn draw_referenced_column_strip(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    marks: &[ColumnMark],
+    treat: &crate::editor::SurfaceTreatment,
+    mode: Mode,
+) -> Vec<ColumnMarkDrawn> {
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, radius::NONE, to_color32(treat.background));
+    painter.hline(
+        rect.x_range(),
+        rect.top(),
+        egui::Stroke::new(1.0, to_color32(sem.borders.subtle)),
+    );
+    let b = control::binding(spacing::ROW_DENSE);
+    let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+    let paint_params = MarkPaint::new(font.clone(), control::ICON_XS, MarkShape::Chip, mode);
+    let min_chip = ColumnMark::min_chip_width(&painter, &font, control::ICON_XS);
+    let right = rect.right() - b.pad_x;
+    let mut x = rect.left() + b.pad_x;
+    let mut drawn = Vec::with_capacity(marks.len());
+    for (idx, mark) in marks.iter().enumerate() {
+        if idx > 0 {
+            x += spacing::SPACE_1;
+        }
+        let room = (right - x).max(0.0);
+        if room < min_chip {
+            break;
+        }
+        let slot = egui::Rect::from_min_max(
+            egui::pos2(x, rect.top() + 2.0),
+            egui::pos2(right, rect.bottom() - 2.0),
+        );
+        let chip = mark.paint(&painter, slot, &paint_params);
+        x = chip.rect.right();
+        drawn.push(chip);
+    }
+    drawn
 }
 
 /// Paint one completion row in `row_rect`: its kind, its name and its detail,
@@ -713,6 +849,7 @@ pub(crate) fn paint_completion_row(
     row_rect: egui::Rect,
     item: &SqlCompletionItem,
     selected: bool,
+    column_marks: Option<&ColumnMarkIndex>,
     mode: Mode,
 ) {
     let sem = semantic(mode.is_dark());
@@ -749,6 +886,17 @@ pub(crate) fn paint_completion_row(
         egui::pos2(label_left, row_rect.top()),
         egui::pos2(detail_left.max(label_left), row_rect.bottom()),
     );
+    if item.kind == CompletionKind::Column {
+        if let Some(mark) = column_marks.and_then(|m| m.get(&item.label)) {
+            let paint_params = MarkPaint::new(ui_font, control::ICON_XS, MarkShape::Inline, mode);
+            let _ = mark.with_label(item.label.clone()).paint(
+                &painter.with_clip_rect(label_room),
+                label_room,
+                &paint_params,
+            );
+            return;
+        }
+    }
     painter.with_clip_rect(label_room).text(
         egui::pos2(label_left, row_rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -767,6 +915,7 @@ fn draw_completions_popup(
     edit_id: egui::Id,
     state: &mut StepEditorState,
     text: &mut String,
+    column_marks: Option<&ColumnMarkIndex>,
     mode: Mode,
 ) -> Option<String> {
     let dark = mode.is_dark();
@@ -850,6 +999,7 @@ fn draw_completions_popup(
             row_rect,
             item,
             idx == state.completion_selected,
+            column_marks,
             mode,
         );
         if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {
@@ -1035,6 +1185,7 @@ mod tests {
                     schema: None,
                     analysis: None,
                     completions_available: false,
+                    column_marks: None,
                 },
             );
             assert!(!out.changed);
@@ -1059,6 +1210,7 @@ mod tests {
                     schema: None,
                     analysis: None,
                     completions_available: false,
+                    column_marks: None,
                 },
             );
             assert!(!out.changed);
@@ -1109,6 +1261,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
             },
@@ -1141,6 +1294,7 @@ mod tests {
                     schema: Some(&schema),
                     analysis: Some(&analysis),
                     completions_available: true,
+                    column_marks: None,
                 },
             );
         });
@@ -1178,6 +1332,7 @@ mod tests {
                     schema: Some(&schema),
                     analysis: Some(&analysis),
                     completions_available: true,
+                    column_marks: None,
                 },
             );
             accepted = out.completion_accepted;
@@ -1227,6 +1382,7 @@ mod tests {
                         schema: None,
                         analysis: None,
                         completions_available: false,
+                        column_marks: None,
                     },
                 );
             },
@@ -1258,6 +1414,7 @@ mod tests {
                     schema: None,
                     analysis: None,
                     completions_available: false,
+                    column_marks: None,
                 },
             );
             run_req = out.run_requested;
@@ -1340,6 +1497,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
             },
@@ -1371,6 +1529,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
             },
@@ -1401,6 +1560,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
             },
@@ -1437,6 +1597,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
                 accepted = out.completion_accepted;
@@ -1497,6 +1658,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: None,
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
             },
@@ -1524,6 +1686,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: None,
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
                 assert!(out.changed, "typing 'p' must change editor text");
@@ -1562,6 +1725,7 @@ mod tests {
                         schema: Some(&schema),
                         analysis: Some(&analysis),
                         completions_available: true,
+                        column_marks: None,
                     },
                 );
                 assert!(!out.changed);
@@ -1573,5 +1737,84 @@ mod tests {
         );
         assert!(!state.pending_auto_open);
         assert!(!state.completions.is_empty());
+    }
+
+    #[test]
+    fn sql_layout_job_and_editor_paint_shared_column_marks() {
+        use meridian_design::semantic::ColumnKind;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+        marks.insert(ColumnMark::from_storage("city", "VARCHAR"));
+        let sql = "SELECT price, city FROM sales WHERE price > 10";
+        let tokens = lex_sql(sql);
+        let job = sql_layout_job_with_marks(
+            sql,
+            &tokens,
+            None,
+            None,
+            Some(&marks),
+            egui::FontId::monospace(12.0),
+            false,
+        );
+        let price_inks = marks.get("price").expect("price").inks(Mode::Light);
+        let city_inks = marks.get("city").expect("city").inks(Mode::Light);
+        let section_for = |word: &str| {
+            job.sections
+                .iter()
+                .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == word)
+                .unwrap_or_else(|| panic!("missing section for {word:?}"))
+        };
+        let price_sec = section_for("price");
+        assert_eq!(price_sec.format.color, chrome::colour(price_inks.text));
+        assert_eq!(
+            price_sec.format.underline,
+            egui::Stroke::new(1.0, chrome::colour(price_inks.bar))
+        );
+        let city_sec = section_for("city");
+        assert_eq!(city_sec.format.color, chrome::colour(city_inks.text));
+        assert_eq!(
+            city_sec.format.underline,
+            egui::Stroke::new(1.0, chrome::colour(city_inks.bar))
+        );
+        // Keywords keep no column underline.
+        assert_eq!(section_for("SELECT").format.underline, egui::Stroke::NONE);
+
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let mut state = StepEditorState::default();
+        let mut buf = sql.to_owned();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 220.0));
+        let mut drawn_marks = Vec::new();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let out = draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "col-marks-test",
+                        text: &mut buf,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: None,
+                        analysis: None,
+                        completions_available: false,
+                        column_marks: Some(&marks),
+                    },
+                );
+                drawn_marks = out.column_marks;
+            },
+        );
+        let names: Vec<&str> = drawn_marks.iter().map(|m| m.column.as_str()).collect();
+        assert_eq!(names, vec!["price", "city"]);
+        assert_eq!(drawn_marks[0].kind, Some(ColumnKind::Number));
+        assert_eq!(drawn_marks[1].kind, Some(ColumnKind::Words));
     }
 }

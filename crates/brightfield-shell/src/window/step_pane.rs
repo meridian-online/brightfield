@@ -2422,6 +2422,30 @@ impl MeridianApp {
             }
 
             if let Some(buf) = self.step_pane.buffers.get_mut(step) {
+                let mut col_marks = crate::column_mark::ColumnMarkIndex::new();
+                if let Some(ws) = schema.as_ref() {
+                    for (_, cols) in &ws.tables {
+                        for (name, ty) in cols {
+                            col_marks
+                                .insert(crate::column_mark::ColumnMark::from_storage(name, ty));
+                        }
+                    }
+                }
+                for fact in self.charts.doc.column_facts().columns() {
+                    col_marks.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+                }
+                if let Some(prev) = self
+                    .step_pane
+                    .last_valid
+                    .as_ref()
+                    .filter(|p| p.step.as_str() == step)
+                {
+                    if let Some(facts) = prev.band_facts.as_ref() {
+                        for fact in facts.columns() {
+                            col_marks.insert(crate::column_mark::ColumnMark::from_facts_bare(fact));
+                        }
+                    }
+                }
                 let ed_state = self.step_pane.editor.entry(step.to_owned()).or_default();
                 let outcome = draw_step_sql_editor(
                     &mut top_ui,
@@ -2441,6 +2465,7 @@ impl MeridianApp {
                         schema: schema.as_ref(),
                         analysis: analysis.as_ref(),
                         completions_available: access == Access::Editable,
+                        column_marks: (!col_marks.is_empty()).then_some(&col_marks),
                     },
                 );
                 if outcome.run_requested {

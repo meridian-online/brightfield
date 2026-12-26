@@ -719,6 +719,10 @@ impl MeridianApp {
             Overlay::Statement(card) => {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
+                let col_marks = crate::column_mark::ColumnMarkIndex::from_band_facts(
+                    self.charts.doc.column_facts().as_ref(),
+                );
+                card.set_column_marks(col_marks);
                 let before = card.text().to_owned();
                 let event = card.show(ctx, place, said.as_ref(), &mut self.typed);
                 if let Some(typed) = self.typed.as_mut() {

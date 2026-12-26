@@ -156,7 +156,7 @@ use crate::column_header::{
 };
 use crate::column_mark::{kind_for_data_type, kind_for_facts, kind_for_storage};
 use crate::design::Mode;
-use crate::grid_foot::{foot_band, FOOT_BAND_HEIGHT};
+use crate::grid_foot::{foot_band, FootBandInput, FOOT_BAND_HEIGHT};
 use crate::grid_shading::{
     cell_ink_for_kind, derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row,
     sentinel_pill_fill, CellValidatorCache,
@@ -4675,15 +4675,20 @@ impl DataGridItem {
             }
         }
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
+        let col_marks =
+            crate::column_mark::ColumnMarkIndex::from_band_facts(doc.column_facts().as_ref());
         let mut foot = std::mem::take(&mut doc.grid_foot);
         let outcome = foot_band(
             ui,
             foot_rect,
             doc,
             &mut foot,
-            counts,
-            Some(preview.fields()),
-            mode,
+            FootBandInput {
+                counts,
+                fixed: Some(preview.fields()),
+                mode,
+                column_marks: &col_marks,
+            },
         );
         if let Some(field) = outcome.clicked_fixed {
             foot.preview_foot_click = Some(field);
@@ -5292,11 +5297,24 @@ impl Item<ChartDoc> for DataGridItem {
         // The band reads the counts off the table this frame drew, and the
         // columns a key on the cursor's cell names.
         let counts = drawn.as_ref().map_or((0, 0), |d| (d.rows, d.columns));
+        let col_marks =
+            crate::column_mark::ColumnMarkIndex::from_band_facts(doc.column_facts().as_ref());
         let mut foot = std::mem::take(&mut doc.grid_foot);
         if !names.is_empty() {
             foot.columns.clone_from(&names);
         }
-        let outcome = foot_band(ui, foot_rect, doc, &mut foot, counts, None, mode);
+        let outcome = foot_band(
+            ui,
+            foot_rect,
+            doc,
+            &mut foot,
+            FootBandInput {
+                counts,
+                fixed: None,
+                mode,
+                column_marks: &col_marks,
+            },
+        );
         doc.grid_foot = foot;
         if let Some(clear) = doc
             .grid_foot

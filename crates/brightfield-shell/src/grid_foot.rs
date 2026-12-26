@@ -71,14 +71,16 @@
 //! [`ChartDoc::apply_grid_view`]: crate::app::ChartDoc::apply_grid_view
 //! [`ChartDoc::foot_offer`]: crate::app::ChartDoc::foot_offer
 
-use brightfield_engine::{CellLiteral, RowsAudience, RowsView, Session};
+use brightfield_engine::{lex_sql, CellLiteral, RowsAudience, RowsView, Session};
 use brightfield_workbench::chrome;
-use meridian_design::{semantic, spacing};
+use meridian_design::{control, semantic, spacing};
 
 use crate::app::ChartDoc;
+use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint, MarkShape};
 use crate::data_grid::{cell_font, grid_state_id, GridPage};
 use crate::design::Mode;
 use crate::pipeline::LiveDashboard;
+use crate::step_editor::sql_layout_job_with_marks;
 use crate::text_ink;
 
 /// The band's height, in logical points, taken off the foot of the grid tile.
@@ -351,6 +353,26 @@ pub struct FootDrawn {
     pub marks_rect: egui::Rect,
     /// What the count of marked rows reads.
     pub marks_text: String,
+    /// Shared column mark chips painted for known columns in the resting
+    /// `where` clause.
+    pub where_marks: Vec<ColumnMarkDrawn>,
+    /// Shared column mark chips painted for known columns in the resting
+    /// `order by` clause.
+    pub order_marks: Vec<ColumnMarkDrawn>,
+}
+
+/// Read-only inputs for one frame of [`foot_band`].
+pub struct FootBandInput<'a> {
+    /// `(rows, columns)` shown by the grid above the band.
+    pub counts: (u64, usize),
+    /// Fixed `[where, order by]` strings for a read-only step preview, or
+    /// `None` for an interactive band.
+    pub fixed: Option<&'a [String; 2]>,
+    /// Light or dark theme mode.
+    pub mode: Mode,
+    /// Table column marks used to render known column references as shared
+    /// chips at rest and kind-coloured tokens while editing.
+    pub column_marks: &'a ColumnMarkIndex,
 }
 
 /// **A typed filter the grid previews**: the view it would apply, and the
@@ -1157,10 +1179,14 @@ pub fn foot_band(
     rect: egui::Rect,
     doc: &mut ChartDoc,
     state: &mut FootState,
-    counts: (u64, usize),
-    fixed: Option<&[String; 2]>,
-    mode: Mode,
+    input: FootBandInput<'_>,
 ) -> FootOutcome {
+    let FootBandInput {
+        counts,
+        fixed,
+        mode,
+        column_marks,
+    } = input;
     let sem = semantic(mode.is_dark());
     let painter = ui.painter_at(rect);
     let muted = chrome::colour(sem.text.muted);
@@ -1349,6 +1375,7 @@ pub fn foot_band(
     let mut slot_rects = [egui::Rect::NOTHING; 2];
     let mut word_rects = [egui::Rect::NOTHING; 2];
     let mut interactives = [false; 2];
+    let mut field_marks: [Vec<ColumnMarkDrawn>; 2] = [Vec::new(), Vec::new()];
 
     for (slot, (field, from, to)) in [
         (FootField::Where, left, split - spacing::SPACE_3),
@@ -1450,28 +1477,128 @@ pub fn foot_band(
                 extend_order_on_space(&child, asking);
             }
         }
-        let before_show = state
-            .asking
-            .as_ref()
-            .filter(|_| editing)
-            .map(|a| a.text.clone());
-        let text: &mut String = match state.asking.as_mut().filter(|_| editing) {
-            Some(asking) => &mut asking.text,
-            None => &mut idle_text,
-        };
-        let response = egui::TextEdit::singleline(text)
-            .id(field.id())
-            .font(font.clone())
-            .text_color(ink)
-            .frame(egui::Frame::NONE)
-            .desired_width(field_rect.width().max(0.0))
-            .interactive(interactive)
-            .show(&mut child)
-            .response
-            .response;
-        texts[slot].clone_from(text);
+        let idle_tokens = (!editing && !idle_text.is_empty() && !column_marks.is_empty())
+            .then(|| lex_sql(&idle_text));
+        let idle_col_tokens = idle_tokens
+            .as_deref()
+            .map(|toks| column_marks.sql_column_tokens(&idle_text, toks))
+            .unwrap_or_default();
 
-        let slot_clicked = slot_hit.as_ref().is_some_and(egui::Response::clicked);
+        let (text_focused, chip_clicked, text_changed_before) = if !editing
+            && !idle_col_tokens.is_empty()
+        {
+            // At rest with known column references: keep `field.id()` in the
+            // widget/AccessKit tree so focus transitions on click or Enter
+            // never point at an absent node, and paint non-column fragments in
+            // normal clause ink with known columns as shared ColumnMark chips.
+            texts[slot].clone_from(&idle_text);
+            let chip_sense = if interactive {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let chip_resp = child.interact(field_rect, field.id(), chip_sense);
+            if field_rect.is_positive() {
+                let clip_painter = ui.painter_at(field_rect);
+                let paint_params =
+                    MarkPaint::new(font.clone(), control::ICON_XS, MarkShape::Chip, mode);
+                let min_chip = ColumnMark::min_chip_width(&clip_painter, &font, control::ICON_XS);
+                let mut x = field_rect.left();
+                let mut cursor = 0usize;
+                for (span, mark) in &idle_col_tokens {
+                    if x >= field_rect.right() {
+                        break;
+                    }
+                    if span.start > cursor {
+                        if let Some(frag) = idle_text.get(cursor..span.start) {
+                            let room = (field_rect.right() - x).max(0.0);
+                            if room > 0.0 {
+                                let g = text_ink::fit(&clip_painter, frag, font.clone(), room, ink);
+                                let sz = g.size();
+                                clip_painter.galley(
+                                    egui::pos2(x, field_rect.center().y - sz.y / 2.0),
+                                    g,
+                                    ink,
+                                );
+                                x += sz.x;
+                            }
+                        }
+                    }
+                    let room = (field_rect.right() - x).max(0.0);
+                    if room < min_chip {
+                        cursor = idle_text.len();
+                        break;
+                    }
+                    let chip_slot = egui::Rect::from_min_max(
+                        egui::pos2(x, field_rect.top() + 1.0),
+                        egui::pos2(field_rect.right(), field_rect.bottom() - 1.0),
+                    );
+                    let chip = mark.with_label(mark.column.clone()).paint(
+                        &clip_painter,
+                        chip_slot,
+                        &paint_params,
+                    );
+                    x = chip.rect.right();
+                    field_marks[slot].push(chip);
+                    cursor = span.end;
+                }
+                if cursor < idle_text.len() && x < field_rect.right() {
+                    if let Some(tail) = idle_text.get(cursor..) {
+                        let room = (field_rect.right() - x).max(0.0);
+                        if room > 0.0 {
+                            let g = text_ink::fit(&clip_painter, tail, font.clone(), room, ink);
+                            let sz = g.size();
+                            clip_painter.galley(
+                                egui::pos2(x, field_rect.center().y - sz.y / 2.0),
+                                g,
+                                ink,
+                            );
+                        }
+                    }
+                }
+            }
+            (false, chip_resp.clicked(), None)
+        } else {
+            let before_show = state
+                .asking
+                .as_ref()
+                .filter(|_| editing)
+                .map(|a| a.text.clone());
+            let text: &mut String = match state.asking.as_mut().filter(|_| editing) {
+                Some(asking) => &mut asking.text,
+                None => &mut idle_text,
+            };
+            let hl_font = font.clone();
+            let hl_marks = (!column_marks.is_empty()).then(|| column_marks.clone());
+            let dark = mode.is_dark();
+            let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = sql_layout_job_with_marks(
+                    buf.as_str(),
+                    &[],
+                    None,
+                    None,
+                    hl_marks.as_ref(),
+                    hl_font.clone(),
+                    dark,
+                );
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let mut edit = egui::TextEdit::singleline(text)
+                .id(field.id())
+                .font(font.clone())
+                .text_color(ink)
+                .frame(egui::Frame::NONE)
+                .desired_width(field_rect.width().max(0.0))
+                .interactive(interactive);
+            if editing && !column_marks.is_empty() {
+                edit = edit.layouter(&mut layouter);
+            }
+            let response = edit.show(&mut child).response.response;
+            texts[slot].clone_from(text);
+            (response.has_focus(), false, before_show)
+        };
+
+        let slot_clicked = chip_clicked || slot_hit.as_ref().is_some_and(egui::Response::clicked);
         let slot_pressed = slot_hit
             .as_ref()
             .is_some_and(egui::Response::is_pointer_button_down_on);
@@ -1482,7 +1609,7 @@ pub fn foot_band(
         }
 
         if editing {
-            let focused = response.has_focus();
+            let focused = text_focused;
             let Some(asking) = state.asking.as_mut() else {
                 continue;
             };
@@ -1517,7 +1644,7 @@ pub fn foot_band(
                 }
                 asking.had_focus = focused;
             }
-            if before_show.as_deref() != Some(asking.text.as_str()) {
+            if text_changed_before.as_deref() != Some(asking.text.as_str()) {
                 // The field typed something itself: an `=` now extends nothing.
                 asking.last_sign = None;
             }
@@ -1542,10 +1669,10 @@ pub fn foot_band(
                     egui::Stroke::new(1.5, chrome::colour(sem.borders.focus)),
                 );
             }
-        } else if interactive && (response.has_focus() || slot_clicked) {
+        } else if interactive && (text_focused || slot_clicked) {
             state.ask(field, idle_text);
             if let Some(asking) = state.asking.as_mut() {
-                if response.has_focus() {
+                if text_focused {
                     asking.focus = false;
                     // Pointer click landed directly inside the TextEdit: keep
                     // the caret where the reader clicked.
@@ -1574,6 +1701,7 @@ pub fn foot_band(
     let [where_rect, order_rect] = slot_rects;
     let [where_word_rect, order_word_rect] = word_rects;
     let [where_interactive, order_interactive] = interactives;
+    let [where_marks, order_marks] = field_marks;
     state.drawn = Some(FootDrawn {
         rect,
         where_rect,
@@ -1590,6 +1718,8 @@ pub fn foot_band(
         clear_rect,
         marks_rect,
         marks_text: marks_drawn,
+        where_marks,
+        order_marks,
     });
     outcome
 }
