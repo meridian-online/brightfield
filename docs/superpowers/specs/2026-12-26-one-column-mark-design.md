@@ -63,12 +63,12 @@ One function, `column_mark::kind_for(label: Option<&str>, storage: Option<&str>,
    - Channel cells sit on neutral chrome (`surfaces.header` / `rows.hover_background`), open cell bottom bars and list tab underlines use `tabs.active_bar`, list cursor bars use `rows.cursor_bar`, scheme selection and legend rings use `borders.focus`, and chart axis hover tint / open bars use `rows.selected_background` / `borders.focus`.
    - Shelf cells holding a column (plain binding, summary binding, or previewed column) paint the column through `ColumnMark::paint(..., MarkShape::Chip)` (with any `, <summary>` tail beside it) and record `column_marks: Vec<Option<ColumnMarkDrawn>>` on `BandDrawn`.
    - Shelf column picker rows paint each column through `ColumnMark::paint(..., MarkShape::Inline)`, paint numeric rugs in `inks.bar`, and record `mark: Option<ColumnMarkDrawn>` on `ListRowDrawn`.
-4. **SQL** (`step_editor.rs`, `typed_card.rs`, `window/step_pane.rs`, `window/palette_host.rs`):
+4. **SQL** (`step_editor.rs`, `typed_card.rs`, `window/step_pane.rs`, `window/overlay.rs`, `window/typed.rs`):
    - `sql_layout_job` accepts `&ColumnMarkIndex`: SQL identifiers matching a known column (and not immediately following table-position keywords `FROM`, `JOIN`, `INTO`, `TABLE`, `AS`) render in `inks.text` with a bottom underline stroke in `inks.bar`.
    - `paint_completion_row` draws `CompletionKind::Column` items via `ColumnMark::paint(..., MarkShape::Inline)` when found in `column_marks`.
-   - `draw_step_sql_editor` and `TypedCard` draw a compact single-line strip of distinct referenced columns via `ColumnMark::paint(..., MarkShape::Chip)` when the SQL references known columns, recording `column_marks: Vec<ColumnMarkDrawn>` on `StepEditorOutcome` and `TypedCard`.
+   - `draw_step_sql_editor` and `StatementCard` draw a compact single-line strip of distinct referenced columns via `ColumnMark::paint(..., MarkShape::Chip)` when the SQL references known columns, recording `column_marks: Vec<ColumnMarkDrawn>` on `StepEditorOutcome` and `StatementCard`.
 5. **Filter line** (`grid_foot.rs`, `data_grid.rs`):
-   - `foot_band` receives `&ColumnMarkIndex` built from the grid's columns and facts.
+   - `foot_band` groups its read-only inputs (`counts`, `fixed`, `mode`, and `column_marks: &ColumnMarkIndex`) into a small `FootBandInput<'a>` parameter struct (keeping `ui`, `rect`, `doc`, and `state` as separate parameters so `foot_band` stays within clippy's 7-argument limit without suppressing `clippy::too_many_arguments`).
    - At rest (`!editing`), non-empty `where` and `order by` clauses that reference known columns are lexed with `lex_sql` and painted inline with `ColumnMark::paint(..., MarkShape::Chip)` for column identifiers and `cell_font()` text for operators and literals; clicking anywhere in the slot opens the `TextEdit` as before.
    - While editing (`editing == true`), the `TextEdit` highlights column identifiers through `sql_layout_job` with `column_marks`.
    - `FootDrawn` records `where_marks: Vec<ColumnMarkDrawn>` and `order_marks: Vec<ColumnMarkDrawn>`.

@@ -36,7 +36,7 @@ Spec: `docs/superpowers/specs/2026-12-26-one-column-mark-design.md`.
 - Update `tests/grid_column_shading.rs` and unit tests in `grid_shading.rs` / `column_header.rs` to assert `ColumnKind` including `Place` columns and coordinate pairs.
 
 **Verification:**
-- `cargo nextest run -p brightfield-shell --lib grid_shading:: column_header:: data_grid:: && cargo nextest run -p brightfield-shell --test shell grid_column_shading:: column_header_type::` -> all tests pass.
+- `cargo nextest run -p brightfield-shell --lib grid_shading:: column_header:: data_grid:: && cargo nextest run -p brightfield-shell --test shell grid_column_shading:: column_header_band:: && cargo nextest run -p brightfield-shell --test gpu --test-threads 1 column_header_type::` -> all tests pass.
 
 ## Task 3: Column Explorer integration (`column_explorer.rs`, `row.rs`, `card.rs`)
 
@@ -79,7 +79,7 @@ Spec: `docs/superpowers/specs/2026-12-26-one-column-mark-design.md`.
 - Add `pub mark: Option<ColumnMark>` to `ListColumn` (populated from profiles + facts + catalogue in `shelf_host.rs` and `protocol/queries.rs`, falling back to `ColumnMark::from_storage` when `None`), paint column picker rows via `ColumnMark::paint(..., MarkShape::Inline)`, paint numeric rugs in `inks.bar`, and record `pub mark: Option<ColumnMarkDrawn>` on `ListRowDrawn`.
 
 **Verification:**
-- `cargo nextest run -p brightfield-workbench && cargo nextest run -p brightfield-shell --test shell shelf_ outline_list::` -> all tests pass.
+- `cargo nextest run -p brightfield-workbench && cargo nextest run -p brightfield-shell --test shell shelf_ legend_ring_baseline:: && cargo nextest run -p brightfield-shell --test gpu --test-threads 1 shelf_band:: shelf_band_window:: shelf_edit:: shelf_fallback:: outline_list::` -> all tests pass.
 
 ## Task 5: SQL and filter line integration (`step_editor.rs`, `typed_card.rs`, `grid_foot.rs`)
 
@@ -89,22 +89,23 @@ Spec: `docs/superpowers/specs/2026-12-26-one-column-mark-design.md`.
 - Edit `crates/brightfield-shell/src/step_editor.rs`
 - Edit `crates/brightfield-shell/src/typed_card.rs`
 - Edit `crates/brightfield-shell/src/window/step_pane.rs`
-- Edit `crates/brightfield-shell/src/window/palette_host.rs` (or caller of `TypedCard`)
+- Edit `crates/brightfield-shell/src/window/overlay.rs`
+- Edit `crates/brightfield-shell/src/window/typed.rs`
 - Edit `crates/brightfield-shell/src/grid_foot.rs`
-- Edit `crates/brightfield-shell/src/data_grid.rs` (pass `ColumnMarkIndex` into `foot_band`)
+- Edit `crates/brightfield-shell/src/data_grid.rs` (pass `FootBandInput` with `ColumnMarkIndex` into `foot_band`)
 
 **Changes:**
 - Update `sql_layout_job` to accept `column_marks: &ColumnMarkIndex`: highlight matching column identifier tokens (excluding table-name positions after `FROM`/`JOIN`/`INTO`/`TABLE`/`AS`) in `inks.text` with an underline stroke in `inks.bar`.
 - Add `pub column_marks: Option<&'a ColumnMarkIndex>` to `StepEditorInput` (populated in `step_pane.rs` from available table facts/profiles/schema) and `pub column_marks: Vec<ColumnMarkDrawn>` to `StepEditorOutcome`.
 - In `step_editor.rs`, draw `CompletionKind::Column` rows via `ColumnMark::paint(..., MarkShape::Inline)` and render distinct referenced columns in a compact chip strip (`ColumnMark::paint(..., MarkShape::Chip)`) above the editor status line (only when referenced known columns exist).
-- Wire `ColumnMarkIndex` into `TypedCard` for the statement form (`sql_layout_job`, column completions, and referenced-column chip strip).
-- Update `grid_foot::foot_band` to accept `column_marks: &ColumnMarkIndex`:
+- Wire `ColumnMarkIndex` into `StatementCard` (`typed_card.rs`, `window/overlay.rs`, `window/typed.rs`) for the statement form (`sql_layout_job`, column completions, and referenced-column chip strip).
+- Group `grid_foot::foot_band`'s read-only inputs (`counts`, `fixed`, `mode`, `column_marks: &ColumnMarkIndex`) into a `FootBandInput<'a>` parameter struct (keeping `ui`, `rect`, `doc`, and `state` as separate parameters within clippy's 7-argument limit):
   - At rest (`!editing`), when `where` or `order by` references known columns, lex with `lex_sql` and render column tokens via `ColumnMark::paint(..., MarkShape::Chip)` inline with operators and literals (preserving click-to-edit on the full slot).
   - While editing (`editing == true`), highlight column names in the `TextEdit` via `sql_layout_job`.
   - Record `pub where_marks: Vec<ColumnMarkDrawn>` and `pub order_marks: Vec<ColumnMarkDrawn>` on `FootDrawn`.
 
 **Verification:**
-- `cargo nextest run -p brightfield-shell --lib step_editor:: typed_card:: grid_foot:: && cargo nextest run -p brightfield-shell --test shell grid_foot:: table_footer_controls:: typed_sql_ step_pane` -> all tests pass.
+- `cargo nextest run -p brightfield-shell --lib step_editor:: typed_card:: grid_foot:: && cargo nextest run -p brightfield-shell --test shell grid_foot:: table_footer_controls:: typed_sql_ step_pane:: && cargo nextest run -p brightfield-shell --test gpu --test-threads 1 step_pane_baseline::` -> all tests pass.
 
 ## Task 6: Five-place consistency test, GPU baselines, documentation fold, and gate
 
