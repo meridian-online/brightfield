@@ -976,7 +976,6 @@ impl FinetypeBundle {
     ) -> SemanticType {
         // `checked == 0` is a column of nothing but NULLs: there is no evidence
         // either way, so it cannot be a contradiction.
-        #[allow(clippy::cast_precision_loss)]
         let over = checked > 0 && (failed as f64) > (checked as f64) * Self::MAX_FAILURE_RATE;
         if over {
             SemanticType::Unusable {
@@ -1215,7 +1214,6 @@ impl CatalogueCoverage {
     /// Names both counts, because "the model and the catalogue disagree" is
     /// only actionable with the size of the disagreement.
     pub fn accept(&self) -> Result<(), String> {
-        #[allow(clippy::cast_precision_loss)]
         let share = if self.model_labels == 0 {
             0.0
         } else {
@@ -2063,7 +2061,6 @@ mod tests {
         assert!(sql.contains("finetype_validate_text"));
         assert!(sql.contains("IS NOT NULL"));
 
-        #[allow(clippy::cast_precision_loss)]
         let tolerated = FinetypeBundle::CHECK_ROWS as f64 * FinetypeBundle::MAX_FAILURE_RATE;
         assert!(
             tolerated >= 1.0,

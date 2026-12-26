@@ -303,11 +303,8 @@ pub fn edge_dots_at_time(
     let is_picked =
         |route: &EdgeRoute| picked_step.is_some_and(|step| route.vias.iter().any(|s| s == step));
     let is_dimmed = |route: &EdgeRoute| {
-        filter_matches.is_some_and(|m| {
-            m.active
-                && (!m.visible_matches.contains(&route.from)
-                    || !m.visible_matches.contains(&route.to))
-        })
+        filter_matches
+            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
     };
     let mut dots = Vec::with_capacity(layout.lanes.len());
     for on_top in [false, true] {
@@ -676,9 +673,7 @@ mod tests {
         let filter = FilterMatches {
             active: true,
             visible_matches: BTreeSet::from(["src".to_string(), "dst".to_string()]),
-            hidden_match_counts: BTreeMap::new(),
-            matched_full_nodes: BTreeSet::new(),
-            lineage_nodes: None,
+            ..FilterMatches::default()
         };
         let picked = "step_a".to_string();
         let dots = edge_dots_at_time(&layout, Some(&picked), Some(&filter), 1.0, 0.5);

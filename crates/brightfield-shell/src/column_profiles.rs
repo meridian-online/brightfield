@@ -1286,7 +1286,7 @@ mod tests {
 
         // First visit: fails and records as passing (not permanently kept).
         let wait_failed = |profiles: &mut ColumnProfiles| -> String {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + brightfield_engine::PREVIEW_DEADLINE;
             loop {
                 match profiles.read(key.clone(), &source, &hooks, true) {
                     ProfileRead::Failed(sentence) => return sentence,

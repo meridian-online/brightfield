@@ -403,6 +403,40 @@ pub(super) struct PlotEditSnapshot {
     pub(super) summary: String,
 }
 
+/// The single plain column binned by `channel` across `layer`'s marks on `plot`
+/// (`{ bin: col }`), or `None` when no mark in `layer` bins a plain column on `channel`, or when
+/// a mark binds a SQL expression or a different column.
+fn plain_bin_column<'a>(
+    plot: &'a brightfield_spec::ast::PlotNode,
+    layer: usize,
+    channel: &str,
+) -> Option<&'a str> {
+    use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+    let (_, ordinals) = crate::shelf_edit::mark_cell_marks(plot, layer)?;
+    let marks = crate::shelf_edit::marks_of(plot);
+    let mut found: Option<&'a str> = None;
+    for &i in &ordinals {
+        let Some(mark) = marks.get(i) else {
+            continue;
+        };
+        let Some(val) = mark.options.get(channel) else {
+            continue;
+        };
+        match val {
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column(col),
+                ..
+            }) => match found {
+                None => found = Some(col.as_str()),
+                Some(prev) if prev == col => {}
+                Some(_) => return None,
+            },
+            _ => return None,
+        }
+    }
+    found
+}
+
 /// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
 /// columns the binding names (a bin's operand, an aggregate's column, the quoted or bare
 /// identifiers of an SQL expression) are `column` and no other. `{ bin: { sql: '"revenue" / 1e9' } }`
@@ -2577,7 +2611,7 @@ impl ChartDoc {
         edit::plot_at_path(spec, &path.0)
             .and_then(|node| {
                 let channels = ShelfChannels::of_plot(node)?;
-                let (x, y) = self.rule_formats(plot, node, &channels);
+                let (x, y) = self.rule_formats(plot, layer, node, &channels);
                 let settings =
                     crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
                         .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
@@ -2591,17 +2625,35 @@ impl ChartDoc {
             .unwrap_or_else(|| crate::shelf::AUTO.to_string())
     }
 
-    /// The format the rule gives each of `node`'s axes from its column's type, for the
-    /// page's plot number `plot`: the held column's own, or, on an axis drawn from an
-    /// expression, the tile column's when the expression names that column and no other.
+    /// The column each of `node`'s axes draws for on `layer`, for the page's plot number `plot`:
+    /// the held column, a plain binned column (`{ bin: col }`), or, on an axis drawn from a SQL
+    /// expression, the tile column when the expression names that column and no other.
+    pub(crate) fn rule_columns(
+        &self,
+        plot: usize,
+        layer: usize,
+        node: &brightfield_spec::ast::PlotNode,
+        channels: &ShelfChannels,
+    ) -> (Option<String>, Option<String>) {
+        (
+            self.rule_column(plot, layer, node, &channels.x, "x")
+                .map(str::to_owned),
+            self.rule_column(plot, layer, node, &channels.y, "y")
+                .map(str::to_owned),
+        )
+    }
+
+    /// The format the rule gives each of `node`'s axes on `layer` from its column's type, for the
+    /// page's plot number `plot`.
     pub(crate) fn rule_formats(
         &self,
         plot: usize,
+        layer: usize,
         node: &brightfield_spec::ast::PlotNode,
         channels: &ShelfChannels,
     ) -> (Option<String>, Option<String>) {
         let rule = |axis: &Binding, key: &str| {
-            let column = self.rule_column(plot, node, axis, key)?;
+            let column = self.rule_column(plot, layer, node, axis, key)?;
             self.column_facts
                 .get(column)?
                 .representation
@@ -2611,13 +2663,15 @@ impl ChartDoc {
         (rule(&channels.x, "x"), rule(&channels.y, "y"))
     }
 
-    /// The column the rule reads for an axis of `node`, the page's plot number `plot`, that
-    /// holds `binding` under the channel `key`: the held column, or, for an expression, the
-    /// tile column when the expression names that column and no other.
+    /// The column the rule reads for an axis of `node` on `layer`, the page's plot number `plot`,
+    /// that holds `binding` under the channel `key`: the held column, a plain binned column
+    /// (`{ bin: col }`, even on draft or saved charts with no `tile_columns`), or, for a SQL
+    /// expression, the tile column when the expression names that column and no other.
     fn rule_column<'a>(
         &'a self,
         plot: usize,
-        node: &brightfield_spec::ast::PlotNode,
+        layer: usize,
+        node: &'a brightfield_spec::ast::PlotNode,
         binding: &'a Binding,
         key: &str,
     ) -> Option<&'a str> {
@@ -2629,18 +2683,20 @@ impl ChartDoc {
                 ..
             } => None,
             Binding::Summary { column, .. } => column.as_deref(),
-            Binding::Expression => self
-                .tile_columns()
-                .get(plot)
-                .map(|c| c.column.as_str())
-                .filter(|t| expression_names_only(node, key, t)),
+            Binding::Expression => plain_bin_column(node, layer, key).or_else(|| {
+                self.tile_columns()
+                    .get(plot)
+                    .map(|c| c.column.as_str())
+                    .filter(|t| expression_names_only(node, key, t))
+            }),
             Binding::Unset => None,
         }
     }
 
     /// What a generated tile writes on `axis` of the plot at `path` in `spec`, the page's plot
     /// number `plot`, for the column the axis holds: the rule's tick format for it, its name
-    /// with and without the rule's unit. Empty where the axis holds no column the rule reads.
+    /// with and without the rule's unit (including any original generated unit from before an
+    /// in-place preference update). Empty where the axis holds no column the rule reads.
     /// The log x axis is read apart from those ([`opened_on_log`]), off the profiles in
     /// `table`, so a page with no tile columns finds it too.
     fn rule_written(
@@ -2662,7 +2718,7 @@ impl ChartDoc {
             PlotAxis::X => (&channels.x, "x"),
             PlotAxis::Y => (&channels.y, "y"),
         };
-        let Some(column) = self.rule_column(plot, node, binding, key) else {
+        let Some(column) = self.rule_column(plot, 0, node, binding, key) else {
             return crate::shelf_edit::RuleWritten {
                 log_x,
                 ..Default::default()
@@ -2672,6 +2728,12 @@ impl ChartDoc {
         let mut titles = vec![column.to_string()];
         if let Some(unit) = shown.and_then(|r| r.title_unit.as_ref()) {
             titles.push(format!("{column} ({unit})"));
+        }
+        if let Some(unit) = self.generated_title_unit(column) {
+            let generated = format!("{column} ({unit})");
+            if !titles.contains(&generated) {
+                titles.push(generated);
+            }
         }
         crate::shelf_edit::RuleWritten {
             tick_format: shown.and_then(|r| r.tick_format.clone()),

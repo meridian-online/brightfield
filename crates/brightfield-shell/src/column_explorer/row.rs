@@ -207,11 +207,6 @@ pub(super) fn display_bins(moments: &ColumnMoments) -> Vec<u64> {
         Distribution::Values(values) => {
             let mut out = vec![0u64; DISPLAY_BINS];
             for (v, n) in values {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_precision_loss
-                )]
                 let at = ((moments.position_of(*v) * DISPLAY_BINS as f64) as usize)
                     .min(DISPLAY_BINS - 1);
                 out[at] = out[at].saturating_add(*n);
@@ -878,7 +873,6 @@ fn draw_visual(
 ) -> usize {
     let bar = egui::Rect::from_center_size(slot.center(), egui::vec2(slot.width(), BAR_HEIGHT));
     let p = column.profile;
-    #[allow(clippy::cast_precision_loss)]
     let share = |n: u64, of: u64| -> f32 {
         if of == 0 {
             0.0
@@ -908,7 +902,6 @@ fn draw_visual(
                 palette,
             );
             if moments.min < 0.0 && moments.max > 0.0 {
-                #[allow(clippy::cast_possible_truncation)]
                 let x = plot.left() + plot.width() * moments.position_of(0.0) as f32;
                 painter.line_segment(
                     [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
@@ -971,16 +964,13 @@ fn mini_histogram(
         egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
     );
     let peak = counts.iter().copied().max().unwrap_or(0).max(1);
-    #[allow(clippy::cast_precision_loss)]
     let width = plot.width() / counts.len().max(1) as f32;
     let mut marks = 0;
     for (i, n) in counts.iter().enumerate() {
         if *n == 0 {
             continue;
         }
-        #[allow(clippy::cast_precision_loss)]
         let h = (plot.height() * (*n as f32 / peak as f32)).max(1.0);
-        #[allow(clippy::cast_precision_loss)]
         let left = plot.left() + width * i as f32;
         painter.rect_filled(
             egui::Rect::from_min_max(
