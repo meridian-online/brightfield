@@ -1439,11 +1439,21 @@ impl MeridianApp {
                 self.note_refused_step_file(refused_path);
             }
             if let Some(prev_table) = prev_grid {
+                let declared_in_manifest = |name: &str| {
+                    arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
+                        manifest.steps.iter().any(|s| {
+                            s.name.eq_ignore_ascii_case(name)
+                                || s.produces.iter().any(|p| p.eq_ignore_ascii_case(name))
+                        })
+                    })
+                };
                 let target = prev_table
                     .filter(|name| {
                         self.model.as_ref().is_some_and(|m| {
                             crate::model_inspector::materialised(&m.doc.model, name)
-                                || crate::model_inspector::table_exists(dir, name).unwrap_or(false)
+                                || (declared_in_manifest(name)
+                                    && crate::model_inspector::table_exists(dir, name)
+                                        .unwrap_or(false))
                         })
                     })
                     .or(fallback_table);

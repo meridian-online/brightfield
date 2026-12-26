@@ -1423,6 +1423,7 @@ where
             retained_left_clean,
             retained_right_clean,
         );
+        brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
         return Err(removal_errors.join("; "));
     }
 
@@ -1436,6 +1437,11 @@ where
         retained_left_clean.clone(),
         retained_right_clean.clone(),
     )?;
+    // Refresh the newest recorded ProtocolState unconditionally so rewrites
+    // that skip `write_updated_model` (single-source Protocols, Cross joins,
+    // or joins over derived steps outside `model.datasets`) still record the
+    // rewritten join SQL alongside any newly added clean step.
+    brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
 
     crate::own_files::run_preview(dir, runner)?;
 

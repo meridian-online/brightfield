@@ -1754,12 +1754,18 @@ impl MeridianApp {
         if self.split_partner().is_some() {
             use crate::node_activity::NodeActivity;
             match (verb, self.split_focus) {
-                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => return true,
+                (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => {
+                    if std::mem::take(&mut self.versions_hold) {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
                 (SHOW_CHART, NodeActivity::Grid)
                     if table
                         .as_ref()
                         .is_some_and(|t| self.only_the_held_chart_reads(t)) =>
                 {
+                    self.versions_hold = false;
                     self.split_focus = NodeActivity::Chart;
                     ctx.request_repaint();
                     return true;

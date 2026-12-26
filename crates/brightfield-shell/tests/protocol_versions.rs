@@ -736,10 +736,32 @@ fn step_back_and_forward_across_join_and_dropped_join_restores_model_ossie_yaml(
         join_meta_of(&model_plain_text)
     );
 
+    // Open the materialised join table in Grid, then step back to
+    // `v_before_join`: the Grid must fall back to a surviving table rather than
+    // keeping the stale DuckDB table for the removed join step.
+    assert!(win.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset("orders_customers".to_owned()),
+    ));
+    win.settle();
+    assert_eq!(win.app.model_grid_table(), Some("orders_customers"));
+    win.choose("open-protocol-versions");
+    win.settle();
+
     // Step back to `v_before_join`: join gone, model.ossie.yaml restored to before materialisation!
     cursor_on_id(&mut win, &v_before_join);
     win.press("enter");
     win.settle();
+    assert_ne!(
+        win.app.model_grid_table(),
+        Some("orders_customers"),
+        "Grid must not stay on the removed join step's stale DuckDB table"
+    );
+    assert!(
+        matches!(win.app.model_grid_table(), Some("orders" | "customers")),
+        "Grid should fall back to a surviving dataset, got: {:?}",
+        win.app.model_grid_table()
+    );
     assert!(!join_sql_path.exists());
     assert!(!clean_sql_path.exists());
     assert_eq!(
@@ -1203,8 +1225,129 @@ fn beyond_edition_step_back_rolls_back_on_read_error_and_omits_duplicate_open_to
         drew_text(&win, "Stepped back to the version of"),
         "expected step-back success toast"
     );
+    let dir_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     assert!(
-        !drew_text(&win, "Opened housing_3, restricted"),
+        !drew_text(&win, &format!("Opened {dir_name}, restricted")),
         "must not emit duplicate Opened restricted toast during step back"
+    );
+}
+
+#[test]
+fn rewrite_committed_join_without_model_keeps_clean_step_and_join_sql_in_lockstep() {
+    scenes::scratch();
+    let dir_tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir_tmp.path().join("orders.csv"),
+        "order_id,cust_id,amount\n1,c1,10\n2,c2,20\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir_tmp.path().join("customers.csv"),
+        "cust_id,name\nc1,Ada\nc2,Bob\n",
+    )
+    .unwrap();
+
+    let runner = scenes::runner();
+    let mut win = scenes::Window::open(Boot::empty());
+    win.app.set_history(Some(HistoryStore::Arcform));
+    win.app.set_runner(Some(runner.clone()));
+    let ctx = win.ctx.clone();
+    win.app.open_path(&ctx, &dir_tmp.path().to_string_lossy());
+    win.settle();
+
+    let dir = folder(&win);
+    let mut model = win
+        .app
+        .model_pane()
+        .expect("multi-table model")
+        .model
+        .clone();
+    if model.relationships.is_empty() {
+        model = brightfield_ossie::apply(
+            &model,
+            &brightfield_ossie::Edit::AddJoin {
+                from: "orders".to_owned(),
+                to: "customers".to_owned(),
+                from_columns: vec!["cust_id".to_owned()],
+                to_columns: vec!["cust_id".to_owned()],
+            },
+        )
+        .expect("add join");
+        brightfield_shell::discovery::write_model_file(&dir, &brightfield_ossie::write(&model))
+            .unwrap();
+    }
+    let rel_name = model.relationships[0].name.clone();
+
+    // 1. Materialise a plain join first.
+    let cfg_plain = JoinCommitConfig {
+        left_table: "orders".to_owned(),
+        right_table: "customers".to_owned(),
+        kind: JoinKind::Left,
+        left_columns: vec!["cust_id".to_owned()],
+        right_columns: vec!["cust_id".to_owned()],
+        condition: None,
+        prefix: None,
+        step_name: Some("orders_customers".to_owned()),
+        key_cleaning: KeyCleaning::default(),
+    };
+    materialise_model_join(&runner, &dir, &model, &rel_name, &cfg_plain)
+        .expect("materialise plain join");
+
+    // 2. Rewrite with `model_opt = None` (as single-source/hand-written Grid
+    //    rewrites do, skipping `write_updated_model`) to add key cleaning.
+    let cfg_clean = JoinCommitConfig {
+        key_cleaning: KeyCleaning {
+            normalise: KeyNormalise {
+                trim_spaces: true,
+                ignore_case: true,
+                strip_accents: false,
+                ignore_whitespace: false,
+            },
+            ..Default::default()
+        },
+        ..cfg_plain
+    };
+    let (updated_opt, res) =
+        rewrite_committed_join(&runner, &dir, None, "orders_customers", &cfg_clean)
+            .expect("rewrite join without model");
+    assert!(updated_opt.is_none());
+    let clean_step = res.left_clean_step.expect("left clean step created");
+    let join_sql_path = sql_file_for(&dir, "orders_customers");
+    let cleaned_join_sql = std::fs::read_to_string(&join_sql_path).unwrap();
+    assert!(
+        cleaned_join_sql.contains(&clean_step),
+        "rewritten join SQL should reference {clean_step}: {cleaned_join_sql}"
+    );
+    let v_cleaned = HistoryStore::Arcform
+        .open()
+        .unwrap()
+        .entries(&dir)
+        .unwrap()
+        .last()
+        .unwrap()
+        .id
+        .clone();
+
+    // 3. Make a subsequent manifest edit so stepping back to `v_cleaned` is a
+    //    real step back, then verify the restored join SQL still references the
+    //    clean step.
+    operation::record_sql(
+        &runner,
+        &dir,
+        "CREATE TABLE after_clean AS SELECT * FROM orders_customers;",
+        "after_clean",
+    )
+    .expect("record later step");
+
+    HistoryStore::Arcform
+        .step_protocol_back(&dir, &v_cleaned)
+        .expect("step back to model-less cleaned join");
+    assert_eq!(
+        std::fs::read_to_string(&join_sql_path).unwrap(),
+        cleaned_join_sql,
+        "restored join SQL must stay in lockstep with the clean step even when model_opt was None"
     );
 }
