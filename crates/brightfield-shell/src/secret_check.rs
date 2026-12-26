@@ -152,6 +152,25 @@ pub fn check_runnable(runner: &Runner, dir: &Path) -> Result<CheckReport, String
     let mut args = vec!["secrets", "check", "--runnable", "--json"];
     args.extend(params.iter().map(String::as_str));
     let out = crate::run::arc_with_args(runner, dir, &args);
+    parse_check_runnable(&out)
+}
+
+/// [`check_runnable`], returning `None` if `cancelled` is raised before or
+/// while `arc secrets check` runs (killing and reaping the child when
+/// cancelled mid-run).
+pub(crate) fn check_runnable_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<Result<CheckReport, String>> {
+    let params = crate::run_params::args(dir);
+    let mut args = vec!["secrets", "check", "--runnable", "--json"];
+    args.extend(params.iter().map(String::as_str));
+    let out = crate::run::arc_with_args_unless_cancelled(runner, dir, &args, cancelled)?;
+    Some(parse_check_runnable(&out))
+}
+
+fn parse_check_runnable(out: &crate::run::ArcOutput) -> Result<CheckReport, String> {
     // `arc secrets check` exits 1 when a required secret is missing, with its report on stdout
     // all the same.
     match serde_json::from_str::<CheckReport>(&out.stdout) {
@@ -198,6 +217,30 @@ pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
     match crate::preview_writes::preview_manifest_needs_secrets(runner, dir) {
         Some(needs) => needs,
         None => check_runnable(runner, dir).map_or(true, |report| !report.secrets.is_empty()),
+    }
+}
+
+/// [`preview_needs_secrets`], returning `None` if `cancelled` is raised while
+/// waiting on the folder's run lock or running `arc secrets check`.
+pub(crate) fn preview_needs_secrets_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<bool> {
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    if !declares_secrets(dir) {
+        return Some(false);
+    }
+    match crate::preview_writes::preview_manifest_needs_secrets_unless_cancelled(
+        runner, dir, cancelled,
+    )? {
+        Some(needs) => Some(needs),
+        None => Some(
+            check_runnable_unless_cancelled(runner, dir, cancelled)?
+                .map_or(true, |report| !report.secrets.is_empty()),
+        ),
     }
 }
 

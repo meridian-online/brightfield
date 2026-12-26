@@ -2284,6 +2284,88 @@ fn a_failed_open_on_the_windows_thread_drops_an_earlier_worker_open() {
     );
 }
 
+/// Dropping a window while a dropped `open-protocol` worker is still running
+/// cancels its `arc` preview child and joins the worker promptly, rather than
+/// timing out after `PREVIEW_WORKERS_AWAITED` and leaving the worker inside
+/// DuckDB as the process exits.
+#[cfg(unix)]
+#[test]
+fn dropping_a_window_cancels_and_joins_a_slow_open_protocol_worker() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folder = input("drop_cancels_slow_open");
+    let csv = folder.join("small.csv");
+    std::fs::write(&csv, "a,b\n1,2\n3,4\n").expect("the small CSV writes");
+    let mut other = Window::new();
+    other.open(&csv);
+    let dir = open_dir(&other).unwrap_or_else(|| panic!("{}", other.said()));
+    drop(other);
+
+    let gate = tempfile::tempdir().expect("tempdir for fake runner");
+    let pid_file = gate.path().join("pid");
+    let started = gate.path().join("started");
+    let script = gate.path().join("slow-arc");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\ntouch '{}'\nexec sleep 60\n",
+            pid_file.display(),
+            started.display()
+        ),
+    )
+    .expect("slow-arc script writes");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("slow-arc script chmod");
+
+    let mut win = Window::on_a_worker();
+    win.app.set_runner(Some(Runner::at(&script)));
+    let (under_way, _) = win.begin(&dir);
+    assert!(under_way, "the reopen ran on a worker: {}", win.said());
+
+    let wait_start = std::time::Instant::now();
+    while !started.is_file() {
+        assert!(
+            wait_start.elapsed() < std::time::Duration::from_secs(10),
+            "slow-arc never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    // Drop the worker's open with a failing sync open, as in
+    // `a_failed_open_on_the_windows_thread_drops_an_earlier_worker_open`.
+    let missing = folder.join("not_a_protocol").join("arcform.yaml");
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &missing.to_string_lossy());
+    assert_eq!(win.app.opening_protocol(), None);
+    assert!(
+        win.app.open_writing(),
+        "dropped worker is still running while the window lives"
+    );
+
+    let drop_start = std::time::Instant::now();
+    drop(win);
+    let drop_elapsed = drop_start.elapsed();
+    assert!(
+        drop_elapsed < std::time::Duration::from_secs(5),
+        "dropping the window should cancel and join open-protocol promptly, took {drop_elapsed:?}"
+    );
+
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("pid file written")
+        .trim()
+        .parse()
+        .expect("numeric pid");
+    let still_alive = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(
+        !still_alive,
+        "slow-arc child process {pid} survived window drop"
+    );
+}
+
 /// Opening a CSV file from the welcome screen confirms the opened source filename (`Opened
 /// <file>.csv`) rather than exposing the internal `.grid/<table_name>.parquet` staging file, and
 /// subsequent reloads and reopens of that Protocol never name `.parquet` either.

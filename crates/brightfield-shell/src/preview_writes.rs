@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brightfield_protocol::sql_assets::{file_writes, mentions, rebuilds, string_literals};
 use serde_yaml::Value;
@@ -77,7 +78,21 @@ const HOOKS: [&str; 4] = ["on_init", "on_success", "on_failure", "on_exit"];
 /// [`NOT_PREVIEWED`].
 #[must_use]
 pub fn run(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, false)
+    run_in(dir, runner, false, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
+}
+
+/// [`run`], returning `None` if `cancelled` is raised before or while the
+/// preview runs (killing and reaping any in-flight `arc` subprocess).
+pub(crate) fn run_unless_cancelled(
+    dir: &Path,
+    runner: &Runner,
+    cancelled: &AtomicBool,
+) -> Option<Finished> {
+    run_in(dir, runner, false, Some(cancelled))
 }
 
 /// [`run`] for a scratch copy of a Protocol, `dir`: a file written inside the
@@ -85,13 +100,28 @@ pub fn run(dir: &Path, runner: &Runner) -> Finished {
 /// that would land outside the copy is left out, and so is any lake.
 #[must_use]
 pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
-    run_in(dir, runner, true)
+    run_in(dir, runner, true, None).unwrap_or_else(|| Finished {
+        record: None,
+        log: String::new(),
+        succeeded: false,
+    })
 }
 
-fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+fn run_in(
+    dir: &Path,
+    runner: &Runner,
+    a_copy: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Finished> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     // A refused run ends at once, unrun, saying why, whoever has the turn.
     if crate::trust::refuses_run(dir) {
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     // Held from before arc's record is read, which cannot be done while another
     // process runs the Protocol
@@ -99,38 +129,74 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
     // put right below, so a run in another Brightfield process neither meets
     // that write nor reads the record before it
     // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
-    let lock = crate::run_lock::wait(dir);
+    let lock = match cancelled {
+        Some(flag) => crate::run_lock::wait_unless_cancelled(dir, flag)?,
+        None => crate::run_lock::wait(dir),
+    };
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let without = match Without::of(dir, a_copy) {
         Ok(Some(without)) => without,
         Ok(None) => {
             // The run takes its own turn, and would wait for this one.
             drop(lock);
-            let finished = Run::begin(runner, dir, || {}).wait();
+            let finished = match cancelled {
+                Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag)?,
+                None => Run::begin(runner, dir, || {}).wait(),
+            };
             crate::run::mark_preview(dir, &finished);
-            return finished;
+            return Some(finished);
         }
-        Err(err) => return held(dir, err.message(), err.writes_a_file()),
+        Err(err) => return Some(held(dir, err.message(), err.writes_a_file())),
     };
     let before = match crate::own_files::step_records(&without.db) {
         Ok(before) => before,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // Asked again, since trust may have been taken back during the wait: the
     // stand-in is at a path no trust record names.
     if crate::trust::refuses_run(dir) {
         drop(lock);
-        return Run::begin(runner, dir, || {}).wait();
+        return match cancelled {
+            Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag),
+            None => Some(Run::begin(runner, dir, || {}).wait()),
+        };
     }
     let stand_in = match StandIn::make(dir, &without) {
         Ok(stand_in) => stand_in,
-        Err(why) => return held(dir, &why, without.writes_a_file),
+        Err(why) => return Some(held(dir, &why, without.writes_a_file)),
     };
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
-    crate::protocol_panels::wait_for_db_reads(dir);
+    if let Some(flag) = cancelled {
+        if !crate::protocol_panels::wait_for_db_reads_unless_cancelled(dir, flag) {
+            return None;
+        }
+    } else {
+        crate::protocol_panels::wait_for_db_reads(dir);
+    }
     let _hold = crate::run::hold_for(dir);
     let _values = crate::run_params::lend(dir, stand_in.folder());
-    let mut finished = Run::finish_under(&lock, runner, stand_in.folder());
+    let Some(mut finished) = (match cancelled {
+        Some(flag) => Run::run_to_end_unless_cancelled(runner, stand_in.folder(), false, flag),
+        None => Some(Run::finish_under(&lock, runner, stand_in.folder())),
+    }) else {
+        // The killed `arc` child may have committed one or more upstream steps
+        // to `without.db` before stopping; invalidate any affected left-out
+        // downstream steps while `lock` is still held so the next Run does not
+        // skip them and leave stale outputs on disk.
+        let stopped = Finished {
+            record: None,
+            log: String::new(),
+            succeeded: false,
+        };
+        if let Ok(names) = without.to_run_again(dir, &stopped, &before) {
+            let _ = crate::own_files::forget_steps(&without.db, &names);
+        }
+        drop(lock);
+        return None;
+    };
     if let Err(e) = stand_in.bring_back(dir) {
         eprintln!(
             "could not keep what a preview made in {}: {e}",
@@ -152,7 +218,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         finished.log = format!("Brightfield could not finish the preview: {e}");
     }
     drop(lock);
-    finished
+    Some(finished)
 }
 
 /// The steps the run `finished` has a record of and did not skip; `None` when it
@@ -358,33 +424,62 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 /// runnable secrets or when any transient, database-read, stand-in, or check
 /// error occurs (failing closed).
 pub(crate) fn preview_manifest_needs_secrets(runner: &Runner, dir: &Path) -> Option<bool> {
-    let _lock = crate::run_lock::wait(dir);
+    preview_manifest_needs_secrets_inner(runner, dir, None).unwrap_or(Some(true))
+}
+
+/// [`preview_manifest_needs_secrets`], returning `None` if `cancelled` is
+/// raised before acquiring the run lock or while `arc secrets check` runs.
+pub(crate) fn preview_manifest_needs_secrets_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: &AtomicBool,
+) -> Option<Option<bool>> {
+    preview_manifest_needs_secrets_inner(runner, dir, Some(cancelled))
+}
+
+fn preview_manifest_needs_secrets_inner(
+    runner: &Runner,
+    dir: &Path,
+    cancelled: Option<&AtomicBool>,
+) -> Option<Option<bool>> {
+    let _lock = match cancelled {
+        Some(flag) => crate::run_lock::wait_unless_cancelled(dir, flag)?,
+        None => crate::run_lock::wait(dir),
+    };
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let without = match Without::of(dir, false) {
         Ok(Some(without)) => without,
-        Ok(None) => return None,
+        Ok(None) => return Some(None),
         // A deterministic structural refusal means `preview_writes::run`
         // returns `NOT_PREVIEWED` without spawning `arc`.
-        Err(WithoutErr::Structural { .. }) => return Some(false),
+        Err(WithoutErr::Structural { .. }) => return Some(Some(false)),
         // Any transient or database-read error fails closed.
-        Err(WithoutErr::Transient { .. }) => return Some(true),
+        Err(WithoutErr::Transient { .. }) => return Some(Some(true)),
     };
     let Ok(remaining) = arc::spec::Manifest::from_yaml_str(&without.manifest) else {
-        return Some(true);
+        return Some(Some(true));
     };
     let Ok(declared) = arc::spec::required_secrets(&remaining) else {
-        return Some(true);
+        return Some(Some(true));
     };
     if declared.is_empty() {
-        return Some(false);
+        return Some(Some(false));
     }
     let Ok(stand_in) = StandIn::make(dir, &without) else {
-        return Some(true);
+        return Some(Some(true));
     };
     let _values = crate::run_params::lend(dir, stand_in.folder());
-    Some(
-        crate::secret_check::check_runnable(runner, stand_in.folder())
-            .map_or(true, |report| !report.secrets.is_empty()),
-    )
+    let report = match cancelled {
+        Some(flag) => {
+            crate::secret_check::check_runnable_unless_cancelled(runner, stand_in.folder(), flag)?
+        }
+        None => crate::secret_check::check_runnable(runner, stand_in.folder()),
+    };
+    Some(Some(
+        report.map_or(true, |report| !report.secrets.is_empty()),
+    ))
 }
 
 /// Strip remote file-writing steps, server connections, server-reaching steps
@@ -1683,5 +1778,101 @@ mod tests {
         ] {
             assert_eq!(names(read, file), expected, "{read} {file}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_stand_in_preview_after_an_upstream_step_commits_forgets_left_out_exports() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = protocol(
+            "steps:\n  - name: build_t\n    sql: models/build_t.sql\n  \
+             - name: export_t\n    sql: models/export_t.sql\n",
+            &[
+                ("build_t.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS n;"),
+                ("export_t.sql", "COPY (SELECT * FROM t) TO 'out.csv';"),
+            ],
+        );
+        let db = arc::spec::protocol_db_path(dir.path()).unwrap();
+        if let Some(folder) = db.parent() {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        {
+            let conn = duckdb::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE _arcform_state (step_name VARCHAR, sql_hash VARCHAR, status VARCHAR, \
+                 last_run_at TIMESTAMP);
+                 INSERT INTO _arcform_state VALUES
+                   ('build_t', 'old-hash', 'success', TIMESTAMP '2026-01-01 00:00:00'),
+                   ('export_t', 'export-hash', 'success', TIMESTAMP '2026-01-01 00:00:00');",
+            )
+            .unwrap();
+        }
+
+        // Fake runner that simulates step 1 (`build_t`) committing to the
+        // Protocol's DuckDB database and then stalling before exiting, at
+        // which point cancellation kills it.
+        let gate = tempfile::tempdir().unwrap();
+        let committed = gate.path().join("committed");
+        let started = gate.path().join("started");
+        let script = gate.path().join("fake-arc");
+        // Mutate `_arcform_state` from the test thread once the fake runner
+        // signals it has started so this unit test needs no external CLI binary.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\nexec sleep 60\n",
+                started.display(),
+                committed.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_cancelled = std::sync::Arc::clone(&cancelled);
+        let worker_dir = dir.path().to_path_buf();
+        let runner = Runner::at(&script);
+        let worker = std::thread::spawn(move || {
+            run_unless_cancelled(&worker_dir, &runner, &worker_cancelled)
+        });
+
+        let wait_start = std::time::Instant::now();
+        while !started.is_file() {
+            assert!(
+                wait_start.elapsed() < std::time::Duration::from_secs(10),
+                "fake-arc never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Simulate step 1 committing a newer `last_run_at` to `_arcform_state`
+        // before cancellation kills the child.
+        {
+            let conn = duckdb::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "UPDATE _arcform_state SET last_run_at = TIMESTAMP '2026-01-02 00:00:00' \
+                 WHERE step_name = 'build_t';",
+            )
+            .unwrap();
+        }
+        std::fs::write(&committed, "done").unwrap();
+        cancelled.store(true, Ordering::Release);
+
+        let result = worker.join().expect("worker joined cleanly");
+        assert!(result.is_none(), "cancelled preview must return None");
+
+        let conn = duckdb::Connection::open(&db).unwrap();
+        let hash: String = conn
+            .query_row(
+                "SELECT sql_hash FROM _arcform_state WHERE step_name = 'export_t'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            hash, "left out of a preview",
+            "left-out export step must be forgotten in _arcform_state when a cancelled stand-in \
+             preview already committed an upstream step"
+        );
     }
 }

@@ -855,10 +855,10 @@ pub struct MeridianApp {
     /// The workers making a Protocol or running one through arc for an open, kept until they
     /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
-    open_writers: Vec<std::thread::JoinHandle<()>>,
+    open_writers: Vec<OpenWorker>,
     /// Read-only `open-protocol` workers that run DuckDB while loading an existing file or
-    /// Protocol, tracked so [`Drop`] joins them before process exit.
-    open_readers: Vec<std::thread::JoinHandle<()>>,
+    /// Protocol, tracked so [`Drop`] cancels and joins them before process exit.
+    open_readers: Vec<OpenWorker>,
     /// Preview workers spawned by the Sources browser sheet, joined in [`Drop`]
     /// rather than when the sheet closes so dismissing the sheet stays
     /// non-blocking while no DuckDB thread outlives the window.
@@ -1408,18 +1408,41 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
-        // Join in-flight open-protocol and Sources-browser preview workers so
-        // none remain inside DuckDB when the process tears down.
-        let mut teardown_workers: Vec<_> = self
+        // Cancel every in-flight open-protocol worker, repeatedly interrupting
+        // any active DuckDB query or panel reload (since DuckDB clears its
+        // interrupted flag at statement boundaries), and join them all to
+        // completion so none remain inside DuckDB when the process tears down.
+        let open_workers: Vec<_> = self
             .open_writers
             .drain(..)
             .chain(self.open_readers.drain(..))
             .collect();
-        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
-            teardown_workers.append(&mut *preview_workers);
+        for worker in &open_workers {
+            worker.cancel.cancel();
         }
-        crate::data_grid::join_preview_workers(teardown_workers);
+        while open_workers.iter().any(|w| !w.handle.is_finished()) {
+            for worker in &open_workers {
+                if !worker.handle.is_finished() {
+                    worker.cancel.interrupt_active();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for worker in open_workers {
+            let _ = worker.handle.join();
+        }
+        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
+            let workers: Vec<_> = preview_workers.drain(..).collect();
+            drop(preview_workers);
+            crate::data_grid::join_preview_workers(workers);
+        }
     }
+}
+
+/// An `open-protocol` worker thread paired with its teardown cancellation token.
+pub(super) struct OpenWorker {
+    handle: std::thread::JoinHandle<()>,
+    cancel: crate::own_files::OpenCancel,
 }
 
 /// How [`MeridianApp::documents_changed_inner`] updates rails and spine width.
