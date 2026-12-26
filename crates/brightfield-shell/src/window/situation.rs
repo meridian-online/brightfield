@@ -850,7 +850,10 @@ impl MeridianApp {
                     self.toasts.push(Toast::new(Severity::Success, said));
                     self.show_retyped(ctx, &dataset, &field);
                 }
-                other => self.report_model_dispatch(ctx, other),
+                other => {
+                    self.report_model_dispatch(ctx, other);
+                    self.refresh_model_possible_copies();
+                }
             }
         }
     }
@@ -878,6 +881,8 @@ impl MeridianApp {
         let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
         if self.open_model_in_grid(ctx, &target) {
             self.charts.doc.select_column(field);
+        } else {
+            self.refresh_model_possible_copies();
         }
     }
 
