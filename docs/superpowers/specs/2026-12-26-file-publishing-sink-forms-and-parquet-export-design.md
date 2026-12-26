@@ -26,6 +26,7 @@ All 26 bare letters, all 26 shifted letters, and all 13 cross-platform-safe Cont
 - Return `Some(Stage::Publish)` from `operation_stage` for `"write-file" | "write-delimited" | "write-json" | "write-columnar"`.
 - Flip `OP_PARQUET_EXPORT_BUILT = true` in `crates/brightfield-keys/src/operations.rs` (already declared with `Stage::Publish` and `table_operator`).
 - Update `crates/brightfield-keys/src/operations.rs` unit tests so operation entries enforce `entry.binding_specs.len() <= 1` and `entry.is_bound() == entry.scores.is_some()` (matching operator entries), and switch `with_test_operator_verbs_registers_and_restores_cleanly` to an unbuilt Publish operator (`op-ducklake-publish`).
+- Update `crates/brightfield-keys/src/registry.rs` (`every_verb_has_a_unique_label_in_sentence_case`) to add `"Parquet"` and `"JSON"` to the proper-noun allow-list and comment, preserving sentence-case checks for all other verbs.
 - Update `crates/brightfield-keys/src/menus.rs` (`every_menu_command_is_a_built_verb_with_a_key`) to allow unbound operation verbs on the Data menu alongside unbound operator verbs.
 
 All five commands automatically interleave under the **Publish** stage in the command palette (ranked by `arc::words::rank` with catalogue titles and aliases), lead the **Publish** ribbon tab ahead of Share / Chart / Save rows / Report export, and appear in the **Data** menu's Publish section (each ending in `…` since `operation_asks` is `true` for all four and `asks: true` for operators).
@@ -117,13 +118,15 @@ Every form reads `b.table` in `begin`, returning a refusal starting with its cat
 Several existing tests used `parquet_export` as a temporary unbuilt test slot via `with_test_slots` or asserted that no Publish SQL operations existed yet:
 
 - `crates/brightfield-keys/src/operations.rs`: update `an_operations_verb_is_its_long_name_and_writes_nothing` for the four unbound Publish operations and switch `with_test_operator_verbs_registers_and_restores_cleanly` to `op-ducklake-publish`.
+- `crates/brightfield-keys/src/registry.rs`: add `"Parquet"` and `"JSON"` to the proper-noun allow-list in `every_verb_has_a_unique_label_in_sentence_case`.
 - `crates/brightfield-keys/src/menus.rs`: allow unbound operation verbs in `every_menu_command_is_a_built_verb_with_a_key`.
-- `crates/brightfield-shell/src/operator_ui/mod.rs`: update `default_production_built_slots_match_registered_operators` to include `parquet_export` and switch `with_test_slots_exposes_slot_and_restores_on_exit` to `ducklake_publish`.
+- `crates/brightfield-shell/src/operator_ui/mod.rs`: update `default_production_built_slots_match_registered_operators` to include `parquet_export` and switch `with_test_slots_exposes_slot_and_restores_on_exit` to `ducklake_publish` (`OperatorStart::Protocol`).
 - `crates/brightfield-shell/tests/operation_registry.rs`:
   - Add `Stage::Publish` arm for `"write-file" | "write-delimited" | "write-json" | "write-columnar"` in `each_built_operation_is_filed_under_its_stage`.
   - Handle `win.app.open_overlay() == Some("destination")` in `every_place_names_an_operation_by_its_title` by pressing `Enter` to confirm the default destination and open the Operation form.
-  - Switch `TEST_PARQUET` in `an_operator_is_built_exactly_when_its_command_is_in_the_key_registry` to `ducklake_publish`.
-- `crates/brightfield-shell/tests/palette_words.rs`, `tests/overlay_wiring.rs`, `tests/operator_form_flow.rs`: update assertions that previously expected `parquet_export` to be unbuilt so they assert `parquet_export` as a built production slot and use unbuilt operators (`ducklake_publish`, `http_fetch`, `dlt`, `splink`) for `with_test_slots` tests.
+  - Replace `TEST_PARQUET` with `TEST_DUCKLAKE` (`ducklake_publish`, using `OperatorStart::Protocol`, matching its `protocol_operator` entry in `brightfield-keys`; Table-scoped derivation is already exercised by the production `built_slots` loop for `convert_charset`, `encrypt_column`, and `parquet_export`).
+- `crates/brightfield-shell/tests/palette_words.rs` and `tests/overlay_wiring.rs`: remove `parquet_export` from `with_test_slots` (since `operator_ui::built()` ignores test slots whose verb is already in production `OPERATORS`, and every remaining unbuilt operator in `brightfield-keys` is Protocol-scoped), assert `op-parquet-export` directly as a built production Table-scoped slot under Publish (including its exclusion from `protocol_palette_verbs()`), and keep `with_test_slots` only for unbuilt Protocol-scoped slots (`ducklake_publish`, `http_fetch`).
+- `crates/brightfield-shell/tests/operator_form_flow.rs`: remove `PARQUET_SLOT` and `PARQUET_PICKED_SLOT` from `with_test_slots` and run both tests directly against the production `parquet_export` slot, updating the expected default destination from `"build/orders.parquet"` to `"exports/orders.parquet"` (keeping `DLT_SLOT` and `SPLINK_SLOT` on `with_test_slots`).
 
 ### 5. New End-to-End Tests (`crates/brightfield-shell/tests/`, registered in `tests/shell.rs`)
 

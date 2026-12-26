@@ -29,6 +29,7 @@ Note: Tasks 2, 3, 4, 5, and 6 touch distinct new files (`operation_ui/write_*.rs
 
 **Files:**
 - Modify: `crates/brightfield-keys/src/operations.rs`
+- Modify: `crates/brightfield-keys/src/registry.rs`
 - Modify: `crates/brightfield-keys/src/menus.rs`
 
 **Steps:**
@@ -40,7 +41,9 @@ Note: Tasks 2, 3, 4, 5, and 6 touch distinct new files (`operation_ui/write_*.rs
    - Update unit tests in `operations.rs`:
      - Add the four long names to `an_operations_verb_is_its_long_name_and_writes_nothing`, asserting `entry.binding_specs.len() <= 1` and `entry.is_bound() == entry.scores.is_some()` (checking score bounds when `Some`).
      - Update `with_test_operator_verbs_registers_and_restores_cleanly` to exercise an unbuilt Publish operator (`op-ducklake-publish`).
-2. In `crates/brightfield-keys/src/menus.rs`:
+2. In `crates/brightfield-keys/src/registry.rs`:
+   - Add `"Parquet"` and `"JSON"` to the proper-noun allow-list and comment in `every_verb_has_a_unique_label_in_sentence_case` so `"Export to Parquet"` and `"Write a JSON file"` pass sentence-case validation.
+3. In `crates/brightfield-keys/src/menus.rs`:
    - Update `every_menu_command_is_a_built_verb_with_a_key` to exempt unbound operation verbs alongside operator verbs (`!crate::operations::is_operator_verb(longname) && !crate::operations::is_operation_verb(longname)`), while still asserting every menu command is registered and not reserved.
    - Add a unit test verifying `Data` menu includes `write-file`, `write-delimited`, `write-json`, `write-columnar`, and `op-parquet-export` with `asks: true`.
 
@@ -187,12 +190,17 @@ Note: Tasks 2, 3, 4, 5, and 6 touch distinct new files (`operation_ui/write_*.rs
 1. Update `tests/operation_registry.rs`:
    - Add `Stage::Publish` match arm for the four `write-*` operations in `each_built_operation_is_filed_under_its_stage`.
    - Confirm Destination modal with `Enter` in `every_place_names_an_operation_by_its_title` so every sink form's Inspector heading is verified.
-   - Replace `TEST_PARQUET` with `TEST_DUCKLAKE` (`ducklake_publish`) in `an_operator_is_built_exactly_when_its_command_is_in_the_key_registry`.
-2. Update `tests/palette_words.rs`, `tests/overlay_wiring.rs`, and `tests/operator_form_flow.rs` so production assertions verify `parquet_export` is built and test-slot assertions use unbuilt operators (`ducklake_publish` / `http_fetch` / `dlt` / `splink`).
-3. Run all touched shell test suites (`operation_registry`, `operation_availability`, `palette_words`, `overlay_wiring`, `operator_form_flow`, `menu_commands`, `keys_answered`, `ribbon`, `sink_lifecycle`, `sink_save_update_and_secrets`, `sink_preview_and_generated`, `destination_picker`, `destination_access`, plus all 5 new test files) and `cargo xtask ci --step shell-test-suites`.
+   - Replace `TEST_PARQUET` with `TEST_DUCKLAKE` (`ducklake_publish`, using `OperatorStart::Protocol` to match its `protocol_operator` entry in `brightfield-keys`) in `an_operator_is_built_exactly_when_its_command_is_in_the_key_registry`.
+2. Update `tests/palette_words.rs` and `tests/overlay_wiring.rs`:
+   - Drop `parquet_export` from `with_test_slots` and assert `op-parquet-export` directly as a built production Table-scoped Publish slot (including exclusion from `protocol_palette_verbs()`).
+   - Keep `with_test_slots` for unbuilt Protocol-scoped slots (`ducklake_publish`, `http_fetch`).
+3. Update `tests/operator_form_flow.rs`:
+   - Remove `PARQUET_SLOT` and `PARQUET_PICKED_SLOT` from `with_test_slots` and run both tests directly against production `parquet_export`, updating the expected default destination from `"build/orders.parquet"` to `"exports/orders.parquet"`.
+4. Run all touched shell test suites (`shell` target and `managed` target for `destination_access`) and `cargo xtask ci --step shell-test-suites`.
 
 **Verification:**
-- `cargo nextest run -p brightfield-shell --test shell -E 'test(/^(operation_registry|operation_availability|palette_words|overlay_wiring|operator_form_flow|menu_commands|keys_answered|ribbon|sink_lifecycle|sink_save_update_and_secrets|sink_preview_and_generated|destination_picker|destination_access|operation_write_file|operation_write_delimited|operation_write_json|operation_write_columnar|operator_parquet_export)::/)'` (expected: all pass, ~60-90s).
+- `cargo nextest run -p brightfield-shell --test shell -E 'test(/^(operation_registry|operation_availability|palette_words|overlay_wiring|operator_form_flow|menu_commands|keys_answered|ribbon|sink_lifecycle|sink_save_update_and_secrets|sink_preview_and_generated|destination_picker|operation_write_file|operation_write_delimited|operation_write_json|operation_write_columnar|operator_parquet_export)::/)'` (expected: all pass, ~60-90s).
+- `cargo nextest run -p brightfield-shell --test managed -E 'test(/^destination_access::/)'` (expected: all pass, ~15s).
 - `cargo xtask ci --step shell-test-suites` (expected: pass, ~1s).
 
 ---
