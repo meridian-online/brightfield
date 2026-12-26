@@ -26,6 +26,20 @@ const MAX_GLOB_MATCHES: usize = 512;
 const MAX_GLOB_DIRS: usize = 256;
 const MAX_GLOB_DEPTH: usize = 32;
 
+/// Bounds enforced by [`expand_confined_glob_with_limits`].
+#[derive(Clone, Copy, Debug)]
+struct GlobLimits {
+    max_matches: usize,
+    max_dirs: usize,
+    max_depth: usize,
+}
+
+const DEFAULT_GLOB_LIMITS: GlobLimits = GlobLimits {
+    max_matches: MAX_GLOB_MATCHES,
+    max_dirs: MAX_GLOB_DIRS,
+    max_depth: MAX_GLOB_DEPTH,
+};
+
 /// Inputs that affect a CTE's `DESCRIBE` schema or `EXPLAIN` estimate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CteMeasureKey {
@@ -62,19 +76,19 @@ impl Drop for InFlight {
 
 /// One local reader target confined inside the Protocol folder, keeping the
 /// literal base directory separate from any glob pattern segments so characters
-/// such as `[` in the Protocol folder's own path are never treated as wildcards.
+/// such as `[` in the Protocol folder's own path are not treated as wildcards.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ReaderSpec {
     /// A non-glob file path confined within the canonical Protocol root.
     Literal(PathBuf),
     /// A glob pattern rooted at `base` (confined within the canonical Protocol
-    /// root) with wildcard components in `segs` (never containing `..`).
+    /// root) with wildcard components in `segs` (containing no `..` segment).
     Glob { base: PathBuf, segs: Vec<String> },
 }
 
 /// Cached confined local reader specs parsed from `(expanded_sql, protocol_dir)`
-/// so steady frames only `stat` confined paths instead of re-parsing SQL on
-/// each repaint.
+/// so steady frames `stat` confined paths instead of re-parsing SQL on each
+/// repaint.
 struct CachedReaderSpecs {
     expanded_sql: BTreeMap<StepId, String>,
     protocol_dir: Option<PathBuf>,
@@ -169,17 +183,20 @@ fn lexical_normalise(path: &Path) -> Option<PathBuf> {
 }
 
 /// Check whether `candidate` stays strictly inside `canon_root` both lexically
-/// and (when it exists on disk) after canonicalising symlinks.
+/// and (for its nearest existing ancestor or itself) after canonicalising
+/// symlinks.
 fn confined_to_root(candidate: &Path, canon_root: &Path) -> Option<PathBuf> {
     let norm = lexical_normalise(candidate)?;
     if !norm.starts_with(canon_root) {
         return None;
     }
-    if norm.exists() {
-        let canon = std::fs::canonicalize(&norm).ok()?;
-        if !canon.starts_with(canon_root) {
-            return None;
-        }
+    let mut probe = norm.as_path();
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let canon = std::fs::canonicalize(probe).ok()?;
+    if !canon.starts_with(canon_root) {
+        return None;
     }
     Some(norm)
 }
@@ -232,32 +249,50 @@ fn glob_match_segment(pattern: &str, text: &str) -> bool {
     inner(&p, &t)
 }
 
-/// Deterministically expand a glob rooted at `base` (already confined inside
-/// `canon_root`), never following directory symlinks and enforcing depth,
-/// visited-directory, and match-count caps
-/// (`glob_expansion_ignores_symlink_cycles_and_stays_bounded`).
-fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<PathBuf> {
+/// Record a leaf candidate if it is a regular file or an in-root file symlink
+/// whose canonical target stays inside `canon_root`.
+fn push_confined_leaf(path: &Path, canon_root: &Path, max_matches: usize, out: &mut Vec<PathBuf>) {
+    if out.len() >= max_matches {
+        return;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if canon.starts_with(canon_root) && canon.is_file() {
+            out.push(canon);
+        }
+    }
+}
+
+/// Deterministically expand a glob rooted at `canon_base` (already canonicalised
+/// inside `canon_root`), skipping directory symlinks
+/// (`glob_expansion_ignores_symlink_cycles_and_stays_bounded`) and enforcing
+/// depth, visited-directory, and match-count limits
+/// (`glob_expansion_enforces_depth_dir_and_match_caps`).
+fn expand_confined_glob_with_limits(
+    canon_base: &Path,
+    segs: &[String],
+    canon_root: &Path,
+    limits: GlobLimits,
+) -> Vec<PathBuf> {
     struct WalkState<'a> {
         canon_root: &'a Path,
+        limits: GlobLimits,
         dirs_visited: usize,
         out: Vec<PathBuf>,
     }
 
     fn walk(dir: &Path, segs: &[String], depth: usize, state: &mut WalkState<'_>) {
-        if state.out.len() >= MAX_GLOB_MATCHES
-            || state.dirs_visited >= MAX_GLOB_DIRS
-            || depth > MAX_GLOB_DEPTH
-        {
+        if state.out.len() >= state.limits.max_matches || depth > state.limits.max_depth {
             return;
         }
         let Some((head, tail)) = segs.split_first() else {
             if let Ok(meta) = std::fs::symlink_metadata(dir) {
-                if meta.is_file() {
-                    if let Ok(canon) = std::fs::canonicalize(dir) {
-                        if canon.starts_with(state.canon_root) {
-                            state.out.push(canon);
-                        }
-                    }
+                if meta.is_file() || meta.file_type().is_symlink() {
+                    push_confined_leaf(
+                        dir,
+                        state.canon_root,
+                        state.limits.max_matches,
+                        &mut state.out,
+                    );
                 }
             }
             return;
@@ -265,7 +300,10 @@ fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<
         if head == "**" {
             // Zero directories match: advance pattern without descending.
             walk(dir, tail, depth, state);
-            if state.dirs_visited >= MAX_GLOB_DIRS || depth >= MAX_GLOB_DEPTH {
+            if state.out.len() >= state.limits.max_matches
+                || state.dirs_visited >= state.limits.max_dirs
+                || depth >= state.limits.max_depth
+            {
                 return;
             }
             let Ok(entries) = std::fs::read_dir(dir) else {
@@ -280,7 +318,9 @@ fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<
                 .collect();
             dirs.sort();
             for sub in dirs {
-                if state.out.len() >= MAX_GLOB_MATCHES || state.dirs_visited >= MAX_GLOB_DIRS {
+                if state.out.len() >= state.limits.max_matches
+                    || state.dirs_visited >= state.limits.max_dirs
+                {
                     return;
                 }
                 state.dirs_visited += 1;
@@ -294,14 +334,15 @@ fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<
                 return;
             };
             if tail.is_empty() {
-                if meta.is_file() {
-                    if let Ok(canon) = std::fs::canonicalize(&next) {
-                        if canon.starts_with(state.canon_root) {
-                            state.out.push(canon);
-                        }
-                    }
+                if meta.is_file() || meta.file_type().is_symlink() {
+                    push_confined_leaf(
+                        &next,
+                        state.canon_root,
+                        state.limits.max_matches,
+                        &mut state.out,
+                    );
                 }
-            } else if meta.is_dir() && state.dirs_visited < MAX_GLOB_DIRS {
+            } else if meta.is_dir() && state.dirs_visited < state.limits.max_dirs {
                 state.dirs_visited += 1;
                 walk(&next, tail, depth + 1, state);
             }
@@ -320,18 +361,19 @@ fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<
             .collect();
         children.sort_by(|a, b| a.0.cmp(&b.0));
         for (child, ft) in children {
-            if state.out.len() >= MAX_GLOB_MATCHES || state.dirs_visited >= MAX_GLOB_DIRS {
+            if state.out.len() >= state.limits.max_matches {
                 return;
             }
             if tail.is_empty() {
-                if ft.is_file() {
-                    if let Ok(canon) = std::fs::canonicalize(&child) {
-                        if canon.starts_with(state.canon_root) {
-                            state.out.push(canon);
-                        }
-                    }
+                if ft.is_file() || ft.is_symlink() {
+                    push_confined_leaf(
+                        &child,
+                        state.canon_root,
+                        state.limits.max_matches,
+                        &mut state.out,
+                    );
                 }
-            } else if ft.is_dir() {
+            } else if ft.is_dir() && state.dirs_visited < state.limits.max_dirs {
                 state.dirs_visited += 1;
                 walk(&child, tail, depth + 1, state);
             }
@@ -340,19 +382,24 @@ fn expand_confined_glob(base: &Path, segs: &[String], canon_root: &Path) -> Vec<
 
     let mut state = WalkState {
         canon_root,
+        limits,
         dirs_visited: 0,
         out: Vec::new(),
     };
-    walk(base, segs, 0, &mut state);
+    walk(canon_base, segs, 0, &mut state);
     state.out.sort();
     state.out.dedup();
     state.out
 }
 
+fn expand_confined_glob(canon_base: &Path, segs: &[String], canon_root: &Path) -> Vec<PathBuf> {
+    expand_confined_glob_with_limits(canon_base, segs, canon_root, DEFAULT_GLOB_LIMITS)
+}
+
 /// Extract local reader specs confined to `protocol_dir`, keeping the literal
 /// base directory separate from raw SQL glob segments so folder names containing
-/// `[`, `*`, or `?` work without scanning parent directories, and rejecting any
-/// literal or glob path that escapes `protocol_dir`
+/// `[`, `*`, or `?` work without scanning parent directories, and rejecting
+/// literal or glob paths that escape `protocol_dir`
 /// (`extract_and_stamp_confines_paths_to_protocol_dir`,
 /// `bracketed_protocol_dir_name_preserves_literal_and_glob_stamps`).
 fn extract_local_reader_specs(
@@ -376,25 +423,9 @@ fn extract_local_reader_specs(
                     continue;
                 }
                 let raw_path = Path::new(&raw);
-                if !has_glob_meta(&raw) {
-                    let candidate = if raw_path.is_absolute() {
-                        // Allow absolute paths that name either the raw or
-                        // canonical form of `protocol_dir`.
-                        if let Ok(rel) = raw_path.strip_prefix(dir) {
-                            canon_root.join(rel)
-                        } else {
-                            raw_path.to_path_buf()
-                        }
-                    } else {
-                        canon_root.join(raw_path)
-                    };
-                    if let Some(confined) = confined_to_root(&candidate, &canon_root) {
-                        unique.insert(ReaderSpec::Literal(confined));
-                    }
-                    continue;
-                }
-                // Glob path: keep `canon_root` literal and inspect the
-                // relative remainder's components for wildcards
+                // Strip `canon_root`/`dir` before checking `has_glob_meta` so a
+                // bracketed folder name such as `reports [2026]` on an absolute
+                // literal path is kept as `ReaderSpec::Literal`
                 // (`bracketed_protocol_dir_name_preserves_literal_and_glob_stamps`).
                 let rel_path: &Path = if raw_path.is_absolute() {
                     if let Ok(rel) = raw_path.strip_prefix(&canon_root) {
@@ -407,6 +438,13 @@ fn extract_local_reader_specs(
                 } else {
                     raw_path
                 };
+                if !has_glob_meta(&rel_path.to_string_lossy()) {
+                    let candidate = canon_root.join(rel_path);
+                    if let Some(confined) = confined_to_root(&candidate, &canon_root) {
+                        unique.insert(ReaderSpec::Literal(confined));
+                    }
+                    continue;
+                }
                 let mut base = canon_root.clone();
                 let mut segs: Vec<String> = Vec::new();
                 let mut seen_glob = false;
@@ -436,14 +474,18 @@ fn extract_local_reader_specs(
                         }
                     }
                 }
-                if escaped || segs.is_empty() {
+                if escaped {
                     continue;
                 }
                 if let Some(confined_base) = confined_to_root(&base, &canon_root) {
-                    unique.insert(ReaderSpec::Glob {
-                        base: confined_base,
-                        segs,
-                    });
+                    if segs.is_empty() {
+                        unique.insert(ReaderSpec::Literal(confined_base));
+                    } else {
+                        unique.insert(ReaderSpec::Glob {
+                            base: confined_base,
+                            segs,
+                        });
+                    }
                 }
             }
         }
@@ -455,7 +497,8 @@ fn extract_local_reader_specs(
 /// calls in expanded CTEs so adding, removing, or editing a matched file
 /// without modifying the DuckDB file invalidates [`CteMeasureKey`]
 /// (`modifying_local_file_read_by_cte_invalidates_measurement_cache`,
-/// `modifying_glob_files_read_by_cte_invalidates_measurement_cache`).
+/// `modifying_glob_files_read_by_cte_invalidates_measurement_cache`,
+/// `glob_base_replaced_with_outside_symlink_is_not_traversed`).
 fn stamp_reader_specs(
     canon_root: Option<&Path>,
     specs: &[ReaderSpec],
@@ -478,7 +521,14 @@ fn stamp_reader_specs(
                 stamps.entry(path.clone()).or_insert(stamp);
             }
             ReaderSpec::Glob { base, segs } => {
-                let matched = expand_confined_glob(base, segs, canon_root);
+                // Re-canonicalise `base` on each stamp so a missing directory
+                // later created as a symlink outside `canon_root` is never
+                // traversed (`glob_base_replaced_with_outside_symlink_is_not_traversed`).
+                let matched = std::fs::canonicalize(base)
+                    .ok()
+                    .filter(|cb| cb.starts_with(canon_root) && cb.is_dir())
+                    .map(|cb| expand_confined_glob(&cb, segs, canon_root))
+                    .unwrap_or_default();
                 if matched.is_empty() {
                     let mut sentinel = base.clone();
                     for seg in segs {
@@ -697,9 +747,11 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         let file = sub.join("ok.parquet");
         std::fs::write(&file, b"ok").unwrap();
-        // Create both a parent cycle and a self-cycle under the traversed tree.
+        // Also verify an in-root file symlink is matched while directory
+        // symlink cycles (`loop_parent`, `loop_self`) are skipped.
         symlink(&dir, sub.join("loop_parent")).unwrap();
         symlink(&sub, sub.join("loop_self")).unwrap();
+        symlink(&file, dir.join("alias.parquet")).unwrap();
 
         let canon_root = std::fs::canonicalize(&dir).unwrap();
         let matched = expand_confined_glob(
@@ -710,6 +762,116 @@ mod tests {
         assert_eq!(matched, vec![std::fs::canonicalize(&file).unwrap()]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_expansion_enforces_depth_dir_and_match_caps() {
+        let dir = temp_dir("glob-caps");
+        // Depth tree: d1/d2/d3/deep.parquet and d1/shallow.parquet.
+        std::fs::create_dir_all(dir.join("d1/d2/d3")).unwrap();
+        std::fs::write(dir.join("d1/shallow.parquet"), b"1").unwrap();
+        std::fs::write(dir.join("d1/d2/d3/deep.parquet"), b"3").unwrap();
+        // Wide siblings: a/f.parquet, b/f.parquet, c/f.parquet.
+        for name in ["a", "b", "c"] {
+            let sub = dir.join(name);
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("f.parquet"), b"x").unwrap();
+        }
+        // Multiple files in one dir for match cap.
+        let many = dir.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        for idx in 0..5 {
+            std::fs::write(many.join(format!("m{idx}.parquet")), b"m").unwrap();
+        }
+
+        let canon_root = std::fs::canonicalize(&dir).unwrap();
+        let deep_file = std::fs::canonicalize(dir.join("d1/d2/d3/deep.parquet")).unwrap();
+        let shallow_file = std::fs::canonicalize(dir.join("d1/shallow.parquet")).unwrap();
+
+        // Depth cap: max_depth = 1 finds d1/shallow.parquet but not d1/d2/d3/deep.parquet.
+        let depth_capped = expand_confined_glob_with_limits(
+            &canon_root,
+            &["**".to_string(), "*.parquet".to_string()],
+            &canon_root,
+            GlobLimits {
+                max_matches: 100,
+                max_dirs: 100,
+                max_depth: 1,
+            },
+        );
+        assert!(depth_capped.contains(&shallow_file));
+        assert!(!depth_capped.contains(&deep_file));
+
+        // Directory cap: max_dirs = 2 visits at most 2 subdirectories under root (`a`, `b`), skipping `c`.
+        let dir_capped = expand_confined_glob_with_limits(
+            &canon_root,
+            &["*".to_string(), "f.parquet".to_string()],
+            &canon_root,
+            GlobLimits {
+                max_matches: 100,
+                max_dirs: 2,
+                max_depth: 10,
+            },
+        );
+        assert_eq!(
+            dir_capped.len(),
+            2,
+            "max_dirs=2 caps visited dirs: {dir_capped:?}"
+        );
+
+        // Match cap: max_matches = 2 stops at 2 files in `many/`.
+        let many_canon = std::fs::canonicalize(&many).unwrap();
+        let match_capped = expand_confined_glob_with_limits(
+            &many_canon,
+            &["*.parquet".to_string()],
+            &canon_root,
+            GlobLimits {
+                max_matches: 2,
+                max_dirs: 100,
+                max_depth: 10,
+            },
+        );
+        assert_eq!(
+            match_capped.len(),
+            2,
+            "max_matches=2 caps returned files: {match_capped:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_base_replaced_with_outside_symlink_is_not_traversed() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("glob-base-symlink");
+        let proto = root.join("proto");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&proto).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.parquet"), b"secret").unwrap();
+
+        // Extract and cache the glob spec BEFORE `proto/later` exists.
+        let mut expanded_sql = BTreeMap::new();
+        expanded_sql.insert(
+            "s".to_string(),
+            "CREATE TABLE t AS WITH c AS (SELECT * FROM read_parquet('later/*.parquet')) SELECT * FROM c;"
+                .to_string(),
+        );
+        let (canon_root, specs) = extract_local_reader_specs(&expanded_sql, Some(&proto));
+        assert_eq!(specs.len(), 1);
+
+        // Now create `proto/later` as a symlink pointing outside `proto`.
+        symlink(&outside, proto.join("later")).unwrap();
+
+        let stamps = stamp_reader_specs(canon_root.as_deref(), &specs);
+        assert!(
+            stamps.values().all(Option::is_none),
+            "symlinked glob base outside protocol_dir must not yield outside stamps: {stamps:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -767,27 +929,37 @@ mod tests {
         let build = proto.join("build");
         std::fs::create_dir_all(&build).unwrap();
         let items = build.join("items.parquet");
+        let abs_item = build.join("abs_item.parquet");
         let part1 = build.join("part_1.parquet");
         std::fs::write(&items, b"one").unwrap();
+        std::fs::write(&abs_item, b"abs").unwrap();
         std::fs::write(&part1, b"p1").unwrap();
 
+        let abs_escaped = abs_item.to_string_lossy().replace('\'', "''");
         let mut expanded_sql = BTreeMap::new();
         expanded_sql.insert(
             "s".to_string(),
-            "CREATE TABLE t AS \
-             WITH a AS (SELECT * FROM read_parquet('build/items.parquet')), \
-                  b AS (SELECT * FROM read_parquet('build/part_*.parquet')) \
-             SELECT * FROM a;"
-                .to_string(),
+            format!(
+                "CREATE TABLE t AS \
+                 WITH a AS (SELECT * FROM read_parquet('build/items.parquet')), \
+                      b AS (SELECT * FROM read_parquet('{abs_escaped}')), \
+                      c AS (SELECT * FROM read_parquet('build/part_*.parquet')) \
+                 SELECT * FROM a;"
+            ),
         );
 
         let (canon_root, specs) = extract_local_reader_specs(&expanded_sql, Some(&proto));
         let stamps_before = stamp_reader_specs(canon_root.as_deref(), &specs);
         let canon_items = std::fs::canonicalize(&items).unwrap();
+        let canon_abs = std::fs::canonicalize(&abs_item).unwrap();
         let canon_part1 = std::fs::canonicalize(&part1).unwrap();
         assert!(
             stamps_before.get(&canon_items).and_then(|s| *s).is_some(),
-            "literal path inside bracketed dir must stamp: {stamps_before:?}"
+            "relative literal path inside bracketed dir must stamp: {stamps_before:?}"
+        );
+        assert!(
+            stamps_before.get(&canon_abs).and_then(|s| *s).is_some(),
+            "absolute literal path inside bracketed dir must stamp: {stamps_before:?}"
         );
         assert!(
             stamps_before.get(&canon_part1).and_then(|s| *s).is_some(),
