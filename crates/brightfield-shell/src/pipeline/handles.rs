@@ -510,15 +510,17 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
 }
 
 /// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
-/// batches and channel maps they were drawn with, the plot's scales, and the
-/// tables the Protocol's model says take their shapes through a key.
+/// batches and channel maps they were drawn with, the plot's scales, the spec,
+/// and the live session (when one is present) holding the tables the Protocol's
+/// model says take their shapes through a key.
 pub(super) fn shape_layer(
     drawn: &[usize],
     marks: &[&brightfield_spec::ast::Mark],
     batches: &[Option<RecordBatch>],
     maps: &[ChannelMap],
     scales: &ScaleSet,
-    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    spec: &brightfield_spec::Spec,
+    session: Option<&brightfield_engine::Session>,
 ) -> Option<ShapeLayer> {
     let geo: Vec<usize> = drawn
         .iter()
@@ -534,9 +536,12 @@ pub(super) fn shape_layer(
     let batch = batches.get(mark)?.as_ref()?;
     let map = &maps[mark];
     let table = match &marks[mark].data {
-        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        Some(MarkData::From { source, .. }) => {
+            Some(super::resolved_table(source, spec, session).to_string())
+        }
         _ => None,
     };
+    let keys = session.map(brightfield_engine::Session::geometry_keys);
     let key = table.as_ref().and_then(|t| keys?.get(t)).cloned();
     let rows = batch.num_rows();
     let keys = key

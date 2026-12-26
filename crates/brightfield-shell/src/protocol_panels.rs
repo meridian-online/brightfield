@@ -676,17 +676,21 @@ pub(crate) fn load_in(
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
 
     let mut tiles = Vec::new();
-    for (file, mut findings) in checked
+    for (file, findings) in checked
         .into_iter()
         .filter(|(file, _)| file.starts_with(PANELS_DIR))
     {
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
-        findings.retain(|finding| !is_css_variable_colour(finding));
         let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
-        let title = serde_yaml::from_str::<Value>(&source)
-            .ok()
+        let parsed_yaml = serde_yaml::from_str::<Value>(&source).ok();
+        let findings = resolve_param_table_findings(findings, parsed_yaml.as_ref(), |table| {
+            let lowered = table.to_lowercase();
+            tables.path().join(parquet_name(&lowered)).is_file() || skipped.contains_key(&lowered)
+        });
+        let title = parsed_yaml
+            .as_ref()
             .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
         let (outcome, notes) = if findings.is_empty() {
             split(compose_tile(
@@ -1020,7 +1024,7 @@ pub(crate) fn chart_tables(
     let tables = protocol_tables(&resolved.text);
 
     let _db_read = DbReadGuard::enter(dir);
-    let mut problems = chart_problems(dir, db, &rel_path, rel_str, |_| true);
+    let mut problems = chart_problems(dir, db, &rel_path, rel_str, &resolved.text, |_| true);
     if rel_path.starts_with(DASHBOARDS_DIR) {
         let named: BTreeSet<String> = crate::dashboard_file::chart_names(&raw)
             .into_iter()
@@ -1033,9 +1037,12 @@ pub(crate) fn chart_tables(
                 db,
                 Path::new(&chart),
                 &chart,
+                &resolved.text,
                 |finding| match finding {
-                    ChartFinding::MissingTable { from }
-                    | ChartFinding::MissingColumn { from, .. } => tables.contains(from),
+                    ChartFinding::MissingTable { from } => {
+                        brightfield_spec::ast::table_param(from).is_some() || tables.contains(from)
+                    }
+                    ChartFinding::MissingColumn { from, .. } => tables.contains(from),
                     _ => false,
                 },
             ));
@@ -1056,24 +1063,51 @@ fn chart_problems(
     db: &Path,
     rel_path: &Path,
     rel_str: &str,
+    panel_source: &str,
     counts: impl Fn(&ChartFinding) -> bool,
 ) -> Vec<String> {
-    match arc::spec::check_chart(dir, rel_path) {
-        Ok(findings) => findings
-            .iter()
-            .filter(|finding| !is_css_variable_colour(finding) && counts(finding))
-            .map(|finding| {
-                format!(
-                    "{rel_str}: {}",
-                    PanelProblem::from_finding(finding).message()
-                )
-            })
-            .collect(),
-        Err(e) => vec![format!(
+    let findings = match arc::spec::check_chart(dir, rel_path) {
+        Ok(findings) => findings,
+        Err(e) => {
+            return vec![format!(
+                "{rel_str}: {}",
+                check_problem(dir, db, &e.to_string()).message()
+            )];
+        }
+    };
+    let parsed = serde_yaml::from_str::<Value>(panel_source).ok();
+    let needs_db_lookup = parsed.as_ref().is_some_and(|panel| {
+        let inline = inline_tables(panel);
+        findings.iter().any(|finding| match finding {
+            ChartFinding::MissingTable { from } => brightfield_spec::ast::table_param(from)
+                .is_some_and(|param| {
+                    param_table_values(panel, param)
+                        .into_iter()
+                        .any(|t| !inline.contains(t.as_str()) && t.matches('.').count() < 2)
+                }),
+            _ => false,
+        })
+    });
+    let present = if needs_db_lookup {
+        match database_table_names(db) {
+            Ok(present) => present,
+            Err(problem) => return vec![format!("{rel_str}: {}", problem.message())],
+        }
+    } else {
+        Vec::new()
+    };
+    resolve_param_table_findings(findings, parsed.as_ref(), |table| {
+        find_table(&present, table).is_some()
+    })
+    .into_iter()
+    .filter(|finding| counts(finding))
+    .map(|finding| {
+        format!(
             "{rel_str}: {}",
-            check_problem(dir, db, &e.to_string()).message()
-        )],
-    }
+            PanelProblem::from_finding(&finding).message()
+        )
+    })
+    .collect()
 }
 
 /// Load and compose the specific report chart, dashboard, or panel paths (`charts/*.yaml`,
@@ -1168,6 +1202,7 @@ pub fn load_report_charts(
                     db_path,
                     &item.rel_path,
                     &item.rel_str,
+                    &item.source,
                     |_| true,
                 ));
             }
@@ -1680,17 +1715,148 @@ fn inline_tables(panel: &Value) -> BTreeSet<&str> {
         .unwrap_or_default()
 }
 
+/// Filter `arc::spec::check_charts` / `check_chart` findings for CSS variable
+/// colours and marks whose `from:` names a parameter (`data: { from: $param }`).
+///
+/// `arc`'s chart check reads `$param` as a literal table name and reports it
+/// missing. When `panel` binds that parameter (in `params:` or via an input
+/// widget targeting `$param`) to one or more tables, replace the `$param`
+/// finding with a `MissingTable` for each resolved non-inline table not present
+/// in the Protocol's database (`exists_in_db`), leaving inline tables and
+/// present database tables clean. When `panel` binds the parameter to no table,
+/// keep the `$param` finding as written.
+fn resolve_param_table_findings(
+    findings: Vec<ChartFinding>,
+    panel: Option<&Value>,
+    exists_in_db: impl Fn(&str) -> bool,
+) -> Vec<ChartFinding> {
+    let inline = panel.map(inline_tables).unwrap_or_default();
+    let mut out = Vec::with_capacity(findings.len());
+    for finding in findings {
+        if is_css_variable_colour(&finding) {
+            continue;
+        }
+        if let (Some(panel), ChartFinding::MissingTable { from }) = (panel, &finding) {
+            if let Some(param) = brightfield_spec::ast::table_param(from) {
+                let candidates = param_table_values(panel, param);
+                if !candidates.is_empty() {
+                    for table in candidates {
+                        if !inline.contains(table.as_str())
+                            && table.matches('.').count() < 2
+                            && !exists_in_db(&table)
+                        {
+                            let replacement = ChartFinding::MissingTable { from: table };
+                            if !out.contains(&replacement) {
+                                out.push(replacement);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        if !out.contains(&finding) {
+            out.push(finding);
+        }
+    }
+    out
+}
+
+/// The parameter name an input widget's `as:` targets (`$name` or
+/// `{ param: name }`).
+fn input_target_param(input: &Value) -> Option<&str> {
+    match input.get("as")? {
+        Value::String(s) => brightfield_spec::ast::table_param(s),
+        Value::Mapping(m) if m.len() == 1 => m.get("param").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// Every input widget in `node` that writes a plain value (no `select:`): at
+/// the root or inside `hconcat`, `vconcat`, or `plot`.
+fn collect_inputs<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
+    if node.get("input").is_some() && node.get("select").is_none() {
+        into.push(node);
+    }
+    for key in ["hconcat", "vconcat", "plot"] {
+        for child in node
+            .get(key)
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            collect_inputs(child, into);
+        }
+    }
+}
+
+/// Every plain table name `param` resolves to in `panel`: the string declared
+/// under `params:`, plus every string `value` or `options` entry of an input
+/// widget whose `as:` targets `$param`.
+fn param_table_values(panel: &Value, param: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut push_name = |name: &str| {
+        if !name.is_empty() && brightfield_spec::ast::table_param(name).is_none() {
+            out.insert(name.to_string());
+        }
+    };
+    if let Some(name) = panel
+        .get("params")
+        .and_then(Value::as_mapping)
+        .and_then(|m| m.get(param))
+        .and_then(Value::as_str)
+    {
+        push_name(name);
+    }
+    let mut inputs = Vec::new();
+    collect_inputs(panel, &mut inputs);
+    for input in inputs {
+        if input_target_param(input) != Some(param) {
+            continue;
+        }
+        if let Some(value) = input.get("value").and_then(Value::as_str) {
+            push_name(value);
+        }
+        if let Some(options) = input.get("options").and_then(Value::as_sequence) {
+            for option in options {
+                let value = option
+                    .as_str()
+                    .or_else(|| option.as_mapping()?.get("value")?.as_str());
+                if let Some(name) = value {
+                    push_name(name);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The tables `panel`'s marks read that its own `data:` does not define.
+///
+/// A mark written `data: { from: $param }` resolves to the table `params:`
+/// names for `param` and every table an input widget targeting `$param` can
+/// switch to, leaving `$param` itself out so no `$param` entry is added to
+/// `data:`.
 fn marked_tables(panel: &Value) -> BTreeSet<String> {
     let inline = inline_tables(panel);
     let mut marks = Vec::new();
     collect_marks(panel, &mut marks);
-    marks
+    let mut tables = BTreeSet::new();
+    for from in marks
         .into_iter()
         .filter_map(|mark| mark.get("data")?.get("from")?.as_str())
-        .filter(|from| !inline.contains(from) && from.matches('.').count() < 2)
-        .map(str::to_string)
-        .collect()
+    {
+        if let Some(param) = brightfield_spec::ast::table_param(from) {
+            for name in param_table_values(panel, param) {
+                if !inline.contains(name.as_str()) && name.matches('.').count() < 2 {
+                    tables.insert(name);
+                }
+            }
+        } else if !inline.contains(from) && from.matches('.').count() < 2 {
+            tables.insert(from.to_string());
+        }
+    }
+    tables
 }
 
 /// The tables a query among `panel`'s `data:` entries reads by name
@@ -2168,6 +2334,61 @@ fn snapshot_tables_cancellable(
     Ok(skipped)
 }
 
+/// Match `name` against `(table_schema, table_name)` pairs from
+/// `information_schema.tables` as `arc`'s chart check resolves it, ignoring
+/// case: `schema.table` exactly, and a bare name as `main.name`, else the first
+/// schema holding it.
+fn find_table<'a>(present: &'a [(String, String)], name: &str) -> Option<&'a (String, String)> {
+    let lowered = name.to_lowercase();
+    match lowered.split_once('.') {
+        Some((schema, table)) => present
+            .iter()
+            .find(|(s, t)| s.to_lowercase() == schema && t.to_lowercase() == table),
+        None => present
+            .iter()
+            .find(|(s, t)| s == "main" && t.to_lowercase() == lowered)
+            .or_else(|| present.iter().find(|(_, t)| t.to_lowercase() == lowered)),
+    }
+}
+
+/// Every `(table_schema, table_name)` in the database at `db`, read through an
+/// in-memory attach/detach so the file is never held open.
+fn database_table_names(db: &Path) -> Result<Vec<(String, String)>, OpenProblem> {
+    let failed = |what: &str, e: duckdb::Error| {
+        OpenProblem::Arc(format!(
+            "Could not read the Protocol's database {}: {what}: {e}",
+            db.display()
+        ))
+    };
+    let conn =
+        duckdb::Connection::open_in_memory().map_err(|e| failed("an in-memory database", e))?;
+    conn.execute_batch(&format!(
+        "ATTACH {} AS {} (READ_ONLY)",
+        sql_string(&db.to_string_lossy()),
+        quote(ATTACHED)
+    ))
+    .map_err(|e| database_problem(db, &e.to_string()))?;
+    let present = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT table_schema, table_name FROM information_schema.tables \
+                 WHERE table_catalog = ? ORDER BY table_schema, table_name",
+            )
+            .map_err(|e| failed("listing its tables", e))?;
+        let rows = stmt
+            .query_map([ATTACHED], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| failed("listing its tables", e))?;
+        rows.collect::<Result<Vec<(String, String)>, _>>()
+            .map_err(|e| failed("listing its tables", e))
+    };
+    let detached = conn
+        .execute_batch(&format!("DETACH {}", quote(ATTACHED)))
+        .map_err(|e| failed("detaching it", e));
+    let present = present?;
+    detached?;
+    Ok(present)
+}
+
 /// Copy each wanted table the attached database holds into the in-memory one,
 /// once per name in lower case, and answer the lower-cased names copied, and
 /// those whose copy failed with what stopped it.
@@ -2199,16 +2420,7 @@ fn copy_attached(
         if copied.contains(&lowered) || skipped.contains_key(&lowered) {
             continue;
         }
-        let found = match lowered.split_once('.') {
-            Some((schema, table)) => present
-                .iter()
-                .find(|(s, t)| s.to_lowercase() == schema && t.to_lowercase() == table),
-            None => present
-                .iter()
-                .find(|(s, t)| s == "main" && t.to_lowercase() == lowered)
-                .or_else(|| present.iter().find(|(_, t)| t.to_lowercase() == lowered)),
-        };
-        let Some((schema, table)) = found else {
+        let Some((schema, table)) = find_table(&present, &lowered) else {
             continue;
         };
         let qualified = format!("{}.{}.{}", quote(ATTACHED), quote(schema), quote(table));
@@ -2369,6 +2581,103 @@ mod query_table_tests {
         let text = "data:\n  prices_derived: 'SELECT *, 1 AS x FROM \"prices\"'\n\
                     plot:\n  - mark: dot\n    data: { from: prices_derived }\n";
         assert_eq!(protocol_tables(text), ["prices"]);
+    }
+
+    #[test]
+    fn a_mark_reading_its_table_through_a_param_resolves_declared_and_input_tables() {
+        let declared = "\
+params:
+  data: orders
+plot:
+  - mark: dot
+    data: { from: $data }
+    x: a
+    y: b
+";
+        assert_eq!(protocol_tables(declared), ["orders"]);
+
+        let switched = "\
+params:
+  data: orders
+vconcat:
+  - input: menu
+    as: $data
+    options:
+      - { value: orders, label: Orders }
+      - { value: returns, label: Returns }
+      - { value: null, label: None }
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(switched), ["orders", "returns"]);
+
+        let plain_options = "\
+vconcat:
+  - input: menu
+    as: { param: data }
+    value: alpha
+    options: [alpha, beta]
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(plain_options), ["alpha", "beta"]);
+
+        // An inline table named by the param stays inline; only database tables are listed.
+        let mixed = "\
+data:
+  inline_t:
+    - { a: 1, b: 2 }
+params:
+  data: inline_t
+vconcat:
+  - input: menu
+    as: $data
+    options: [inline_t, db_t]
+  - plot:
+      - mark: dot
+        data: { from: $data }
+        x: a
+        y: b
+";
+        assert_eq!(protocol_tables(mixed), ["db_t"]);
+
+        // An unbound `$data` never injects a literal `$data` table.
+        let unbound = "\
+plot:
+  - mark: dot
+    data: { from: $data }
+    x: a
+    y: b
+";
+        assert!(protocol_tables(unbound).is_empty());
+
+        // `with_protocol_tables` injects every resolved table (never `$data`), and
+        // `strip_protocol_tables` takes them back out.
+        let tables_dir = std::path::Path::new("/somewhere/tables");
+        let injected = super::with_protocol_tables(switched, tables_dir).expect("YAML");
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&injected).expect("YAML");
+        let data = parsed["data"].as_mapping().expect("data mapping");
+        assert!(
+            data.get("$data").is_none(),
+            "never inject $data: {injected}"
+        );
+        assert_eq!(
+            data["orders"]["file"].as_str(),
+            Some(tables_dir.join("orders.parquet").to_str().unwrap())
+        );
+        assert_eq!(
+            data["returns"]["file"].as_str(),
+            Some(tables_dir.join("returns.parquet").to_str().unwrap())
+        );
+        let stripped = super::strip_protocol_tables(&injected, &protocol_tables(switched));
+        let stripped_val: serde_yaml::Value = serde_yaml::from_str(&stripped).expect("YAML");
+        assert!(stripped_val.get("data").is_none(), "{stripped}");
     }
 }
 
