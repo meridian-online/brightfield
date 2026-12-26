@@ -2100,8 +2100,8 @@ fn quantile_and_log_redraw_the_chart_and_its_legend_and_are_kept() {
     assert_eq!(reopened.row(SCALE_ROW).value, "linear");
 }
 
-/// **In the window, each chart offers only the colour scales its marks draw**:
-/// a cell hero stays on `linear` (and keeps its scheme sequential when a file
+/// **In the window, each chart offers the colour scales its marks draw.** A
+/// cell hero stays on `linear` (and keeps its scheme sequential when a file
 /// sets an ignored `diverging`), a hexbin hero over grey ghost dots steps
 /// straight from `linear` to `steps` and redraws as `Scale::Quantized`, and a
 /// choropleth steps from `linear` to `quantile` and `log` and redraws both.

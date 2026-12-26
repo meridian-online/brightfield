@@ -347,8 +347,8 @@ const DOMAIN_QUANTILE_SAYS: &str = "Which rows the quantiles are cut from. Auto 
     the rows drawn, so a sweep elsewhere re-cuts them; fixed holds the first draw's.";
 
 /// The values colour's scale row steps through, in the order `l` steps them.
-/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] keeps only the
-/// scales this chart's marks draw.
+/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] keeps the
+/// scales this chart's marks draw (`colour_scales_are_offered_only_where_a_mark_draws_them`).
 pub const COLOUR_SCALE_STEPS: [&str; 5] = ["linear", "diverging", "steps", "quantile", "log"];
 
 /// The subset of [`COLOUR_SCALE_STEPS`] a chart's marks draw, in order.
