@@ -84,6 +84,25 @@ impl FormatKind {
             Self::Date => prefer.date_format.as_deref(),
         }
     }
+
+    /// Whether `specifier` parses as a format of this kind under the spec's own reader: a number
+    /// format whose type letter is one d3-format names, or a date format carrying at least one
+    /// directive.
+    #[must_use]
+    pub fn accepts(self, specifier: &str) -> bool {
+        use brightfield_spec::ast::SpecValue;
+        use brightfield_spec::layout::{read_tick_format, AxisFormat, TickFormatReading};
+        match (
+            self,
+            read_tick_format(&SpecValue::String(specifier.to_string())),
+        ) {
+            (Self::Number, TickFormatReading::Format(AxisFormat::Number(format))) => {
+                format.names_its_type()
+            }
+            (Self::Date, TickFormatReading::Format(AxisFormat::Date(_))) => true,
+            _ => false,
+        }
+    }
 }
 
 /// One row of the section's format drop-down.
@@ -354,5 +373,31 @@ mod tests {
             Some(("amount".into(), FormatKind::Number, Some(",".into())))
         );
         assert_eq!(handle.take_chosen(), None, "a choice is taken once");
+    }
+
+    #[test]
+    fn format_kind_accepts_only_valid_specifiers_of_its_kind() {
+        for valid in [",", ",f", ",.2f", "~s", "%", "$,f", "$,.2f", "d"] {
+            assert!(
+                FormatKind::Number.accepts(valid),
+                "{valid} is a number format"
+            );
+            assert!(
+                !FormatKind::Date.accepts(valid),
+                "{valid} is not a date format"
+            );
+        }
+        assert!(
+            !FormatKind::Number.accepts(".2q"),
+            "unknown type letters are rejected"
+        );
+        assert!(!FormatKind::Number.accepts("~~"));
+        for valid in ["%Y-%m-%d", "%d %b %Y", "%b %Y", "%Y"] {
+            assert!(FormatKind::Date.accepts(valid), "{valid} is a date format");
+            assert!(
+                !FormatKind::Number.accepts(valid),
+                "{valid} is not a number format"
+            );
+        }
     }
 }

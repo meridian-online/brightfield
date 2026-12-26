@@ -278,10 +278,14 @@ struct ChartView {
     /// The format drop-down the inspector's Column section draws for the selected column
     /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
     inspector_format: crate::column_format::FormatHandle,
-    /// What the record of the file the dashboard reads prefers for a column, read once for the
-    /// file and column selected and kept until another is, or until a format is chosen: the
-    /// format drop-down is declared every frame, and the record is a file.
-    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
+    /// Every column preference recorded for the file the dashboard or chart reads, read once per
+    /// file and kept until another file is opened or a preference is written: both the inspector's
+    /// format drop-down and the chart shelf's axis format offer read it without hitting disk on
+    /// every frame. `None` inside the tuple means the file has no lasting column record.
+    format_record: Option<(
+        PathBuf,
+        Option<std::collections::BTreeMap<String, crate::column_record::Prefer>>,
+    )>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,

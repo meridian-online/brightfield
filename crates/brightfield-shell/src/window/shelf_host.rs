@@ -223,7 +223,7 @@ pub(super) fn carve_shelf_band(
         .and_then(|l| l.table.as_deref())
         .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
         .map_or(table, Vec::as_slice);
-    let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles)
+    let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles, None)
         .unwrap_or_default();
     charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
     band.set_settings(settings);
@@ -339,6 +339,7 @@ fn hero_axis_settings(
     layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
+    preferences: Option<&std::collections::BTreeMap<String, crate::column_record::Prefer>>,
 ) -> Option<ChannelSettings> {
     page_axis_settings(
         doc,
@@ -347,6 +348,7 @@ fn hero_axis_settings(
         layer,
         channels,
         table,
+        preferences,
     )
 }
 
@@ -358,6 +360,7 @@ fn page_axis_settings(
     layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
+    preferences: Option<&std::collections::BTreeMap<String, crate::column_record::Prefer>>,
 ) -> Option<ChannelSettings> {
     let hero = composed.plots.get(HERO_PLOT)?;
     let (spec, plot_path) = match doc.pending_axis_row_spec(HERO_PLOT) {
@@ -376,6 +379,22 @@ fn page_axis_settings(
     // The format the rule gives each axis's column from its type, which a format row
     // holding exactly it reads as auto.
     let (x, y) = doc.rule_formats(HERO_PLOT, plot, channels);
+    let (x_col, y_col) = doc.rule_columns(HERO_PLOT, plot, channels);
+    let facts = doc.column_facts();
+    let x_prefer = x_col.as_deref().and_then(|col| {
+        let prefs = preferences?;
+        let col_facts = facts.get(col)?;
+        let kind = crate::column_format::FormatKind::of_storage(&col_facts.storage)?;
+        let current_prefer = prefs.get(col).and_then(|p| kind.of(p));
+        Some((col, kind, current_prefer))
+    });
+    let y_prefer = y_col.as_deref().and_then(|col| {
+        let prefs = preferences?;
+        let col_facts = facts.get(col)?;
+        let kind = crate::column_format::FormatKind::of_storage(&col_facts.storage)?;
+        let current_prefer = prefs.get(col).and_then(|p| kind.of(p));
+        Some((col, kind, current_prefer))
+    });
     Some(
         ChannelSettings::of_plot_profiled(
             spec,
@@ -389,6 +408,7 @@ fn page_axis_settings(
         .with_mark_layer(plot, layer, &hero.scales)
         .with_columns_counted(plot, layer, table)
         .with_rule_formats(x.as_deref(), y.as_deref())
+        .with_preference_offers(x_prefer, y_prefer)
         .with_rows_past(hero.rows_past),
     )
 }
@@ -577,7 +597,9 @@ impl MeridianApp {
     /// table's profiles when the active layer reads the held table (or has no
     /// named `from:` table), and the cached/lazily-profiled table profiles when
     /// the active layer reads another table.
-    fn active_layer_profiles(&mut self) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
+    pub(super) fn active_layer_profiles(
+        &mut self,
+    ) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
         let layers = hero_shelf_layers(&self.charts.doc);
         let active = self
             .charts
@@ -629,7 +651,8 @@ impl MeridianApp {
         if !list_open {
             return;
         }
-        let (table_profiles, _) = self.active_layer_profiles();
+        let (table_profiles, is_held) = self.active_layer_profiles();
+        let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
         let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
@@ -640,6 +663,7 @@ impl MeridianApp {
             layer,
             &channels,
             &table_profiles,
+            prefs.as_ref(),
         );
         let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
         self.protocol
@@ -670,8 +694,15 @@ impl MeridianApp {
         if self.protocol.doc.model.column_list().is_none() {
             return;
         }
-        let (table_profiles, _) = self.active_layer_profiles();
-        let settings = hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
+        let (table_profiles, is_held) = self.active_layer_profiles();
+        let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
+        let settings = hero_axis_settings(
+            &self.charts.doc,
+            layer,
+            &channels,
+            &table_profiles,
+            prefs.as_ref(),
+        );
         let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
         if let Some(settings) = settings {
             self.protocol.doc.model.set_column_list_settings(settings);
@@ -788,7 +819,7 @@ impl MeridianApp {
         while at < events.len() {
             if self.protocol.doc.model.column_list().is_some() {
                 let reports = self.protocol.doc.model.feed_column_list(&events[at..]);
-                self.shelf_apply(reports);
+                self.shelf_apply(ctx, reports);
                 fed = true;
                 break;
             }
@@ -828,7 +859,7 @@ impl MeridianApp {
         if !fed && self.protocol.doc.model.column_list().is_some() {
             let reports = self.protocol.doc.model.feed_column_list(&[]);
             if !reports.is_empty() {
-                self.shelf_apply(reports);
+                self.shelf_apply(ctx, reports);
                 ctx.request_repaint();
             }
         }
@@ -961,8 +992,14 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
-                    let settings =
-                        hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
+                    let prefs = is_held.then(|| self.cached_column_preferences()).flatten();
+                    let settings = hero_axis_settings(
+                        &self.charts.doc,
+                        layer,
+                        &channels,
+                        &table_profiles,
+                        prefs.as_ref(),
+                    );
                     let marks =
                         hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
                     if let Some(settings) = settings {
@@ -1004,7 +1041,7 @@ impl MeridianApp {
     ///   ([`ChartDoc::preview_axis_row`]), and of the previews in one batch the
     ///   last is the one drawn; the field emptied, refused or dropped by `Esc`
     ///   backs the preview out, and `Enter` keeps the value as a step is kept.
-    fn shelf_apply(&mut self, reports: Vec<ListReport>) {
+    fn shelf_apply(&mut self, ctx: &egui::Context, reports: Vec<ListReport>) {
         if self.charts.shelf.band.is_none() {
             return;
         }
@@ -1027,6 +1064,9 @@ impl MeridianApp {
         // The last typed-row preview of the batch: `Some(None)` takes the preview
         // back, `None` leaves the page as it is.
         let mut previewed: Option<Option<RowEdit>> = None;
+        // An accepted offer beneath the format row to keep the axis format as
+        // the column's recorded preference.
+        let mut prefer_format: Option<crate::shelf::FormatPreferenceOffer> = None;
         for report in reports {
             match report {
                 ListReport::Moved(column) => {
@@ -1102,6 +1142,11 @@ impl MeridianApp {
                     moved = None;
                     previewed = Some(None);
                 }
+                ListReport::PreferFormat(offer) => {
+                    moved = None;
+                    previewed = None;
+                    prefer_format = Some(offer);
+                }
             }
         }
         match previewed {
@@ -1133,6 +1178,9 @@ impl MeridianApp {
         }
         if rewrote {
             self.rebind_shelf();
+        }
+        if let Some(offer) = prefer_format {
+            self.keep_axis_format_preference(ctx, offer);
         }
         if close {
             self.protocol.doc.model.close_column_list();

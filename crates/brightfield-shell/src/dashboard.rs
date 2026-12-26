@@ -1296,6 +1296,24 @@ fn vendored_displays() -> &'static FinetypeDisplays {
     DISPLAYS.get_or_init(FinetypeDisplays::vendored)
 }
 
+/// Recompute how `profile` is shown from its FineType `label` (when known, falling back to
+/// `profile.semantic`), its updated column `record`, and whether its label's cast ran on it.
+#[must_use]
+pub(crate) fn representation_with_record(
+    profile: &ColumnProfile,
+    label: Option<&str>,
+    record: &FieldRecord,
+    cast: bool,
+) -> Representation {
+    let label = label.or_else(|| trusted_label(&profile.semantic));
+    representation_of(
+        profile,
+        label.and_then(|l| vendored_displays().get(l)),
+        Some(record),
+        cast,
+    )
+}
+
 /// FineType's transforms, read once.
 fn vendored_transforms() -> &'static FinetypeTransforms {
     static TRANSFORMS: OnceLock<FinetypeTransforms> = OnceLock::new();

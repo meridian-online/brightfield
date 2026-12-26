@@ -2591,6 +2591,23 @@ impl ChartDoc {
             .unwrap_or_else(|| crate::shelf::AUTO.to_string())
     }
 
+    /// The column each of `node`'s axes draws for, for the page's plot number `plot`: the held
+    /// column, or, on an axis drawn from an expression, the tile column when the expression names
+    /// that column and no other.
+    pub(crate) fn rule_columns(
+        &self,
+        plot: usize,
+        node: &brightfield_spec::ast::PlotNode,
+        channels: &ShelfChannels,
+    ) -> (Option<String>, Option<String>) {
+        (
+            self.rule_column(plot, node, &channels.x, "x")
+                .map(str::to_owned),
+            self.rule_column(plot, node, &channels.y, "y")
+                .map(str::to_owned),
+        )
+    }
+
     /// The format the rule gives each of `node`'s axes from its column's type, for the
     /// page's plot number `plot`: the held column's own, or, on an axis drawn from an
     /// expression, the tile column's when the expression names that column and no other.

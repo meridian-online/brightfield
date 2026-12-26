@@ -497,6 +497,20 @@ impl ProtocolModel {
         &self.tiles
     }
 
+    /// Update the display representation of `column` across the held table's columns and tiles
+    /// after its preference changed in the source record.
+    pub fn set_column_representation(
+        &mut self,
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        for facts in self.columns.iter_mut().chain(self.tiles.iter_mut()) {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
+    }
+
     /// The spec Save would write, when this Protocol came from a data file.
     ///
     /// It survives the write: saving does not clear it, so saving twice writes

@@ -672,13 +672,11 @@ impl MeridianApp {
     }
 
     /// The file whose record a column's format is kept in: the file the dashboard reads, where its
-    /// record lasts. `None` while the model pane is behind the grid (its rows are the model's
-    /// table, not that file), while the dashboard reads a table held from a Protocol Brightfield
-    /// did not make or the table a later step makes (a temporary or derived copy, which no lasting
-    /// record is kept for), while a saved chart is open that opening the file again would not
-    /// read back (any but an own-files Protocol's page of its table), or while no file is open. Both the drop-down and the choice it makes ask this, so a choice is
-    /// never taken where no drop-down is offered.
-    fn format_file(&self) -> Option<PathBuf> {
+    /// The file whose column record (`datapackage.json`) holds the held table's columns, where a
+    /// lasting record is kept: the file the dashboard or chart reads, excluding the model pane's
+    /// own grid, a temporary run-table copy, a table held from a Protocol Brightfield did not
+    /// make, or a table a later step makes.
+    pub(super) fn column_record_file(&self) -> Option<PathBuf> {
         let model = &self.protocol.doc.model;
         // The canvas on a table a later step makes, as the inspector reads it
         // (`Self::inspected_table`): its rows are not the file's.
@@ -688,6 +686,56 @@ impl MeridianApp {
             .canvas_holds
             .node()
             .is_some_and(|node| model.table() != Some(node));
+        if self.model_behind_grid()
+            || self.run_table_copy.is_some()
+            || self.holds_a_moved_node()
+            || on_a_later_table
+        {
+            return None;
+        }
+        model
+            .source()
+            .map(|source| source.data.clone())
+            .or_else(|| self.data_file_to_reload())
+    }
+
+    /// Cached column preferences for `file`, read from its record once per file until invalidated
+    /// by a document swap or preference write. `None` when `file` has no lasting column record.
+    fn cached_preferences_for(
+        &mut self,
+        file: &std::path::Path,
+    ) -> Option<std::collections::BTreeMap<String, crate::column_record::Prefer>> {
+        let fresh = self
+            .charts
+            .format_record
+            .as_ref()
+            .is_some_and(|(f, _)| f == file);
+        if !fresh {
+            let prefs = crate::data_file::preferences_of(file);
+            self.charts.format_record = Some((file.to_path_buf(), prefs));
+        }
+        self.charts
+            .format_record
+            .as_ref()
+            .and_then(|(_, prefs)| prefs.clone())
+    }
+
+    /// Cached column preferences for [`Self::column_record_file`], or `None` when no lasting
+    /// column record stands behind the held table.
+    pub(super) fn cached_column_preferences(
+        &mut self,
+    ) -> Option<std::collections::BTreeMap<String, crate::column_record::Prefer>> {
+        let file = self.column_record_file()?;
+        self.cached_preferences_for(&file)
+    }
+
+    /// The file whose record a column's format is kept in for the inspector drop-down:
+    /// [`Self::column_record_file`], additionally excluding a saved chart that opening the file
+    /// again would not read back (any but an own-files Protocol's page of its table). Both the
+    /// drop-down and the choice it makes ask this, so a choice is never taken where no drop-down
+    /// is offered.
+    fn format_file(&self) -> Option<PathBuf> {
+        let model = &self.protocol.doc.model;
         // A saved chart the reopen would not read back: showing a format opens the file again,
         // which reads only an own-files Protocol's page of its table (its `dashboards/` chart, or
         // the older `panels/` one), so any other saved chart would give way to another.
@@ -707,16 +755,10 @@ impl MeridianApp {
                         .iter()
                         .any(|page| absolute(page) == spec)
             });
-        let on_a_chart_not_read_back = on_a_saved_chart && !read_back;
-        if self.model_behind_grid()
-            || self.run_table_copy.is_some()
-            || self.holds_a_moved_node()
-            || on_a_later_table
-            || on_a_chart_not_read_back
-        {
+        if on_a_saved_chart && !read_back {
             return None;
         }
-        self.data_file_to_reload()
+        self.column_record_file()
     }
 
     /// Declare the format drop-down the inspector's Column section draws for the selected
@@ -726,19 +768,77 @@ impl MeridianApp {
         let offer = (|| {
             let file = self.format_file()?;
             let column = self.charts.doc.selected_column()?.clone();
-            let fresh = self
-                .charts
-                .format_record
-                .as_ref()
-                .is_some_and(|(f, c, _)| *f == file && *c == column.column);
-            if !fresh {
-                let prefer = crate::data_file::preference_of(&file, &column.column);
-                self.charts.format_record = Some((file, column.column.clone(), prefer));
-            }
-            let (_, _, prefer) = self.charts.format_record.as_ref()?;
-            crate::column_format::offer_for(&column, prefer)
+            let prefs = self.cached_preferences_for(&file)?;
+            let prefer = prefs.get(&column.column).cloned().unwrap_or_default();
+            crate::column_format::offer_for(&column, &prefer)
         })();
         self.charts.inspector_format.set(offer);
+    }
+
+    /// **Keep an axis's format specifier as its column's preference** when the explorer accepts
+    /// the offer beneath the chart shelf's `format` row.
+    ///
+    /// Writes `prefer` into the source record and refreshes the column's in-memory representation
+    /// across the grid, the Columns tab, the tooltip, the inspector drop-down and the shelf's
+    /// `format` row without reopening the file, so any unsaved chart edits stay intact.
+    pub(super) fn keep_axis_format_preference(
+        &mut self,
+        ctx: &egui::Context,
+        offer: crate::shelf::FormatPreferenceOffer,
+    ) {
+        ctx.request_repaint();
+        if self.fetching.is_some()
+            || self.opening.is_some()
+            || self.landed.is_some()
+            || self.closing
+            || self.close_after_runs
+        {
+            self.toasts
+                .push(Toast::new(Severity::Warning, FORMAT_NEEDS_A_SETTLED_WINDOW));
+            return;
+        }
+        let Some(file) = self.column_record_file() else {
+            return;
+        };
+        if !offer.kind.accepts(&offer.specifier) {
+            return;
+        }
+        let (profiles, is_held) = self.active_layer_profiles();
+        if !is_held {
+            return;
+        }
+        let Some(profile) = profiles.iter().find(|p| p.name == offer.column) else {
+            return;
+        };
+        let now = crate::data_file::preference_of(&file, &offer.column);
+        let prefer = offer.kind.put(&now, Some(offer.specifier.clone()));
+        self.charts.format_record = None;
+        let record = match crate::data_file::set_preference_record(&file, &offer.column, prefer) {
+            Ok(record) => record,
+            Err(e) => {
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("Could not save the format of {}: {e}", offer.column),
+                ));
+                return;
+            }
+        };
+        let existing_facts = self.charts.doc.column_facts().get(&offer.column).cloned();
+        let label = existing_facts.as_ref().and_then(|f| f.label.as_deref());
+        let rep = crate::dashboard::representation_with_record(profile, label, &record, false);
+        self.protocol
+            .doc
+            .model
+            .set_column_representation(&offer.column, rep.clone());
+        let columns = self.protocol.doc.model.columns();
+        self.charts
+            .doc
+            .update_column_representation(columns, &offer.column, rep);
+        self.rebind_shelf();
+        self.toasts.push(Toast::new(
+            Severity::Success,
+            format!("Kept {} as {}'s format", offer.specifier, offer.column),
+        ));
     }
 
     /// The format drop-down the inspector's Column section draws. A test hook.

@@ -1997,6 +1997,30 @@ impl ChartDoc {
         self.grid_rows_facts = None;
     }
 
+    /// Refresh the grid header band, filtered header band (if active), and tile columns after
+    /// `column`'s recorded display preference changed in place.
+    pub fn update_column_representation(
+        &mut self,
+        columns: &[ColumnFacts],
+        column: &str,
+        representation: crate::representation::Representation,
+    ) {
+        let prev_rows = self
+            .grid_rows_facts
+            .as_ref()
+            .map(|(cond, _, profiles)| (cond.clone(), std::sync::Arc::clone(profiles)));
+        self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.grid_rows_facts = prev_rows.map(|(cond, profiles)| {
+            let narrowed = std::rc::Rc::new(self.column_facts.narrowed(&profiles));
+            (cond, narrowed, profiles)
+        });
+        for facts in &mut self.tile_columns {
+            if facts.column == column {
+                facts.representation = representation.clone();
+            }
+        }
+    }
+
     /// **What the grid's header band describes**: [`Self::column_facts`]
     /// while the grid holds no condition, and those facts measured over the rows
     /// the grid's `where` keeps while one holds, once the window has read
