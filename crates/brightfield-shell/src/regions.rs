@@ -874,7 +874,7 @@ impl RegionsWorker {
         let (send, answer) = channel();
         let (stopped, wake) = (Arc::clone(&cancelled), self.wake.clone());
         self.runs.retain(|run| !run.thread.is_finished());
-        let thread = std::thread::spawn(move || {
+        let thread = crate::window::spawn_worker("map-regions", move || {
             let answer = job.run_unless(&stopped);
             if !stopped.load(Ordering::Relaxed) {
                 let _ = send.send(answer);

@@ -2495,6 +2495,7 @@ impl<'a> EngineRows<'a> {
         let (send, landed) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("grid-read-ahead".to_owned())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 let page = reader
                     .query(&sql)
