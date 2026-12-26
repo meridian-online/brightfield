@@ -508,6 +508,14 @@ fn stata_write_unrun_edit_stays_never_run_and_sequential_edits_preserve_stale_st
     win.settle();
     win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
     win.settle();
+    assert!(
+        win.app.making_operator().is_none(),
+        "third draft form must close after Enter"
+    );
+    assert!(
+        win.app.protocol_model().is_typed("export_orders_stata_3"),
+        "third draft step must be laid out on the Protocol model"
+    );
     assert_eq!(
         win.app
             .protocol_model()

@@ -1784,7 +1784,7 @@ impl ProtocolDoc {
     /// `tests/remove_step.rs`). When `inputs` belongs to a different folder
     /// (or has no folder), reset these to defaults as [`Self::open`]
     /// does.
-    pub fn open_for_reload(&mut self, inputs: ProtocolInputs, auto_expand_failures: bool) {
+    pub fn open_for_reload(&mut self, mut inputs: ProtocolInputs, auto_expand_failures: bool) {
         let old_dir = self.model.protocol_dir().map(std::path::Path::to_path_buf);
         let new_dir = inputs
             .manifest_dir
@@ -1825,30 +1825,29 @@ impl ProtocolDoc {
         } else {
             Vec::new()
         };
-        self.model = ProtocolModel::new(inputs, self.model.flow());
-        self.model.fit_graph = saved_fit;
-        if prev_run_id.is_some() && self.model.adopted_run_id() == prev_run_id.as_deref() {
+        if prev_run_id.is_some()
+            && inputs.run.as_ref().map(|r| r.run_id.as_str()) == prev_run_id.as_deref()
+        {
             // Carry forward in-memory edit markers that `mark_stale_edits` does
             // not re-derive from disk SQL (saved operator steps whose adopted
-            // record has no `sql_text`, and reloads that bypass
-            // `mark_stale_edits`). SQL steps on data-file Protocols stay
-            // governed by `mark_stale_edits` so reverting a SQL edit returns it
-            // to `Fresh`.
-            let recomputes_sql = self.model.source().is_some();
-            let carry: Vec<String> = prev_edited
-                .into_iter()
-                .filter(|step| {
-                    self.model.step_in_adopted_run(step)
-                        && (!recomputes_sql
-                            || self
-                                .model
-                                .steps
-                                .get(step)
-                                .is_some_and(|view| view.sql_text.is_none()))
-                })
-                .collect();
-            self.model.mark_steps_edited(&carry);
+            // record has no `sql_text`, and `through_arc` or non-data-file
+            // reloads that bypass `mark_stale_edits`). Applied before
+            // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
+            // sheet as well as the Spine and Inspector.
+            let recomputes_sql = inputs.source.as_ref().is_some_and(|s| !s.through_arc);
+            for step in prev_edited {
+                let recorded = inputs.steps.get(&step).is_some_and(|view| {
+                    run_state_recorded(Some(view.state), view.skip_reason_kind())
+                        != brightfield_workbench::RunState::NeverRun
+                        && (!recomputes_sql || view.sql_text.is_none())
+                });
+                if recorded {
+                    inputs.edits.mark_edited(step, &inputs.graph_full);
+                }
+            }
         }
+        self.model = ProtocolModel::new(inputs, self.model.flow());
+        self.model.fit_graph = saved_fit;
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
             // while inheriting fresh default open state for newly introduced
