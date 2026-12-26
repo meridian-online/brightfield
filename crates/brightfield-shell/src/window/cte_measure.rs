@@ -1153,11 +1153,18 @@ mod tests {
             .expect("initial manifest resolves db path");
         assert!(first.to_string_lossy().contains("alpha_proto"));
 
-        // Second lookup with unchanged `arcform.yaml` reuses the cached path.
+        // Replace the cached DB path with a sentinel while leaving `arcform.yaml`
+        // untouched; a second lookup must return the sentinel, proving the cache
+        // hit avoids re-parsing the manifest.
+        let sentinel = root.join("cached-sentinel.duckdb");
+        host.db_path
+            .as_mut()
+            .expect("db_path cache populated")
+            .db_path = Some(sentinel.clone());
         let cached = host
             .resolve_db_path(&root)
-            .expect("cached manifest resolves db path");
-        assert_eq!(cached, first);
+            .expect("cached manifest returns sentinel without re-parsing");
+        assert_eq!(cached, sentinel);
 
         // Editing `arcform.yaml` with a different protocol name and byte length
         // invalidates the cached manifest resolution immediately.
