@@ -492,9 +492,12 @@ pub(crate) fn add_sources_named_with(
 
     let mut added = Added::default();
     if untitled {
+        let was = std::path::absolute(&next.dir).unwrap_or_else(|_| next.dir.clone());
+        let was_canonical = next.dir.canonicalize().ok();
         match crate::rename::rename_claiming(&next.dir, &slug_of(name_as.unwrap_or(first))) {
             Ok(moved) => {
                 next.dir = moved.to;
+                reroot_sources(&mut next.sources, &was, was_canonical.as_deref(), &next.dir);
                 added.warnings = moved.warnings;
             }
             Err(e) => added.not_named = Some(e),
@@ -504,6 +507,46 @@ pub(crate) fn add_sources_named_with(
     let _ = std::fs::remove_file(next.dir.join(UNTITLED_FILE));
     *p = next;
     Ok(added)
+}
+
+/// Re-root `path` into `to` when it is an absolute path inside `was` (given in its absolute form
+/// and, where the folder existed before the move, its canonical form). Paths outside the folder
+/// are left alone.
+pub(crate) fn reroot_path(
+    path: &Path,
+    was: &Path,
+    was_canonical: Option<&Path>,
+    to: &Path,
+) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let inside = path
+        .strip_prefix(was)
+        .ok()
+        .or_else(|| was_canonical.and_then(|c| path.strip_prefix(c).ok()))
+        .or_else(|| {
+            // On macOS `/var` and `/tmp` link into `/private`, so a path written before
+            // canonicalising may lack the `/private` prefix that `was_canonical` carries.
+            let bare = was_canonical?.strip_prefix("/private").ok()?;
+            path.strip_prefix(Path::new("/").join(bare)).ok()
+        })?;
+    Some(to.join(inside))
+}
+
+/// Re-root every source file and skipped path inside `was` into `to`, leaving paths outside the
+/// old folder untouched.
+fn reroot_sources(sources: &mut SourceSet, was: &Path, was_canonical: Option<&Path>, to: &Path) {
+    for table in &mut sources.tables {
+        if let Some(moved) = reroot_path(&table.file, was, was_canonical, to) {
+            table.file = moved;
+        }
+    }
+    for (path, _) in &mut sources.skipped {
+        if let Some(moved) = reroot_path(path, was, was_canonical, to) {
+            *path = moved;
+        }
+    }
 }
 
 /// What an add that went through left to say.
@@ -2895,6 +2938,72 @@ mod tests {
                 .filter_map(serde_yaml::Value::as_str)
                 .collect::<Vec<_>>()),
             Some(vec!["plumbing"])
+        );
+    }
+
+    #[test]
+    fn reroot_sources_moves_paths_under_old_folder_and_leaves_external_paths_alone() {
+        let was = Path::new("/var/folders/x/Untitled");
+        let was_canonical = Path::new("/private/var/folders/x/Untitled");
+        let to = Path::new("/var/folders/x/pasted");
+        let table = |name: &str, file: &str| SourceTable {
+            name: name.into(),
+            file: PathBuf::from(file),
+            part: None,
+            schema: None,
+            reader: Reader::Csv,
+        };
+        let mut sources = SourceSet {
+            tables: vec![
+                table("pasted", "/var/folders/x/Untitled/pasted.csv"),
+                table("nested", "/private/var/folders/x/Untitled/sub/nested.csv"),
+                table("outside", "/Users/ada/data/sales.csv"),
+                table("sibling", "/var/folders/x/Untitled-2/other.csv"),
+                table("relative", "relative.csv"),
+            ],
+            skipped: vec![
+                (
+                    PathBuf::from("/var/folders/x/Untitled/notes.txt"),
+                    "not a kind of file Brightfield reads".into(),
+                ),
+                (
+                    PathBuf::from("/Users/ada/data/readme.txt"),
+                    "not a kind of file Brightfield reads".into(),
+                ),
+            ],
+        };
+
+        reroot_sources(&mut sources, was, Some(was_canonical), to);
+
+        let files: Vec<&Path> = sources.tables.iter().map(|t| t.file.as_path()).collect();
+        assert_eq!(
+            files,
+            vec![
+                Path::new("/var/folders/x/pasted/pasted.csv"),
+                Path::new("/var/folders/x/pasted/sub/nested.csv"),
+                Path::new("/Users/ada/data/sales.csv"),
+                Path::new("/var/folders/x/Untitled-2/other.csv"),
+                Path::new("relative.csv"),
+            ]
+        );
+        assert_eq!(
+            sources.skipped[0].0,
+            Path::new("/var/folders/x/pasted/notes.txt")
+        );
+        assert_eq!(
+            sources.skipped[1].0,
+            Path::new("/Users/ada/data/readme.txt")
+        );
+
+        // A non-`/private` path still matches when `was` itself carried `/private`.
+        assert_eq!(
+            reroot_path(
+                Path::new("/var/folders/x/Untitled/pasted.csv"),
+                was_canonical,
+                Some(was_canonical),
+                to,
+            ),
+            Some(PathBuf::from("/var/folders/x/pasted/pasted.csv"))
         );
     }
 }
