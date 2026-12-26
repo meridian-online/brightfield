@@ -1344,7 +1344,8 @@ pub struct ScaleSet {
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
-    has_view_extent: bool,
+    navigated_axes: (bool, bool),
+    view_extent_axes: (bool, bool),
     split: bool,
     hex_lattice: Option<HexLattice>,
 }
@@ -1397,24 +1398,35 @@ impl ScaleSet {
     }
 
     /// Record that a pan or zoom installed the positional domains
-    /// ([`Self::navigated`]).
+    /// ([`Self::navigated`]) on both positional axes.
     pub fn set_navigated(&mut self) {
         self.navigated = true;
+        self.navigated_axes = (true, true);
     }
 
-    /// Whether the plot carries a pan/zoom [`ViewExtent`] (true already during
-    /// the first `augment_scales` pass before [`Self::set_navigated`] is set).
-    /// Grid marks check this so pass 1 never applies un-navigated declared bin
-    /// pitches to a batch re-binned over a navigated extent
+    /// Record which positional axes `(x, y)` carry an installed pan/zoom extent.
+    pub fn set_navigated_axes(&mut self, x: bool, y: bool) {
+        self.navigated = true;
+        self.navigated_axes = (x, y);
+    }
+
+    /// Record which positional axes `(x, y)` carry a pending [`ViewExtent`]
+    /// before pass 1 of `augment_scales`, so grid marks do not apply
+    /// un-navigated declared bin pitches to a navigated axis while leaving an
+    /// un-navigated sibling axis on its declared pitch
     /// (`navigated_written_domain_heatmap_keeps_bounded_grid_and_accurate_ramp`).
-    #[must_use]
-    pub fn has_view_extent(&self) -> bool {
-        self.has_view_extent
+    pub fn set_view_extent_axes(&mut self, x: bool, y: bool) {
+        self.view_extent_axes = (x, y);
     }
 
-    /// Record that the plot carries a [`ViewExtent`] ([`Self::has_view_extent`]).
-    pub fn set_has_view_extent(&mut self) {
-        self.has_view_extent = true;
+    /// Whether `channel` (`X` or `Y`) is navigated or has a pending [`ViewExtent`].
+    #[must_use]
+    pub fn axis_navigated(&self, channel: Channel) -> bool {
+        match channel {
+            Channel::X => self.navigated_axes.0 || self.view_extent_axes.0,
+            Channel::Y => self.navigated_axes.1 || self.view_extent_axes.1,
+            _ => false,
+        }
     }
 
     /// The lattice a hexbin layer on this plot binned on, when it recorded one
@@ -1445,7 +1457,8 @@ impl ScaleSet {
             shape_frame: None,
             plot_frame: None,
             navigated: false,
-            has_view_extent: false,
+            navigated_axes: (false, false),
+            view_extent_axes: (false, false),
             split: false,
             hex_lattice: None,
         }

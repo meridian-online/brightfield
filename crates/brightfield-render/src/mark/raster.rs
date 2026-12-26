@@ -92,7 +92,7 @@ fn raster_cell_pitch(
     let is_time = matches!(scales.get(channel), Some(Scale::Time { .. }));
     if !is_time {
         if let Some(step) = known {
-            if !scales.navigated() && !scales.has_view_extent() {
+            if !scales.axis_navigated(channel) {
                 return Some(step);
             }
             if let Some(observed) = bin_step(centres) {
@@ -852,6 +852,16 @@ yDomain: [0, 100]
             super::raster_cell_pitch(Channel::X, &[40.5, 41.5, 42.5], &cm, &scales),
             Some(1.0),
             "live zoom must preserve the batch's 1.0 bin pitch rather than shrinking to 0.25"
+        );
+
+        // Single-axis navigation (X navigated, Y unnavigated): sparse Y centres
+        // at 10.5 and 60.5 still keep Y's declared 1.0 pitch instead of 50.0.
+        let mut x_only = ScaleSet::new();
+        x_only.set_navigated_axes(true, false);
+        assert_eq!(
+            super::raster_cell_pitch(Channel::Y, &[10.5, 60.5], &cm, &x_only),
+            Some(1.0),
+            "unnavigated Y axis retains its declared grid_cell_size under X-only navigation"
         );
     }
 }

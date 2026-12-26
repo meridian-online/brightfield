@@ -243,7 +243,8 @@ impl Session {
         entries.len() < held
     }
 
-    /// Parse a two-number finite `[lo, hi]` parameter value as [`DomainBounds`].
+    /// Parse a two-number finite `[lo, hi]` parameter value as
+    /// [`brightfield_sql::lower::DomainBounds`].
     pub(crate) fn domain_bounds_from_value(
         val: &SpecValue,
     ) -> Option<brightfield_sql::lower::DomainBounds> {

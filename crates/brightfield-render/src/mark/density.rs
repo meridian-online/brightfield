@@ -232,7 +232,7 @@ impl MarkRenderer for Density1DRenderer {
 /// `density`, `heatmap`, and `contour` renderers (density marks).
 ///
 /// The density lowerer emits one `(x centre, y centre, __bf_count)` row per
-/// OCCUPIED bin; [`build_kde_grid`] reconstructs the dense rectangular
+/// OCCUPIED bin; [`build_kde_grid_with_steps`] reconstructs the dense rectangular
 /// histogram from those rows, picks bandwidths, and runs [`kde_2d`]. Each
 /// consumer then draws the smoothed field its own way: density as
 /// alpha-encoded circles, heatmap as ramp-filled cells, contour as iso-lines.
@@ -298,12 +298,9 @@ pub(super) fn kde_cell_steps(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> (Option<f64>, Option<f64>) {
-    if scales.navigated() || scales.has_view_extent() {
-        return (None, None);
-    }
     let (dx, dy) = channel_map.grid_cell_size();
     let numeric = |ch: Channel, step: Option<f64>| {
-        if matches!(scales.get(ch), Some(Scale::Time { .. })) {
+        if scales.axis_navigated(ch) || matches!(scales.get(ch), Some(Scale::Time { .. })) {
             None
         } else {
             step

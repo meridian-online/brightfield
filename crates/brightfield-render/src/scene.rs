@@ -241,11 +241,8 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.plot_y_start(),
         data.layout.plot_y_end(),
     ));
-    if data
-        .view_extent
-        .is_some_and(|e| e.x.is_some() || e.y.is_some())
-    {
-        scales.set_has_view_extent();
+    if let Some(extent) = data.view_extent {
+        scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
 
     // Let the mark contribute positional scales generic column inference can't
@@ -287,7 +284,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
             }
         }
         if extent.x.is_some() || extent.y.is_some() {
-            scales.set_navigated();
+            scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
         }
     }
 
@@ -986,12 +983,12 @@ fn seed_written_empty_scales(
         let Some(PinnedDomain::Linear(lo, hi)) = pin else {
             continue;
         };
+        if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
+            continue;
+        }
         let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
             continue;
         };
-        if entry.channel_map.wants_band(channel) {
-            continue;
-        }
         let numeric_column = match entry.channel_map.get(channel) {
             Some(col) => entry
                 .batch
@@ -1694,11 +1691,8 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         layout.plot_y_start(),
         layout.plot_y_end(),
     ));
-    if entries[0]
-        .view_extent
-        .is_some_and(|e| e.x.is_some() || e.y.is_some())
-    {
-        scales.set_has_view_extent();
+    if let Some(extent) = entries[0].view_extent {
+        scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
 
     // Let each mark contribute positional scales generic column inference can't
@@ -1794,7 +1788,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         // aspect — an unnavigated resize, or a resize back to the box the
         // extent was set at — comes out unchanged, since the fit of an
         // already-fit domain maps back to itself.
-        scales.set_navigated();
+        scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
         for entry in entries {
             if entry.channel_map.mark_projection().is_undrawable() {
                 continue;
@@ -5312,6 +5306,106 @@ mod tests {
             scales.get(Channel::Y).and_then(|s| s.domain_max()),
             Some(50.0),
             "numeric y column is seeded from written yDomain"
+        );
+
+        // Multi-mark empty plot: a `line` followed by a `barY` (which wants a
+        // band X scale) on a numeric column must NOT seed X as `Scale::Linear`,
+        // nor seed a `Utf8` column.
+        let yaml = r#"
+data:
+  t:
+    - { k: 1, v: 10, name: a }
+plot:
+  - mark: lineY
+    data: { from: t }
+    x: k
+    y: v
+  - mark: barY
+    data: { from: t }
+    x: k
+    y: v
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let line_mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected line mark"),
+        };
+        let bar_mark = match &plot.items[1] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected bar mark"),
+        };
+        let cm_line = ChannelMap::from_mark_in_spec(line_mark, Some(plot), &spec.params);
+        let cm_bar = ChannelMap::from_mark_in_spec(bar_mark, Some(plot), &spec.params);
+        assert!(!cm_line.wants_band(Channel::X));
+        assert!(cm_bar.wants_band(Channel::X));
+        let empty_kv = RecordBatch::new_empty(Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Float64, false),
+            Field::new("v", DataType::Float64, false),
+            Field::new("name", DataType::Utf8, false),
+        ])));
+        let line_renderer = crate::mark::LineRenderer {
+            axis: crate::mark::LineAxis::Y,
+            scheme: crate::scale::SequentialScheme::default(),
+        };
+        let bar_renderer = crate::mark::BarRenderer {
+            axis: crate::mark::BarAxis::Y,
+        };
+        let e_line = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_line,
+            renderer: &line_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let e_bar = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_bar,
+            renderer: &bar_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut band_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut band_scales, &[&e_line, &e_bar], &pins);
+        assert!(
+            band_scales.get(Channel::X).is_none(),
+            "shared X axis wanted as Band by trailing barY must stay unseeded"
+        );
+        assert_eq!(
+            band_scales.get(Channel::Y).and_then(|s| s.domain_max()),
+            Some(50.0),
+            "numeric non-band Y axis still seeds"
+        );
+
+        let mut cm_utf8 = ChannelMap::new();
+        cm_utf8.insert(Channel::X, "name".to_string());
+        cm_utf8.insert(Channel::Y, "v".to_string());
+        let e_utf8 = ChartData {
+            batch: &empty_kv,
+            channel_map: &cm_utf8,
+            renderer: &line_renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut utf8_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut utf8_scales, &[&e_utf8], &pins);
+        assert!(
+            utf8_scales.get(Channel::X).is_none(),
+            "Utf8 column must not be seeded as numeric Linear"
         );
     }
 
