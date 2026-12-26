@@ -211,9 +211,15 @@ pub const fn kept_window_geometry(outcome: LoadOutcome) -> bool {
 ///
 /// # Errors
 ///
-/// Only from `spec`: a file that cannot be read, a Protocol manifest without
-/// the offline gate, or a spec the pipeline rejects. Those are worth failing
-/// on, because the user named them.
+/// Only from `spec`: a file that cannot be read, a Protocol manifest not named
+/// `arcform.yaml` (without `BRIGHTFIELD_PROTOCOL_OFFLINE`), a Protocol manifest
+/// named alongside `--force-sample`, or a spec the pipeline rejects. Those are
+/// worth failing on, because the user named them.
+///
+/// A Protocol manifest (`arcform.yaml`) named on the command line defers to
+/// [`Boot::open_later`](crate::window::Boot::open_later) just like naming its
+/// folder, so the window runs the same trust, edition and grant checks on its
+/// first frame before opening it.
 pub fn opening_boot(
     spec: Option<&str>,
     opened: Option<&str>,
@@ -238,6 +244,38 @@ pub fn opening_boot_in_mode(
     mode: Mode,
 ) -> Result<crate::window::Boot, String> {
     if let Some(spec) = spec {
+        let path = Path::new(spec);
+        let is_standard_manifest = path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|name| name == arc::spec::MANIFEST_FILENAME);
+        if is_standard_manifest {
+            if sample.is_some() {
+                return Err(format!(
+                    "{spec}: a sample rate is pushed into a plot's own query, and a Protocol \
+                     opens its own steps and panels. Open it without the flag."
+                ));
+            }
+            return Ok(crate::window::Boot {
+                open_later: Some(spec.to_string()),
+                flow,
+                ..crate::window::Boot::empty()
+            });
+        }
+        if !crate::protocol::offline_optin()
+            && path.is_file()
+            && !crate::window::names_a_data_file(spec)
+        {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if brightfield_protocol::is_protocol_manifest(&text) {
+                    return Err(format!(
+                        "A Protocol file must be named {} to open. Rename {spec} and open it \
+                         again.",
+                        arc::spec::MANIFEST_FILENAME
+                    ));
+                }
+            }
+        }
         return crate::window::Boot::open_sampled_in_mode(spec, flow, None, sample, mode);
     }
     let Some(id) = opened else {

@@ -762,9 +762,10 @@ pub struct Boot {
     pub open_panel: Option<usize>,
     /// A path the window opens on its first frame, through the front door's own open
     /// ([`MeridianApp::open_path`]'s), because that open needs the window: a folder, a
-    /// workbook, a database file or an own-files Protocol named on the command line, which open
-    /// as a model of their tables or onto the grid. Set with the boot otherwise empty, so the
-    /// first frame draws the door and the open replaces it.
+    /// workbook, a database file, a Protocol manifest (`arcform.yaml`), or an own-files Protocol
+    /// named on the command line, which go through the window's trust, edition and grant checks
+    /// and may open as a model of their tables, restricted, or onto the grid. Set with the boot
+    /// otherwise empty, so the first frame draws the door and the open replaces it.
     pub open_later: Option<String>,
     /// Which opening surface and chrome defaults this boot asks for.
     pub opening: OpeningSurface,
@@ -1607,6 +1608,7 @@ impl Boot {
                     open_later: Some(
                         own.map_or_else(|| spec.to_string(), |d| d.to_string_lossy().into_owned()),
                     ),
+                    flow,
                     ..Self::empty()
                 },
                 None,

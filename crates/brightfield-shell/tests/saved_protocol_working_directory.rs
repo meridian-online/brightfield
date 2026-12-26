@@ -720,3 +720,90 @@ fn three_spellings_of_one_manifest_boot_under_one_id() {
         );
     }
 }
+
+/// **Running `brightfield arcform.yaml` (or `./arcform.yaml`) from inside an unfamiliar Protocol
+/// folder opens it restricted with the folder's real path and parent origin, and reopens it
+/// unrestricted once trusted.**
+#[test]
+fn bare_arcform_yaml_from_inside_folder_opens_restricted_and_reopens_trusted() {
+    use brightfield_shell::open_queue::{protocol_named, route, Route};
+    use brightfield_shell::startup::opening_boot;
+    use brightfield_shell::trust::Store;
+
+    let cwd = Cwd::hold();
+    let root = TempDir::new("bare-manifest-trust");
+    let proto = root.dir("palmer_penguins");
+    std::fs::create_dir_all(proto.join("models")).expect("models dir");
+    std::fs::write(proto.join("readings.csv"), READINGS_CSV).expect("readings.csv");
+    std::fs::write(
+        proto.join("models/load.sql"),
+        "CREATE OR REPLACE TABLE readings AS SELECT * FROM read_csv_auto('readings.csv');\n",
+    )
+    .expect("load.sql");
+    std::fs::write(
+        proto.join("arcform.yaml"),
+        one_step_manifest("./readings.csv"),
+    )
+    .expect("arcform.yaml");
+
+    let canonical_proto = resolved(&proto);
+    let parent_name = canonical_proto
+        .parent()
+        .expect("protocol has parent")
+        .display()
+        .to_string();
+    assert!(!Store::current().is_trusted(&canonical_proto));
+
+    cwd.enter(&proto);
+
+    for spelling in ["arcform.yaml", "./arcform.yaml"] {
+        assert_eq!(
+            route(Path::new(spelling)),
+            Route::Existing(canonical_proto.clone()),
+            "{spelling} must route to the current directory, not an empty path"
+        );
+        assert_eq!(
+            protocol_named(Path::new(spelling)),
+            Some(canonical_proto.clone()),
+            "{spelling} must be recognised as naming the Protocol itself"
+        );
+
+        let boot = opening_boot(Some(spelling), None, Flow::Vertical, None)
+            .unwrap_or_else(|e| panic!("open {spelling}: {e}"));
+        let mut win = Window::with_layout(boot, default_layout());
+        win.run(Vec::new());
+        let restricted = win
+            .app
+            .restricted()
+            .unwrap_or_else(|| panic!("{spelling} in an untrusted folder must open restricted"));
+        assert_eq!(
+            resolved(&restricted.dir),
+            canonical_proto,
+            "{spelling} must resolve restricted.dir to the Protocol folder"
+        );
+        assert!(
+            restricted.origin.contains(&parent_name),
+            "{spelling} restricted origin must name parent folder {parent_name}, got: {}",
+            restricted.origin
+        );
+        assert!(
+            !win.app
+                .notifications()
+                .iter()
+                .any(|n| n.title.contains("The file's Protocol was opened")),
+            "{spelling} must not raise the sibling-file banner"
+        );
+    }
+
+    Store::current()
+        .trust(&canonical_proto)
+        .expect("trust protocol");
+    let boot = opening_boot(Some("arcform.yaml"), None, Flow::Vertical, None)
+        .expect("trusted bare arcform.yaml opens");
+    let mut win = Window::with_layout(boot, default_layout());
+    win.run(Vec::new());
+    assert!(
+        win.app.restricted().is_none(),
+        "trusted bare arcform.yaml must open unrestricted"
+    );
+}

@@ -1441,8 +1441,8 @@ impl MeridianApp {
     /// onto `queue`, behind anything waiting there.
     #[must_use]
     pub fn opening_from(mut self, queue: crate::open_queue::OpenQueue) -> Self {
-        for request in self.open_queue.drain() {
-            queue.push(request);
+        while let Some((request, how)) = self.open_queue.pop_with_how() {
+            queue.push_with_how(request, how);
         }
         self.open_queue = queue;
         self

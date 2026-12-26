@@ -1,7 +1,8 @@
 //! The window's ways in, as one queue: what was asked to open, in the order it was asked.
 //!
-//! The front door's picker pushes a request here, and so does a folder, workbook, database or
-//! own-files Protocol named on the command line, through [`crate::window::Boot::open_later`].
+//! The front door's picker pushes a request here, and so does a folder, workbook, database,
+//! Protocol manifest (`arcform.yaml`), or own-files Protocol named on the command line, through
+//! [`crate::window::Boot::open_later`].
 //! Later the Mac's own open events and the `brightfield://open` link push here too. The window
 //! takes the requests at the start of its next frame, so a CSV and a folder of tables chosen at
 //! the door open by one route. A lone flat file named on the command line does not come here: it
@@ -82,8 +83,15 @@ pub fn route(path: &Path) -> Route {
     if path.is_dir() && path.join(MANIFEST).is_file() {
         return Route::Existing(path.to_path_buf());
     }
-    if let Some(parent) = path.parent().filter(|p| p.join(MANIFEST).is_file()) {
-        return Route::Existing(parent.to_path_buf());
+    if let Some(parent) = path.parent() {
+        let dir = if parent.as_os_str().is_empty() || parent == Path::new(".") {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            parent.to_path_buf()
+        };
+        if dir.join(MANIFEST).is_file() {
+            return Route::Existing(dir);
+        }
     }
     if is_protocol_archive(path) {
         return Route::Archive(path.to_path_buf());
