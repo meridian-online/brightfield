@@ -26,8 +26,10 @@
 //! **Two-phase step back.** [`HistoryStore::stage_step_protocol_back`] writes
 //! the target version's files and returns a [`StagedStepBack`] handle so the
 //! window can run the preview reopen before committing history entries
-//! ([`StagedStepBack::commit`]), or put every file back untouched
-//! ([`StagedStepBack::rollback`]) when reopening fails.
+//! ([`StagedStepBack::commit`]), or put modified and removed files back
+//! untouched ([`StagedStepBack::rollback`],
+//! `rollback_puts_manifest_sql_and_model_back_without_recording_history`) when
+//! reopening fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -632,8 +634,8 @@ impl HistoryStore {
     ///
     /// Called after a join materialisation, rewrite, or drop finishes updating
     /// `model.ossie.yaml` following its `arc` manifest mutation, so the version
-    /// recorded by that action holds the matching model file. Never creates a
-    /// [`ProtocolState`] for a version made outside Brightfield.
+    /// recorded by that action holds the matching model file. Versions without
+    /// an existing [`ProtocolState`] are left untouched.
     pub fn refresh_latest_model(&self, dir: &Path) {
         let Ok(history) = self.open() else {
             return;

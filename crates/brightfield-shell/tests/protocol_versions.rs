@@ -611,7 +611,7 @@ fn step_back_and_forward_across_join_and_dropped_join_restores_model_ossie_yaml(
     win.choose("open-protocol-versions");
     win.settle();
 
-    // Step back to `v_with_clean`: join, clean step, SQL, and model.ossie.yaml all come back!
+    // Step back to `v_with_clean`: join, clean step, SQL, and model.ossie.yaml come back.
     cursor_on_id(&mut win, &v_with_clean);
     win.press("enter");
     win.settle();
@@ -653,9 +653,9 @@ fn step_back_and_forward_across_join_and_dropped_join_restores_model_ossie_yaml(
         join_meta_of(&model_before_mat)
     );
 
-    // `v_before_join` and `v_dropped` share the exact same `arcform.yaml`
-    // (only `model.ossie.yaml` differs), so stepping straight between them is
-    // refused because the replaced model could not be recorded separately.
+    // `v_before_join` and `v_dropped` share the same `arcform.yaml` while
+    // `model.ossie.yaml` differs, so stepping straight between them is refused
+    // because the replaced model could not be recorded separately.
     cursor_on_id(&mut win, &v_dropped);
     win.press("enter");
     win.settle();
