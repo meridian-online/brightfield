@@ -958,9 +958,9 @@ pub fn resolve_pinned_scales_and_rows_past(
 }
 
 /// When an empty batch (e.g. a raster emptied by explicit `xDomain` /
-/// `yDomain`) inferred no positional scale on an axis that has written numeric
-/// ends, seed the positional scale from those ends so the plot keeps its axes
-/// and frame.
+/// `yDomain`, or a plot with `Fixed` domains panned past its rows) inferred no
+/// positional scale on a pinned axis, seed the positional scale from the pin so
+/// the plot keeps its axes, scale kind, and frame.
 fn seed_written_empty_scales(
     scales: &mut ScaleSet,
     entries: &[&ChartData<'_>],
@@ -973,49 +973,107 @@ fn seed_written_empty_scales(
         return;
     }
     let layout = &first.layout;
-    for (channel, written, pin, range) in [
-        (Channel::X, pins.x_written, &pins.x, layout.x_range()),
-        (Channel::Y, pins.y_written, &pins.y, layout.y_range()),
+    for (channel, pin, range) in [
+        (Channel::X, &pins.x, layout.x_range()),
+        (Channel::Y, &pins.y, layout.y_range()),
     ] {
-        if !written || scales.get(channel).is_some() {
+        if scales.get(channel).is_some() {
             continue;
         }
-        let Some(PinnedDomain::Linear(lo, hi)) = pin else {
+        let Some(pin) = pin else {
             continue;
         };
-        if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
-            continue;
-        }
         let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
             continue;
         };
-        let numeric_column = match entry.channel_map.get(channel) {
-            Some(col) => entry
-                .batch
-                .schema()
-                .field_with_name(col)
-                .is_ok_and(|f| f.data_type().is_numeric()),
-            None => entry.channel_map.literal(channel).is_some(),
-        };
-        if !numeric_column {
-            continue;
+        match pin {
+            PinnedDomain::Linear(lo, hi) => {
+                if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
+                    continue;
+                }
+                let numeric_column = match entry.channel_map.get(channel) {
+                    Some(col) => entry
+                        .batch
+                        .schema()
+                        .field_with_name(col)
+                        .is_ok_and(|f| f.data_type().is_numeric()),
+                    None => entry.channel_map.literal(channel).is_some(),
+                };
+                if !numeric_column {
+                    continue;
+                }
+                let scale_type = entry.channel_map.scale_type_for(channel);
+                if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    as_scale_type(
+                        Scale::Linear {
+                            domain_min: *lo,
+                            domain_max: *hi,
+                            range_start: range.0,
+                            range_end: range.1,
+                        },
+                        scale_type,
+                    ),
+                );
+            }
+            PinnedDomain::Time(lo, hi) => {
+                let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
+                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                        matches!(
+                            f.data_type(),
+                            arrow::datatypes::DataType::Timestamp(_, _)
+                                | arrow::datatypes::DataType::Date32
+                                | arrow::datatypes::DataType::Date64
+                        )
+                    })
+                });
+                if !temporal_column {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    Scale::Time {
+                        domain_min_us: *lo,
+                        domain_max_us: *hi,
+                        range_start: range.0,
+                        range_end: range.1,
+                    },
+                );
+            }
+            PinnedDomain::Band(categories) if !categories.is_empty() => {
+                let wants_band = entries.iter().any(|e| e.channel_map.wants_band(channel));
+                let band_column = entry.channel_map.get(channel).is_some_and(|col| {
+                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                        let dt = f.data_type();
+                        matches!(
+                            dt,
+                            arrow::datatypes::DataType::Utf8
+                                | arrow::datatypes::DataType::LargeUtf8
+                                | arrow::datatypes::DataType::Utf8View
+                                | arrow::datatypes::DataType::Boolean
+                        ) || (wants_band
+                            && (matches!(dt, arrow::datatypes::DataType::Date32)
+                                || dt.is_numeric()))
+                    })
+                });
+                if !band_column {
+                    continue;
+                }
+                scales.insert(
+                    channel,
+                    Scale::Band {
+                        categories: categories.clone(),
+                        range_start: range.0,
+                        range_end: range.1,
+                        padding: 0.1,
+                    },
+                );
+            }
+            PinnedDomain::Band(_) => {}
         }
-        let scale_type = entry.channel_map.scale_type_for(channel);
-        if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
-            continue;
-        }
-        scales.insert(
-            channel,
-            as_scale_type(
-                Scale::Linear {
-                    domain_min: *lo,
-                    domain_max: *hi,
-                    range_start: range.0,
-                    range_end: range.1,
-                },
-                scale_type,
-            ),
-        );
     }
 }
 
@@ -5306,6 +5364,55 @@ mod tests {
             scales.get(Channel::Y).and_then(|s| s.domain_max()),
             Some(50.0),
             "numeric y column is seeded from written yDomain"
+        );
+
+        // A written categorical domain (`PinnedDomain::Band`) must not seed a
+        // `Scale::Band` onto a numeric or temporal axis, while still seeding a
+        // categorical (`Utf8`) column.
+        let band_pins = PinnedDomains {
+            x: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            y: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            x_written: true,
+            y_written: true,
+            ..PinnedDomains::default()
+        };
+        let mut bogus_band = ScaleSet::new();
+        seed_written_empty_scales(&mut bogus_band, &[&entry], &band_pins);
+        assert!(
+            bogus_band.get(Channel::X).is_none(),
+            "temporal x column must not be seeded with Scale::Band"
+        );
+        assert!(
+            bogus_band.get(Channel::Y).is_none(),
+            "non-band numeric y column must not be seeded with Scale::Band"
+        );
+        let cat_schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("py", DataType::Float64, false),
+        ]));
+        let cat_empty = RecordBatch::new_empty(cat_schema);
+        let mut cat_cm = ChannelMap::new();
+        cat_cm.insert(Channel::X, "cat".to_string());
+        cat_cm.insert(Channel::Y, "py".to_string());
+        let cat_entry = ChartData {
+            batch: &cat_empty,
+            channel_map: &cat_cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut cat_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut cat_scales, &[&cat_entry], &band_pins);
+        assert!(
+            matches!(cat_scales.get(Channel::X), Some(Scale::Band { .. })),
+            "categorical Utf8 column must be seeded with Scale::Band"
+        );
+        assert!(
+            cat_scales.get(Channel::Y).is_none(),
+            "numeric y column beside categorical x must still reject Scale::Band"
         );
 
         // Multi-mark empty plot: a `line` followed by a `barY` (which wants a
