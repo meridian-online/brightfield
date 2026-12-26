@@ -13,8 +13,10 @@
 //! [`NEEDS_SECRETS_PREVIEW`] instead, until the analyst presses Run, which asks for them.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -140,6 +142,75 @@ pub fn dotenv_files(dir: &Path) -> Vec<std::path::PathBuf> {
     arc::spec::Manifest::load(dir)
         .map(|manifest| manifest.dotenv.iter().map(|rel| dir.join(rel)).collect())
         .unwrap_or_default()
+}
+
+/// What a cached runnable-secrets check over a Protocol watches for disk changes, read once per
+/// manifest revision.
+pub(crate) struct ManifestSecretWatch {
+    /// Whether the manifest declares any secret at all.
+    pub(crate) declares_secrets: bool,
+    /// The Protocol's DuckDB path (whose `_arcform_state` records step freshness), when resolved.
+    pub(crate) db: Option<PathBuf>,
+    /// Files referenced by the manifest (step SQL, hook SQL, declared inputs, `.env` files, and
+    /// step `produces`/`depends_on` paths) whose changes can alter step freshness or parameters.
+    pub(crate) watched_files: Vec<PathBuf>,
+}
+
+/// Read [`ManifestSecretWatch`] from the Protocol in `dir` in a single manifest load. A manifest
+/// that does not load declares no secrets here, leaving `arc` to report what is wrong on Run.
+#[must_use]
+pub(crate) fn manifest_secret_watch(dir: &Path) -> ManifestSecretWatch {
+    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+        return ManifestSecretWatch {
+            declares_secrets: false,
+            db: None,
+            watched_files: Vec::new(),
+        };
+    };
+    let declares_secrets = arc::spec::required_secrets(&manifest)
+        .ok()
+        .is_some_and(|declared| !declared.is_empty());
+    if !declares_secrets {
+        return ManifestSecretWatch {
+            declares_secrets: false,
+            db: None,
+            watched_files: Vec::new(),
+        };
+    }
+    let db = arc::spec::protocol_db_path(dir).ok();
+    let mut files = BTreeSet::new();
+    for rel in &manifest.dotenv {
+        files.insert(dir.join(rel));
+    }
+    for input in manifest.inputs.values() {
+        files.insert(dir.join(&input.path));
+    }
+    for step in &manifest.steps {
+        if let Some(sql) = &step.sql {
+            files.insert(dir.join(sql));
+        }
+        for path in step.produces.iter().chain(&step.depends_on) {
+            files.insert(dir.join(path));
+        }
+    }
+    for hook in [
+        &manifest.hooks.on_init,
+        &manifest.hooks.on_success,
+        &manifest.hooks.on_failure,
+        &manifest.hooks.on_exit,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(sql) = &hook.sql {
+            files.insert(dir.join(sql));
+        }
+    }
+    ManifestSecretWatch {
+        declares_secrets: true,
+        db,
+        watched_files: files.into_iter().collect(),
+    }
 }
 
 /// Ask `arc secrets check --runnable --json` about the Protocol in `dir` and wait for it.
@@ -286,36 +357,87 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         })
 }
 
-/// A [`check_runnable`] under way on a worker.
+/// A [`check_runnable`] under way on a worker. Dropping it cancels any in-flight `arc` child.
 pub struct RunnableCheck {
     outcome: Receiver<Result<CheckReport, String>>,
+    cancelled: Arc<AtomicBool>,
     done: bool,
+}
+
+impl Drop for RunnableCheck {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 impl RunnableCheck {
     /// Start checking the Protocol in `dir`, waking the window with `wake` when it answers.
     #[must_use]
     pub fn begin(runner: &Runner, dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        Self::spawn("secrets-check", false, runner, dir, wake)
+    }
+
+    /// Start checking the Protocol in `dir` after acquiring its in-process database lock, waking
+    /// the window with `wake` when it answers. Used by background availability checks over the
+    /// model pane so `arc secrets check --runnable` never collides with a concurrent discovery or
+    /// preview run on the same DuckDB file.
+    #[must_use]
+    pub(crate) fn begin_with_db_lock(
+        runner: &Runner,
+        dir: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::spawn("model-secrets-check", true, runner, dir, wake)
+    }
+
+    fn spawn(
+        thread_name: &str,
+        hold_db_lock: bool,
+        runner: &Runner,
+        dir: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let (tx, outcome) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         let runner = runner.clone();
         let dir = dir.to_path_buf();
         let spawned = std::thread::Builder::new()
-            .name("secrets-check".to_string())
+            .name(thread_name.to_string())
             .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
-                tx.send(check_runnable(&runner, &dir)).ok();
-                wake();
+                let _lock = if hold_db_lock {
+                    loop {
+                        if worker_cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(guard) = crate::own_files::try_protocol_database_lock(&dir) {
+                            break Some(guard);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                } else {
+                    None
+                };
+                if let Some(answer) =
+                    check_runnable_unless_cancelled(&runner, &dir, &worker_cancelled)
+                {
+                    tx.send(answer).ok();
+                    wake();
+                }
             });
         if let Err(e) = spawned {
             let (tx, outcome) = mpsc::channel();
             let _ = tx.send(Err(format!("could not start the secrets check: {e}")));
             return Self {
                 outcome,
+                cancelled,
                 done: false,
             };
         }
         Self {
             outcome,
+            cancelled,
             done: false,
         }
     }

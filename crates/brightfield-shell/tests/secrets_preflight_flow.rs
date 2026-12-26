@@ -758,12 +758,15 @@ fn an_own_files_protocol_reading_a_secret_still_reopens() {
     assert!(records(&dir).is_empty(), "nothing ran");
 }
 
-#[test]
-fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
-    let token = "BF_FLOW_MODEL_BANNER_TOKEN";
-    let input = scenes::scratch()
-        .join("input")
-        .join(format!("secrets-model-banner-{}", std::process::id()));
+/// Build a two-table own-files model Protocol with an extra `enrich` SQL step that reads `token`.
+fn own_files_model_with_secret_step(stem: &str, token: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let input = scenes::scratch().join("input").join(format!(
+        "secrets-model-{stem}-{}-{nanos}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&input);
     std::fs::create_dir_all(&input).expect("an input folder");
     std::fs::write(input.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
@@ -803,6 +806,13 @@ fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
         serde_yaml::to_string(&manifest).expect("serialise updated manifest"),
     )
     .expect("write updated manifest");
+    dir
+}
+
+#[test]
+fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
+    let token = "BF_FLOW_MODEL_BANNER_TOKEN";
+    let dir = own_files_model_with_secret_step("banner", token);
 
     let store = Arc::new(MemorySecretStore::new());
     let mut win = Window::new(vault(&store));
@@ -810,6 +820,10 @@ fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
     win.open(&dir, true);
     win.until("the own-files Protocol to open in the model pane", |app| {
         app.model_pane().is_some()
+    });
+    win.frame();
+    win.until("the model runnable-secrets check to settle", |app| {
+        !app.model_secrets_check_pending()
     });
     win.frame();
 
@@ -880,6 +894,10 @@ fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
 
     assert!(win.app.back_to_model(), "return to the model pane");
     win.frame();
+    win.until("the model runnable-secrets check to settle again", |app| {
+        !app.model_secrets_check_pending()
+    });
+    win.frame();
     let configure_back = win
         .accesskit_button(CONFIGURE_AND_RUN)
         .expect("the banner draws Configure & run back in the model pane");
@@ -896,5 +914,183 @@ fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
         win.app.availability_of(RUN_PROTOCOL),
         Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
         "Run is greyed again with the model pane"
+    );
+}
+
+#[test]
+fn model_pane_greys_run_when_runnable_secret_is_supplied_and_enables_once_grid_run_makes_it_fresh()
+{
+    let token = "BF_FLOW_MODEL_SUPPLIED_TOKEN";
+    let dir = own_files_model_with_secret_step("supplied", token);
+
+    let store = Arc::new(MemorySecretStore::new());
+    let mut v = vault(&store);
+    let entry = v
+        .add_single("Model API", Some(token.to_string()), "suppl1ed-secret-val")
+        .expect("save bound secret");
+    v.bind_protocol_var(&dir, token, &entry.id, None)
+        .expect("bind secret to own-files Protocol");
+
+    let mut win = Window::new(v);
+    win.open(&dir, true);
+    win.until("the own-files Protocol to open in the model pane", |app| {
+        app.model_pane().is_some()
+    });
+    win.frame();
+    win.until("the model runnable-secrets check to settle", |app| {
+        !app.model_secrets_check_pending()
+    });
+    win.frame();
+
+    assert_eq!(
+        win.app.missing_secrets_banner(),
+        None,
+        "every secret is bound, so the missing-secrets banner is absent"
+    );
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
+        "Run still greys on every route while the secret-bearing step would run"
+    );
+    win.frame_with(vec![press(egui::Key::Enter, egui::Modifiers::COMMAND)]);
+    win.frame();
+    assert_eq!(
+        win.app.ribbon_reason().map(|r| r.longname),
+        Some(RUN_PROTOCOL),
+        "pressing Cmd+Enter refuses Run with the model secret reason rather than starting it"
+    );
+    win.escape();
+
+    // Opening a table in the grid hands Run to the secret run gate, which injects the bound
+    // secret and runs the Protocol, leaving the secret-bearing step fresh.
+    assert!(
+        win.app.open_model_in_grid(
+            &win.ctx,
+            &brightfield_render::model_scene::Selection::Dataset("customers".to_string()),
+        ),
+        "open customers in the grid"
+    );
+    win.frame();
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Available),
+        "Run is available from the grid"
+    );
+    assert!(win.app.run_protocol(&win.ctx), "grid Run starts");
+    win.until("the grid Run to finish", |app| {
+        !app.secret_work_pending() && !app.asset_work_pending() && !app.run_outstanding()
+    });
+    win.frame();
+
+    // Returning to the model pane re-checks freshness: the secret-bearing step is now fresh, so
+    // Run becomes available in the model window and runs cleanly.
+    assert!(win.app.back_to_model(), "return to the model pane");
+    win.frame();
+    win.until(
+        "the model runnable-secrets check to settle after the grid run",
+        |app| !app.model_secrets_check_pending(),
+    );
+    win.frame();
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Available),
+        "Run is available in the model pane once the secret-bearing step is fresh"
+    );
+    assert!(
+        win.app.run_protocol(&win.ctx),
+        "Run in the model pane succeeds when the secret-bearing step is fresh"
+    );
+    assert!(
+        win.app.model_pane_run().is_some(),
+        "the model pane recorded the run"
+    );
+}
+
+#[test]
+fn model_pane_enables_run_when_unsupplied_secret_step_is_fresh_and_greys_when_step_becomes_stale() {
+    let token = "BF_FLOW_MODEL_FRESH_TOKEN";
+    let dir = own_files_model_with_secret_step("fresh", token);
+
+    // Run once with a one-time secret so the `enrich` step is recorded fresh in `_arcform_state`
+    // while `token` remains unsupplied in the vault, environment, and `.env`.
+    let mut once = BTreeMap::new();
+    once.insert(token.to_string(), "once-only-fresh-val".to_string());
+    let seeded =
+        brightfield_shell::run::Run::begin_with_secrets(&runner(), &dir, once, || {}).wait();
+    assert!(
+        seeded.succeeded,
+        "initial seeded run must succeed so enrich is fresh:\n{}",
+        seeded.log
+    );
+
+    let store = Arc::new(MemorySecretStore::new());
+    let mut win = Window::new(vault(&store));
+    win.read_accesskit();
+    win.open(&dir, true);
+    win.until("the own-files Protocol to open in the model pane", |app| {
+        app.model_pane().is_some()
+    });
+    win.frame();
+    win.until("the model runnable-secrets check to settle", |app| {
+        !app.model_secrets_check_pending()
+    });
+    win.frame();
+
+    assert_eq!(
+        win.app.missing_secrets_banner().as_deref(),
+        Some(format!("Needs a secret ({token})").as_str()),
+        "the banner still reports the unsupplied secret"
+    );
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Available),
+        "Run is available in the model pane because the secret-bearing step is fresh"
+    );
+    let configure = win
+        .accesskit_button(CONFIGURE_AND_RUN)
+        .expect("the banner draws Configure & run");
+    assert!(
+        !configure.is_disabled(),
+        "Configure & run is enabled while the unsupplied secret's step is fresh"
+    );
+    assert!(
+        win.app.run_protocol(&win.ctx),
+        "model Run succeeds while the unsupplied secret's step is fresh"
+    );
+    assert!(
+        win.app.model_pane_run().is_some(),
+        "the model pane recorded the run over the fresh secret step"
+    );
+
+    // Editing the secret-bearing step makes it stale again; the cached check re-runs and greys
+    // Run on every route (including the banner's Configure & run).
+    std::fs::write(
+        dir.join("models/enrich.sql"),
+        "CREATE OR REPLACE TABLE enriched AS SELECT 2 AS id;\n-- modified to make step stale\n",
+    )
+    .expect("edit secret-bearing step SQL");
+    win.frame();
+    win.until(
+        "the model runnable-secrets check to settle after editing the secret step",
+        |app| !app.model_secrets_check_pending(),
+    );
+    win.frame();
+
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
+        "Run greys again once the edited secret-bearing step would run"
+    );
+    let configure_stale = win
+        .accesskit_button(CONFIGURE_AND_RUN)
+        .expect("the banner draws Configure & run after the step becomes stale");
+    assert!(
+        configure_stale.is_disabled(),
+        "Configure & run is greyed again once the secret-bearing step is stale"
+    );
+    assert_eq!(
+        configure_stale.description(),
+        Some(MODEL_RUN_NEEDS_SECRETS),
+        "Configure & run carries MODEL_RUN_NEEDS_SECRETS once the step is stale"
     );
 }

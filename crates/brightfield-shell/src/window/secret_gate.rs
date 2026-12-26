@@ -80,6 +80,110 @@ pub(super) struct OpenSecrets {
     missing: Vec<String>,
 }
 
+/// What a cached model-pane runnable-secrets check tracks per manifest revision.
+struct ManifestWatch {
+    dir: PathBuf,
+    manifest: Option<(SystemTime, u64)>,
+    declares_secrets: bool,
+    db: Option<PathBuf>,
+    watched_files: Vec<PathBuf>,
+}
+
+/// Every input that can alter what `arc secrets check --runnable --json` answers for the model
+/// pane's Protocol: the folder, manifest, DuckDB database (and WAL), run records, manifest-named
+/// files, active run parameters, model generation, last run id, and an explicit invalidation
+/// revision.
+#[derive(Clone, PartialEq, Eq)]
+struct ModelSecretsKey {
+    dir: PathBuf,
+    manifest: Option<(SystemTime, u64)>,
+    db: Option<(SystemTime, u64)>,
+    db_wal: Option<(SystemTime, u64)>,
+    runs: Option<(usize, Option<SystemTime>)>,
+    watched: Vec<Option<(SystemTime, u64)>>,
+    params: BTreeMap<String, String>,
+    model_generation: u64,
+    last_run_id: Option<String>,
+    revision: u64,
+}
+
+impl ModelSecretsKey {
+    fn of(
+        dir: &Path,
+        manifest: Option<(SystemTime, u64)>,
+        watch: &ManifestWatch,
+        model_generation: u64,
+        last_run_id: Option<String>,
+        revision: u64,
+    ) -> Self {
+        let db = watch.db.as_deref().and_then(stamp);
+        let db_wal = watch.db.as_deref().map(wal_path).as_deref().and_then(stamp);
+        let watched = watch.watched_files.iter().map(|p| stamp(p)).collect();
+        Self {
+            dir: dir.to_path_buf(),
+            manifest,
+            db,
+            db_wal,
+            runs: runs_mark(dir),
+            watched,
+            params: crate::run_params::given(dir),
+            model_generation,
+            last_run_id,
+            revision,
+        }
+    }
+}
+
+fn wal_path(db: &Path) -> PathBuf {
+    let mut os = db.as_os_str().to_os_string();
+    os.push(".wal");
+    PathBuf::from(os)
+}
+
+fn runs_mark(dir: &Path) -> Option<(usize, Option<SystemTime>)> {
+    let entries = std::fs::read_dir(crate::run::runs_dir(dir)).ok()?;
+    let mut count = 0;
+    let mut newest: Option<SystemTime> = None;
+    for entry in entries.flatten() {
+        count += 1;
+        let modified = entry.metadata().and_then(|m| m.modified()).ok();
+        newest = newest.max(modified);
+    }
+    Some((count, newest))
+}
+
+/// Cached answer to [`crate::secret_check::whole_run_needs_secrets`] for the model pane's
+/// Protocol, checked on a worker only while the model pane is shown and the manifest declares a
+/// secret.
+#[derive(Default)]
+pub(super) struct ModelRunSecrets {
+    watch: Option<ManifestWatch>,
+    job: Option<(ModelSecretsKey, RunnableCheck)>,
+    done: Option<(ModelSecretsKey, bool)>,
+    revision: u64,
+}
+
+impl ModelRunSecrets {
+    /// Drop any in-flight check, cancelling its `arc` child.
+    pub(super) fn cancel(&mut self) {
+        self.job = None;
+    }
+
+    /// Forget the cached answer and cancel any in-flight check, forcing a fresh check on the next
+    /// model-pane frame.
+    pub(super) fn invalidate(&mut self) {
+        self.job = None;
+        self.done = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Clear all cached state, including the watched-file list, on document change.
+    pub(super) fn reset(&mut self) {
+        self.watch = None;
+        self.invalidate();
+    }
+}
+
 impl MeridianApp {
     /// **Start the Run of the Protocol `protocol` in `dir`**, held first for its secrets and then
     /// for its packs. Answers `true`: a run is under way or held, as a second press finds it.
@@ -105,6 +209,7 @@ impl MeridianApp {
         protocol: String,
         kind: RunKind,
     ) -> bool {
+        self.cancel_model_run_secrets();
         if self.secret_runs.iter().any(|held| held.dir == dir) {
             return true;
         }
@@ -458,6 +563,154 @@ impl MeridianApp {
     pub fn missing_secrets_banner(&self) -> Option<String> {
         self.missing_secrets_shown()
             .map(crate::asset_confirm::secrets_headline)
+    }
+
+    /// Keep the cached runnable-secrets answer up to date while the model pane is shown on a
+    /// trusted Protocol that declares secrets. Never starts a subprocess on normal Protocols or
+    /// on model Protocols that declare no secrets, and never reads a Keychain value.
+    pub(super) fn check_model_run_secrets(&mut self, ctx: &egui::Context) {
+        let Some(model) = self.model.as_ref() else {
+            self.model_run_secrets.reset();
+            return;
+        };
+        if !self.runs_through_model_pane() || self.restricted.is_some() {
+            self.model_run_secrets.cancel();
+            return;
+        }
+        if let Some((job_key, job)) = &mut self.model_run_secrets.job {
+            if let Some(answer) = job.take() {
+                let job_key = job_key.clone();
+                // Fail closed on error, matching `whole_run_needs_secrets`.
+                let needs_secrets = answer.map_or(true, |report| !report.secrets.is_empty());
+                self.model_run_secrets.done = Some((job_key, needs_secrets));
+                self.model_run_secrets.job = None;
+                ctx.request_repaint();
+            }
+        }
+        let dir = model.doc.protocol.dir.clone();
+        let model_generation = model.doc.generation();
+        let last_run_id = model.last_run_id().map(str::to_string);
+        let manifest = stamp(&dir.join(arc::spec::MANIFEST_FILENAME));
+        let same_watch = self
+            .model_run_secrets
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.dir == dir && w.manifest == manifest);
+        if !same_watch {
+            let loaded = crate::secret_check::manifest_secret_watch(&dir);
+            self.model_run_secrets.watch = Some(ManifestWatch {
+                dir: dir.clone(),
+                manifest,
+                declares_secrets: loaded.declares_secrets,
+                db: loaded.db,
+                watched_files: loaded.watched_files,
+            });
+        }
+        let watch = self
+            .model_run_secrets
+            .watch
+            .as_ref()
+            .expect("populated above");
+        if !watch.declares_secrets {
+            self.model_run_secrets.job = None;
+            self.model_run_secrets.done = None;
+            return;
+        }
+        // Wait for an active run of this folder to land before querying `_arcform_state`.
+        if self.runs_folder(&dir) {
+            self.model_run_secrets.cancel();
+            return;
+        }
+        let key = ModelSecretsKey::of(
+            &dir,
+            manifest,
+            watch,
+            model_generation,
+            last_run_id,
+            self.model_run_secrets.revision,
+        );
+        if self
+            .model_run_secrets
+            .done
+            .as_ref()
+            .is_some_and(|(done_key, _)| *done_key == key)
+            || self
+                .model_run_secrets
+                .job
+                .as_ref()
+                .is_some_and(|(job_key, _)| *job_key == key)
+        {
+            return;
+        }
+        let runner = self
+            .runner
+            .clone()
+            .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
+        let Some(runner) = runner else {
+            return;
+        };
+        let wake = ctx.clone();
+        let job = RunnableCheck::begin_with_db_lock(&runner, &dir, move || wake.request_repaint());
+        self.model_run_secrets.job = Some((key, job));
+    }
+
+    /// Whether the model pane's Run would refuse the Protocol now because a step that would run
+    /// reads a secret (supplied or not), read from the cached worker check without starting `arc`
+    /// on the UI thread. Fails closed while a check over a secret-declaring Protocol is in flight.
+    pub(super) fn model_run_needs_secrets(&self) -> bool {
+        if !self.runs_through_model_pane() || self.restricted.is_some() {
+            return false;
+        }
+        let Some(model) = self.model.as_ref() else {
+            return false;
+        };
+        let dir = &model.doc.protocol.dir;
+        let Some(watch) = self.model_run_secrets.watch.as_ref() else {
+            return crate::secret_check::declares_secrets(dir);
+        };
+        if watch.dir != *dir {
+            return crate::secret_check::declares_secrets(dir);
+        }
+        if !watch.declares_secrets {
+            return false;
+        }
+        if self.model_run_secrets.job.is_some() {
+            return true;
+        }
+        match &self.model_run_secrets.done {
+            Some((done_key, needs))
+                if done_key.dir == *dir
+                    && done_key.revision == self.model_run_secrets.revision
+                    && done_key.model_generation == model.doc.generation()
+                    && done_key.last_run_id.as_deref() == model.last_run_id()
+                    && done_key.params == crate::run_params::given(dir) =>
+            {
+                *needs
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether a background runnable-secrets check for the model pane has yet to answer: what a
+    /// test settles on, alongside [`Self::asset_work_pending`].
+    #[must_use]
+    pub fn model_secrets_check_pending(&self) -> bool {
+        self.model_run_secrets.job.is_some()
+    }
+
+    /// Forget the cached model runnable-secrets check so the next model-pane frame checks again.
+    pub(super) fn invalidate_model_run_secrets(&mut self) {
+        self.model_run_secrets.invalidate();
+    }
+
+    /// Clear all cached model runnable-secrets state on document change.
+    pub(super) fn reset_model_run_secrets(&mut self) {
+        self.model_run_secrets.reset();
+    }
+
+    /// Cancel any in-flight model runnable-secrets worker before starting a run.
+    pub(super) fn cancel_model_run_secrets(&mut self) {
+        self.model_run_secrets.cancel();
     }
 }
 

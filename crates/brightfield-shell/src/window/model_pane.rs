@@ -167,6 +167,11 @@ impl ModelDoc {
         self.spine_model = None;
     }
 
+    /// The id of the last run recorded on this model pane, if any.
+    pub(super) fn last_run_id(&self) -> Option<&str> {
+        self.last_run.as_ref().map(|run| run.run_id.as_str())
+    }
+
     /// Update the cached Spine warning marks for committed join steps,
     /// invalidating the cached spine only when the warning map changed.
     pub(super) fn set_join_warnings(
@@ -2143,6 +2148,7 @@ impl MeridianApp {
         }
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
+        self.cancel_model_run_secrets();
         let Some(model) = self.model.as_mut() else {
             return false;
         };

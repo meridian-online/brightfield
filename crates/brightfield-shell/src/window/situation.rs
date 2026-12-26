@@ -486,11 +486,10 @@ impl MeridianApp {
             ));
         }
 
-        // The model pane's run hands `arc` no secret, so with one missing Run
-        // greys wherever it is offered, saying where to run the Protocol.
-        let secrets_supplied =
-            self.missing_secrets_shown().is_none() || !self.runs_through_model_pane();
-        if secrets_supplied {
+        // The model pane's run hands `arc` no secret, so whenever a step that
+        // would run reads a secret (supplied or not), Run greys wherever it is
+        // offered, saying where to run the Protocol.
+        if !self.model_run_needs_secrets() {
             conditions.push(Condition::SecretsSupplied);
         } else {
             instead.push((
