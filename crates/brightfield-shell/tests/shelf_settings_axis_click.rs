@@ -855,14 +855,14 @@ fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
 /// bar and y's violet tint are all painted in their exact channel colours at
 /// the recorded rects, and none of them enter the plot's data area.
 #[test]
-fn painted_shapes_carry_both_open_marker_and_hover_chrome_in_channel_hues() {
-    use brightfield_workbench::channel::{hue, tint};
+fn painted_shapes_carry_both_open_marker_and_hover_chrome_in_focus_tokens() {
     use brightfield_workbench::chrome;
+    use meridian_design::semantic;
 
     let mut win = Window::open();
     let data = hero_data_rect(&win);
 
-    // Open x's list so x carries its teal open-list marker.
+    // Open x's list so x carries its focus open-list marker.
     win.type_letter(egui::Key::E, "e");
     win.type_letter(egui::Key::X, "x");
     win.settle();
@@ -896,25 +896,25 @@ fn painted_shapes_carry_both_open_marker_and_hover_chrome_in_channel_hues() {
         (Channel::Y, AxisPart::Title)
     );
 
-    let x_hue = chrome::colour(hue(ShelfChannel::X, Mode::Light));
-    let y_hue = chrome::colour(hue(ShelfChannel::Y, Mode::Light));
-    let y_tint = chrome::colour(tint(ShelfChannel::Y, Mode::Light));
+    let sem = semantic(false);
+    let focus_bar = chrome::colour(sem.borders.focus);
+    let hover_tint = chrome::colour(sem.rows.selected_background);
 
     assert!(
-        rects.iter().any(|r| r.fill == x_hue
+        rects.iter().any(|r| r.fill == focus_bar
             && (r.rect.min - open_bar.min).length() < 0.5
             && (r.rect.max - open_bar.max).length() < 0.5),
-        "painted shapes missing x open-list bar in x's hue at {open_bar:?}"
+        "painted shapes missing x open-list bar in borders.focus at {open_bar:?}"
     );
     assert!(
-        rects.iter().any(|r| r.fill == y_hue
+        rects.iter().any(|r| r.fill == focus_bar
             && (r.rect.min - hovered.bar.min).length() < 0.5
             && (r.rect.max - hovered.bar.max).length() < 0.5),
-        "painted shapes missing y hover bar in y's hue at {:?}",
+        "painted shapes missing y hover bar in borders.focus at {:?}",
         hovered.bar
     );
     assert!(
-        rects.iter().any(|r| r.fill == y_tint
+        rects.iter().any(|r| r.fill == hover_tint
             && (r.rect.min - hovered.tint.min).length() < 0.5
             && (r.rect.max - hovered.tint.max).length() < 0.5),
         "painted shapes missing y hover tint at {:?}",

@@ -223,6 +223,23 @@ pub(super) fn carve_shelf_band(
         .and_then(|l| l.table.as_deref())
         .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
         .map_or(table, Vec::as_slice);
+    let is_held_layer = layers
+        .get(active_layer)
+        .and_then(|l| l.table.as_deref())
+        .is_none_or(|name| {
+            charts
+                .shelf
+                .held_label
+                .as_deref()
+                .is_none_or(|held| names_held_table(name, held) || name == held)
+        });
+    let facts = charts.doc.column_facts();
+    let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
+        layer_profiles,
+        is_held_layer.then_some(facts.as_ref()),
+        charts.doc.catalogue(),
+    );
+    band.set_column_marks(col_marks);
     let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles)
         .unwrap_or_default();
     charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
@@ -961,6 +978,16 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
+                    let facts = self.charts.doc.column_facts();
+                    let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
+                        &table_profiles,
+                        is_held.then_some(facts.as_ref()),
+                        self.charts.doc.catalogue(),
+                    );
+                    self.protocol
+                        .doc
+                        .model
+                        .set_column_list_column_marks(col_marks);
                     let settings =
                         hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
                     let marks =

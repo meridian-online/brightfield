@@ -62,7 +62,7 @@ use brightfield_spec::ast::SpecValue;
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::ir::ScalarValue;
-use brightfield_workbench::channel::{self as shelf_channel, ShelfChannel};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::item::{ChartModule, ModuleHost};
 use brightfield_workbench::subject::RunState;
 use brightfield_workbench::{
@@ -1944,22 +1944,19 @@ fn draw_axis_chrome(
             .then_some((hit, pointer_at, axis, shelf_ch, tint, bar))
     });
 
-    // Paint the hover tint first, then the opaque channel-hue bars on top so a
+    // Paint the hover tint first, then the opaque focus-ink bars on top so a
     // line hover keeps a crisp bar along the axis's outer edge.
-    if let Some((_, _, _, shelf_ch, tint, _)) = hover_parts {
-        painter.rect_filled(
-            tint,
-            0.0,
-            chrome::colour(shelf_channel::tint(shelf_ch, mode)),
-        );
+    let sem = semantic(mode.is_dark());
+    if let Some((_, _, _, _shelf_ch, tint, _)) = hover_parts {
+        painter.rect_filled(tint, 0.0, chrome::colour(sem.rows.selected_background));
     }
-    if let Some((open_ch, shelf_ch, bar)) = open_bar {
-        painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+    if let Some((open_ch, _shelf_ch, bar)) = open_bar {
+        painter.rect_filled(bar, 0.0, chrome::colour(sem.borders.focus));
         doc.axis_chrome.open_marker = Some((open_ch, bar));
     }
-    if let Some((hit, pointer_at, axis, shelf_ch, tint, bar)) = hover_parts {
+    if let Some((hit, pointer_at, axis, _shelf_ch, tint, bar)) = hover_parts {
         if open_bar.is_none_or(|(open_ch, _, _)| open_ch != hit.channel) {
-            painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+            painter.rect_filled(bar, 0.0, chrome::colour(sem.borders.focus));
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if let Some((action, keys)) = axis_tooltip_text(
@@ -2566,10 +2563,7 @@ impl Item<ChartDoc> for ChartItem {
                     raster.min + egui::vec2(area.x as f32, area.y as f32),
                     egui::vec2(area.width as f32, area.height as f32),
                 );
-                let hue = chrome::colour(brightfield_workbench::channel::hue(
-                    brightfield_workbench::channel::ShelfChannel::Colour,
-                    mode,
-                ));
+                let ring_ink = chrome::colour(semantic(mode.is_dark()).borders.focus);
                 // The ring is cut back at the pane's edge as it is at the data
                 // area, so where the legend is the last thing in the pane the
                 // ring's outer side lies on the edge and is still drawn. On the
@@ -2581,7 +2575,7 @@ impl Item<ChartDoc> for ChartItem {
                 ui.painter().rect_stroke(
                     legend::ring_rect(block, data).intersect(pane),
                     0.0,
-                    egui::Stroke::new(legend::RING_WIDTH, hue),
+                    egui::Stroke::new(legend::RING_WIDTH, ring_ink),
                     egui::StrokeKind::Inside,
                 );
             }

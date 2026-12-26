@@ -1667,25 +1667,14 @@ pub struct RugDrawn {
 }
 
 /// The rug a column of `moments` draws, inside `row`: the compact band's own
-/// painter, geometry and ink, for the grid head and the shelf's column list
-/// alike.
+/// Paint the rug's columns in `base_colour` (the column kind's bar colour) at
+/// [`ColumnHeaderFrame::rug_alpha`].
 ///
 /// `row` is the whole row the rug sits in — [`RUG_ROW`] tall in the grid head,
 /// [`spacing::ROW_DENSE`] tall in the Outline — and the rug is [`RUG_HEIGHT`]
 /// tall and centred in it, the full width of it. `frame` is the compact
 /// density's, from [`column_header_frame`], so the two surfaces take the rug's
 /// ink and alpha from one place.
-pub(crate) fn draw_rug_in(
-    painter: &egui::Painter,
-    row: egui::Rect,
-    moments: &ColumnMoments,
-    frame: &ColumnHeaderFrame,
-) -> RugDrawn {
-    draw_rug_in_colour(painter, row, moments, frame, frame.mark)
-}
-
-/// Same as [`draw_rug_in`], painting the rug's columns in `base_colour`
-/// (the column kind's bar colour) at [`ColumnHeaderFrame::rug_alpha`].
 pub(crate) fn draw_rug_in_colour(
     painter: &egui::Painter,
     row: egui::Rect,

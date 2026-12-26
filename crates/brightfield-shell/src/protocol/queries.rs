@@ -1261,7 +1261,16 @@ impl ProtocolModel {
                 moments: c.moments.clone(),
             })
             .collect();
+        let marks = crate::column_mark::ColumnMarkIndex::from_facts(&self.columns);
         self.open_column_list_with_columns(tile, channel, channels, columns);
+        self.set_column_list_column_marks(marks);
+    }
+
+    /// Hand the open shelf column list the table's [`crate::column_mark::ColumnMarkIndex`].
+    pub fn set_column_list_column_marks(&mut self, marks: crate::column_mark::ColumnMarkIndex) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_column_marks(marks);
+        }
     }
 
     /// As [`Self::open_column_list`], offering an explicit column list (used
