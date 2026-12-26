@@ -2240,27 +2240,27 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
 
 /// **Colours the file gives names warn on a map and not on a dot, a line or a
 /// bar**: those three draw a `colorRange` over names, and a map keeps the
-/// default colours.
+/// default colours (even when layered over literal-ink ghost dots).
 #[test]
 fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
-    let spec = parse_spec(
-        "data:\n  t:\n    - { a: 1, b: x }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
-         x: a\n    y: a\n    fill: b\ncolorRange: [\"#0083c4\", \"#cca124\"]\n",
-        Format::Yaml,
-    )
-    .expect("the spec parses")
-    .spec;
-    let plot = plot_at_path(&spec, "root").expect("the root is its plot");
     let channels = ShelfChannels {
         colour: Binding::Column("b".to_string()),
         ..channels()
     };
-    for (mark, warns) in [
-        (MarkKind::Dot, false),
-        (MarkKind::Line, false),
-        (MarkKind::BarX, false),
-        (MarkKind::Geo, true),
+    for (mark, wire, warns) in [
+        (MarkKind::Dot, "dot", false),
+        (MarkKind::Line, "line", false),
+        (MarkKind::BarX, "barX", false),
+        (MarkKind::Geo, "geo", true),
     ] {
+        let source = format!(
+            "data:\n  t:\n    - {{ a: 1, b: x }}\nplot:\n  - mark: {wire}\n    data: {{ from: t }}\n    \
+             x: a\n    y: a\n    fill: b\ncolorRange: [\"#0083c4\", \"#cca124\"]\n"
+        );
+        let spec = parse_spec(&source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
         let settings = ChannelSettings::of_plot_profiled(
             &spec,
             plot,
@@ -2274,6 +2274,41 @@ fn own_colours_over_names_warn_only_where_the_mark_does_not_draw_them() {
         assert_eq!((scheme.value.as_str(), scheme.set), ("custom", true));
         assert_eq!(scheme.warns(), warns, "{mark:?}");
     }
+
+    // A categorical choropleth over literal-ink ghost dots ignores `colorRange`
+    // in composition too, so the scheme row warns.
+    let multi = "\
+data:
+  t:
+    - { a: 1, b: x }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: a
+    fill: '#b7b3ae'
+  - mark: geo
+    data: { from: t }
+    fill: b
+colorRange: [\"#0083c4\", \"#cca124\"]
+";
+    let spec = parse_spec(multi, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("root plot");
+    let settings = ChannelSettings::of_plot_profiled(
+        &spec,
+        plot,
+        "root",
+        &channels,
+        &names_scales(),
+        &[MarkKind::Dot, MarkKind::Geo],
+        None,
+    );
+    let scheme = named(settings.rows(ShelfChannel::Colour), SCHEME_ROW);
+    assert_eq!((scheme.value.as_str(), scheme.set), ("custom", true));
+    assert!(
+        scheme.warns(),
+        "categorical geo over literal-ink dot warns on ignored colorRange"
+    );
 }
 
 /// **A `$param` scale that holds diverging still shows its pivot's dot**: the

@@ -8,8 +8,8 @@ use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnd
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_categories_apply,
-    colour_diverging_applies, colour_log_quantile_applies, colour_override_applies,
-    colour_reverse_applies, colour_steps_applies,
+    colour_diverging_applies, colour_log_quantile_applies, colour_reverse_applies,
+    colour_steps_applies,
 };
 use brightfield_spec::ast::{
     Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
@@ -1396,9 +1396,12 @@ pub struct ColourScaleFacts {
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
     pub diverging: bool,
-    /// The colours of the analyst's own `colorRange`, which the chart draws in
-    /// place of any scheme and the scheme row reads as custom. `None` where the
-    /// file writes brightfield's pair or no range.
+    /// The colours of a rendered `colorRange`, which the chart draws in place
+    /// of any scheme and the scheme row reads as custom. `None` where the file
+    /// writes no range, or writes brightfield's diverging pair on an active
+    /// diverging scale (where the pair reads as `blue-red`, auto). Off
+    /// diverging, brightfield's pair is kept as `Some` so it reads as custom
+    /// and can be replaced or cleared.
     pub range: Option<Vec<[f32; 4]>>,
 }
 
@@ -2161,11 +2164,11 @@ fn colour_rows(
                 .or_else(|| own_steps.then(|| STEPS_OWN_COLOURS.to_string())),
         )
     };
-    // Over names, only the marks the composition gives the file's colours draw
-    // them. A map coloured by names keeps the default colours, so its row warns.
-    let custom_names_reason = if marks
-        .is_none_or(|marks| colour_override_applies(marks) || colour_categories_apply(marks))
-    {
+    // Over names, the marks the composition gives the file's colours draw
+    // them (matching `compose.rs`: data-coloured marks under `steps_applies`,
+    // or any categorical-override mark). A map coloured by names keeps the
+    // default colours, so its row warns.
+    let custom_names_reason = if steps_applies || marks.is_some_and(colour_categories_apply) {
         SCHEME_NAMES_THE_FILES
     } else {
         SCHEME_NAMES
