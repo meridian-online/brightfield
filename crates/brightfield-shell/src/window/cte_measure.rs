@@ -742,26 +742,40 @@ mod tests {
     fn glob_expansion_ignores_symlink_cycles_and_stays_bounded() {
         use std::os::unix::fs::symlink;
 
-        let dir = temp_dir("symlink-cycle");
+        let root = temp_dir("symlink-cycle");
+        let dir = root.join("proto");
+        let outside = root.join("outside");
         let sub = dir.join("nested");
         std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
         let file = sub.join("ok.parquet");
+        let outside_file = outside.join("secret.parquet");
         std::fs::write(&file, b"ok").unwrap();
-        // Also verify an in-root file symlink is matched while directory
-        // symlink cycles (`loop_parent`, `loop_self`) are skipped.
+        std::fs::write(&outside_file, b"secret").unwrap();
+        // Directory symlink cycles (`loop_parent`, `loop_self`) are skipped;
+        // top-level file symlinks test in-root match vs outside-root rejection.
         symlink(&dir, sub.join("loop_parent")).unwrap();
         symlink(&sub, sub.join("loop_self")).unwrap();
         symlink(&file, dir.join("alias.parquet")).unwrap();
+        symlink(&outside_file, dir.join("outside_link.parquet")).unwrap();
 
         let canon_root = std::fs::canonicalize(&dir).unwrap();
+        let canon_file = std::fs::canonicalize(&file).unwrap();
         let matched = expand_confined_glob(
             &canon_root,
             &["**".to_string(), "*.parquet".to_string()],
             &canon_root,
         );
-        assert_eq!(matched, vec![std::fs::canonicalize(&file).unwrap()]);
+        assert_eq!(matched, vec![canon_file.clone()]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // Non-recursive `*.parquet` at `canon_root` cannot reach `nested/ok.parquet`
+        // directly, so matching `canon_file` proves in-root file symlinks are
+        // matched while `outside_link.parquet` proves outside targets are dropped.
+        let top_matched =
+            expand_confined_glob(&canon_root, &["*.parquet".to_string()], &canon_root);
+        assert_eq!(top_matched, vec![canon_file]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -850,7 +864,14 @@ mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(&proto).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+        let inside = proto.join("inside.parquet");
+        std::fs::write(&inside, b"inside").unwrap();
         std::fs::write(outside.join("leak.parquet"), b"secret").unwrap();
+        // Point a symlink inside `outside` back to `proto/inside.parquet`: if
+        // `stamp_reader_specs` failed to re-canonicalise `base` and traversed
+        // `outside`, `push_confined_leaf` would resolve `back.parquet` into
+        // `canon_root` and stamp it, failing the assertion below.
+        symlink(&inside, outside.join("back.parquet")).unwrap();
 
         // Extract and cache the glob spec BEFORE `proto/later` exists.
         let mut expanded_sql = BTreeMap::new();
@@ -868,7 +889,22 @@ mod tests {
         let stamps = stamp_reader_specs(canon_root.as_deref(), &specs);
         assert!(
             stamps.values().all(Option::is_none),
-            "symlinked glob base outside protocol_dir must not yield outside stamps: {stamps:?}"
+            "symlinked glob base outside protocol_dir must not be traversed: {stamps:?}"
+        );
+
+        // With `proto/later -> outside` already present, a non-existent nested
+        // path under `later` must also be rejected at extraction via
+        // `confined_to_root`'s nearest-existing-ancestor canonicalisation.
+        let mut nested_sql = BTreeMap::new();
+        nested_sql.insert(
+            "s".to_string(),
+            "CREATE TABLE t AS WITH c AS (SELECT * FROM read_parquet('later/missing/*.parquet')) SELECT * FROM c;"
+                .to_string(),
+        );
+        let (_, nested_specs) = extract_local_reader_specs(&nested_sql, Some(&proto));
+        assert!(
+            nested_specs.is_empty(),
+            "missing subdirectory under an outside symlink must be rejected at extraction: {nested_specs:?}"
         );
 
         let _ = std::fs::remove_dir_all(&root);
