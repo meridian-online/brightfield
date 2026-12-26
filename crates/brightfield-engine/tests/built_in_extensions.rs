@@ -198,6 +198,60 @@ fn managed_refuses_install_and_load_of_anything_else() {
     .is_none());
 }
 
+/// **Postgres and MySQL are built into the managed edition's DuckDB under both
+/// their canonical extension names (`postgres_scanner`, `mysql_scanner`) and
+/// their short aliases (`postgres`, `mysql`).**
+#[test]
+fn postgres_and_mysql_are_built_in() {
+    use brightfield_engine::extensions::{
+        is_built_in, refused_when_built_in, skip_built_in_installs, Verb,
+    };
+
+    for name in [
+        "postgres",
+        "postgres_scanner",
+        "POSTGRES",
+        "mysql",
+        "mysql_scanner",
+        "MYSQL",
+    ] {
+        assert!(is_built_in(name), "{name} should be built in");
+        for allowed in [
+            format!("LOAD {name};"),
+            format!("INSTALL {name}; LOAD {name};"),
+            format!("INSTALL {name} FROM core; LOAD {name};"),
+            format!("INSTALL AND LOAD {name};"),
+            format!("INSTALL AND LOAD {name} FROM core;"),
+        ] {
+            assert_eq!(
+                refused_when_built_in(&allowed),
+                None,
+                "{allowed:?} should be allowed for built-in {name}"
+            );
+        }
+        let install_sql = format!("INSTALL {name}; LOAD {name}; SELECT 1;");
+        let skipped = skip_built_in_installs(&install_sql);
+        assert!(
+            skipped.trim_start().starts_with(&format!("LOAD {name};")),
+            "standalone INSTALL {name} should be blanked: {skipped:?}"
+        );
+        let and_load_sql = format!("INSTALL AND LOAD {name}; SELECT 1;");
+        let and_load = skip_built_in_installs(&and_load_sql);
+        assert!(
+            and_load.trim_start().starts_with(&format!("LOAD {name};")),
+            "INSTALL AND LOAD {name} should leave LOAD intact: {and_load:?}"
+        );
+        for refused_sql in [
+            format!("FORCE INSTALL {name};"),
+            format!("INSTALL {name} FROM community;"),
+        ] {
+            let refused = refused_when_built_in(&refused_sql)
+                .unwrap_or_else(|| panic!("{refused_sql:?} should stay refused"));
+            assert_eq!(refused.verb, Verb::Install);
+        }
+    }
+}
+
 /// **Nothing installs or loads by itself on a session whose extensions are
 /// built in, whatever its network policy.**
 #[test]

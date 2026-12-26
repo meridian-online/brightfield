@@ -174,6 +174,97 @@ fn loading_spatial_and_excel_is_not() {
     assert_eq!(found(&dir, Edition::Managed), None);
 }
 
+/// Postgres and MySQL are compiled into the managed edition's DuckDB, so steps
+/// and connections using either (under their short or canonical extension
+/// names) open unrestricted.
+#[test]
+fn postgres_and_mysql_steps_open_unrestricted_in_managed_edition() {
+    let sql_dir = protocol(
+        "postgres_and_mysql_sql",
+        UNBUNDLED,
+        &[(
+            "models/cells.sql",
+            "INSTALL postgres;\nLOAD postgres;\nINSTALL postgres_scanner FROM core;\nLOAD postgres_scanner;\nINSTALL mysql;\nLOAD mysql;\nINSTALL mysql_scanner FROM core;\nLOAD mysql_scanner;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        )],
+    );
+    assert_eq!(found(&sql_dir, Edition::Managed), None);
+
+    for (name, ext) in [
+        ("ext_pg", "postgres"),
+        ("ext_pg_scanner", "postgres_scanner"),
+        ("ext_my", "mysql"),
+        ("ext_my_scanner", "mysql_scanner"),
+    ] {
+        let dir = protocol(
+            name,
+            &format!(
+                "name: {name}\nengine: duckdb\nsteps:\n  - name: pull\n    sql: models/pull.sql\n    extensions: [{ext}]\n"
+            ),
+            &[("models/pull.sql", "CREATE OR REPLACE TABLE t AS SELECT 1 AS x;\n")],
+        );
+        assert_eq!(
+            found(&dir, Edition::Managed),
+            None,
+            "extensions: [{ext}] should open unrestricted in Managed"
+        );
+    }
+
+    let conn_dir = protocol(
+        "postgres_and_mysql_connections",
+        r#"name: db_reads
+engine: duckdb
+connections:
+  pg_db:
+    type: postgres
+    host: pg.example.internal
+    database: app
+    credentials:
+      user: PG_USER
+      password: PG_PASSWORD
+  my_db:
+    type: mysql
+    host: mysql.example.internal
+    database: shop
+    credentials:
+      user: MYSQL_USER
+      password: MYSQL_PASSWORD
+  unused_pg:
+    type: postgres
+    host: archive.example.internal
+  unused_my:
+    type: mysql
+    host: archive.example.internal
+steps:
+  - name: pull_pg
+    sql: models/pull_pg.sql
+    connection: pg_db
+  - name: pull_my
+    sql: models/pull_my.sql
+    connection: my_db
+"#,
+        &[
+            ("models/pull_pg.sql", "SELECT 1 AS x;\n"),
+            ("models/pull_my.sql", "SELECT 1 AS x;\n"),
+        ],
+    );
+    assert_eq!(found(&conn_dir, Edition::Managed), None);
+
+    for engine in ["postgres", "mysql"] {
+        let dir = protocol(
+            &format!("engine_{engine}"),
+            &format!(
+                "name: engine_{engine}\nengine: {engine}\nsteps:\n  - name: query\n    sql: models/query.sql\n"
+            ),
+            &[("models/query.sql", "SELECT 1 AS x;\n")],
+        );
+        assert_eq!(
+            found(&dir, Edition::Managed),
+            None,
+            "engine: {engine} should open unrestricted in Managed"
+        );
+    }
+}
+
 /// A standalone `INSTALL x` or `INSTALL x FROM core` of a built-in extension is skipped by arc
 /// when running on the managed edition's DuckDB, so a Protocol carrying it opens runnable. Other
 /// installs (`FORCE INSTALL`, another repository, a `VERSION` clause) and `UPDATE EXTENSIONS`

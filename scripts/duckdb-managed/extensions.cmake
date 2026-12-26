@@ -8,17 +8,18 @@
 # signature, and DuckDB appends its metadata and signature block to every
 # extension file, as measured on macOS 27.2.
 #
-# The five out-of-tree extensions are pinned to the commits DuckDB v2.0.1 itself
-# pins in .github/config/extensions/<name>.cmake at 8d78114e90, so this build
-# compiles the same extension code the DuckDB release published as loadable
-# files. Bumping DuckDB moves these with it: copy the new release's GIT_TAGs.
+# The seven out-of-tree extensions are pinned to the commits DuckDB v2.0.1
+# itself pins in .github/config/extensions/<name>.cmake at 8d78114e90, so this
+# build compiles the same extension code the DuckDB release published as
+# loadable files. Bumping DuckDB moves these with it: copy the new release's
+# GIT_TAGs.
 #
 # A git commit names its tree by hash, so a GIT_TAG here is the checksum of the
 # source it fetches: DuckDB's build checks the commit out by that hash.
 
 # DuckDB's own in-tree extensions, which its release shell links as well. Keeping
 # them makes `duckdb_extensions()` agree with the release shell, which the parity
-# check compares against. autocomplete is the one of the seven built-ins that is
+# check compares against. autocomplete is the one of the nine built-ins that is
 # in-tree; arc's lineage tokenizer calls its `sql_tokenize`.
 duckdb_extension_load(core_functions)
 duckdb_extension_load(parquet)
@@ -45,6 +46,30 @@ duckdb_extension_load(excel
 duckdb_extension_load(sqlite_scanner
     GIT_URL https://github.com/duckdb/duckdb-sqlite
     GIT_TAG ce0987fda4f6393231c6783ee32f72ab873a6d3e
+    SUBMODULES database-connector
+    APPLY_PATCHES
+    )
+
+# APPLY_PATCHES: Brightfield's patch from
+# scripts/duckdb-managed/patches/postgres_scanner/, which links libpq and
+# OpenSSL onto the static extension target (upstream links them only onto the
+# loadable extension target).
+duckdb_extension_load(postgres_scanner
+    GIT_URL https://github.com/duckdb/duckdb-postgres
+    GIT_TAG 8b9d0bbe8de4c57fb90d9e2530f9ce39f8c4baf3
+    SUBMODULES database-connector
+    APPLY_PATCHES
+    )
+
+# APPLY_PATCHES: Brightfield's patch from
+# scripts/duckdb-managed/patches/mysql_scanner/, which adds the static
+# extension target linked against libmariadb and keeps libmariadb's auth
+# plugins built into libmariadb.dylib (since upstream's no-dlopen.diff removes
+# dynamic plugin loading while our triplet builds libmariadb itself shared for
+# its LGPL-2.1-or-later licence).
+duckdb_extension_load(mysql_scanner
+    GIT_URL https://github.com/duckdb/duckdb-mysql
+    GIT_TAG e04d8eef94c94e70c5d5663895610b1bb475d506
     SUBMODULES database-connector
     APPLY_PATCHES
     )
@@ -85,4 +110,5 @@ duckdb_extension_load(finetype
     )
 
 duckdb_extension_statically_link(core_functions parquet json icu autocomplete
-    excel sqlite_scanner httpfs ducklake spatial finetype)
+    excel sqlite_scanner postgres_scanner mysql_scanner httpfs ducklake spatial
+    finetype)
