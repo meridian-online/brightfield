@@ -536,6 +536,7 @@ impl PanelTiles {
         let worker_wake = Arc::clone(&wake);
         let spawned = std::thread::Builder::new()
             .name("panel-tiles".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || {
                 // Wake the window however the reload ends (including a panic),
                 // after dropping `send` so the next frame sees the closed channel.

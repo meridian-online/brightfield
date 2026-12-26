@@ -3915,6 +3915,7 @@ use keys::{
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
 pub use node_move::RunTableCopy;
 pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
+pub(crate) use open::WORKER_STACK_BYTES;
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, PendingOpen, ProtocolOpenTelemetry,

@@ -205,6 +205,7 @@ impl ReportPreviewWorker {
         let cache = Arc::clone(&self.chart_cache);
         let spawned = std::thread::Builder::new()
             .name("report-preview".to_string())
+            .stack_size(crate::window::WORKER_STACK_BYTES)
             .spawn(move || Self::serve(&next, &busy, &cache));
         match spawned {
             Ok(worker) => {

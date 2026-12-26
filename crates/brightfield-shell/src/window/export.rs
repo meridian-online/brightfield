@@ -141,6 +141,7 @@ impl ReportExportWorker {
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::Builder::new()
             .name(thread_name.to_string())
+            .stack_size(super::WORKER_STACK_BYTES)
             .spawn(move || {
                 let _wake = WakeOnDrop(wake_ctx);
                 let outcome =
