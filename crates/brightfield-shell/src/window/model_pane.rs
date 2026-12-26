@@ -808,6 +808,7 @@ impl MeridianApp {
             return true;
         };
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return true;
         };
@@ -902,6 +903,7 @@ impl MeridianApp {
         let writes_db = drain_dir.is_some();
         if let Some(dir) = drain_dir {
             self.join_workbench.worker.drain_dir(&dir);
+            self.reference_joins.drain_dir(&dir);
         }
         let Some(model) = self.model.as_mut() else {
             return;
@@ -1213,6 +1215,7 @@ impl MeridianApp {
             .as_ref()
             .map(|m| (m.known_stages.clone(), m.known_groups.clone()));
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         // A reload is no new open: the ribbon keeps the tab the analyst left it on.
         let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
@@ -1350,6 +1353,7 @@ impl MeridianApp {
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1379,6 +1383,7 @@ impl MeridianApp {
         if writes_db {
             if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
                 self.join_workbench.worker.drain_dir(&dir);
+                self.reference_joins.drain_dir(&dir);
             }
         }
         let Some(model) = self.model.as_mut() else {
@@ -1503,6 +1508,7 @@ impl MeridianApp {
             self.join_workbench
                 .worker
                 .drain_dir(&model.doc.protocol.dir);
+            self.reference_joins.drain_dir(&model.doc.protocol.dir);
         }
         let resolved_table: Result<String, String> = match target {
             brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),

@@ -2411,6 +2411,7 @@ impl MeridianApp {
                             .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                         if let (Some(runner), Some(model_doc)) = (runner, self.model.as_mut()) {
                             self.join_workbench.worker.drain_dir(&dir);
+                            self.reference_joins.drain_dir(&dir);
                             match rewrite_committed_join(
                                 &runner,
                                 &dir,
@@ -2539,6 +2540,7 @@ impl MeridianApp {
                 let dir = self.model.as_ref().map(|m| m.doc.protocol.dir.clone());
                 if let (Some(runner), Some(dir)) = (runner, dir.as_ref()) {
                     self.join_workbench.worker.drain_dir(dir);
+                    self.reference_joins.drain_dir(dir);
                     if let Err(err) = remove_materialised_join_steps(&runner, dir, &confirm.plan) {
                         self.toasts.push(Toast::new(
                             Severity::Error,
@@ -3232,6 +3234,7 @@ impl MeridianApp {
         };
         let model_opt = self.model.as_ref().map(|m| m.doc.model.clone());
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         match rewrite_committed_join(&runner, &dir, model_opt.as_ref(), &step_name, &cfg) {
             Ok((updated_model, _res)) => {
                 if let (Some(updated), Some(model_doc)) = (updated_model, self.model.as_mut()) {

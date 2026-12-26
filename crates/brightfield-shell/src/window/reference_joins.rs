@@ -1,10 +1,11 @@
 //! Window-side state, Preferences refresh controller, 100 MB confirmation
 //! modal, safe background preview execution, and Undo for reference-data joins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use brightfield_workbench::chrome;
 use meridian_design::spacing;
@@ -12,7 +13,7 @@ use meridian_egui::{ModalChrome, ModalLayer, Severity, Toast};
 
 use crate::preferences::ReferenceIndexPreference;
 use crate::reference_joins::accept::{
-    accept_reference_join, already_joined, needs_download_confirmation, undo_reference_join,
+    accept_reference_join, collect_joined_keys, needs_download_confirmation, undo_reference_join,
     ReferenceJoinRequest, ReferenceJoinWritten,
 };
 use crate::reference_joins::index::{
@@ -133,6 +134,9 @@ struct PendingReferencePreview {
     rx: Receiver<Result<(), String>>,
 }
 
+type JoinedCacheKey = (PathBuf, u64, Option<SystemTime>);
+type JoinedKeySet = BTreeSet<(String, String, String, String)>;
+
 /// Window-owned state for reference-dataset discovery, matching, acceptance,
 /// and Undo.
 pub(super) struct ReferenceJoinsHost {
@@ -141,12 +145,14 @@ pub(super) struct ReferenceJoinsHost {
     index_generation: u64,
     cache_generation: u64,
     online_enabled: bool,
+    auto_refresh: bool,
     persist_pref: bool,
     index_store: Option<IndexStore>,
     explicit_store: bool,
     pending_refresh: Option<PendingIndexRefresh>,
     first_refresh_started: bool,
     matcher: ReferenceMatchWorker,
+    joined_cache: Option<(JoinedCacheKey, JoinedKeySet)>,
     last_written: Option<ReferenceJoinWritten>,
     pending_preview: Option<PendingReferencePreview>,
 }
@@ -164,24 +170,42 @@ impl Default for ReferenceJoinsHost {
             index_generation: 0,
             cache_generation: 0,
             online_enabled: load_online_pref(),
+            auto_refresh: false,
             persist_pref: false,
             index_store: store,
             explicit_store: false,
             pending_refresh: None,
             first_refresh_started: false,
             matcher: ReferenceMatchWorker::default(),
+            joined_cache: None,
             last_written: None,
             pending_preview: None,
         }
     }
 }
 
+fn same_protocol_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+}
+
 impl ReferenceJoinsHost {
-    /// Cancel active matching and forget per-Protocol undo/confirm state when
-    /// switching to another document.
-    pub(super) fn on_document_changed(&mut self, clear_undo: bool) {
+    /// Cancel active matching and clear per-Protocol caches on document swaps.
+    /// Keeps `last_written` when the newly adopted document belongs to the
+    /// same Protocol directory (such as a post-accept single-source reload),
+    /// and clears it when switching to another Protocol or closing to Home.
+    pub(super) fn on_document_changed(&mut self, active_dir: Option<&Path>) {
         self.matcher.clear();
-        if clear_undo {
+        self.joined_cache = None;
+        let keep_undo = active_dir.is_some_and(|dir| {
+            self.last_written
+                .as_ref()
+                .is_some_and(|w| same_protocol_dir(&w.dir, dir))
+        });
+        if !keep_undo {
             self.last_written = None;
         }
     }
@@ -189,14 +213,44 @@ impl ReferenceJoinsHost {
     /// Stop background matching and index refreshes on window teardown.
     pub(super) fn stop_all(&mut self) {
         self.matcher.clear();
+        self.joined_cache = None;
         if let Some(refresh) = self.pending_refresh.take() {
             refresh.cancel();
         }
     }
 
+    /// Synchronously cancel and wait for any background reference scan holding
+    /// `dir`'s DuckDB file open before a writer starts.
+    pub(super) fn drain_dir(&mut self, dir: &Path) {
+        self.matcher.drain_dir(dir);
+    }
+
     pub(super) fn bump_cache_generation(&mut self) {
         self.cache_generation = self.cache_generation.wrapping_add(1);
         self.matcher.clear();
+        self.joined_cache = None;
+    }
+
+    /// Cached set of recorded reference joins in `dir`, refreshed only when
+    /// `dir`, `step_values_revision`, or `arcform.yaml`'s mtime changes.
+    fn joined_keys_for(&mut self, dir: &Path, revision: u64) -> &JoinedKeySet {
+        let mtime = std::fs::metadata(dir.join(arc::spec::MANIFEST_FILENAME))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let key = (dir.to_path_buf(), revision, mtime);
+        let hit = self
+            .joined_cache
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key);
+        if !hit {
+            let keys = collect_joined_keys(dir);
+            self.joined_cache = Some((key, keys));
+        }
+        &self
+            .joined_cache
+            .as_ref()
+            .expect("joined_cache populated above")
+            .1
     }
 }
 
@@ -213,6 +267,15 @@ impl MeridianApp {
         self.reference_joins.index_generation =
             self.reference_joins.index_generation.wrapping_add(1);
         self.reference_joins.matcher.clear();
+        self
+    }
+
+    /// Opt in to automatic background reference-index refreshes after the
+    /// first frame (enabled for interactive launches in `main.rs`, disabled by
+    /// default for headless, `--shot-after`, and `--exit-after-first-frame`).
+    #[must_use]
+    pub fn with_reference_index_auto_refresh(mut self, enabled: bool) -> Self {
+        self.reference_joins.auto_refresh = enabled;
         self
     }
 
@@ -292,15 +355,16 @@ impl MeridianApp {
     }
 
     /// Start the initial automatic background index refresh once after the
-    /// first interactive frame (never in headless/capture runs unless a test
-    /// attached an explicit [`IndexStore`]).
+    /// first interactive frame (never in headless, `--shot-after`, or
+    /// `--exit-after-first-frame` runs unless a test attached an explicit
+    /// [`IndexStore`]).
     pub(super) fn maybe_start_reference_index_refresh(&mut self, ctx: &egui::Context) {
         if self.reference_joins.first_refresh_started {
             return;
         }
         self.reference_joins.first_refresh_started = true;
         if self.reference_joins.online_enabled
-            && (self.dialogs_allowed || self.reference_joins.explicit_store)
+            && (self.reference_joins.auto_refresh || self.reference_joins.explicit_store)
         {
             self.start_reference_index_refresh(ctx);
         }
@@ -408,21 +472,41 @@ impl MeridianApp {
 
     fn reload_after_reference_change(&mut self, ctx: &egui::Context, dir: &Path) {
         self.step_values_revision = self.step_values_revision.wrapping_add(1);
+        self.reference_joins.joined_cache = None;
         if self
             .model
             .as_ref()
-            .is_some_and(|m| m.doc.protocol.dir == dir)
+            .is_some_and(|m| same_protocol_dir(&m.doc.protocol.dir, dir))
         {
             self.reload_open_model_from_disk(dir);
             return;
         }
-        if self.step_values_dir().as_deref() == Some(dir) {
+        if self
+            .step_values_dir()
+            .as_deref()
+            .is_some_and(|open| same_protocol_dir(open, dir))
+        {
+            // Keep `last_written` across the same-Protocol reload triggered
+            // here (`adopt_one_source_boot` / `land_protocol_open` call
+            // `documents_changed`), restoring it if it still targets `dir`.
+            let saved_undo = self
+                .reference_joins
+                .last_written
+                .clone()
+                .filter(|w| same_protocol_dir(&w.dir, dir));
             let _ = self.reopen_stepped_back(ctx, dir);
+            if self.reference_joins.last_written.is_none() {
+                self.reference_joins.last_written = saved_undo;
+            }
         }
     }
 
     /// Whether accepting or undoing a reference join on `dir` is currently
     /// refused, returning the exact user-facing sentence when refused.
+    ///
+    /// Mirrors [`Self::run_is_refused`]: refuses on edition-restricted folders,
+    /// restricted/untrusted Protocols opened from external folders or archives,
+    /// revoked-trust Protocols, missing engine, or active runs.
     pub(super) fn reference_join_refusal_for_dir(&self, dir: &Path) -> Option<String> {
         if self.runner.is_none() {
             return Some("Brightfield's engine is not available in this window.".to_string());
@@ -430,7 +514,24 @@ impl MeridianApp {
         if self.reference_joins.pending_preview.is_some() || self.run_outstanding() {
             return Some("Wait for the current run to finish, then try again.".to_string());
         }
-        if crate::trust::refuses_run(dir) {
+        if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
+            return Some(format!(
+                "{} {}",
+                crate::beyond_edition::sentence(&beyond),
+                beyond.runs_it()
+            ));
+        }
+        if let Some(restricted) = &self.restricted {
+            if same_protocol_dir(&restricted.dir, dir) {
+                return Some(restricted.run_refused());
+            }
+        }
+        if self
+            .held_untrusted()
+            .as_deref()
+            .is_some_and(|u| same_protocol_dir(u, dir))
+            || crate::trust::refuses_run(dir)
+        {
             return Some(
                 "Trust this Protocol from the banner before adding a reference join.".to_string(),
             );
@@ -444,7 +545,7 @@ impl MeridianApp {
         self.reference_joins
             .last_written
             .as_ref()
-            .filter(|w| w.dir == dir)
+            .filter(|w| same_protocol_dir(&w.dir, dir))
             .map(|w| w.label.clone())
     }
 
@@ -482,7 +583,11 @@ impl MeridianApp {
             return;
         };
         if action == ReferenceJoinConfirmAction::Confirm {
-            self.commit_reference_join(ctx, sheet.dir, sheet.request);
+            if let Some(why) = self.reference_join_refusal_for_dir(&sheet.dir) {
+                self.toasts.push(Toast::new(Severity::Info, why));
+            } else {
+                self.commit_reference_join(ctx, sheet.dir, sheet.request);
+            }
         }
         ctx.request_repaint();
     }
@@ -503,10 +608,24 @@ impl MeridianApp {
             ));
             return;
         };
+        // Drain read-only DuckDB workers for `dir` before recording and running
+        // so no background scan races DuckDB's single-writer lock.
+        self.reference_joins.drain_dir(&dir);
+        self.join_workbench.worker.drain_dir(&dir);
         match accept_reference_join(&runner, &dir, &request) {
             Ok(written) => {
                 let label = written.label.clone();
                 self.reference_joins.last_written = Some(written);
+                self.reference_joins.joined_cache = None;
+                // Sync the open Model pane immediately so an edit made during a
+                // large download cannot clobber the newly recorded relationship.
+                if self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| same_protocol_dir(&m.doc.protocol.dir, &dir))
+                {
+                    self.reload_open_model_from_disk(&dir);
+                }
                 self.start_reference_preview_run(ctx, dir, label, PreviewKind::Accept, runner);
             }
             Err(why) => {
@@ -532,9 +651,19 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             return;
         };
+        self.reference_joins.drain_dir(&written.dir);
+        self.join_workbench.worker.drain_dir(&written.dir);
         match undo_reference_join(&runner, &written.dir, &written) {
             Ok(()) => {
                 self.reference_joins.last_written = None;
+                self.reference_joins.joined_cache = None;
+                if self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| same_protocol_dir(&m.doc.protocol.dir, &written.dir))
+                {
+                    self.reload_open_model_from_disk(&written.dir);
+                }
                 self.start_reference_preview_run(
                     ctx,
                     written.dir,
@@ -666,22 +795,24 @@ impl MeridianApp {
         let (checking, by_col) = self.ensure_reference_matches(
             ctx,
             ReferenceSampleSource::DuckDb {
+                dir: dir.to_path_buf(),
                 db_path,
                 table_name: dataset.name.clone(),
             },
             columns,
         );
         let unavailable = self.reference_join_refusal_for_dir(dir);
+        let revision = self.step_values_revision;
+        let joined_keys = self.reference_joins.joined_keys_for(dir, revision).clone();
         let mut items = Vec::new();
         for suggestions in by_col.into_values() {
             for s in suggestions {
-                let joined = already_joined(
-                    dir,
-                    &s.source_table,
-                    &s.source_column,
-                    &s.dataset_id,
-                    &s.target_key_column,
-                );
+                let joined = joined_keys.contains(&(
+                    s.source_table.to_ascii_lowercase(),
+                    s.source_column.to_ascii_lowercase(),
+                    s.dataset_id.clone(),
+                    s.target_key_column.to_ascii_lowercase(),
+                ));
                 items.push(ReferenceSuggestionItem {
                     suggestion: s,
                     already_joined: joined,
@@ -711,6 +842,7 @@ impl MeridianApp {
             if let Ok(db_path) = arc::spec::protocol_db_path(d) {
                 if db_path.is_file() {
                     Some(ReferenceSampleSource::DuckDb {
+                        dir: d.to_path_buf(),
                         db_path,
                         table_name: table_name.to_string(),
                     })
@@ -743,19 +875,22 @@ impl MeridianApp {
                 Some("Save this file as a Protocol before adding a reference join.".to_string())
             }
         };
+        let revision = self.step_values_revision;
+        let joined_keys = dir
+            .as_deref()
+            .map(|d| self.reference_joins.joined_keys_for(d, revision).clone());
         let mut out = BTreeMap::new();
         for (col_name, suggestions) in by_col {
             let items: Vec<ReferenceSuggestionItem> = suggestions
                 .into_iter()
                 .map(|s| {
-                    let joined = dir.as_deref().is_some_and(|d| {
-                        already_joined(
-                            d,
-                            &s.source_table,
-                            &s.source_column,
-                            &s.dataset_id,
-                            &s.target_key_column,
-                        )
+                    let joined = joined_keys.as_ref().is_some_and(|keys| {
+                        keys.contains(&(
+                            s.source_table.to_ascii_lowercase(),
+                            s.source_column.to_ascii_lowercase(),
+                            s.dataset_id.clone(),
+                            s.target_key_column.to_ascii_lowercase(),
+                        ))
                     });
                     ReferenceSuggestionItem {
                         suggestion: s,

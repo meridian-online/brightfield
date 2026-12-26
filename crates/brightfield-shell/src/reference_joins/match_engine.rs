@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use regex::Regex;
 
@@ -627,6 +628,56 @@ fn sort_suggestions(suggestions: &mut [ReferenceSuggestion]) {
     });
 }
 
+/// Cancellation and DuckDB query-interrupt token shared between the UI thread
+/// and [`super::worker::ReferenceMatchWorker`].
+#[derive(Default)]
+pub struct MatchCancelToken {
+    cancelled: AtomicBool,
+    interrupt: Mutex<Option<Arc<duckdb::InterruptHandle>>>,
+}
+
+impl MatchCancelToken {
+    /// Mark cancelled and interrupt any active DuckDB query immediately.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let handle = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(h) = handle {
+            h.interrupt();
+        }
+    }
+
+    /// Whether cancellation was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn set_interrupt(&self, handle: Arc<duckdb::InterruptHandle>) {
+        {
+            let mut guard = self
+                .interrupt
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = Some(Arc::clone(&handle));
+        }
+        if self.is_cancelled() {
+            handle.interrupt();
+        }
+    }
+
+    fn clear_interrupt(&self) {
+        let mut guard = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = None;
+    }
+}
+
 /// Sample distinct non-null values for candidate columns of `table_name`
 /// from a local DuckDB database file using a strictly confined connection, then
 /// match each column against `index`.
@@ -640,8 +691,25 @@ pub fn match_table_in_db(
     index: &ReferenceIndex,
     cancel: &AtomicBool,
 ) -> BTreeMap<String, Vec<ReferenceSuggestion>> {
+    let token = MatchCancelToken::default();
+    if cancel.load(Ordering::SeqCst) {
+        token.cancel();
+    }
+    match_table_in_db_stoppable(None, db_path, table_name, columns, index, &token)
+}
+
+/// [`match_table_in_db`] with Protocol `DbReadGuard` registration and live
+/// DuckDB query interruption via [`MatchCancelToken`].
+pub fn match_table_in_db_stoppable(
+    protocol_dir: Option<&Path>,
+    db_path: &Path,
+    table_name: &str,
+    columns: &[ReferenceColumnInput],
+    index: &ReferenceIndex,
+    cancel: &MatchCancelToken,
+) -> BTreeMap<String, Vec<ReferenceSuggestion>> {
     let mut out = BTreeMap::new();
-    if columns.is_empty() || cancel.load(Ordering::SeqCst) || !db_path.is_file() {
+    if columns.is_empty() || cancel.is_cancelled() || !db_path.is_file() {
         return out;
     }
 
@@ -663,48 +731,71 @@ pub fn match_table_in_db(
         s.push(".wal");
         PathBuf::from(s)
     };
-    let Ok(conn) = open_confined_duckdb(spill.path(), &[db_path, &wal], &[spill.path()]) else {
-        return out;
-    };
-    let attach_sql = format!(
-        "ATTACH {} AS src (READ_ONLY)",
-        sql_string(&db_path.to_string_lossy())
-    );
-    if conn.execute_batch(&attach_sql).is_err() {
-        return out;
-    }
 
-    let quoted_table = quote_ident(table_name);
-    for col in candidates {
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        let quoted_col = quote_ident(&col.column_name);
-        let sql = format!(
-            "SELECT DISTINCT CAST({quoted_col} AS VARCHAR) AS v \
-             FROM src.{quoted_table} \
-             WHERE {quoted_col} IS NOT NULL \
-               AND trim(CAST({quoted_col} AS VARCHAR)) <> '' \
-             ORDER BY 1 \
-             LIMIT {SAMPLE_LIMIT}"
+    // Hold `DbReadGuard` across the entire DuckDB attach/query lifetime so
+    // `protocol_panels::wait_for_db_reads` and writer drains never race the
+    // read-only `.duckdb` handle. Drop `conn` strictly before `_db_guard`.
+    let _db_guard = protocol_dir.map(crate::protocol_panels::DbReadGuard::enter);
+    let sampled: Vec<(&ReferenceColumnInput, Vec<String>)> = {
+        let Ok(conn) = open_confined_duckdb(spill.path(), &[db_path, &wal], &[spill.path()]) else {
+            return out;
+        };
+        cancel.set_interrupt(conn.interrupt_handle());
+        let attach_sql = format!(
+            "ATTACH {} AS src (READ_ONLY)",
+            sql_string(&db_path.to_string_lossy())
         );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
-            continue;
-        };
-        let Ok(mut rows) = stmt.query([]) else {
-            continue;
-        };
-        let mut sample = Vec::new();
-        while let Ok(Some(row)) = rows.next() {
-            if cancel.load(Ordering::SeqCst) {
-                return BTreeMap::new();
+        let mut rows_by_col = Vec::new();
+        if conn.execute_batch(&attach_sql).is_ok() {
+            let quoted_table = quote_ident(table_name);
+            for col in &candidates {
+                if cancel.is_cancelled() {
+                    rows_by_col.clear();
+                    break;
+                }
+                let quoted_col = quote_ident(&col.column_name);
+                let sql = format!(
+                    "SELECT DISTINCT CAST({quoted_col} AS VARCHAR) AS v \
+                     FROM src.{quoted_table} \
+                     WHERE {quoted_col} IS NOT NULL \
+                       AND trim(CAST({quoted_col} AS VARCHAR)) <> '' \
+                     ORDER BY 1 \
+                     LIMIT {SAMPLE_LIMIT}"
+                );
+                let Ok(mut stmt) = conn.prepare(&sql) else {
+                    continue;
+                };
+                let Ok(mut rows) = stmt.query([]) else {
+                    continue;
+                };
+                let mut sample = Vec::new();
+                while let Ok(Some(row)) = rows.next() {
+                    if cancel.is_cancelled() {
+                        rows_by_col.clear();
+                        break;
+                    }
+                    if let Ok(Some(v)) = row.get::<_, Option<String>>(0) {
+                        sample.push(v);
+                    }
+                }
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if !sample.is_empty() {
+                    rows_by_col.push((*col, sample));
+                }
             }
-            if let Ok(Some(v)) = row.get::<_, Option<String>>(0) {
-                sample.push(v);
-            }
+            let _ = conn.execute_batch("DETACH src");
         }
-        if sample.is_empty() {
-            continue;
+        cancel.clear_interrupt();
+        drop(conn);
+        rows_by_col
+    };
+    drop(_db_guard);
+
+    for (col, sample) in sampled {
+        if cancel.is_cancelled() {
+            return BTreeMap::new();
         }
         let matched = match_column_values(index, table_name, col, &sample);
         if !matched.is_empty() {
@@ -721,10 +812,10 @@ pub fn match_table_in_parquet(
     table_name: &str,
     columns: &[ReferenceColumnInput],
     index: &ReferenceIndex,
-    cancel: &AtomicBool,
+    cancel: &MatchCancelToken,
 ) -> BTreeMap<String, Vec<ReferenceSuggestion>> {
     let mut out = BTreeMap::new();
-    if columns.is_empty() || cancel.load(Ordering::SeqCst) || !parquet_path.is_file() {
+    if columns.is_empty() || cancel.is_cancelled() || !parquet_path.is_file() {
         return out;
     }
     let candidates: Vec<&ReferenceColumnInput> = columns
@@ -740,9 +831,10 @@ pub fn match_table_in_parquet(
     let Ok(conn) = open_confined_duckdb(spill.path(), &[parquet_path], &[spill.path()]) else {
         return out;
     };
+    cancel.set_interrupt(conn.interrupt_handle());
     let escaped = sql_string(&parquet_path.to_string_lossy());
     for col in candidates {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             break;
         }
         let quoted_col = quote_ident(&col.column_name);
@@ -762,7 +854,8 @@ pub fn match_table_in_parquet(
         };
         let mut sample = Vec::new();
         while let Ok(Some(row)) = rows.next() {
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() {
+                cancel.clear_interrupt();
                 return BTreeMap::new();
             }
             if let Ok(Some(v)) = row.get::<_, Option<String>>(0) {
@@ -777,6 +870,7 @@ pub fn match_table_in_parquet(
             out.insert(col.column_name.clone(), matched);
         }
     }
+    cancel.clear_interrupt();
     out
 }
 

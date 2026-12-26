@@ -19,10 +19,10 @@ pub mod worker;
 pub use ui::{ReferenceJoinAction, ReferenceSuggestionItem, TableReferenceSuggestions};
 
 pub use accept::{
-    accept_reference_join, already_joined, build_reference_join_sql, needs_download_confirmation,
-    parse_reference_join_header, undo_reference_join, AcquisitionResult, ReferenceJoinHeader,
-    ReferenceJoinRequest, ReferenceJoinWritten, BRIGHTFIELD_REF_JOIN_HEADER,
-    LARGE_REFERENCE_THRESHOLD_BYTES,
+    accept_reference_join, already_joined, build_reference_join_sql, collect_joined_keys,
+    needs_download_confirmation, parse_reference_join_header, undo_reference_join,
+    AcquisitionResult, ReferenceJoinHeader, ReferenceJoinRequest, ReferenceJoinWritten,
+    BRIGHTFIELD_REF_JOIN_HEADER, LARGE_REFERENCE_THRESHOLD_BYTES,
 };
 
 pub use index::{
@@ -31,8 +31,8 @@ pub use index::{
     DEFAULT_INDEX_URL, INDEX_SCHEMA_VERSION, OFFLINE_ENV, REFERENCE_INDEX_URL_ENV,
 };
 pub use match_engine::{
-    fetch_cache_holds_sha256, match_column_values, match_table_in_db, MatchGrade,
-    MatchVerification, ReferenceColumnInput, ReferenceSuggestion,
+    fetch_cache_holds_sha256, match_column_values, match_table_in_db, match_table_in_db_stoppable,
+    MatchCancelToken, MatchGrade, MatchVerification, ReferenceColumnInput, ReferenceSuggestion,
 };
 pub use normalise::{NormalisationRule, NormalisedValue};
 pub use prefs::{

@@ -450,9 +450,11 @@ impl MeridianApp {
         if self.runner.is_none() {
             return;
         }
-        // Ensure no background JoinProfileWorker query holds a read-only lock
-        // on this Protocol's DuckDB file before `arc run` opens it for writing.
+        // Ensure no background JoinProfileWorker or ReferenceMatchWorker query
+        // holds a read-only lock on this Protocol's DuckDB file before `arc run`
+        // opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
@@ -889,6 +891,7 @@ impl MeridianApp {
             || self.asset_preflight_outstanding()
             || self.open_writing()
             || self.node_preview_running()
+            || self.reference_preview_under_way()
     }
 
     /// How far the run under way for the document open now has got, read from the live stream

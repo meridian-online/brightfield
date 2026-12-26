@@ -76,20 +76,24 @@ impl NormalisationRule {
                 if let Some((left, right)) = trimmed.split_once('-') {
                     let left_t = left.trim();
                     let right_t = right.trim();
-                    let value = if !left_t.is_empty()
+                    if !left_t.is_empty()
                         && left_t.len() <= 5
                         && left_t.bytes().all(|b| b.is_ascii_digit())
+                        && right_t.len() == 4
+                        && right_t.bytes().all(|b| b.is_ascii_digit())
                     {
-                        format!("{left_t:0>5}")
+                        let value = format!("{left_t:0>5}");
+                        NormalisedValue {
+                            value,
+                            coarsened: true,
+                            changed: true,
+                        }
                     } else {
-                        left_t.to_string()
-                    };
-                    let coarsened = !right_t.is_empty();
-                    let changed = value != trimmed;
-                    NormalisedValue {
-                        value,
-                        coarsened,
-                        changed,
+                        NormalisedValue {
+                            value: trimmed.to_string(),
+                            coarsened: false,
+                            changed: trimmed != raw,
+                        }
                     }
                 } else if (8..=9).contains(&trimmed.len())
                     && trimmed.bytes().all(|b| b.is_ascii_digit())
@@ -215,9 +219,8 @@ impl NormalisationRule {
                 let left_part = format!("trim(split_part({as_text}, '-', 1))");
                 format!(
                     "CASE \
-                     WHEN {as_text} LIKE '%-%' THEN \
-                       CASE WHEN regexp_matches({left_part}, '^[0-9]{{1,5}}$') \
-                       THEN lpad({left_part}, 5, '0') ELSE {left_part} END \
+                     WHEN regexp_matches({as_text}, '^[0-9]{{1,5}}\\s*-\\s*[0-9]{{4}}$') THEN \
+                       lpad({left_part}, 5, '0') \
                      WHEN regexp_matches({as_text}, '^[0-9]{{8,9}}$') \
                        THEN left(lpad({as_text}, 9, '0'), 5) \
                      WHEN regexp_matches({as_text}, '^[0-9]{{1,5}}$') \
@@ -334,6 +337,10 @@ mod tests {
             ("2139-1234", "02139", true),
             ("021391234", "02139", true),
             ("21391234", "02139", true),
+            ("2024-01-15", "2024-01-15", false),
+            ("2139-AB", "2139-AB", false),
+            ("-1234", "-1234", false),
+            ("555-123", "555-123", false),
         ] {
             let rust_val = NormalisationRule::UsZip5.apply(raw);
             let duck_val = eval_duckdb(NormalisationRule::UsZip5, raw);

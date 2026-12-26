@@ -2516,8 +2516,9 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::ReferenceJoinConfirm(_))) {
             self.overlay = None;
         }
+        let active_ref_dir = self.active_reference_protocol_dir();
         self.reference_joins
-            .on_document_changed(matches!(rails, RailUpdate::Defaults));
+            .on_document_changed(active_ref_dir.as_deref());
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
                 self.overlay = None;

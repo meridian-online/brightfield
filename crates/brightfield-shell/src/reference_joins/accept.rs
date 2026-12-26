@@ -82,6 +82,35 @@ pub fn parse_reference_join_header(sql: &str) -> Option<ReferenceJoinHeader> {
     serde_json::from_str(json).ok()
 }
 
+/// Collect recorded reference-join identity keys
+/// `(source_table, source_column, dataset_id, target_key_column)` in `dir`'s
+/// manifest, lowercased for case-insensitive table/column matching.
+#[must_use]
+pub fn collect_joined_keys(dir: &Path) -> BTreeSet<(String, String, String, String)> {
+    let mut keys = BTreeSet::new();
+    let Ok(manifest) = load_manifest(dir) else {
+        return keys;
+    };
+    for step in &manifest.steps {
+        let Some(rel) = step.sql.as_deref() else {
+            continue;
+        };
+        let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
+            continue;
+        };
+        let Some(hdr) = parse_reference_join_header(&sql) else {
+            continue;
+        };
+        keys.insert((
+            hdr.source_table.to_ascii_lowercase(),
+            hdr.source_column.to_ascii_lowercase(),
+            hdr.dataset_id,
+            hdr.target_key_column.to_ascii_lowercase(),
+        ));
+    }
+    keys
+}
+
 /// Whether `dir`'s manifest already records a reference join matching
 /// `(source_table, source_column, dataset_id, target_key_column)`.
 ///
@@ -96,30 +125,12 @@ pub fn already_joined(
     dataset_id: &str,
     target_key_column: &str,
 ) -> bool {
-    let Ok(manifest) = load_manifest(dir) else {
-        return false;
-    };
-    for step in &manifest.steps {
-        let Some(rel) = step.sql.as_deref() else {
-            continue;
-        };
-        let Ok(sql) = std::fs::read_to_string(dir.join(rel)) else {
-            continue;
-        };
-        let Some(hdr) = parse_reference_join_header(&sql) else {
-            continue;
-        };
-        if hdr.source_table.eq_ignore_ascii_case(source_table)
-            && hdr.source_column.eq_ignore_ascii_case(source_column)
-            && hdr.dataset_id == dataset_id
-            && hdr
-                .target_key_column
-                .eq_ignore_ascii_case(target_key_column)
-        {
-            return true;
-        }
-    }
-    false
+    collect_joined_keys(dir).contains(&(
+        source_table.to_ascii_lowercase(),
+        source_column.to_ascii_lowercase(),
+        dataset_id.to_string(),
+        target_key_column.to_ascii_lowercase(),
+    ))
 }
 
 /// Acquisition outcome distinguishing bundled Natural Earth datasets from
@@ -263,13 +274,15 @@ pub fn build_reference_join_sql(
          WITH _ref_dedup AS (\n  \
            SELECT *, {norm_ref} AS \"__bf_ref_key\"\n  \
            FROM {q_target}\n  \
-           WHERE {q_ref_col} IS NOT NULL AND trim(CAST({q_ref_col} AS VARCHAR)) <> ''\n  \
+           WHERE {q_ref_col} IS NOT NULL\n    \
+             AND trim(CAST({q_ref_col} AS VARCHAR)) <> ''\n    \
+             AND ({norm_ref}) <> ''\n  \
            QUALIFY row_number() OVER (PARTITION BY {norm_ref} ORDER BY {order_by}) = 1\n\
          )\n\
          SELECT\n  {}\n\
          FROM {q_src} AS s\n\
          LEFT JOIN _ref_dedup AS r\n  \
-           ON ({norm_src}) = r.\"__bf_ref_key\"",
+           ON NULLIF({norm_src}, '') = r.\"__bf_ref_key\"",
         select_items.join(",\n  "),
     )
 }
@@ -548,15 +561,17 @@ fn acquire_reference_table(
 }
 
 /// Find an existing `http_fetch@1` step matching exact `(url, sha256)` and, if
-/// present, a SQL step whose body matches `SELECT * FROM read_parquet('<out>')`.
+/// present after that fetch step, a SQL step whose body is verbatim
+/// `SELECT * FROM read_parquet('<out>')` (ignoring leading `--` comments and an
+/// optional `CREATE OR REPLACE TABLE <step.name> AS` header).
 fn find_matching_hosted_acquisition(
     dir: &Path,
     manifest: &arc::spec::Manifest,
     want_url: &str,
     want_sha256: &str,
 ) -> Option<(String, Option<String>)> {
-    let mut matched_out: Option<String> = None;
-    for step in &manifest.steps {
+    let mut matched_fetch: Option<(usize, String)> = None;
+    for (idx, step) in manifest.steps.iter().enumerate() {
         let Some(op) = step.op.as_deref() else {
             continue;
         };
@@ -569,34 +584,56 @@ fn find_matching_hosted_acquisition(
         let url = with.get("url").and_then(serde_yaml::Value::as_str);
         let sha = with.get("sha256").and_then(serde_yaml::Value::as_str);
         let out = with.get("out").and_then(serde_yaml::Value::as_str);
-        if url == Some(want_url)
-            && sha.is_some_and(|s| s.eq_ignore_ascii_case(want_sha256))
-            && out.is_some()
-        {
-            matched_out = out.map(str::to_string);
+        if let Some(out) = out.filter(|_| {
+            url == Some(want_url) && sha.is_some_and(|s| s.eq_ignore_ascii_case(want_sha256))
+        }) {
+            matched_fetch = Some((idx, out.to_string()));
             break;
         }
     }
-    let out = matched_out?;
+    let (fetch_idx, out) = matched_fetch?;
     let want_select = load_parquet_sql(&out);
-    let load_step = manifest.steps.iter().find_map(|step| {
+    let load_step = manifest.steps[fetch_idx + 1..].iter().find_map(|step| {
         let rel = step.sql.as_deref()?;
         let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
-        let normalised = sql.trim();
-        let expected_ctas = format!(
-            "CREATE OR REPLACE TABLE {} AS\n{want_select}",
-            quote_ident(&step.name)
-        );
-        if normalised == want_select
-            || normalised == expected_ctas
-            || normalised.ends_with(&want_select)
-        {
-            Some(step.name.clone())
-        } else {
-            None
-        }
+        sql_is_verbatim_raw_load(&sql, &step.name, &want_select).then(|| step.name.clone())
     });
     Some((out, load_step))
+}
+
+/// Whether `sql` is verbatim `want_select` after stripping leading `--` comment
+/// lines, an optional `CREATE OR REPLACE TABLE <step_name> AS` header (quoted
+/// or unquoted), and trailing whitespace or semicolons.
+fn sql_is_verbatim_raw_load(sql: &str, step_name: &str, want_select: &str) -> bool {
+    let body_lines: Vec<&str> = sql
+        .lines()
+        .skip_while(|line| {
+            let t = line.trim();
+            t.is_empty() || t.starts_with("--")
+        })
+        .collect();
+    let body = body_lines.join("\n");
+    let trimmed = body.trim().trim_end_matches(';').trim();
+    if trimmed == want_select {
+        return true;
+    }
+    let quoted_header = format!("CREATE OR REPLACE TABLE {} AS", quote_ident(step_name));
+    let bare_header = format!("CREATE OR REPLACE TABLE {step_name} AS");
+    for header in [&quoted_header, &bare_header] {
+        if trimmed.len() > header.len()
+            && trimmed[..header.len()].eq_ignore_ascii_case(header)
+            && trimmed[header.len()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            let rest = trimmed[header.len()..].trim();
+            if rest == want_select {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn allocate_hosted_names(
@@ -975,5 +1012,25 @@ mod tests {
 
         s.bundled = true;
         assert!(!needs_download_confirmation(&s));
+    }
+
+    #[test]
+    fn raw_load_matcher_rejects_transformed_union_and_accepts_verbatim_ctas() {
+        let want = load_parquet_sql("data/reference/ons_postcodes_gb.parquet");
+        assert!(sql_is_verbatim_raw_load(
+            &format!("-- generated\n{want};"),
+            "ref_ons_postcodes_gb",
+            &want
+        ));
+        assert!(sql_is_verbatim_raw_load(
+            &format!("CREATE OR REPLACE TABLE \"ref_ons_postcodes_gb\" AS\n{want}"),
+            "ref_ons_postcodes_gb",
+            &want
+        ));
+        assert!(!sql_is_verbatim_raw_load(
+            &format!("SELECT * FROM custom_postcodes UNION ALL {want}"),
+            "ref_ons_postcodes_gb",
+            &want
+        ));
     }
 }

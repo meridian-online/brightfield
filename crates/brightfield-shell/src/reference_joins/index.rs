@@ -404,11 +404,12 @@ impl ReferenceIndex {
         Ok(index)
     }
 
-    /// Validate schema version, dataset SHA-256s, and filter references.
+    /// Validate schema version, dataset SHA-256s, URLs, and filter references.
     ///
     /// # Errors
     ///
-    /// Returns a message on an unsupported schema version or invalid filter.
+    /// Returns a message on an unsupported schema version, invalid filter,
+    /// malformed SHA-256 digest, or disallowed remote dataset URL.
     pub fn validate(&self) -> Result<(), String> {
         if self.version != INDEX_SCHEMA_VERSION {
             return Err(format!(
@@ -420,6 +421,24 @@ impl ReferenceIndex {
             filter.decode().map_err(|e| format!("filter {id}: {e}"))?;
         }
         for ds in &self.datasets {
+            let valid_sha =
+                ds.sha256.len() == 64 && ds.sha256.bytes().all(|b| b.is_ascii_hexdigit());
+            if !valid_sha {
+                return Err(format!(
+                    "dataset {} has invalid sha256 digest (expected 64 ASCII hex characters)",
+                    ds.id
+                ));
+            }
+            if !ds.bundled {
+                let valid_url = ds.url.starts_with("https://")
+                    || ds.url.starts_with("http://127.0.0.1:")
+                    || ds.url.starts_with("http://127.0.0.1/")
+                    || ds.url.starts_with("http://localhost:")
+                    || ds.url.starts_with("http://localhost/");
+                if !valid_url {
+                    return Err(format!("dataset {} has disallowed url {:?}", ds.id, ds.url));
+                }
+            }
             for key in &ds.keys {
                 if !self.filters.contains_key(&key.filter_id) {
                     return Err(format!(
@@ -762,5 +781,29 @@ mod tests {
         assert!(prefix.is_none());
         assert!(decoded.contains("02139"));
         assert!(decoded.contains("94107"));
+    }
+
+    #[test]
+    fn validate_rejects_malformed_sha256_and_disallowed_urls() {
+        let mut idx = load_bundled_index();
+        assert!(idx.validate().is_ok());
+
+        // Non-ASCII digest that would panic if sliced at byte 8.
+        idx.datasets[0].sha256 = "éééééééééé".to_string();
+        assert!(idx.validate().is_err());
+
+        // Short / non-hex digest.
+        idx.datasets[0].sha256 = "not-a-hex-digest".to_string();
+        assert!(idx.validate().is_err());
+
+        // Disallowed remote URL scheme on non-bundled dataset.
+        let mut idx2 = load_bundled_index();
+        let remote = idx2
+            .datasets
+            .iter_mut()
+            .find(|d| !d.bundled)
+            .expect("bundled seed has hosted datasets");
+        remote.url = "file:///etc/passwd".to_string();
+        assert!(idx2.validate().is_err());
     }
 }
