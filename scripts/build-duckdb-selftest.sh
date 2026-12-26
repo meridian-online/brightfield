@@ -263,6 +263,16 @@ else
   fail "the library's install name is ${id}"
 fi
 
+# Capture libduckdb.dylib's defined global symbols once into a file rather than
+# piping `nm` into `grep -q` under `set -o pipefail`: an early `grep -q` match
+# sends SIGPIPE to `nm` (exit 141), which `pipefail` would turn non-zero and
+# silently route into the passing `else` branch.
+LIB_SYMBOLS="${SCRATCH}/libduckdb-defined-symbols.txt"
+if ! nm -gUj "$LIB" > "$LIB_SYMBOLS"; then
+  fail "could not read defined symbols of ${LIB} with nm"
+  LIB_SYMBOLS=""
+fi
+
 # 7. GEOS, its own library.
 geos_links=$(otool -L "$LIB" | tail -n +2 | awk '{print $1}' | grep -i geos || true)
 if [ -n "$geos_links" ] && ! printf '%s\n' "$geos_links" | grep -qv '^@rpath/libgeos'; then
@@ -270,10 +280,12 @@ if [ -n "$geos_links" ] && ! printf '%s\n' "$geos_links" | grep -qv '^@rpath/lib
 else
   fail "the library links GEOS as: ${geos_links:-nothing}"
 fi
-if nm -gUj "$LIB" | grep -qE '^_GEOS'; then
-  fail "the library defines GEOS's functions itself, so GEOS is linked into it"
-else
-  pass "the library carries none of GEOS's code"
+if [ -n "$LIB_SYMBOLS" ]; then
+  if grep -qE '^_GEOS' "$LIB_SYMBOLS"; then
+    fail "the library defines GEOS's functions itself, so GEOS is linked into it"
+  else
+    pass "the library carries none of GEOS's code"
+  fi
 fi
 geos_loaded=$(DYLD_PRINT_LIBRARIES=1 HOME="${SCRATCH}/home" DUCKDB_AGENT_MODE=0 "${BUNDLE}/Helpers/duckdb" -no-init -batch \
   -c "SELECT ST_AsText(ST_Buffer(ST_Point(0, 0), 1)) IS NOT NULL;" 2>&1 >/dev/null \
@@ -292,10 +304,12 @@ if [ -n "$mariadb_links" ] && ! printf '%s\n' "$mariadb_links" | grep -qv '^@rpa
 else
   fail "the library links libmariadb as: ${mariadb_links:-nothing}"
 fi
-if nm -gUj "$LIB" | grep -qE '^_(mysql_init|mariadb_connect|mysql_real_connect)$'; then
-  fail "the library defines libmariadb's functions itself, so libmariadb is linked into it"
-else
-  pass "the library carries none of libmariadb's code"
+if [ -n "$LIB_SYMBOLS" ]; then
+  if grep -qE '^_(mysql_init|mariadb_connect|mysql_real_connect)$' "$LIB_SYMBOLS"; then
+    fail "the library defines libmariadb's functions itself, so libmariadb is linked into it"
+  else
+    pass "the library carries none of libmariadb's code"
+  fi
 fi
 mariadb_loaded=$(DYLD_PRINT_LIBRARIES=1 HOME="${SCRATCH}/home" DUCKDB_AGENT_MODE=0 "${BUNDLE}/Helpers/duckdb" -no-init -batch \
   -c "LOAD mysql; SELECT 1;" 2>&1 >/dev/null \

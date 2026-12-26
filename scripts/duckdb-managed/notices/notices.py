@@ -3,21 +3,22 @@
 
 The Mac App Store bundle distributes code the full edition never ships: the
 DuckDB library Meridian builds, with its extensions compiled in, the C
-libraries those extensions link, GEOS as a library of its own, and FineType's
-Rust crates. The full edition's tarball and disk image compile in Brightfield's
-Rust crates and the bundled DuckDB. Each licence asks that its text, and its
-copyright notices, go with the code. This script writes them into one
-directory, which scripts/package-store.sh copies to
+libraries those extensions link, GEOS and MariaDB Connector/C (libmariadb) as
+libraries of their own, and FineType's Rust crates. The full edition's tarball
+and disk image compile in Brightfield's Rust crates and the bundled DuckDB. Each
+licence asks that its text, and its copyright notices, go with the code. This
+script writes them into one directory, which scripts/package-store.sh copies to
 Contents/Resources/licenses/ and scripts/package.sh writes to licenses/ (in
 the tarball) and Contents/Resources/licenses/ (in Brightfield.app).
 
   notices.py managed OUT --duckdb-src DIR --duckdb-build DIR --lib-dir DIR
                          --finetype-src DIR --deny-config FILE
       what scripts/build-duckdb.sh built: the C libraries vcpkg built, GEOS's
-      licence and where its source is, DuckDB's licence and those of the code
-      it and its extensions carry, FineType's licence, and the Rust crates
-      compiled into the library and into FineType's command line, after
-      cargo-deny holds those crates to Brightfield's own licence policy.
+      and libmariadb's licences and where their source is, DuckDB's licence and
+      those of the code it and its extensions carry, FineType's licence, and
+      the Rust crates compiled into the library and into FineType's command
+      line, after cargo-deny holds those crates to Brightfield's own licence
+      policy.
 
   notices.py rust OUT_FILE --manifest-path FILE --package NAME [--features F]
                            [--target TRIPLE] --title TEXT --home URL
@@ -219,9 +220,10 @@ def extension_commit(extensions_cmake, name):
 def geos(out, duckdb_src, triplet_dir, lib_dir, ports, extensions_cmake, vcpkg_commit):
     """GEOS's licence, where its source is, and Meridian's offer of a copy.
 
-    GEOS is LGPL-2.1, the one copyleft library the bundle carries. Hugh ruled
-    on 2026-11-26 that the Store build ships it as it is built now, as its own
-    replaceable library, with its licence text and an offer of its source.
+    GEOS is LGPL-2.1, shipped beside libduckdb.dylib as a replaceable library
+    alongside libmariadb (LGPL-2.1-or-later). Hugh ruled on 2026-11-26 that the
+    Store build ships GEOS as its own replaceable library, with its licence
+    text and an offer of its source.
     """
     if "geos" not in ports:
         fail("vcpkg installed no GEOS, which spatial needs")
