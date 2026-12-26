@@ -2657,8 +2657,8 @@ plot:
 ";
         assert!(protocol_tables(unbound).is_empty());
 
-        // `with_protocol_tables` injects the resolved tables (never `$data`), and
-        // `strip_protocol_tables` takes them back out.
+        // `with_protocol_tables` injects the resolved tables rather than `$data`,
+        // and `strip_protocol_tables` takes them back out.
         let tables_dir = std::path::Path::new("/somewhere/tables");
         let injected = super::with_protocol_tables(switched, tables_dir).expect("YAML");
         let parsed: serde_yaml::Value = serde_yaml::from_str(&injected).expect("YAML");
