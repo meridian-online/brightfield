@@ -223,16 +223,15 @@ pub(super) fn carve_shelf_band(
         .and_then(|l| l.table.as_deref())
         .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
         .map_or(table, Vec::as_slice);
-    let is_held_layer = layers
-        .get(active_layer)
-        .and_then(|l| l.table.as_deref())
-        .is_none_or(|name| {
-            charts
-                .shelf
-                .held_label
-                .as_deref()
-                .is_none_or(|held| names_held_table(name, held) || name == held)
-        });
+    let is_held_layer =
+        layers
+            .get(active_layer)
+            .and_then(|l| l.table.as_deref())
+            .is_none_or(|name| {
+                charts.shelf.held_label.as_deref().is_none_or(|held| {
+                    names_held_table(name, held) || name.eq_ignore_ascii_case(held)
+                })
+            });
     let facts = charts.doc.column_facts();
     let col_marks = crate::column_mark::ColumnMarkIndex::from_profiles(
         layer_profiles,

@@ -1553,6 +1553,7 @@ pub fn foot_band(
                                 if room > 0.0 {
                                     let g =
                                         text_ink::fit(&clip_painter, frag, font.clone(), room, ink);
+                                    let elided = g.elided;
                                     let sz = g.size();
                                     clip_painter.galley(
                                         egui::pos2(x, field_rect.center().y - sz.y / 2.0),
@@ -1560,6 +1561,11 @@ pub fn foot_band(
                                         ink,
                                     );
                                     x += sz.x;
+                                    if elided {
+                                        cursor = idle_text.len();
+                                        break;
+                                    }
+                                    cursor = span.start;
                                 }
                             }
                         }
@@ -2028,6 +2034,77 @@ mod tests {
         assert!(
             painted_clause,
             "narrow resting where slot must still paint elided plain text for `house_age > 20`"
+        );
+    }
+
+    #[test]
+    fn two_column_resting_where_elides_second_column_without_repeating_operator() {
+        use crate::column_mark::ColumnMark;
+
+        let mut marks = ColumnMarkIndex::new();
+        marks.insert(ColumnMark::from_storage("price", "DOUBLE"));
+        marks.insert(ColumnMark::from_storage("quantity", "DOUBLE"));
+
+        let ctx = egui::Context::default();
+        // Sweep narrow-to-mid band widths to find one where the first chip
+        // (`price`) and intervening `" > 10 AND "` fit, while `quantity` does
+        // not fit as a chip and must be elided without repeating `" > 10 AND "`.
+        let mut exercised = false;
+        for band_w in (240..420).step_by(8) {
+            let band_rect = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(band_w as f32, FOOT_BAND_HEIGHT),
+            );
+            let mut doc = ChartDoc::empty();
+            doc.apply_grid_view(RowsView {
+                condition: Some("price > 10 AND quantity < 5".to_owned()),
+                order: None,
+            });
+            let mut state = FootState::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(band_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = foot_band(
+                        ui,
+                        band_rect,
+                        &mut doc,
+                        &mut state,
+                        FootBandInput {
+                            counts: (10, 2),
+                            fixed: None,
+                            mode: Mode::Light,
+                            column_marks: &marks,
+                        },
+                    );
+                },
+            );
+            let drawn = state.drawn().expect("drawn");
+            if drawn.where_marks.len() == 1 {
+                exercised = true;
+                let mut texts = Vec::new();
+                fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+                    match shape {
+                        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                        _ => {}
+                    }
+                }
+                for c in &out.shapes {
+                    collect(&c.shape, &mut texts);
+                }
+                let op_count = texts.iter().filter(|t| t.contains("> 10")).count();
+                assert!(
+                    op_count <= 1,
+                    "width {band_w}: intervening operator painted {op_count} times: {texts:?}"
+                );
+            }
+        }
+        assert!(
+            exercised,
+            "width sweep must exercise the partial two-column resting chip case"
         );
     }
 }
