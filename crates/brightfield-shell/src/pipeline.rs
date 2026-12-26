@@ -88,6 +88,30 @@ pub use live::{
 /// ([`crate::data_file::MATERIALISE_BUDGET_BYTES`]).
 pub const COMPOSITION_FILE_READS: u32 = 0;
 
+/// How an interval brush writes a continuous axis's bounds into a
+/// [`brightfield_engine::SqlPredicate::Interval`].
+///
+/// Read from the Arrow schema of the mark that draws the axis rather than from
+/// [`brightfield_render::scale::Scale::Time`] alone: a drawn time scale does
+/// not say whether the column carries a time zone (`TIMESTAMPTZ` versus naive
+/// `TIMESTAMP` or `DATE`), and a plot panned past its rows draws a
+/// [`brightfield_render::scale::Scale::Linear`] whose domain is still
+/// microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AxisBound {
+    /// A numeric axis (`ScalarValue::Float`).
+    #[default]
+    Number,
+    /// A temporal axis whose bounds are microseconds: naive
+    /// (`make_timestamp(us)`) when `zoned` is `false` (`DATE`, `TIMESTAMP`),
+    /// or UTC (`make_timestamp(us) AT TIME ZONE 'UTC'`) when `zoned` is `true`
+    /// (`TIMESTAMPTZ`).
+    Time {
+        /// Whether the column carries a time zone (`TIMESTAMPTZ`).
+        zoned: bool,
+    },
+}
+
 /// A plot's declared interaction, resolved from the spec's brushable-interactor
 /// analysis to exactly what the coordinator seam consumes: which selection the
 /// gesture writes, as which contributor, over which columns.
@@ -106,6 +130,12 @@ pub struct GestureBinding {
     pub x_field: Option<ChannelField>,
     /// The y channel's field, when those marks name one.
     pub y_field: Option<ChannelField>,
+    /// How `x_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub x_bound: AxisBound,
+    /// How `y_field`'s interval bounds are written, read from the mark's Arrow
+    /// schema.
+    pub y_bound: AxisBound,
     /// The drawn marks a click, a hover or a region picks from. `None` for a
     /// brush and for a click on a shape.
     pub pick: Option<crate::pick::Pick>,

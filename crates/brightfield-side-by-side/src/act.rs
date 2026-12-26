@@ -6,7 +6,7 @@ use brightfield_engine::{AxisExtent, NavigationExtent, SqlPredicate};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pick::{as_value, Pick};
-use brightfield_shell::pipeline::{Composed, GestureBinding, LiveDashboard, PlotHandle};
+use brightfield_shell::pipeline::{AxisBound, Composed, GestureBinding, LiveDashboard, PlotHandle};
 use brightfield_spec::analysis::{build_legend_bindings, BrushKind, ChannelField, ComponentPath};
 use brightfield_spec::ast::{declared_table, MarkData, SpecValue};
 use brightfield_sql::collect_marks;
@@ -269,9 +269,14 @@ fn numbers(v: &Value) -> Option<[f64; 2]> {
 }
 
 /// A bound in the units an axis's column holds.
-fn bound(scale: Option<&Scale>, v: f64) -> ScalarValue {
-    match scale {
-        Some(Scale::Time { .. }) => ScalarValue::TimestampMicros((v * 1000.0).round() as i64),
+fn bound(scale: Option<&Scale>, kind: AxisBound, v: f64) -> ScalarValue {
+    match (kind, scale) {
+        (AxisBound::Time { zoned: true }, _) => {
+            ScalarValue::TimestampTzMicros((v * 1000.0).round() as i64)
+        }
+        (AxisBound::Time { zoned: false }, _) | (_, Some(Scale::Time { .. })) => {
+            ScalarValue::TimestampMicros((v * 1000.0).round() as i64)
+        }
         _ => ScalarValue::Float(v),
     }
 }
@@ -283,14 +288,15 @@ fn quote(name: &str) -> String {
 fn interval(
     plot: &PlotHandle,
     field: Option<&ChannelField>,
+    kind: AxisBound,
     axis: Channel,
     ends: [f64; 2],
 ) -> Option<SqlPredicate> {
     let scale = plot.scales.get(axis);
     Some(SqlPredicate::Interval {
         column: field?.clause(quote),
-        lo: bound(scale, ends[0].min(ends[1])),
-        hi: bound(scale, ends[0].max(ends[1])),
+        lo: bound(scale, kind, ends[0].min(ends[1])),
+        hi: bound(scale, kind, ends[0].max(ends[1])),
         meta: None,
     })
 }
@@ -398,22 +404,32 @@ fn select(name: &str, contributor: &ComponentPath, predicate: SqlPredicate) -> D
 
 fn predicate(binding: &GestureBinding, plot: &PlotHandle, value: &Value) -> Option<SqlPredicate> {
     match binding.kind {
-        BrushKind::IntervalX => {
-            interval(plot, binding.x_field.as_ref(), Channel::X, numbers(value)?)
-        }
-        BrushKind::IntervalY => {
-            interval(plot, binding.y_field.as_ref(), Channel::Y, numbers(value)?)
-        }
+        BrushKind::IntervalX => interval(
+            plot,
+            binding.x_field.as_ref(),
+            binding.x_bound,
+            Channel::X,
+            numbers(value)?,
+        ),
+        BrushKind::IntervalY => interval(
+            plot,
+            binding.y_field.as_ref(),
+            binding.y_bound,
+            Channel::Y,
+            numbers(value)?,
+        ),
         BrushKind::IntervalXY => Some(SqlPredicate::And(vec![
             interval(
                 plot,
                 binding.x_field.as_ref(),
+                binding.x_bound,
                 Channel::X,
                 numbers(value.get(0)?)?,
             )?,
             interval(
                 plot,
                 binding.y_field.as_ref(),
+                binding.y_bound,
                 Channel::Y,
                 numbers(value.get(1)?)?,
             )?,
@@ -568,4 +584,77 @@ fn count(dash: &LiveDashboard, table: &str, predicate: &SqlPredicate) -> Result<
     n.and_then(|v| v.first().and_then(Value::as_f64))
         .map(|n| n as u64)
         .ok_or_else(|| "no count".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_action_over_timestamptz_writes_utc_bounds_under_another_zone() {
+        let yaml = r#"
+params:
+  brush: { select: crossfilter }
+data:
+  t:
+    query: SELECT make_timestamp(1704067200000000 + i * 3600000000) AT TIME ZONE 'UTC' AS at, i AS v FROM range(48) r(i)
+hconcat:
+  - plot:
+      - { mark: dot, data: { from: t }, x: at, y: v }
+      - { select: intervalX, as: $brush }
+  - plot:
+      - { mark: dot, data: { from: t, filterBy: $brush }, x: at, y: v }
+"#;
+        let mut dash = LiveDashboard::load_str(yaml, None).expect("spec loads");
+        dash.coordinator()
+            .session_mut()
+            .set_time_zone("Australia/Sydney")
+            .expect("set Sydney time zone");
+        let composed = dash.present().expect("presents");
+        let plot0 = &composed.plots[0];
+        let binding = &plot0.gestures[0];
+        assert_eq!(binding.x_bound, AxisBound::Time { zoned: true });
+
+        let hour_ms = |h: i64| (1_704_067_200_000_i64 + h * 3_600_000) as f64;
+        let value = serde_json::json!([hour_ms(10), hour_ms(14)]);
+        let pred = predicate(binding, plot0, &value).expect("predicate built");
+        assert!(
+            matches!(
+                pred,
+                SqlPredicate::Interval {
+                    lo: ScalarValue::TimestampTzMicros(_),
+                    hi: ScalarValue::TimestampTzMicros(_),
+                    ..
+                }
+            ),
+            "expected TimestampTzMicros, got {pred:?}"
+        );
+
+        dash.apply(Interaction::Select {
+            name: binding.selection.clone(),
+            contributor: binding.contributor.clone(),
+            predicate: pred,
+        })
+        .expect("apply brush");
+        let batches = dash
+            .coordinator()
+            .session_mut()
+            .execute_mark(1)
+            .expect("filtered mark runs");
+        let mut hours: Vec<i64> = batches
+            .iter()
+            .flat_map(|b| {
+                b.column_by_name("v")
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<arrow::array::Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        hours.sort_unstable();
+        assert_eq!(hours, vec![10, 11, 12, 13, 14]);
+    }
 }

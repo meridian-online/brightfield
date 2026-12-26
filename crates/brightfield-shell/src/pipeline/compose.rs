@@ -37,7 +37,9 @@ use brightfield_render::scene::{
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
-use brightfield_spec::analysis::{build_brushable_bindings, rows_page, ComponentPath};
+use brightfield_spec::analysis::{
+    build_brushable_bindings, rows_page, ChannelField, ComponentPath,
+};
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
@@ -61,11 +63,42 @@ use vello::Scene;
 use super::handles::{hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
-    interval_controls, param_controls, unkeyed_outline_fault, ComposeTimings, Composed,
+    interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, TileTiming,
 };
 use crate::design::Mode;
 use crate::pick::{DrawnMark, Pick};
+
+/// How an Arrow column type writes its brushed interval bounds.
+fn axis_bound_from_type(dt: &arrow::datatypes::DataType) -> AxisBound {
+    use arrow::datatypes::DataType;
+    match dt {
+        DataType::Date32 | DataType::Date64 => AxisBound::Time { zoned: false },
+        DataType::Timestamp(_, zone) => AxisBound::Time {
+            zoned: zone.is_some(),
+        },
+        _ => AxisBound::Number,
+    }
+}
+
+/// The item index `i` of `{plot_path}/plot[{i}]/...`, matching the order
+/// `brightfield_spec::analysis::interactor_channels` walks a plot's items.
+fn plot_item_index(plot_path: &str, child_path: &str) -> Option<usize> {
+    let rest = child_path.strip_prefix(plot_path)?.strip_prefix("/plot[")?;
+    let end = rest.find(']')?;
+    rest[..end].parse().ok()
+}
+
+/// Sort key placing marks before `at` nearest-first, then marks from `at`
+/// onward nearest-first, and unparsed indices last.
+fn interactor_mark_order(at: Option<usize>, mark: Option<usize>) -> (u8, usize) {
+    match (at, mark) {
+        (Some(at), Some(m)) if m < at => (0, at - m),
+        (Some(at), Some(m)) => (1, m - at),
+        (_, Some(m)) => (2, m),
+        (_, None) => (3, 0),
+    }
+}
 
 /// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
 /// written for a table with no column to chart
@@ -1314,6 +1347,7 @@ pub(super) fn compose_from_results(
                     .map(|l| (l.text, l.rect))
                 })
                 .collect();
+            let drawn_schemas: Vec<_> = chart_data.iter().map(|d| d.batch.schema()).collect();
             drop(refs);
             drop(chart_data);
 
@@ -1433,6 +1467,52 @@ pub(super) fn compose_from_results(
                     channels: channel_maps[mi].clone(),
                 })
             };
+            let axis_bound = |interactor_path: &str,
+                              channel: Channel,
+                              field: Option<&ChannelField>| {
+                let Some(field) = field else {
+                    return AxisBound::Number;
+                };
+                let col = field.name();
+                let at = plot_item_index(&plot.path, interactor_path);
+                let mut order: Vec<usize> = (0..drawn.len()).collect();
+                order.sort_by_key(|&k| {
+                    interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[drawn[k]]))
+                });
+                for &k in &order {
+                    if channel_maps[drawn[k]].get(channel) == Some(col) {
+                        if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                            return axis_bound_from_type(f.data_type());
+                        }
+                    }
+                }
+                for &k in &order {
+                    if let Ok(f) = drawn_schemas[k].field_with_name(col) {
+                        return axis_bound_from_type(f.data_type());
+                    }
+                }
+                if let Some(session) = session {
+                    let mut undrawn: Vec<usize> = group
+                        .mark_indices
+                        .iter()
+                        .copied()
+                        .filter(|mi| {
+                            !drawn.contains(mi) && channel_maps[*mi].get(channel) == Some(col)
+                        })
+                        .collect();
+                    undrawn.sort_by_key(|&mi| {
+                        interactor_mark_order(at, plot_item_index(&plot.path, &mark_paths[mi]))
+                    });
+                    for mi in undrawn {
+                        if let Ok(schema) = session.mark_schema(mi) {
+                            if let Ok(f) = schema.field_with_name(col) {
+                                return axis_bound_from_type(f.data_type());
+                            }
+                        }
+                    }
+                }
+                AxisBound::Number
+            };
             let gestures = brushable
                 .iter()
                 .filter(|b| b.parent_plot.0 == plot.path)
@@ -1442,6 +1522,8 @@ pub(super) fn compose_from_results(
                     kind: b.kind,
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
+                    x_bound: axis_bound(&b.interactor_path.0, Channel::X, b.channels.x.as_ref()),
+                    y_bound: axis_bound(&b.interactor_path.0, Channel::Y, b.channels.y.as_ref()),
                     pick: b.pick.as_ref().map(|source| Pick {
                         mark: drawn_mark(&source.mark),
                         behind: source.behind.iter().filter_map(drawn_mark).collect(),
