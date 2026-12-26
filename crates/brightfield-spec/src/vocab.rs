@@ -597,8 +597,10 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   alongside the mark's encoded channels.
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
-/// [`crate::layout::mark_kind_splits`] names, so [`mark_option_is_consumed_by`]
-/// asks that rather than listing them here kind by kind.
+/// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of
+/// the row-level kinds [`crate::layout::mark_kind_filters`] names, so
+/// [`mark_option_is_consumed_by`] asks those rather than listing them here kind
+/// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["strokeWidth", "tip"]),
     ("text", &["dx", "dy", "fontSize"]),
@@ -622,8 +624,9 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
 
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
 /// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
-/// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), or a key that splits a
-/// kind which can be split ([`crate::layout::mark_kind_splits`]).
+/// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
+/// kind which can be split ([`crate::layout::mark_kind_splits`]), or `filter`
+/// on a row-level kind ([`crate::layout::mark_kind_filters`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     mark_option_is_consumed(key)
@@ -632,6 +635,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             .any(|(kind, keys)| *kind == mark && keys.contains(&key))
         || (crate::layout::FACET_OPTION_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
+        || (key == crate::layout::MARK_FILTER_KEY
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus

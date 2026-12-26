@@ -32,7 +32,7 @@ use brightfield_render::scale::{
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
-    plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
+    layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
     unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
     UnsampledDomains,
 };
@@ -1271,7 +1271,7 @@ pub(super) fn compose_from_results(
             // and why, on the tile and on an export's stderr alike.
             let blank_layers: Vec<ParseWarning> = blank
                 .iter()
-                .filter(|&&k| refs[k].batch.num_rows() > 0)
+                .filter(|&&k| layer_has_rows_to_draw(refs[k]))
                 .map(|&k| ParseWarning::MarkDrewNothing {
                     mark: plot_marks[k].wire_name().to_string(),
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
@@ -1456,13 +1456,22 @@ pub(super) fn compose_from_results(
                         missing_split_column(batch, channel_maps[mi].facets()).is_some()
                     })
                 });
+            let hover_marks: Vec<usize> = on_screen
+                .iter()
+                .copied()
+                .filter(|&mi| {
+                    batches[mi].as_ref().is_some_and(|batch| {
+                        brightfield_render::mark::mark_draws_any_row(batch, &channel_maps[mi])
+                    })
+                })
+                .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &on_screen,
+                        &hover_marks,
                         &marks,
                         &channel_maps,
                         &scales,

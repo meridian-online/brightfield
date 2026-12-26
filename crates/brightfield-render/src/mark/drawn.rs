@@ -36,6 +36,18 @@ pub fn elements(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Element> {
+    let (filtered_storage, remap): (Option<RecordBatch>, Option<Vec<usize>>) =
+        match super::filter_rows_for_mark(batch, channel_map) {
+            super::MarkFilterRows::Unfiltered => (None, None),
+            super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
+            super::MarkFilterRows::Filtered { batch, rows } => {
+                if rows.is_empty() {
+                    return Vec::new();
+                }
+                (Some(batch), Some(rows))
+            }
+        };
+    let batch = filtered_storage.as_ref().unwrap_or(batch);
     let found = match kind {
         MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
             dots(batch, channel_map, scales)
@@ -62,7 +74,13 @@ pub fn elements(
             None
         }
     };
-    found.unwrap_or_default()
+    let mut elems = found.unwrap_or_default();
+    if let Some(rows) = remap {
+        for elem in &mut elems {
+            elem.row = rows[elem.row];
+        }
+    }
+    elems
 }
 
 /// Where each row of `batch` sits, from its `x` and `y`: the points a nearest
@@ -74,6 +92,13 @@ pub fn row_points(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Option<Point>> {
+    let filter_mask = match channel_map.filter_column() {
+        Some(col) => match super::row_filter_mask(batch, col) {
+            Some(mask) => Some(mask),
+            None => return vec![None; batch.num_rows()],
+        },
+        None => None,
+    };
     let axis = |channel: Channel| {
         let scale = scales.get(channel)?;
         Some((scale, Place::of(batch, channel_map.get(channel)?, scale)))
@@ -86,22 +111,27 @@ pub fn row_points(
     let (x, y) = (axis(Channel::X), axis(Channel::Y));
     let projection = channel_map.projection();
     (0..batch.num_rows())
-        .map(|i| match (&x, &y) {
-            (Some((xs, x)), Some((ys, y))) => {
-                let (px, py) = dot_position(
-                    projection,
-                    xs,
-                    ys,
-                    x.number(i),
-                    x.key(i),
-                    y.number(i),
-                    y.key(i),
-                )?;
-                Some(Point::new(px, py))
+        .map(|i| {
+            if filter_mask.as_ref().is_some_and(|m| !m[i]) {
+                return None;
             }
-            (Some((xs, x)), None) => Some(Point::new(x.at(xs, i)?, middle(Channel::Y))),
-            (None, Some((ys, y))) => Some(Point::new(middle(Channel::X), y.at(ys, i)?)),
-            (None, None) => None,
+            match (&x, &y) {
+                (Some((xs, x)), Some((ys, y))) => {
+                    let (px, py) = dot_position(
+                        projection,
+                        xs,
+                        ys,
+                        x.number(i),
+                        x.key(i),
+                        y.number(i),
+                        y.key(i),
+                    )?;
+                    Some(Point::new(px, py))
+                }
+                (Some((xs, x)), None) => Some(Point::new(x.at(xs, i)?, middle(Channel::Y))),
+                (None, Some((ys, y))) => Some(Point::new(middle(Channel::X), y.at(ys, i)?)),
+                (None, None) => None,
+            }
         })
         .map(|point| point.filter(|p| p.x.is_finite() && p.y.is_finite()))
         .collect()

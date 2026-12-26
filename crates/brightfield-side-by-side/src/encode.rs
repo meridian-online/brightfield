@@ -131,6 +131,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             .map(|c| ("opacity".to_string(), c.to_string())),
     );
     names.extend(
+        map.filter_column()
+            .map(|c| ("filter".to_string(), c.to_string())),
+    );
+    names.extend(
         map.facets()
             .fx
             .iter()

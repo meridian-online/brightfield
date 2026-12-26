@@ -201,3 +201,175 @@ fn mark_options_light_baseline() {
 fn mark_options_dark_baseline() {
     baseline("mark_options_dark", Mode::Dark);
 }
+
+/// End-to-end verification of the two published Mosaic examples that use a
+/// mark's own `filter:` option:
+/// - `population-arrows` (`filter: highlight` column): draws only the 8
+///   highlighted cities while its axes still cover all 195 rows.
+/// - `driving-shifts` (`filter: { sql: year % 5 = 0 }` expression): projects
+///   the exact 11 true / 44 false rows and, when given a plain `text: year`
+///   label channel, draws only the 11 five-year labels while its axes still
+///   cover all 55 years.
+#[test]
+fn mark_filter_draws_only_matching_labels_on_published_examples() {
+    use brightfield_render::channel::ChannelMap;
+    use brightfield_render::mark::elements;
+    use brightfield_shell::pipeline::LiveDashboard;
+    use brightfield_spec::vocab::MarkKind;
+    use brightfield_sql::emit::{collect_marks, plot_of_each_mark};
+    use std::path::Path;
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let data_dir = repo
+        .join("crates/brightfield-conformance/vendor/mosaic-data")
+        .canonicalize()
+        .expect("mosaic-data dir");
+    let specs_dir = repo.join("crates/brightfield-spec/vendor/mosaic-specs/yaml");
+    let resolve_data = |yaml: String| yaml.replace(" data/", &format!(" {}/", data_dir.display()));
+
+    // 1. population-arrows.yaml (column filter: `filter: highlight`)
+    let arrows_yaml = resolve_data(
+        std::fs::read_to_string(specs_dir.join("population-arrows.yaml")).expect("read arrows"),
+    );
+    let mut arrows_dash =
+        LiveDashboard::load_str(&arrows_yaml, None).expect("load population-arrows");
+    arrows_dash.set_sample(None);
+    let arrows_composed = arrows_dash.present().expect("compose population-arrows");
+    assert!(
+        !arrows_composed
+            .diagnostics
+            .advisory()
+            .iter()
+            .any(|d| d.message.contains("`filter`")),
+        "population-arrows must not report `filter` as unread: {:?}",
+        arrows_composed.diagnostics.advisory()
+    );
+    let arrows_marks = collect_marks(arrows_dash.spec());
+    let arrows_plots = plot_of_each_mark(arrows_dash.spec());
+    let arrows_cm =
+        ChannelMap::from_mark_in_spec(arrows_marks[1], arrows_plots[1], &arrows_dash.spec().params);
+    assert_eq!(arrows_cm.filter_column(), Some("highlight"));
+    let arrows_batches = arrows_dash
+        .coordinator()
+        .chart_rows(1)
+        .expect("population-arrows text rows");
+    let total_metros: usize = arrows_batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(total_metros, 195, "all 195 cities stay in the batch");
+    let arrows_scales = &arrows_composed.plots[0].scales;
+    // Axes still cover every row of the 195 cities (min POP_2015 is 100937,
+    // whereas the smallest highlighted city is Binghamton at 232022).
+    assert!(
+        (arrows_scales
+            .get(Channel::X)
+            .and_then(Scale::domain_min)
+            .expect("x min")
+            - 100_937.0)
+            .abs()
+            < 1.0,
+        "x axis must cover all 195 rows, not just the 8 highlighted cities"
+    );
+    assert!(
+        (arrows_scales
+            .get(Channel::Y)
+            .and_then(Scale::domain_min)
+            .expect("y min")
+            - 3.9)
+            .abs()
+            < 1e-6,
+        "y axis must cover all 195 rows"
+    );
+    let drawn_cities: usize = arrows_batches
+        .iter()
+        .map(|b| elements(MarkKind::Text, b, &arrows_cm, arrows_scales).len())
+        .sum();
+    assert_eq!(
+        drawn_cities, 8,
+        "population-arrows must draw only the 8 highlighted city labels"
+    );
+
+    // 2. driving-shifts (`filter: { sql: year % 5 = 0 }`)
+    let driving_yaml = resolve_data(
+        std::fs::read_to_string(specs_dir.join("driving-shifts.yaml")).expect("read driving"),
+    );
+    // Swap `text: { sql: year::VARCHAR }` for `text: year` to verify the exact
+    // 11 rendered labels end-to-end against `driving.parquet`.
+    let driving_plain_text = driving_yaml.replace("text: { sql: year::VARCHAR }", "text: year");
+    let mut driving_dash =
+        LiveDashboard::load_str(&driving_plain_text, None).expect("load driving");
+    driving_dash.set_sample(None);
+    let driving_composed = driving_dash.present().expect("compose driving");
+    assert!(
+        !driving_composed
+            .diagnostics
+            .advisory()
+            .iter()
+            .any(|d| d.message.contains("`filter`")),
+        "driving-shifts must not report `filter` as unread: {:?}",
+        driving_composed.diagnostics.advisory()
+    );
+    let driving_marks = collect_marks(driving_dash.spec());
+    let driving_plots = plot_of_each_mark(driving_dash.spec());
+    let driving_cm = ChannelMap::from_mark_in_spec(
+        driving_marks[1],
+        driving_plots[1],
+        &driving_dash.spec().params,
+    );
+    assert_eq!(driving_cm.filter_column(), Some("__bf_filter"));
+    let driving_batches = driving_dash
+        .coordinator()
+        .chart_rows(1)
+        .expect("driving text rows");
+    let total_years: usize = driving_batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(total_years, 55, "all 55 years stay in the batch");
+    let driving_scales = &driving_composed.plots[0].scales;
+    assert!(
+        (driving_scales
+            .get(Channel::X)
+            .and_then(Scale::domain_min)
+            .expect("x min")
+            - 3683.6965)
+            .abs()
+            < 1e-2,
+        "x axis must cover all 55 years"
+    );
+    assert!(
+        (driving_scales
+            .get(Channel::Y)
+            .and_then(Scale::domain_min)
+            .expect("y min")
+            - 1.3881)
+            .abs()
+            < 1e-3,
+        "y axis must cover all 55 years"
+    );
+    let drawn_years: usize = driving_batches
+        .iter()
+        .map(|b| elements(MarkKind::Text, b, &driving_cm, driving_scales).len())
+        .sum();
+    assert_eq!(
+        drawn_years, 11,
+        "driving-shifts must draw only the 11 labels where year % 5 = 0"
+    );
+}
+
+/// A filtered overlay whose `filter:` matches zero rows (or names a missing
+/// column) must not shadow a visible base layer underneath it for hover.
+#[test]
+fn empty_or_missing_filter_overlay_falls_back_to_visible_hover_layer() {
+    for filter_line in ["filter: { sql: 'x > 100' }", "filter: nonexistent_col"] {
+        let yaml = format!(
+            "data:\n  pts:\n    - {{ x: 1, y: 2, label: A }}\n    - {{ x: 3, y: 4, label: B }}\n\
+             plot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: x\n    y: y\n\
+             \x20 - mark: text\n    data: {{ from: pts }}\n    x: x\n    y: y\n    text: label\n    {filter_line}\n"
+        );
+        let composed = compose_spec_str(&yaml, None).expect("spec composes");
+        let hover = composed.plots[0]
+            .hover
+            .as_ref()
+            .expect("base dot layer stays hoverable");
+        assert_eq!(
+            hover.mark, 0,
+            "hover must select the visible dot base layer when overlay has `{filter_line}`"
+        );
+    }
+}

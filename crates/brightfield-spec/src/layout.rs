@@ -15,6 +15,7 @@
 mod axis;
 mod colour;
 mod facet;
+mod filter;
 mod frame;
 mod placed;
 mod projection;
@@ -49,6 +50,10 @@ pub(crate) use facet::named_mark_facets;
 pub use facet::{
     mark_kind_splits, plot_can_split, plot_is_split, resolve_mark_facets, MarkFacets,
     FACET_OPTION_KEYS,
+};
+pub use filter::{
+    mark_is_aggregating, mark_kind_filters, resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN,
+    MARK_FILTER_KEY,
 };
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,

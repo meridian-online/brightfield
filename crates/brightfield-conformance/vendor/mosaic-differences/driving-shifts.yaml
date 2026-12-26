@@ -18,8 +18,3 @@
   mosaic: '55 values, 55 different: 1956 x1, 1957 x1, 1958 x1 (#7a90afe4)'
   brightfield: not read
   cause: channel-expressions
-- layer: 3
-  at: plot 1, mark 2 (text), filter
-  mosaic: '55 values, 2 different: false x44, true x11 (#a35b1460)'
-  brightfield: not read
-  cause: channel-expressions

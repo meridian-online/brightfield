@@ -9,11 +9,6 @@
   brightfield: the mark's default colour
   cause: inherited-colour
 - layer: 3
-  at: plot 1, mark 2 (text), filter
-  mosaic: 195 values, 1 to 1, sum 8, 187 empty (#9f3500c5)
-  brightfield: not read
-  cause: channel-expressions
-- layer: 3
   at: plot 1, x scale
   mosaic: log 100900 to 20126100
   brightfield: log 100937 to 20126100

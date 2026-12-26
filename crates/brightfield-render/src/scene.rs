@@ -116,22 +116,39 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
     if missing_split_column(entry.batch, entry.channel_map.facets()).is_some() {
         return;
     }
-    if entry.beyond_frame {
-        entry.renderer.render_beyond_frame(
-            scene,
-            entry.batch,
-            entry.channel_map,
-            scales,
-            entry.highlight,
-        );
-    } else {
-        entry.renderer.render(
-            scene,
-            entry.batch,
-            entry.channel_map,
-            scales,
-            entry.highlight,
-        );
+    let mut draw =
+        |batch: &RecordBatch, channel_map: &ChannelMap, highlight: Option<&HighlightState>| {
+            if entry.beyond_frame {
+                entry
+                    .renderer
+                    .render_beyond_frame(scene, batch, channel_map, scales, highlight);
+            } else {
+                entry
+                    .renderer
+                    .render(scene, batch, channel_map, scales, highlight);
+            }
+        };
+    match crate::mark::filter_rows_for_mark(entry.batch, entry.channel_map) {
+        crate::mark::MarkFilterRows::Unfiltered => {
+            draw(entry.batch, entry.channel_map, entry.highlight);
+        }
+        crate::mark::MarkFilterRows::MissingColumn(_) => {}
+        crate::mark::MarkFilterRows::Filtered { batch, rows } => {
+            if rows.is_empty() {
+                return;
+            }
+            // Hold the opacity column's range over every row before dropping
+            // filtered-out rows, so scales still cover every row.
+            let channel_map = crate::mark::hold_opacity_range(entry.channel_map, entry.batch);
+            let highlight = entry.highlight.map(|held| {
+                let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
+                HighlightState {
+                    predicate: Box::new(move |i| lit.get(i).copied().unwrap_or(true)),
+                    otherwise: held.otherwise.clone(),
+                }
+            });
+            draw(&batch, &channel_map, highlight.as_ref());
+        }
     }
 }
 
@@ -1981,15 +1998,37 @@ fn draw_overlays(
     }
 }
 
+/// Whether a blank layer had rows that should have drawn something, so
+/// [`why_drew_nothing`] ought to report it.
+///
+/// A layer with zero rows in its batch (e.g. emptied by a crossfilter), or a
+/// layer whose own `filter:` column validly evaluated to falsy on every row,
+/// legitimately draws nothing. A layer whose `filter:` column is absent from
+/// its batch still reports so the missing column is surfaced.
+#[must_use]
+pub fn layer_has_rows_to_draw(entry: &ChartData<'_>) -> bool {
+    if entry.batch.num_rows() == 0 {
+        return false;
+    }
+    match crate::mark::filter_rows_for_mark(entry.batch, entry.channel_map) {
+        crate::mark::MarkFilterRows::Unfiltered | crate::mark::MarkFilterRows::MissingColumn(_) => {
+            true
+        }
+        crate::mark::MarkFilterRows::Filtered { rows, .. } => !rows.is_empty(),
+    }
+}
+
 /// Why a layer that had rows laid down no ink, in words, for the note its
 /// plot shows: what it needed that its rows or its scales did not give it.
 ///
 /// A fragment that follows the colon of the note's sentence, so it starts in
 /// lower case and has no full stop. A position is named as a reader sees
 /// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
+///
 /// The first answer that holds is the one given:
 ///
 /// - its `fx` or `fy` names a column its rows do not have;
+/// - its `filter` names a column its rows do not have;
 /// - a channel the mark draws as bands is on a scale with no bands (a written
 ///   `xScale` on a bar's band axis, say);
 /// - a channel it binds names a column its rows do not have;
@@ -2004,6 +2043,14 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     if let Some((key, col)) = missing_split_column(entry.batch, cm.facets()) {
         return format!("its `{key}` uses the column `{col}`, which its data does not have");
     }
+    let filtered_batch = match crate::mark::filter_rows_for_mark(entry.batch, cm) {
+        crate::mark::MarkFilterRows::MissingColumn(col) => {
+            return format!("its `filter` uses the column `{col}`, which its data does not have");
+        }
+        crate::mark::MarkFilterRows::Filtered { batch, .. } => Some(batch),
+        crate::mark::MarkFilterRows::Unfiltered => None,
+    };
+    let drawn_batch = filtered_batch.as_ref().unwrap_or(entry.batch);
     for channel in crate::channel::band_channels_of(kind) {
         if !cm.has(channel) {
             continue;
@@ -2067,11 +2114,15 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
         _ => None,
     };
     if let Some(shape) = joined {
-        if crate::mark::rows_placed(entry.batch, cm, scales) > 0 {
+        if crate::mark::rows_placed(drawn_batch, cm, scales) > 0 {
             return format!("{shape} needs at least two points to join, and no series had two");
         }
     }
-    match entry.batch.num_rows() {
+    match drawn_batch.num_rows() {
+        0 => match entry.batch.num_rows() {
+            1 => "its one row did not pass its `filter`".to_string(),
+            rows => format!("none of its {rows} rows passed its `filter`"),
+        },
         1 => "its one row had no values it could draw".to_string(),
         rows => format!("none of its {rows} rows had values it could draw"),
     }

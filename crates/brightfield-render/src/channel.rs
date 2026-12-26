@@ -215,6 +215,7 @@ pub struct ChannelMap {
     opacity: Option<f64>,
     opacity_column: Option<String>,
     opacity_range: Option<(f64, f64)>,
+    filter_column: Option<String>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -670,6 +671,20 @@ impl ChannelMap {
         self.opacity_column.as_deref()
     }
 
+    /// Bind a mark's own `filter:` option to the batch column holding its
+    /// per-row truthiness values (either a source column or `__bf_filter`).
+    pub fn set_filter_column(&mut self, col: String) {
+        self.filter_column = Some(col);
+    }
+
+    /// Batch column holding the mark's own `filter:` values, if any. Scales
+    /// still cover every row of the batch; only rows where this column is
+    /// truthy are drawn.
+    #[must_use]
+    pub fn filter_column(&self) -> Option<&str> {
+        self.filter_column.as_deref()
+    }
+
     /// Hold a column's opacities to `range` (clear at its first end, solid at
     /// its second) in place of the range of the rows drawn. A layer drawn a
     /// panel at a time sets it, so a value looks the same in each.
@@ -1035,6 +1050,9 @@ impl ChannelMap {
         // numeric data column.
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, v);
+        }
+        if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
+            cm.set_filter_column(filter.column_name().to_string());
         }
         cm.bind_stacked_value_axis(mark, false);
         // A band channel bound to a plain column. A transform there (a bin, an

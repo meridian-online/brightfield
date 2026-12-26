@@ -1089,19 +1089,20 @@ impl Walker {
             self.warn_unconsumed_channel_transform(&key, val);
             options.insert(key.clone(), self.lift_field(&key, val));
         }
+        let mark = Mark {
+            kind,
+            status,
+            data,
+            options,
+        };
         if status == ImplStatus::Implemented {
-            self.warn_unconsumed_mark_options(name, parent);
+            self.warn_unconsumed_mark_options(&mark, name, parent);
             if sort.is_none() && parent.contains_key(serde_yaml::Value::String("sort".into())) {
                 self.warnings
                     .push(ParseWarning::UnconsumedSort { mark: name.into() });
             }
         }
-        Ok(Mark {
-            kind,
-            status,
-            data,
-            options,
-        })
+        Ok(mark)
     }
 
     /// Name a transform sitting on a channel the renderer maps but no lowerer
@@ -1277,7 +1278,12 @@ impl Walker {
     /// reads "`sort` has no effect" still does not know that the `limit: 10`
     /// they wrote is gone too. One level of nesting only — deeper than that
     /// and the path stops being something a person can find by eye.
-    fn warn_unconsumed_mark_options(&mut self, mark_name: &str, parent: &serde_yaml::Mapping) {
+    fn warn_unconsumed_mark_options(
+        &mut self,
+        mark: &Mark,
+        mark_name: &str,
+        parent: &serde_yaml::Mapping,
+    ) {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
@@ -1285,11 +1291,16 @@ impl Walker {
             // renderer drops (for example `dot` `r: {sql: ...}`, `fontSize: large`,
             // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
             // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
-            if key == "mark"
-                || key == "data"
-                || (crate::vocab::mark_option_is_consumed_by(mark_name, key)
-                    && consumed_option_shape_is_readable(mark_name, key, val))
-            {
+            // For `filter:`, ask `resolve_mark_filter` directly so parser warnings
+            // and downstream lowering/rendering stay aligned
+            // (`aggregating_marks_and_unreadable_filter_shapes_still_warn`).
+            let consumed = if key == crate::layout::MARK_FILTER_KEY {
+                crate::layout::resolve_mark_filter(mark).is_some()
+            } else {
+                crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                    && consumed_option_shape_is_readable(mark_name, key, val)
+            };
+            if key == "mark" || key == "data" || consumed {
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {

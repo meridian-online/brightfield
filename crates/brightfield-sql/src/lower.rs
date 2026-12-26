@@ -248,9 +248,13 @@ impl MarkLower for GeoLowerer {
             } else {
                 format!("* EXCLUDE ({src_q}), ST_AsGeoJSON({src_q}) AS {canon_q}")
             };
+            let mut columns = vec![col];
+            if let Some(filter_col) = mark_filter_projection(mark) {
+                columns.push(filter_col);
+            }
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
-                columns: vec![col],
+                columns,
             })
         } else if src == canon {
             // Inline VARCHAR GeoJSON, default column — pass through unwrapped,
@@ -260,9 +264,13 @@ impl MarkLower for GeoLowerer {
             // Inline VARCHAR GeoJSON under a custom `geometry:` column — rename it
             // to the canonical `geom` so the renderer finds it (no ST_AsGeoJSON:
             // it is already text).
+            let mut columns = vec![format!("* EXCLUDE ({src_q}), {src_q} AS {canon_q}")];
+            if let Some(filter_col) = mark_filter_projection(mark) {
+                columns.push(filter_col);
+            }
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
-                columns: vec![format!("* EXCLUDE ({src_q}), {src_q} AS {canon_q}")],
+                columns,
             })
         }
     }
@@ -454,12 +462,22 @@ fn source_is_spatial(ctx: &LowerCtx<'_>, source: &str) -> bool {
 /// (fill/stroke/size/text) bound to a param are the deferred render-only case.
 const POSITIONAL_CHANNEL_KEYS: &[&str] = &["x", "y", "x1", "y1", "x2", "y2"];
 
-/// If `mark` binds any positional channel to a bare `$param`, wrap `base` in a
-/// Projection that keeps `*` and adds `$param AS "<param>"` for each DISTINCT
-/// param — so the value (interpolated from param_state at emit time) becomes a
-/// real query column the renderer reads. A no-op when no positional channel is
-/// param-bound, leaving the plain `SELECT *` plan (and every existing test)
-/// untouched.
+/// The projected SQL expression for a mark's `{ sql: ... }` `filter:` option,
+/// aliased to [`brightfield_spec::layout::MARK_FILTER_COLUMN`]. `None` when
+/// the mark writes no `filter:` or names a plain column (already carried by `*`).
+fn mark_filter_projection(mark: &Mark) -> Option<String> {
+    let filter = brightfield_spec::layout::resolve_mark_filter(mark)?;
+    let sql = filter.sql_expression()?;
+    Some(format!(
+        "({sql}) AS {}",
+        brightfield_spec::layout::MARK_FILTER_COLUMN
+    ))
+}
+
+/// If `mark` binds any positional channel to a bare `$param`, or declares a
+/// `{ sql: ... }` `filter:` expression, wrap `base` in a Projection that keeps
+/// `*` and adds each projected column. A no-op when neither is present, leaving
+/// the plain `SELECT *` plan (and every existing test) untouched.
 fn project_param_channels(mark: &Mark, base: QueryPlan) -> QueryPlan {
     let mut seen: Vec<String> = Vec::new();
     let mut cols: Vec<String> = vec!["*".to_string()];
@@ -478,6 +496,9 @@ fn project_param_channels(mark: &Mark, base: QueryPlan) -> QueryPlan {
                 ));
             }
         }
+    }
+    if let Some(filter_col) = mark_filter_projection(mark) {
+        cols.push(filter_col);
     }
     if cols.len() == 1 {
         base
@@ -4064,6 +4085,45 @@ mod tests {
                 Predicate::Expr("x > 1".to_string()),
                 Predicate::Expr("y < 10".to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn mark_filter_column_passes_through_and_sql_expression_projects() {
+        let col_spec = brightfield_spec::parse_spec(
+            "plot:\n  - mark: text\n    data: { from: metros }\n    x: POP_2015\n    y: R90_10_2015\n    text: nyt_display\n    filter: highlight\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let col_query = crate::emit::emit_query(&col_spec, 0, None, None).expect("emits");
+        assert_eq!(col_query.sql, "SELECT * FROM \"metros\"");
+
+        let sql_spec = brightfield_spec::parse_spec(
+            "plot:\n  - mark: text\n    data: { from: driving }\n    x: miles\n    y: gas\n    text: year\n    filter: { sql: year % 5 = 0 }\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_query = crate::emit::emit_query(&sql_spec, 0, None, None).expect("emits");
+        assert_eq!(
+            sql_query.sql,
+            "SELECT *, (year % 5 = 0) AS __bf_filter FROM (SELECT * FROM \"driving\") AS _p"
+        );
+
+        let param_spec = brightfield_spec::parse_spec(
+            "params:\n  min_year: 1980\nplot:\n  - mark: dot\n    data: { from: driving }\n    x: miles\n    y: gas\n    filter: { sql: 'year >= $min_year' }\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let mut params = crate::binding::ParamValues::new();
+        params.insert("min_year".to_string(), SpecValue::Integer(1980));
+        let param_query =
+            crate::emit::emit_query(&param_spec, 0, Some(&params), None).expect("emits");
+        assert_eq!(
+            param_query.sql,
+            "SELECT *, (year >= 1980) AS __bf_filter FROM (SELECT * FROM \"driving\") AS _p"
         );
     }
 }
