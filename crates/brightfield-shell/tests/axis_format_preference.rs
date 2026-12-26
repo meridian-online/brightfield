@@ -1038,73 +1038,126 @@ fn kept_preference_survives_in_place_protocol_run_reload() {
 }
 
 #[test]
-fn second_layer_reading_another_table_offers_nothing_even_without_cached_layer_profiles() {
+fn second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unavailable() {
     let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
-        let opened = data_file::open(&dir.join(SAMPLE).to_string_lossy()).expect("sample opens");
+        let data_file = dir.join(SAMPLE);
+        let opened = data_file::open(&data_file.to_string_lossy()).expect("sample opens");
         opened.protocol.save_to(dir).expect("Protocol saves");
-        brightfield_shell::operation::record(
-            &operations::runner(),
-            dir,
-            "limit-rows",
-            "california_housing_sample",
-            "top",
-            &[("count", "10")],
-        )
-        .expect("arc records top");
+
+        let other_csv = dir.join("other_table.csv");
+        std::fs::write(&other_csv, "median_income,other_metric\n1.5,10\n2.5,20\n")
+            .expect("write other_table.csv");
+        let chart_dir = dir.join("charts");
+        std::fs::create_dir_all(&chart_dir).expect("charts dir");
+        let yaml = format!(
+            "data:\n  other_table:\n    file: {}\nplot:\n  - mark: dot\n    data: {{ from: california_housing_sample }}\n    x: median_income\n    y: population\n  - mark: dot\n    data: {{ from: other_table }}\n    x: median_income\n    y: other_metric\nxTickFormat: ',.2f'\nwidth: 600\nheight: 400\n",
+            other_csv.display()
+        );
+        std::fs::write(chart_dir.join("two_layers.yaml"), yaml).expect("write two-layer chart");
     });
-    win.run_to_end();
-    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
-        win.app.open_queue().ask_verb("show-chart");
-        win.settle();
+
+    // Open `two_layers` from the Protocol's chart chooser while layer 0 is active so `other_table`
+    // has not been profiled into `layer_profiles` yet.
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let choices = win.app.which_chart_choices().expect("which-chart choices");
+    let row = choices
+        .iter()
+        .position(|c| c.starts_with("two_layers "))
+        .unwrap_or_else(|| panic!("no two_layers choice in {choices:?}"));
+    for _ in 0..row {
+        win.key(egui::Key::ArrowDown);
     }
+    win.key(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
     assert!(win.app.focus_pane(PaneKey::new(CHART)));
     win.settle();
-
-    // Add derived step table `top` as layer 1 on the chart.
-    let top_id = win
-        .app
-        .protocol_model()
-        .tables()
-        .into_iter()
-        .find(|(_, label, _)| label == "top")
-        .map(|(id, _, _)| id)
-        .expect("Protocol has table top");
-    let ctx = win.ctx.clone();
-    assert!(
-        win.app.add_layer_from_table(&ctx, &top_id),
-        "layer 1 added for top"
-    );
-    win.settle();
-
-    // Save the two-layer chart, which reopens the saved YAML through `ChartDoc::open` and clears
-    // `layer_profiles`.
-    win.key_with(
-        egui::Key::S,
-        egui::Modifiers {
-            command: true,
-            mac_cmd: cfg!(target_os = "macos"),
-            ctrl: !cfg!(target_os = "macos"),
-            ..Default::default()
-        },
-    );
-    assert!(
-        win.app.shelf_layers().len() >= 2,
-        "saved and reopened chart keeps both layers: {:?}",
+    assert_eq!(
+        win.app.shelf_layers().len(),
+        2,
+        "chart loaded both layers: {:?}",
         win.app.shelf_layers()
     );
+
+    // Layer 0 reads the held table and offers to keep `,.2f` for `median_income`.
+    open_axis_format_row(&mut win, ShelfChannel::X, None);
+    assert_eq!(
+        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        Some(FormatPreferenceOffer {
+            column: INCOME.to_string(),
+            kind: FormatKind::Number,
+            specifier: ",.2f".to_string(),
+        }),
+        "layer 0 reading the held table offers the preference"
+    );
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+    win.run(vec![key_event(egui::Key::Escape)]);
+    win.run(Vec::new());
+
+    // Remove `other_table.csv` before layer 1 is profiled so `Session::profile_source("other_table")`
+    // returns `ProfileOutcome::Failed` and `active_layer_profiles()` hits its `(held, true)` fallback.
+    std::fs::remove_file(win.dir().join("other_table.csv")).expect("remove other_table.csv");
     win.app.select_shelf_layer(1);
     win.settle();
     assert_eq!(win.app.shelf_active_layer(), 1);
 
-    open_axis_format_row(&mut win, ShelfChannel::X, Some(INCOME));
+    // Open layer 1's x list: the columns listed prove `active_layer_profiles()` fell back to the
+    // held table's columns (e.g. `population`, which `other_table` never had).
     win.run(vec![
-        key_event(egui::Key::L),
-        egui::Event::Text("l".to_string()),
+        key_event(egui::Key::E),
+        egui::Event::Text("e".to_string()),
     ]);
+    win.run(Vec::new());
+    win.run(vec![
+        key_event(egui::Key::X),
+        egui::Event::Text("x".to_string()),
+    ]);
+    win.run(Vec::new());
+    let listed: Vec<String> = win
+        .app
+        .protocol_model()
+        .column_list()
+        .expect("x column list open")
+        .display()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        listed.iter().any(|c| c == "population"),
+        "expected active_layer_profiles() to fall back to the held table's columns, got: {listed:?}"
+    );
+
+    // Switch to settings -> format row: the chart already sets `xTickFormat: ',.2f'`, so if
+    // the fallback boolean from `active_layer_profiles()` were trusted, `prefer_offer` would
+    // offer to write `,.2f` to the held table's `median_income`.
+    win.run(vec![key_event(egui::Key::Tab)]);
     win.settle();
+    while win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor().map(|r| r.name))
+        != Some(FORMAT_ROW)
+    {
+        win.run(vec![
+            key_event(egui::Key::J),
+            egui::Event::Text("j".to_string()),
+        ]);
+        win.run(Vec::new());
+    }
+    let row = current_format_row(&win);
+    assert_eq!(row.value, "custom", "xTickFormat is set to ,.2f");
     assert_eq!(
-        current_format_row(&win).format.and_then(|f| f.prefer_offer),
+        row.format.as_ref().and_then(|f| f.specifier.as_deref()),
+        Some(",.2f")
+    );
+    assert_eq!(
+        row.format.and_then(|f| f.prefer_offer),
         None,
-        "a layer reading another table must never offer to write the held table's column preference"
+        "a layer reading another table must not offer to write the held table's column preference even when active_layer_profiles() falls back"
     );
 }

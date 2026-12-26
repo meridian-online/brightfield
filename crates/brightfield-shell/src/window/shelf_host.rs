@@ -594,9 +594,10 @@ impl MeridianApp {
     }
 
     /// Whether the shelf's currently active layer reads the held table (or names no explicit
-    /// `from:` table). Unlike `active_layer_profiles()`, this does not fall back to `true` when
-    /// another layer's profiles are missing (such as after reopening a saved multi-layer chart;
-    /// `second_layer_reading_another_table_offers_nothing_even_without_cached_layer_profiles`).
+    /// `from:` table). Unlike `active_layer_profiles()`, which falls back to `(held, true)` when
+    /// another layer's source cannot be profiled (for example, a backing file that vanished before
+    /// the layer was profiled), this checks the active layer's table directly
+    /// (`second_layer_reading_another_table_offers_nothing_when_its_profiles_are_unavailable`).
     pub(super) fn active_layer_reads_held_table(&self) -> bool {
         let layers = hero_shelf_layers(&self.charts.doc);
         let active = self
