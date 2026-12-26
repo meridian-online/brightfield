@@ -291,6 +291,11 @@ const SQL_WRITE_HEADS: [&str; 10] = [
     "create", "insert", "update", "delete", "merge", "drop", "alter", "truncate", "replace", "call",
 ];
 
+/// DML keywords that can appear as the main body of a `WITH ...` CTE query
+/// to modify a database table (excludes `"replace"`, which collides with
+/// DuckDB's `replace(str, a, b)` string function).
+const WITH_DML_WRITE_KEYWORDS: [&str; 4] = ["insert", "update", "delete", "merge"];
+
 /// Whether `fragment` opens with a statement keyword that may modify a
 /// database (ignoring leading `--` / `/* */` comments and `EXPLAIN ANALYZE`).
 fn fragment_may_write(fragment: &str) -> bool {
@@ -318,9 +323,9 @@ fn fragment_may_write(fragment: &str) -> bool {
             continue;
         }
         if word.eq_ignore_ascii_case("with") {
-            // A `WITH ... INSERT/UPDATE/DELETE/MERGE` CTE can write; check if
-            // a write keyword appears as a bare word in the fragment.
-            return SQL_WRITE_HEADS
+            // A `WITH ... INSERT/UPDATE/DELETE/MERGE` CTE can write; check only
+            // DML write keywords so `WITH ... SELECT replace(...)` stays read-only.
+            return WITH_DML_WRITE_KEYWORDS
                 .iter()
                 .any(|kw| mentions(fragment, &BTreeSet::from([(*kw).to_string()])));
         }
@@ -341,25 +346,33 @@ fn sql_written_to(
     if (all_conns.is_empty() && local_paths.is_empty()) || sql.trim().is_empty() {
         return None;
     }
-    for assets in extract_statement_assets(sql) {
-        if let StatementAssets::Parsed {
-            produced, changed, ..
-        } = assets
+    for fragment in split_statements(sql) {
+        let parsed = extract_statement_assets(&fragment.text);
+        if let [StatementAssets::Parsed {
+            produced,
+            changed,
+            degraded: None,
+            ..
+        }] = parsed.as_slice()
         {
-            for asset in produced.iter().chain(&changed) {
-                if let Some(orig) = asset_connection(asset, all_conns) {
-                    return Some(orig);
+            if produced.is_some() || !changed.is_empty() {
+                for asset in produced.iter().chain(changed) {
+                    if let Some(orig) = asset_connection(asset, all_conns) {
+                        return Some(orig);
+                    }
+                    if let Some(orig) = local_paths.get(&plain_path(asset).to_ascii_lowercase()) {
+                        return Some(orig.clone());
+                    }
                 }
-                if let Some(orig) = local_paths.get(&plain_path(asset).to_ascii_lowercase()) {
-                    return Some(orig.clone());
-                }
+                // The statement parsed cleanly with an explicit Protocol-local
+                // write target, so any connection referenced in its FROM clause
+                // is only read, not written.
+                continue;
             }
         }
-    }
-    // `extract_statement_assets` does not extract targets for UPDATE, DELETE,
-    // MERGE, DROP, ALTER, TRUNCATE, or CALL; check each fragment that opens
-    // with a write keyword and mentions a declared connection.
-    for fragment in split_statements(sql) {
+        // `extract_statement_assets` does not extract targets for UPDATE,
+        // DELETE, MERGE, DROP, ALTER, TRUNCATE, CALL, or degraded/opaque
+        // fragments; fall back to keyword + connection mention on this fragment.
         if fragment_may_write(&fragment.text) {
             if let Some(orig) = sql_mentions_connection(&fragment.text, all_conns) {
                 return Some(orig);
@@ -413,8 +426,8 @@ pub fn server_reached(
 
     let pipeline_step = is_pipeline_step(manifest, step);
 
-    // 3. Pipeline `sql:` step running on a server top-level `engine:`.
-    if step.connection.is_none() && step.sql.is_some() && pipeline_step {
+    // 3. `sql:` step or hook running on a server top-level `engine:`.
+    if step.connection.is_none() && step.sql.is_some() {
         if let Some(engine) = &engine_server {
             return Some(engine.clone());
         }
@@ -984,6 +997,61 @@ steps: []
         assert_eq!(
             hook_written_to(&manifest, &hook, Some("SELECT count(*) FROM app.items;")),
             None
+        );
+        // Hooks that read from a local DB and write only to Protocol-local
+        // DuckDB tables (or call DuckDB's `replace()` inside a WITH query)
+        // must not be treated as writing to `app`.
+        assert_eq!(
+            hook_written_to(
+                &manifest,
+                &hook,
+                Some("CREATE OR REPLACE TABLE cached AS SELECT * FROM app.items;")
+            ),
+            None
+        );
+        assert_eq!(
+            hook_written_to(
+                &manifest,
+                &hook,
+                Some("INSERT INTO local_log SELECT count(*) FROM app.items;")
+            ),
+            None
+        );
+        assert_eq!(
+            hook_written_to(
+                &manifest,
+                &hook,
+                Some("WITH c AS (SELECT replace(name, 'a', 'b') FROM app.items) SELECT * FROM c;")
+            ),
+            None
+        );
+        assert_eq!(
+            hook_written_to(&manifest, &hook, Some("UPDATE app.audit SET id = 2;")),
+            Some("app".to_string())
+        );
+
+        // A `sql:` hook with no explicit `connection:` under a server top-level
+        // `engine:` reaches that server engine.
+        let pg_engine_manifest: Manifest = serde_yaml::from_str(
+            r#"name: p
+engine: postgres
+hooks:
+  on_init:
+    name: warm
+    sql: models/warm.sql
+steps: []
+"#,
+        )
+        .unwrap();
+        let warm_hook = pg_engine_manifest.hooks.on_init.as_ref().unwrap();
+        assert_eq!(
+            server_reached(
+                &pg_engine_manifest,
+                &empty_reading(),
+                warm_hook,
+                Some("SELECT 1;")
+            ),
+            Some("postgres".to_string())
         );
     }
 }
