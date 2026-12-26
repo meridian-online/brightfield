@@ -88,6 +88,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
 | `preview_run.rs` | A node no run has reached running on its own as a preview, one at a time, and the move that completes when it lands. |
 | `protocol_folder.rs` | The folder of the Protocol the window holds: renaming the Protocol or moving its folder, and what the window says when the folder is gone. |
+| `protocol_versions.rs` | Listing the Protocol's own versions in the Versions panel, and stepping the Protocol back to one. |
 | `rails.rs` | The navigator rail, the right rail and the console: their widths and collapse, the inspector's sections, what an ask borrows of the right rail and gives back (`RailBeforeAsk`), and the extents a rail declares. |
 | `recents.rs` | Recents bookkeeping: the id a document is remembered under, and putting an own-files Protocol at the head of the list. |
 | `secret_gate.rs` | A run waiting for the secrets its steps read: the open-time check behind the canvas banner, the `arc secrets check --runnable` worker, and Secrets for this run ahead of the pack gate. |
@@ -165,7 +166,7 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 
 ## The engine crate's modules
 
-`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its nine private child modules under `crates/brightfield-engine/src/` hold:
+`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its ten private child modules under `crates/brightfield-engine/src/` hold:
 
 | Module | Holds |
 | --- | --- |
@@ -177,6 +178,7 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 | `reactive.rs` | Reactive parameter and crossfilter selection state, `propagate_param`, `update_param`, `propagate_selection`, `clear_selection`, and contributor predicates. |
 | `rows.rs` | `DistinctValues`, `Unmatched`, `UNMATCHED_BLANK`, `RegionReader`, `RowsView`, `CellLiteral`, step row queries and windowed grid reads, `cell_literal`, `nearest_row`, `bin_at`, `unmatched`, and `distinct_values`. |
 | `sql_gate.rs` | `condition_statement_count`, `order_statement_count`, `read_only_statement`, `PlainSelect`, `plain_select`, `StatementReading`, `statement_reading`, AST inspection helpers, and windowed SQL builders. |
+| `column_sources.rs` | `ColumnSources`: which column of the loaded table each column of a previewed result is taken from, read from DuckDB's bound plan. |
 | `step_preview.rs` | `ProtocolDbGate`, `ProtocolRunGuard`, `ProtocolPreviewOpen`, `PrefixStatement`, `StepPreviewResult`, `WarmSchema`, `WarmPreview::open_from_protocol_db`, `WarmPreview::preview_step_script`, `WarmPreview::introspect_schema`, `WarmPreview::snapshot_revision`, `WarmPreview::loaded_tables`, `WarmPreview::attached_databases`, pre-lock local file pre-loading (with `excel` loaded first when the step reads a workbook), the leading statements a preview runs, passes over or refuses, `ARC_PARAM_*` substitution, prefix replay caching with base-table shadowing, and in-place mutation checks. |
 
 In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.

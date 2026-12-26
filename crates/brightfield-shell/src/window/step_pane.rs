@@ -2113,6 +2113,7 @@ impl MeridianApp {
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
+            self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
             // left in front (the same test).
             self.step_sql_read = None;

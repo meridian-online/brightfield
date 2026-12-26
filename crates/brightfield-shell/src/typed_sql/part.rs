@@ -550,11 +550,15 @@ fn read_part_page(
             only_if_empty: false,
             file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
-        |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
+        |preview| {
+            let batches = preview.chain_page(statement, PREVIEW_ROWS, stop)?;
+            let after = &of.chain[source.load_steps()..];
+            Ok((batches, preview.column_sources(&source.root_table, after)))
+        },
     ) {
-        Ok(batches) => Some(Ok(crate::data_grid::page_of_hiding(
+        Ok((batches, sources)) => Some(Ok(crate::data_grid::page_of_hiding(
             &batches,
-            &source.shown,
+            &source.shown_by(&sources, &batches),
             &source.raw_columns(),
         ))),
         Err(PreviewRefusal::Superseded) => None,

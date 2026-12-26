@@ -1253,6 +1253,7 @@ impl MeridianApp {
         if self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
             || self.front_door_is_live()
+            || (self.versions_hold && self.versions_are_shown())
             || self.ws().focus() != Some(PaneKey::new(OUTLINE))
             || self.protocol.doc.model.column_list().is_some()
         {

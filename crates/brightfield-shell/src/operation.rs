@@ -885,11 +885,16 @@ fn record_step_with_history_and_metadata(
         argv.push("--secret");
         argv.push(secret);
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     // No `--dir`: the child stands in `dir`, and arc's default is its working
     // directory. Passing `dir` too would resolve a relative one twice.
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -957,8 +962,13 @@ pub fn record_sql_with_metadata(
     metadata.push_args(&mut argv);
     argv.push("--");
     argv.push(sql);
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(runner, dir, &argv);
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -1004,12 +1014,17 @@ pub fn reorder_step_before(
 ) -> Result<String, String> {
     let from = format!("name={step}");
     let to = format!("before={before}");
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = arc_with_args(
         runner,
         dir,
         &["edit-protocol", "reorder", "steps", &from, &to],
     );
     if out.succeeded {
+        snap.finish();
         Ok(out.stdout.trim().to_string())
     } else {
         Err(refusal(&out.stderr))
@@ -1059,9 +1074,14 @@ pub fn record_operator_with_history(
         argv.push("--description");
         argv.push(desc);
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1129,9 +1149,14 @@ pub fn update_operator_with_history(
             argv.push("--clear-description");
         }
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1232,9 +1257,14 @@ pub fn update_step_with_history(
         }
         SecretsUpdate::Clear => argv.push("--clear-secrets"),
     }
+    let store = history.map_or(brightfield_protocol::HistoryStore::Arcform, |h| {
+        brightfield_protocol::HistoryStore::At(h.to_path_buf())
+    });
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(&store, dir);
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
     let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
     if out.succeeded {
+        snap.finish();
         Ok(Recorded {
             said: out.stdout.trim().to_string(),
             notes: notes_in(&out.stderr),
@@ -1390,6 +1420,10 @@ pub fn record_check(
         item.push_str(&format!("{indent}  severity: warn\n"));
     }
 
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let out = if manifest.steps.is_empty() {
         let replacement = format!("\n{}", item.trim_end_matches('\n'));
         arc_with_args(
@@ -1401,6 +1435,7 @@ pub fn record_check(
         arc_with_args(runner, dir, &["edit-protocol", "append", "steps", &item])
     };
     if out.succeeded {
+        snap.finish();
         Ok(rel_path)
     } else {
         let _ = std::fs::remove_file(&full_path);
@@ -1477,6 +1512,10 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
         return Ok(StepRemoval::Gone);
     };
     // The history as it stands, so the entries arc's delete adds are known for its own.
+    let snap = brightfield_protocol::protocol_history::ProtocolSnapshot::begin(
+        &brightfield_protocol::HistoryStore::Arcform,
+        dir,
+    );
     let history_before = history_ids(runner, dir);
     let path = format!("steps[{at}]");
     let out = arc_with_args(runner, dir, &["edit-protocol", "delete", &path]);
@@ -1501,9 +1540,9 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
                 .steps
                 .iter()
                 .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
-            return Ok(StepRemoval::Removed {
-                left_behind: delete_model(dir, model.filter(|_| !still_named)),
-            });
+            let left_behind = delete_model(dir, model.filter(|_| !still_named));
+            snap.finish();
+            return Ok(StepRemoval::Removed { left_behind });
         }
     }
     if restore_before_delete(runner, dir, history_before.as_deref()) {

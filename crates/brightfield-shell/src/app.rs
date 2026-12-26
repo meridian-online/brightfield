@@ -1252,6 +1252,7 @@ impl ChartDoc {
         // …and an edit made to the replaced document is not this one's, nor
         // a column previewed on it.
         self.pending_edits.clear();
+        self.versions.list_protocol(false);
         self.versions.invalidate();
         self.versions.clear_cursor();
         self.version_shown = None;

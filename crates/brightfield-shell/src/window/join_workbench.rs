@@ -23,7 +23,7 @@ use crate::design::Mode;
 use crate::join_profile_ui::{
     draw_collapsed_strip, draw_join_grid_tabs, draw_workbench, BarSlice, JoinGridTabsDrawn,
     JoinWorkbenchAction, JoinWorkbenchDrawn, JoinWorkbenchMode, JoinWorkbenchState, KeyFilter,
-    COLLAPSED_STRIP_HEIGHT, MAX_WORKBENCH_HEIGHT, MIN_WORKBENCH_HEIGHT,
+    COLLAPSED_STRIP_HEIGHT,
 };
 use crate::join_profile_worker::{
     join_profile_warning_mark, JoinProfileCacheKey, JoinProfileEvent, JoinProfileWorker,
@@ -1429,9 +1429,8 @@ pub(super) fn draw_grid_join_in_body(
     let wb_height = if overlay.state.expanded {
         overlay
             .state
-            .height
-            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT)
-            .min((rest.height() * 0.55).max(COLLAPSED_STRIP_HEIGHT))
+            .expanded_height(rest.height() * 0.55)
+            .min(rest.height())
     } else {
         COLLAPSED_STRIP_HEIGHT
     };
@@ -2424,6 +2423,7 @@ impl MeridianApp {
                                         let _ = model_doc.doc.adopt_model_update(updated);
                                     }
                                     model_doc.invalidate_spine();
+                                    self.charts.doc.versions_mut().invalidate();
                                     self.join_workbench.invalidate_dir(&dir);
                                     self.open_model_in_grid(
                                         ctx,
@@ -2537,9 +2537,9 @@ impl MeridianApp {
                     .clone()
                     .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                 let dir = self.model.as_ref().map(|m| m.doc.protocol.dir.clone());
-                if let (Some(runner), Some(dir)) = (runner, dir) {
-                    self.join_workbench.worker.drain_dir(&dir);
-                    if let Err(err) = remove_materialised_join_steps(&runner, &dir, &confirm.plan) {
+                if let (Some(runner), Some(dir)) = (runner, dir.as_ref()) {
+                    self.join_workbench.worker.drain_dir(dir);
+                    if let Err(err) = remove_materialised_join_steps(&runner, dir, &confirm.plan) {
                         self.toasts.push(Toast::new(
                             Severity::Error,
                             crate::app::ended_as_a_sentence(&err),
@@ -2547,7 +2547,8 @@ impl MeridianApp {
                         ctx.request_repaint();
                         return;
                     }
-                    self.join_workbench.invalidate_dir(&dir);
+                    self.charts.doc.versions_mut().invalidate();
+                    self.join_workbench.invalidate_dir(dir);
                 }
                 if let (Some(model_doc), Some(updated)) = (self.model.as_mut(), updated) {
                     if let Err(e) = model_doc.doc.adopt_model_update(updated) {
@@ -2556,6 +2557,9 @@ impl MeridianApp {
                             crate::app::ended_as_a_sentence(&e),
                         ));
                     } else {
+                        if let (Some(store), Some(dir)) = (&self.history, dir.as_deref()) {
+                            store.refresh_latest_model(dir);
+                        }
                         model_doc.doc.focus.selected = None;
                         model_doc.invalidate_spine();
                         self.toasts.push(Toast::new(
@@ -3234,6 +3238,7 @@ impl MeridianApp {
                     let _ = model_doc.doc.adopt_model_update(updated);
                     model_doc.invalidate_spine();
                 }
+                self.charts.doc.versions_mut().invalidate();
                 self.join_workbench.invalidate_dir(&dir);
                 self.join_workbench.committed_initial_cfg = Some(next_initial_cfg);
                 if let Some(JoinWorkbenchMode::GridCommitted {

@@ -1,70 +1,30 @@
 - layer: 3
   at: plot 1, mark 1 (raster), x cells
   mosaic: 89.5522 wide
-  brightfield: 308092 wide
-  cause: raster-extent
+  brightfield: 300 wide
+  cause: cell-size
 - layer: 3
   at: plot 1, mark 1 (raster), y cells
   mosaic: 90.9091 wide
-  brightfield: 40262.8 wide
-  cause: raster-extent
-- layer: 3
-  at: plot 1, mark 1 (raster), total
-  mosaic: '18773'
-  brightfield: '20000'
-  cause: raster-extent
-- layer: 3
-  at: plot 1, mark 2 (text)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: text'
-  cause: written-labels
+  brightfield: 500 wide
+  cause: cell-size
 - layer: 3
   at: plot 1, color scale
   mosaic: symlog 0 to 21
-  brightfield: linear 0 to 11368
+  brightfield: linear 0 to 103
   cause: grid-colours
 - layer: 3
   at: plot 2, mark 1 (raster), x cells
   mosaic: 89.5522 wide
-  brightfield: 305207 wide
-  cause: raster-extent
+  brightfield: 300 wide
+  cause: cell-size
 - layer: 3
   at: plot 2, mark 1 (raster), y cells
   mosaic: 90.9091 wide
-  brightfield: 40260 wide
-  cause: raster-extent
-- layer: 3
-  at: plot 2, mark 1 (raster), total
-  mosaic: '18076'
-  brightfield: '20000'
-  cause: raster-extent
-- layer: 3
-  at: plot 2, mark 2 (text)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: text'
-  cause: written-labels
+  brightfield: 500 wide
+  cause: cell-size
 - layer: 3
   at: plot 2, color scale
   mosaic: symlog 0 to 29
-  brightfield: linear 0 to 11292
+  brightfield: linear 0 to 135
   cause: grid-colours
-- layer: 4
-  at: plot 1, interactor 1, brush, plot 2 mark 1 (raster), total
-  mosaic: '14029'
-  brightfield: '14954'
-  cause: raster-extent
-- layer: 4
-  at: plot 2, interactor 1, brush, plot 1 mark 1 (raster), total
-  mosaic: '13619'
-  brightfield: '13962'
-  cause: raster-extent
-- layer: 4
-  at: plot 3, interactor 1, brush, plot 1 mark 1 (raster), total
-  mosaic: '8460'
-  brightfield: '9043'
-  cause: raster-extent
-- layer: 4
-  at: plot 3, interactor 1, brush, plot 2 mark 1 (raster), total
-  mosaic: '8230'
-  brightfield: '9043'
-  cause: raster-extent

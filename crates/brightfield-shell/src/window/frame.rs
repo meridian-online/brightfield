@@ -728,7 +728,8 @@ impl MeridianApp {
         if graph_on_canvas && !door {
             let typing = (self.keyboard_held || ctx.egui_wants_keyboard_input())
                 && !self.protocol.doc.model.filter_search_focused;
-            if self.overlay.is_none() && !typing {
+            let versions_holding = self.versions_hold && self.versions_are_shown();
+            if self.overlay.is_none() && !typing && !versions_holding {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                 self.protocol
@@ -1322,10 +1323,7 @@ impl MeridianApp {
                                 let full = ui.max_rect();
                                 let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
                                     if s.expanded {
-                                        s.height.clamp(
-                                            crate::join_profile_ui::MIN_WORKBENCH_HEIGHT,
-                                            crate::join_profile_ui::MAX_WORKBENCH_HEIGHT,
-                                        )
+                                        s.expanded_height(full.height() * 0.55)
                                     } else {
                                         crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT
                                     }
@@ -1335,10 +1333,7 @@ impl MeridianApp {
                                 } else {
                                     0.0
                                 };
-                                let wb_h = (base_h + extra_h).min(
-                                    (full.height() * 0.55)
-                                        .max(crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT),
-                                );
+                                let wb_h = (base_h + extra_h).min(full.height());
                                 let split_y = (full.max.y - wb_h).max(full.min.y + 80.0);
                                 let top_rect = egui::Rect::from_min_max(
                                     full.min,
@@ -1780,6 +1775,9 @@ impl MeridianApp {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
                         Some(preview_run::PreviewPane::NeedsSecrets) => UnheldGrid::NeedsSecrets,
+                        Some(preview_run::PreviewPane::ReadsServer(connection)) => {
+                            UnheldGrid::ReadsServer(connection.clone())
+                        }
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
                         None if self

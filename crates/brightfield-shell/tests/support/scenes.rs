@@ -71,7 +71,7 @@ fn unique(stem: &str) -> String {
 /// single-window tests that do not invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
-fn runner() -> Runner {
+pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
@@ -299,6 +299,12 @@ impl Window {
     /// Two frames with no input.
     pub fn settle(&mut self) {
         self.run(vec![Vec::new(), Vec::new()]);
+    }
+
+    /// Let `secs` pass, as for a toast to expire, and settle.
+    pub fn wait(&mut self, secs: f64) {
+        self.time += secs;
+        self.settle();
     }
 
     /// Press `key`, then a frame for what it did.

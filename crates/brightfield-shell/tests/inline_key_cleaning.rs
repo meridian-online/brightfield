@@ -349,13 +349,24 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
             .find(|(label, _)| label.contains(chip_name))
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("expected normalise chip {chip_name}"));
+        assert!(
+            chip_rect.height() > 8.0,
+            "chip {chip_name} must be in view, not clipped to {chip_rect:?}"
+        );
+        assert_eq!(
+            win.ctx.layer_id_at(chip_rect.center()),
+            Some(egui::LayerId::background()),
+            "nothing may cover chip {chip_name}"
+        );
         win.click(chip_rect.center());
+        // The verification badge is already up from the previous figures, so
+        // wait for the Changes bar to name the option that was just set.
         let settled = win.wait_until(Duration::from_secs(60), |app| {
             app.join_workbench_drawn()
-                .and_then(|d| d.verification_badge.as_deref())
-                .is_some()
+                .and_then(|d| d.changes_bar_text.as_deref())
+                .is_some_and(|t| t.contains(chip_name))
         });
-        assert!(settled, "profile updated after clicking {chip_name}");
+        assert!(settled, "the Changes bar names {chip_name} after its click");
     }
 
     // 2. `United States of America` does not begin `United States`, so it is no

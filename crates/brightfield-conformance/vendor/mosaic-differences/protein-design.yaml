@@ -61,12 +61,12 @@
 - layer: 3
   at: plot 2, mark 2 (raster), x cells
   mosaic: 0.0491071 wide
-  brightfield: 0.2671 wide
+  brightfield: 0.275 wide
   cause: cell-size
 - layer: 3
   at: plot 2, mark 2 (raster), y cells
   mosaic: 0.0571429 wide
-  brightfield: 0.23011 wide
+  brightfield: 0.24 wide
   cause: cell-size
 - layer: 3
   at: plot 2, mark 2 (raster), fill

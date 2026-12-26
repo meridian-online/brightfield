@@ -308,6 +308,8 @@ const NEEDS_UNTRUST: &[Requirement] = &[
         "This Protocol is not trusted.",
     ),
 ];
+const NEEDS_PROTOCOL_FOLDER: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ProtocolFolder))];
 const NEEDS_FILE_TO_RELOAD: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::FileToReload))];
 const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
@@ -2479,6 +2481,19 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
         },
         VerbEntry {
+            longname: "open-protocol-versions",
+            label: "Protocol versions",
+            needs: NEEDS_PROTOCOL_FOLDER,
+            tier: CommandTier::View,
+            binding_specs: vec![versions("p")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "List the Protocol's own versions in the console, to step back to one; again lists the chart's",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "p = Protocol, in the Versions panel's own context" }),
+        },
+        VerbEntry {
             longname: "open-run-log",
             label: "Run log",
             needs: &[A_PROTOCOL],
@@ -3418,6 +3433,7 @@ mod tests {
             "prev-place",
             "close-place",
             "open-chart-versions",
+            "open-protocol-versions",
             "open-run-log",
             "open-run-quality",
             "toggle-gallery",
@@ -3779,6 +3795,7 @@ mod tests {
             ("up", "move-version-cursor-up"),
             ("enter", "step-back-to-version"),
             ("escape", "return-to-now"),
+            ("p", "open-protocol-versions"),
         ];
         for (keys, longname) in expected {
             assert_eq!(

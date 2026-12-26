@@ -33,8 +33,8 @@ The Mac App Store edition does not run:
 
 - a `command:` step, or a precondition that runs a shell command
 - an operator that starts a program from outside the app, such as `uv`
-- a DuckDB extension that is not built into the app. The built-in ones include `excel`, `sqlite`, `httpfs`, `ducklake`, `spatial` and `finetype`.
-- a connection or secret that needs one of those other extensions, such as `postgres` or `snowflake`
+- a DuckDB extension that is not built into the app. The built-in ones include `excel`, `sqlite`, `postgres`, `mysql`, `httpfs`, `ducklake`, `spatial` and `finetype`.
+- a connection or secret that needs one of those other extensions, such as `bigquery` or `snowflake`
 
 It opens such a Protocol in restricted mode, where you can read its steps and saved results but not run it. It also reads only the folders you allow it to, plus `~/Downloads`.
 

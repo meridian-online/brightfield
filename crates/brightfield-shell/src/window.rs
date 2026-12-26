@@ -1270,6 +1270,10 @@ pub struct MeridianApp {
     /// Whether the ledger's Versions panel holds the keys: a press in it gave
     /// them to it, and no press elsewhere has taken them since.
     versions_hold: bool,
+    /// Suppress `"Opened ..."` toasts while an internal reopen (such as
+    /// stepping a Protocol back) is running, so the caller owns the single
+    /// outcome notice.
+    suppress_open_toast: bool,
     /// The palette's frecency: verbs run from the palette rank higher on its
     /// next empty-query open, by how often and how lately each was run. It is
     /// read from the config folder when the window is made and written back
@@ -2076,6 +2080,7 @@ impl MeridianApp {
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
+            suppress_open_toast: false,
             frecency: crate::palette_history::load(),
             notifications: NotificationLayer::new(),
             last_chart_fault: None,
@@ -2415,6 +2420,7 @@ impl MeridianApp {
         self.sink_output_dir_cache = None;
         self.last_revealed_path = None;
         self.last_copied_uri = None;
+        self.versions_hold = false;
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
         // reload of the same document, or a move within it, leaves them as they are.
@@ -3244,13 +3250,20 @@ impl MeridianApp {
     /// is the file a Save writes ([`Self::save_panel_tile`]), the draft's
     /// target or the saved chart/dashboard's own file when one holds the
     /// canvas, and otherwise Brightfield's own chart file beside the Protocol.
-    fn sync_versions(&mut self, shown: bool) {
+    pub(super) fn sync_versions(&mut self, shown: bool) {
         let tile = self.open_tile_path().zip(
             self.tiles
                 .as_ref()
                 .and_then(PanelTiles::panels)
                 .map(|panels| panels.dir.clone()),
         );
+        let folder = self.held_protocol_dir();
+        let asked = self.charts.doc.versions().protocol_asked();
+        let own = self
+            .history
+            .clone()
+            .zip(folder)
+            .map(|(store, dir)| crate::versions::Source::protocol(store, dir));
         let source = self.history.as_ref().and_then(|store| {
             if let Some((file, dir)) = tile {
                 return Some(crate::versions::Source {
@@ -3285,6 +3298,17 @@ impl MeridianApp {
                 dir: protocol.dir.clone(),
             })
         });
+        let both = own.is_some() && source.is_some();
+        // The Protocol's own when they are asked for, or no chart has any to list.
+        let source = if asked {
+            own.or(source)
+        } else {
+            source.or(own)
+        };
+        // The chart's edits are no change to the Protocol, whose removed steps are.
+        let of_protocol = source
+            .as_ref()
+            .is_some_and(crate::versions::Source::is_protocol);
         let tiles = self.charts.doc.tile_names();
         let tile_of = |plot: &str| {
             tiles
@@ -3295,12 +3319,17 @@ impl MeridianApp {
         let target = source.as_ref().map(|s| s.file.clone());
         let mut versions = std::mem::take(self.charts.doc.versions_mut());
         versions.set_removed(self.charts.doc.removal_lines());
+        versions.set_both(both);
         versions.sync(
             source,
             shown,
             &tile_of,
-            self.charts.doc.unsaved_edits(),
-            self.charts.doc.stepped_back_to(),
+            if of_protocol {
+                &[]
+            } else {
+                self.charts.doc.unsaved_edits()
+            },
+            self.charts.doc.stepped_back_to().filter(|_| !of_protocol),
             || {
                 target
                     .as_deref()
@@ -3780,6 +3809,7 @@ mod credentials_state;
 mod dashboard_add_sheet;
 mod destination;
 mod paste_sheet;
+mod protocol_versions;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;

@@ -231,6 +231,7 @@ pub mod paste_table;
 pub mod pick;
 pub mod pipeline;
 pub mod preferences;
+pub mod preview_connections;
 pub mod preview_writes;
 pub mod protocol;
 pub mod protocol_archive;

@@ -295,6 +295,9 @@ impl MeridianApp {
                 Request::Verb(verb) if crate::row_marks::MARK_VERBS.contains(&verb.as_str()) => {
                     taken = self.mark_verb(ctx, verb.as_str());
                 }
+                Request::Verb(verb) if verb.as_str() == crate::versions::OPEN_PROTOCOL_VERSIONS => {
+                    taken = self.open_protocol_versions(ctx);
+                }
                 Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
                     taken = self.open_console_tab(ctx, verb.as_str());
                 }

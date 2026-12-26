@@ -6,14 +6,14 @@
 # run is for checking a branch that changes the build before it merges.
 #
 # The Mac App Store edition runs on one DuckDB library, libduckdb.dylib, with
-# seven extensions compiled in, which Brightfield links and DuckDB's own shell
+# nine extensions compiled in, which Brightfield links and DuckDB's own shell
 # loads. scripts/build-duckdb.sh builds it from source; a cold build is 30 to 90
 # minutes, most of it the C libraries spatial needs, so the local pull-request
 # gate lists these three steps without running them:
 #
 #   1. duckdb-managed builds the library and the shell and runs
 #      scripts/build-duckdb-selftest.sh over them: the version arc reads, the
-#      seven extensions loaded and statically linked, no extension file, and
+#      nine extensions loaded and statically linked, no extension file, and
 #      one DuckDB resolved by rpath;
 #   2. managed-duckdb-test links the engine against that library and reads a
 #      workbook and a SQLite file in process with the network denied, then

@@ -21,6 +21,7 @@ pub mod semantic;
 pub mod sources;
 pub mod sql_ast;
 
+mod column_sources;
 mod execute;
 mod load;
 mod materialise;
@@ -51,6 +52,7 @@ pub use duckdb::arrow::datatypes::SchemaRef;
 pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
+pub use column_sources::ColumnSources;
 pub use extensions::Extensions;
 pub use join_profile::{
     compute_join_profile_in_db, compute_join_profile_on_conn,
@@ -66,13 +68,13 @@ pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
 pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
-    preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
-    preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
-    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, LocalReader,
-    PreviewBounds, PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal,
-    PreviewStop, SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview,
-    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    preview_first_page_traced, preview_first_page_with_limit, preview_first_page_within,
+    preview_local_model_stoppable, preview_profile_stoppable, preview_row_count_stoppable,
+    preview_standalone_model_stoppable, sample_join_candidates_in_db, write_patch_parquet,
+    DdlPreview, FileReader, JoinColumnStats, JoinPairOverlap, JoinSampleRequest, JoinSampleStats,
+    JoinStorageFamily, LocalReader, PreviewBounds, PreviewExtensionRequest, PreviewExtensions,
+    PreviewOp, PreviewRefusal, PreviewStop, SinkOutputKind, VettedPolicy, VettedSource, WarmPage,
+    WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
@@ -782,8 +784,16 @@ impl Session {
     pub(crate) fn read_source_facts(&mut self) {
         let mut facts = SourceFacts {
             geometry_keys: self.source_facts.geometry_keys.clone(),
+            nav_domains: self.compute_nav_domains(),
             ..SourceFacts::default()
         };
+        for (name, val) in &self.param_state {
+            if let Some(bounds) = Self::domain_bounds_from_value(val) {
+                facts.domain_params.insert(name.clone(), Some(bounds));
+            } else if self.spec.params.contains_key(name) {
+                facts.domain_params.insert(name.clone(), None);
+            }
+        }
         for mark in collect_marks(&self.spec) {
             let Some(MarkData::From { source, .. }) = &mark.data else {
                 continue;
