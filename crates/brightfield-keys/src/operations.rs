@@ -1284,9 +1284,9 @@ const OP_STANDARDISE_CONTACT_BUILT: bool = false;
 const OP_PARSE_INTERNATIONAL_ADDRESS_BUILT: bool = false;
 const OP_RECONCILE_BUILT: bool = false;
 const OP_OPENDAL_PUT_BUILT: bool = false;
-const OP_ARCHIVE_CREATE_BUILT: bool = false;
-const OP_STATA_WRITE_BUILT: bool = false;
-const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = false;
+const OP_ARCHIVE_CREATE_BUILT: bool = true;
+const OP_STATA_WRITE_BUILT: bool = true;
+const OP_GOOGLE_SHEETS_WRITE_BUILT: bool = true;
 
 /// Every explorer-facing operator entry, each paired with its built flag and stage.
 #[must_use]

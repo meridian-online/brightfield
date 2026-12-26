@@ -972,6 +972,9 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "statistics_read",
             "pdf_read",
             "evtx_read",
+            "archive_create",
+            "stata_write",
+            "google_sheets_write",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_none());
