@@ -10,8 +10,8 @@
 //!   (producer → consumer; a stable Kahn sort with an id-sorted ready set), the
 //!   selected node marked. It is the tree the canvas selection syncs to.
 //! - The **inspector** is the selected asset's S/R/C/E/D detail: its kind,
-//!   dotted address, producing step + transform, execution status, and — when a
-//!   contract measured them — row count / materialised / bytes.
+//!   dotted address, producing step + transform, execution status, and (when a
+//!   contract measured them) row count, bytes, content hash, and materialised.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -110,6 +110,8 @@ pub struct InspectorFacts {
     pub materialized: Option<bool>,
     /// Size in bytes when measured.
     pub bytes: Option<u64>,
+    /// Content hash recorded on the last run (`None` when absent or blank).
+    pub content_hash: Option<String>,
     /// The degrade reason on an Opaque chip.
     pub issue: Option<String>,
 }
@@ -132,6 +134,7 @@ impl InspectorFacts {
             row_count: None,
             materialized: None,
             bytes: None,
+            content_hash: None,
             issue: None,
         }
     }
@@ -305,6 +308,11 @@ pub fn inspector_for(
         row_count: meta.and_then(|m| m.row_count),
         materialized: meta.map(|m| m.materialized),
         bytes: meta.and_then(|m| m.bytes),
+        content_hash: meta
+            .and_then(|m| m.content_hash.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned),
         issue: node.issue.clone(),
     }
 }
@@ -538,6 +546,60 @@ mod tests {
         // surface to label with, never re-derived.
         assert_eq!(facts.step_state, Some(StepState::Success));
         assert_eq!(facts.skip_reason, None);
+        assert_eq!(facts.content_hash, None);
+    }
+
+    /// An asset whose run recorded a content hash carries it on
+    /// [`InspectorFacts`]; one with a missing or blank hash carries `None`.
+    #[test]
+    fn inspector_carries_content_hash_when_recorded_and_omits_when_absent_or_blank() {
+        let contract =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/hashed_run.contract.json");
+        let mut view = load_contract_with_stream(&contract, None).expect("hashed contract");
+        let graph = collapse_families(&view.graph);
+        let statuses = view.seam_statuses();
+
+        let orders_id = "asset.orders_hashed.orders".to_string();
+        let orders = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&orders_id),
+        );
+        assert_eq!(orders.row_count, Some(120));
+        assert_eq!(orders.bytes, Some(8192));
+        assert_eq!(
+            orders.content_hash.as_deref(),
+            Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        );
+        assert_eq!(orders.materialized, Some(true));
+
+        let summary_id = "asset.orders_hashed.order_summary".to_string();
+        let summary = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&summary_id),
+        );
+        assert_eq!(summary.row_count, Some(4));
+        assert_eq!(summary.bytes, None);
+        assert_eq!(summary.content_hash, None);
+
+        // Whitespace-only hashes are treated as absent so no blank row renders.
+        view.assets
+            .get_mut(&summary_id)
+            .expect("summary meta")
+            .content_hash = Some("   ".to_string());
+        let blank = inspector_for(
+            &graph,
+            &view.assets,
+            &view.steps,
+            &statuses,
+            Some(&summary_id),
+        );
+        assert_eq!(blank.content_hash, None);
     }
 
     #[test]
