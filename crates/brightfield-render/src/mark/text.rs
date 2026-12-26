@@ -183,9 +183,12 @@ pub(super) fn placed_labels(
 
 /// Renders a `text` mark: a string label placed at each `(x, y)` data position,
 /// or anchored to the plot frame via `frameAnchor` when `x` or `y` is absent.
-/// The label content comes from the `text` channel: a string column as it is,
-/// or a number column as `column_as_labels` writes its numbers, or a summary
-/// (`text: {avg: wind}`) as `summary_label` rounds it; `x`/`y`
+/// The label content comes from the `text` channel: a string, date or boolean
+/// column as it is, a number column as `column_as_labels` writes its numbers,
+/// or a summary (`text: {avg: wind}`) where a numeric summary is rounded by
+/// `summary_label`, a date or word summary is printed as `column_as_labels`
+/// writes it, and a timestamp produces no label
+/// (`a_summary_that_is_a_date_or_a_word_is_printed_as_it_is`); `x`/`y`
 /// position it (numeric or categorical, like the dot mark). A row with no label
 /// or an unresolvable position is skipped.
 pub struct TextRenderer;
