@@ -351,6 +351,9 @@ pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode)
 /// The heading the Step section draws over a picked step's reason.
 pub const REASON_LABEL: &str = "Why";
 
+/// The heading the Step section draws over an asset's recorded content hash.
+pub const CONTENT_HASH_LABEL: &str = "Content hash";
+
 /// The Step section's button that opens a saved operator step's form to
 /// change its `with:` and description in place.
 pub const EDIT_STEP: &str = "Edit step";
@@ -689,8 +692,10 @@ fn inspector_body(
     // lineage only, so say that rather than show blank rows. This is a *field*
     // that is not yet measured, not a pane with nothing in it — the pane's
     // empty state is the `Subject`'s, and it says something else entirely.
-    let measured =
-        facts.row_count.is_some() || facts.bytes.is_some() || facts.materialized.is_some();
+    let measured = facts.row_count.is_some()
+        || facts.bytes.is_some()
+        || facts.content_hash.is_some()
+        || facts.materialized.is_some();
     if measured {
         if let Some(rc) = facts.row_count {
             field(
@@ -710,6 +715,16 @@ fn inspector_body(
                 &human_bytes(b),
                 "Bytes written on the last run.",
                 false,
+            );
+        }
+        if let Some(hash) = &facts.content_hash {
+            field(
+                ui,
+                mode,
+                CONTENT_HASH_LABEL,
+                hash,
+                "Content hash recorded on the last run.",
+                true,
             );
         }
         if let Some(m) = facts.materialized {
@@ -973,8 +988,8 @@ mod tests {
     use super::super::tests::EDGAR;
     use super::super::{ProtocolModel, StepValuesView};
     use super::{
-        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL,
-        REASON_LABEL,
+        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL,
+        CONTENT_HASH_LABEL, MEASURES_LABEL, REASON_LABEL,
     };
 
     /// The text each shape painted, nested shapes included.
@@ -1245,5 +1260,167 @@ mod tests {
             failed_texts.iter().any(|t| t == sentence),
             "failed state draws arc's refusal sentence: {failed_texts:?}"
         );
+    }
+
+    /// **An asset whose run recorded a content hash shows it beside its row
+    /// count and size; one whose run recorded none shows no hash row or
+    /// placeholder; before a run the notice names only values then shown.**
+    #[test]
+    fn inspector_body_shows_recorded_content_hash_and_omits_unrecorded() {
+        const HASHED_CONTRACT: &[u8] =
+            include_bytes!("../../../brightfield-protocol/fixtures/hashed_run.contract.json");
+        const EXPECTED_HASH: &str =
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+        let inputs = load_contract_str(HASHED_CONTRACT).expect("hashed contract loads");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        model.expand_all_folds();
+        let ctx = egui::Context::default();
+
+        // 1. Asset with recorded row count, size, and content hash.
+        model.select_id("asset.orders_hashed.orders".to_string());
+        let orders_facts = model.inspector(None);
+        assert_eq!(orders_facts.content_hash.as_deref(), Some(EXPECTED_HASH));
+
+        // Render inside a narrow inspector rail (200 pt) to verify the 64-char
+        // hash wraps cleanly within the available width without overflowing.
+        let rail_width = 200.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(rail_width, 800.0), |ui| {
+                ui.set_max_width(rail_width);
+                let _ = inspector_body(ui, &orders_facts, None, None, Mode::Light, true, None);
+            });
+        });
+        let painted = painted_text(&output.shapes);
+        let pos = |want: &str| {
+            painted
+                .iter()
+                .position(|t| t == want)
+                .unwrap_or_else(|| panic!("expected {want:?} in {painted:?}"))
+        };
+        let rows_at = pos("ROWS");
+        let size_at = pos("SIZE");
+        let hash_at = pos(&CONTENT_HASH_LABEL.to_uppercase());
+        let mat_at = pos("MATERIALIZED");
+        assert!(
+            rows_at < size_at && size_at < hash_at && hash_at < mat_at,
+            "content hash appears beside row count and size: {painted:?}"
+        );
+        assert!(painted.iter().any(|t| t == "120"), "row count: {painted:?}");
+        assert!(painted.iter().any(|t| t == "8.0 KB"), "size: {painted:?}");
+        assert!(
+            painted.iter().any(|t| t == EXPECTED_HASH),
+            "full content hash: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|t| t.contains("No measured values yet")),
+            "measured asset must not draw pre-run notice: {painted:?}"
+        );
+        // Check that the painted hash galley wraps inside the narrow rail width.
+        let mut max_hash_width = 0.0_f32;
+        fn walk_hash_width(shape: &egui::Shape, target: &str, max_w: &mut f32) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == target => {
+                    *max_w = max_w.max(text.galley.size().x);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk_hash_width(s, target, max_w);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk_hash_width(&clipped.shape, EXPECTED_HASH, &mut max_hash_width);
+        }
+        assert!(
+            max_hash_width > 0.0 && max_hash_width <= rail_width + 1.0,
+            "content hash galley width {max_hash_width} exceeds narrow rail {rail_width}"
+        );
+
+        // 2. Asset from the same run with no recorded content hash: no heading
+        //    and no placeholder.
+        model.select_id("asset.orders_hashed.order_summary".to_string());
+        let summary_facts = model.inspector(None);
+        assert_eq!(summary_facts.content_hash, None);
+        let summary_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &summary_facts, None, None, Mode::Light, true, None);
+        });
+        let summary_painted = painted_text(&summary_out.shapes);
+        assert!(
+            summary_painted.iter().any(|t| t == "ROWS") && summary_painted.iter().any(|t| t == "4"),
+            "row count still renders: {summary_painted:?}"
+        );
+        assert!(
+            !summary_painted
+                .iter()
+                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase()),
+            "unhashed asset must not draw a CONTENT HASH heading: {summary_painted:?}"
+        );
+        for placeholder in ["—", "-", "none", "not measured", "N/A"] {
+            assert!(
+                !summary_painted.iter().any(|t| t == placeholder),
+                "unhashed asset must not draw placeholder {placeholder:?}: {summary_painted:?}"
+            );
+        }
+
+        // 3. Asset whose only recorded measurement is a content hash still
+        //    enters the measured branch instead of showing the pre-run notice.
+        let hash_only = InspectorFacts {
+            present: true,
+            label: "out.parquet".to_string(),
+            address: "file.p.out.parquet".to_string(),
+            kind: AssetKind::Dataset,
+            producing_step: Some("export".to_string()),
+            content_hash: Some(EXPECTED_HASH.to_string()),
+            ..InspectorFacts::empty()
+        };
+        let hash_only_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &hash_only, None, None, Mode::Light, true, None);
+        });
+        let hash_only_painted = painted_text(&hash_only_out.shapes);
+        assert!(
+            hash_only_painted
+                .iter()
+                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase())
+                && hash_only_painted.iter().any(|t| t == EXPECTED_HASH),
+            "hash-only asset draws content hash: {hash_only_painted:?}"
+        );
+        assert!(
+            !hash_only_painted
+                .iter()
+                .any(|t| t.contains("No measured values yet")),
+            "hash-only asset must not draw pre-run notice: {hash_only_painted:?}"
+        );
+
+        // 4. Offline asset (no run record): pre-run sentence names only values
+        //    that are shown once recorded (row count, size and content hash).
+        let offline = InspectorFacts {
+            present: true,
+            label: "orders".to_string(),
+            address: "asset.p.orders".to_string(),
+            kind: AssetKind::Table,
+            producing_step: Some("load".to_string()),
+            ..InspectorFacts::empty()
+        };
+        let offline_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = inspector_body(ui, &offline, None, None, Mode::Light, true, None);
+        });
+        let offline_painted = painted_text(&offline_out.shapes);
+        assert!(
+            offline_painted.iter().any(|t| {
+                t == "No measured values yet. This Protocol file shows how steps connect, \
+                      without a run record. Run the Protocol to see row count, size and content \
+                      hash."
+            }),
+            "offline asset draws truthful pre-run notice: {offline_painted:?}"
+        );
+        for heading in ["ROWS", "SIZE", "CONTENT HASH", "MATERIALIZED"] {
+            assert!(
+                !offline_painted.iter().any(|t| t == heading),
+                "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"
+            );
+        }
     }
 }
