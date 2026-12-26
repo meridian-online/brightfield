@@ -2026,6 +2026,9 @@ impl MeridianApp {
                 && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
                 && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
                 && self.charts.doc.has_auto_hero();
+            let show_held_ref_joins =
+                matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                    && !held_ref_joins.is_empty();
             let mini_map_state = self.explorer.mini_map;
             let mini_map_active = show_mini_map
                 && !inspector_collapsed
@@ -2374,8 +2377,7 @@ impl MeridianApp {
                                     mini_map,
                                     mode,
                                     takes_keys: explorer_takes_keys,
-                                    reference_joins: (!held_ref_joins.is_empty())
-                                        .then_some(&held_ref_joins),
+                                    reference_joins: show_held_ref_joins.then_some(&held_ref_joins),
                                 },
                             ));
                         }

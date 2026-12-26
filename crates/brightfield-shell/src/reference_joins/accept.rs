@@ -620,15 +620,13 @@ fn sql_is_verbatim_raw_load(sql: &str, step_name: &str, want_select: &str) -> bo
     let quoted_header = format!("CREATE OR REPLACE TABLE {} AS", quote_ident(step_name));
     let bare_header = format!("CREATE OR REPLACE TABLE {step_name} AS");
     for header in [&quoted_header, &bare_header] {
-        if trimmed.len() > header.len()
-            && trimmed[..header.len()].eq_ignore_ascii_case(header)
-            && trimmed[header.len()..]
-                .chars()
-                .next()
-                .is_some_and(char::is_whitespace)
+        if let (Some(prefix), Some(after)) =
+            (trimmed.get(..header.len()), trimmed.get(header.len()..))
         {
-            let rest = trimmed[header.len()..].trim();
-            if rest == want_select {
+            if prefix.eq_ignore_ascii_case(header)
+                && after.chars().next().is_some_and(char::is_whitespace)
+                && after.trim() == want_select
+            {
                 return true;
             }
         }
@@ -1030,6 +1028,15 @@ mod tests {
         assert!(!sql_is_verbatim_raw_load(
             &format!("SELECT * FROM custom_postcodes UNION ALL {want}"),
             "ref_ons_postcodes_gb",
+            &want
+        ));
+        // Multi-byte UTF-8 character straddling `header.len()` must not panic.
+        let step_name = "ref_ons_postcodes_gb";
+        let header_len = format!("CREATE OR REPLACE TABLE {step_name} AS").len();
+        let pad = "a".repeat(header_len.saturating_sub(1));
+        assert!(!sql_is_verbatim_raw_load(
+            &format!("{pad}£{want}"),
+            step_name,
             &want
         ));
     }

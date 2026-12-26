@@ -167,6 +167,9 @@ impl PrefixRule {
     pub fn extract(self, canonical: &str) -> Option<String> {
         match self {
             Self::GbSector => {
+                if !canonical.is_ascii() {
+                    return None;
+                }
                 let bytes = canonical.as_bytes();
                 if bytes.len() >= 6 && bytes[bytes.len() - 4] == b' ' {
                     Some(canonical[..canonical.len() - 2].to_string())
@@ -185,6 +188,9 @@ impl PrefixRule {
                 }
             }
             Self::NdcLabeler => {
+                if !canonical.is_ascii() {
+                    return None;
+                }
                 if let Some((left, _)) = canonical.split_once('-') {
                     (!left.is_empty()).then(|| left.to_string())
                 } else if canonical.len() >= 5 {
@@ -805,5 +811,21 @@ mod tests {
             .expect("bundled seed has hosted datasets");
         remote.url = "file:///etc/passwd".to_string();
         assert!(idx2.validate().is_err());
+    }
+
+    #[test]
+    fn prefix_extract_handles_non_ascii_without_panicking() {
+        assert_eq!(PrefixRule::GbSector.extract("SW1A \u{2014}"), None);
+        assert_eq!(PrefixRule::GbSector.extract("AB1 \u{20ac}"), None);
+        assert_eq!(
+            PrefixRule::GbSector.extract("SW1A 1AA"),
+            Some("SW1A 1".to_string())
+        );
+        assert_eq!(PrefixRule::NdcLabeler.extract("N/A \u{2014}"), None);
+        assert_eq!(PrefixRule::NdcLabeler.extract("abc\u{20ac}d"), None);
+        assert_eq!(
+            PrefixRule::NdcLabeler.extract("0002-1433"),
+            Some("0002".to_string())
+        );
     }
 }

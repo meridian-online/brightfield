@@ -523,7 +523,11 @@ impl MeridianApp {
         }
         if let Some(restricted) = &self.restricted {
             if same_protocol_dir(&restricted.dir, dir) {
-                return Some(restricted.run_refused());
+                return Some(
+                    restricted
+                        .run_refused()
+                        .replace("{command}", "Adding a reference join"),
+                );
             }
         }
         if self
@@ -535,6 +539,14 @@ impl MeridianApp {
             return Some(
                 "Trust this Protocol from the banner before adding a reference join.".to_string(),
             );
+        }
+        if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
+            return Some(
+                "Save this file as a Protocol before adding a reference join.".to_string(),
+            );
+        }
+        if !super::situation::is_writable_protocol_dir(dir) {
+            return Some(super::situation::FOLDER_NOT_WRITABLE.to_string());
         }
         None
     }

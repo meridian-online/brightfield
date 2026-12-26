@@ -862,49 +862,66 @@ pub fn match_table_in_parquet(
     let Ok(spill) = tempfile::tempdir() else {
         return out;
     };
-    let Ok(conn) = open_confined_duckdb(spill.path(), &[parquet_path], &[spill.path()]) else {
-        return out;
-    };
-    cancel.set_interrupt(conn.interrupt_handle());
-    let escaped = sql_string(&parquet_path.to_string_lossy());
-    for col in candidates {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let quoted_col = quote_ident(&col.column_name);
-        let sql = format!(
-            "SELECT DISTINCT CAST({quoted_col} AS VARCHAR) AS v \
-             FROM read_parquet({escaped}) \
-             WHERE {quoted_col} IS NOT NULL \
-               AND trim(CAST({quoted_col} AS VARCHAR)) <> '' \
-             ORDER BY 1 \
-             LIMIT {SAMPLE_LIMIT}"
-        );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
-            continue;
+    // Sample candidate columns from `conn` first, then release `conn` and clear
+    // its interrupt handle before `match_column_values_stoppable` (which may
+    // open a second connection for `exact_local_parquet_overlap`).
+    let sampled: Vec<(&ReferenceColumnInput, Vec<String>)> = {
+        let Ok(conn) = open_confined_duckdb(spill.path(), &[parquet_path], &[spill.path()]) else {
+            return out;
         };
-        let Ok(mut rows) = stmt.query([]) else {
-            continue;
-        };
-        let mut sample = Vec::new();
-        while let Ok(Some(row)) = rows.next() {
+        cancel.set_interrupt(conn.interrupt_handle());
+        let escaped = sql_string(&parquet_path.to_string_lossy());
+        let mut rows_by_col = Vec::new();
+        for col in &candidates {
             if cancel.is_cancelled() {
-                cancel.clear_interrupt();
-                return BTreeMap::new();
+                rows_by_col.clear();
+                break;
             }
-            if let Ok(Some(v)) = row.get::<_, Option<String>>(0) {
-                sample.push(v);
+            let quoted_col = quote_ident(&col.column_name);
+            let sql = format!(
+                "SELECT DISTINCT CAST({quoted_col} AS VARCHAR) AS v \
+                 FROM read_parquet({escaped}) \
+                 WHERE {quoted_col} IS NOT NULL \
+                   AND trim(CAST({quoted_col} AS VARCHAR)) <> '' \
+                 ORDER BY 1 \
+                 LIMIT {SAMPLE_LIMIT}"
+            );
+            let Ok(mut stmt) = conn.prepare(&sql) else {
+                continue;
+            };
+            let Ok(mut rows) = stmt.query([]) else {
+                continue;
+            };
+            let mut sample = Vec::new();
+            while let Ok(Some(row)) = rows.next() {
+                if cancel.is_cancelled() {
+                    rows_by_col.clear();
+                    break;
+                }
+                if let Ok(Some(v)) = row.get::<_, Option<String>>(0) {
+                    sample.push(v);
+                }
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
+            if !sample.is_empty() {
+                rows_by_col.push((*col, sample));
             }
         }
-        if sample.is_empty() {
-            continue;
+        cancel.clear_interrupt();
+        drop(conn);
+        rows_by_col
+    };
+    for (col, sample) in sampled {
+        if cancel.is_cancelled() {
+            return BTreeMap::new();
         }
         let matched = match_column_values_stoppable(index, table_name, col, &sample, cancel);
         if !matched.is_empty() {
             out.insert(col.column_name.clone(), matched);
         }
     }
-    cancel.clear_interrupt();
     out
 }
 
