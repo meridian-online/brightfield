@@ -335,32 +335,28 @@ impl ChartDoc {
         for pz in &pan_zoom {
             if let Some((a, b)) = moved.x.filter(|_| pz.axes.moves_x()) {
                 let (lo, hi) = (a.min(b), a.max(b));
-                if let Some(sel) = &pz.x_selection {
+                if let (Some(sel), Some(field)) = (&pz.x_selection, &pz.x_field) {
                     x_published = true;
-                    if let Some(field) = &pz.x_field {
-                        let pred = SqlPredicate::Interval {
-                            column: field.clause(crate::sql_ident::quote),
-                            lo: scalar(x_scale.as_ref(), pz.x_bound, lo),
-                            hi: scalar(x_scale.as_ref(), pz.x_bound, hi),
-                            meta: None,
-                        };
-                        clauses.push((sel.clone(), pz.contributor.clone(), pred));
-                    }
+                    let pred = SqlPredicate::Interval {
+                        column: field.clause(crate::sql_ident::quote),
+                        lo: scalar(x_scale.as_ref(), pz.x_bound, lo),
+                        hi: scalar(x_scale.as_ref(), pz.x_bound, hi),
+                        meta: None,
+                    };
+                    clauses.push((sel.clone(), pz.contributor.clone(), pred));
                 }
             }
             if let Some((a, b)) = moved.y.filter(|_| pz.axes.moves_y()) {
                 let (lo, hi) = (a.min(b), a.max(b));
-                if let Some(sel) = &pz.y_selection {
+                if let (Some(sel), Some(field)) = (&pz.y_selection, &pz.y_field) {
                     y_published = true;
-                    if let Some(field) = &pz.y_field {
-                        let pred = SqlPredicate::Interval {
-                            column: field.clause(crate::sql_ident::quote),
-                            lo: scalar(y_scale.as_ref(), pz.y_bound, lo),
-                            hi: scalar(y_scale.as_ref(), pz.y_bound, hi),
-                            meta: None,
-                        };
-                        clauses.push((sel.clone(), pz.contributor.clone(), pred));
-                    }
+                    let pred = SqlPredicate::Interval {
+                        column: field.clause(crate::sql_ident::quote),
+                        lo: scalar(y_scale.as_ref(), pz.y_bound, lo),
+                        hi: scalar(y_scale.as_ref(), pz.y_bound, hi),
+                        meta: None,
+                    };
+                    clauses.push((sel.clone(), pz.contributor.clone(), pred));
                 }
             }
         }

@@ -1044,6 +1044,24 @@ fn seed_written_empty_scales(
                 );
             }
             PinnedDomain::Band(categories) if !categories.is_empty() => {
+                let wants_band = entries.iter().any(|e| e.channel_map.wants_band(channel));
+                let band_column = entry.channel_map.get(channel).is_some_and(|col| {
+                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                        let dt = f.data_type();
+                        matches!(
+                            dt,
+                            arrow::datatypes::DataType::Utf8
+                                | arrow::datatypes::DataType::LargeUtf8
+                                | arrow::datatypes::DataType::Utf8View
+                                | arrow::datatypes::DataType::Boolean
+                        ) || (wants_band
+                            && (matches!(dt, arrow::datatypes::DataType::Date32)
+                                || dt.is_numeric()))
+                    })
+                });
+                if !band_column {
+                    continue;
+                }
                 scales.insert(
                     channel,
                     Scale::Band {
@@ -5346,6 +5364,55 @@ mod tests {
             scales.get(Channel::Y).and_then(|s| s.domain_max()),
             Some(50.0),
             "numeric y column is seeded from written yDomain"
+        );
+
+        // A written categorical domain (`PinnedDomain::Band`) must not seed a
+        // `Scale::Band` onto a numeric or temporal axis, while still seeding a
+        // categorical (`Utf8`) column.
+        let band_pins = PinnedDomains {
+            x: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            y: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
+            x_written: true,
+            y_written: true,
+            ..PinnedDomains::default()
+        };
+        let mut bogus_band = ScaleSet::new();
+        seed_written_empty_scales(&mut bogus_band, &[&entry], &band_pins);
+        assert!(
+            bogus_band.get(Channel::X).is_none(),
+            "temporal x column must not be seeded with Scale::Band"
+        );
+        assert!(
+            bogus_band.get(Channel::Y).is_none(),
+            "non-band numeric y column must not be seeded with Scale::Band"
+        );
+        let cat_schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("py", DataType::Float64, false),
+        ]));
+        let cat_empty = RecordBatch::new_empty(cat_schema);
+        let mut cat_cm = ChannelMap::new();
+        cat_cm.insert(Channel::X, "cat".to_string());
+        cat_cm.insert(Channel::Y, "py".to_string());
+        let cat_entry = ChartData {
+            batch: &cat_empty,
+            channel_map: &cat_cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(300.0, 200.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut cat_scales = ScaleSet::new();
+        seed_written_empty_scales(&mut cat_scales, &[&cat_entry], &band_pins);
+        assert!(
+            matches!(cat_scales.get(Channel::X), Some(Scale::Band { .. })),
+            "categorical Utf8 column must be seeded with Scale::Band"
+        );
+        assert!(
+            cat_scales.get(Channel::Y).is_none(),
+            "numeric y column beside categorical x must still reject Scale::Band"
         );
 
         // Multi-mark empty plot: a `line` followed by a `barY` (which wants a

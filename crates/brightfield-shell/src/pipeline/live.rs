@@ -1561,11 +1561,13 @@ impl LiveDashboard {
             let local = self.pan_zoom_local.get(&plot_path);
             let x_ext = if let Some((sel, field)) = axes.x_bind {
                 selection_interval_for(self.coordinator.session(), &self.spec, &sel, field.as_ref())
+                    .or_else(|| local.and_then(|v| v.x))
             } else {
                 local.and_then(|v| v.x)
             };
             let y_ext = if let Some((sel, field)) = axes.y_bind {
                 selection_interval_for(self.coordinator.session(), &self.spec, &sel, field.as_ref())
+                    .or_else(|| local.and_then(|v| v.y))
             } else {
                 local.and_then(|v| v.y)
             };
