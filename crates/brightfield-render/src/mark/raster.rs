@@ -72,9 +72,10 @@ pub(super) fn bin_step(centres: &[f64]) -> Option<f64> {
 ///
 /// When the enclosing plot fixed numeric ends on this axis, the SQL lowerer
 /// binned into `grid_bins` equal cells over those bounds (or over the navigated
-/// extent once panned/zoomed), so the pitch is known exactly even when only one
-/// cell is occupied or occupied cells are widely spaced. Time axes and un-pinned
-/// axes fall back to recovering the GCD pitch from occupied centres.
+/// extent once panned/zoomed), so the pitch is known even for a single occupied
+/// cell or widely spaced cells (`sparse_and_single_cell_raster_uses_declared_grid_cell_size`).
+/// Time axes and un-pinned axes fall back to recovering the GCD pitch from
+/// occupied centres.
 fn raster_cell_pitch(
     channel: Channel,
     centres: &[f64],
@@ -724,8 +725,8 @@ yDomain: [0, 100]
         let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
         assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
 
-        // Single occupied cell at (10.5, 20.5): without `grid_cell_size`,
-        // `bin_step` returns None and nothing renders. With it, 1 cell paints.
+        // Single occupied cell at (10.5, 20.5): with `grid_cell_size`, 1 cell
+        // paints instead of bailing out on a missing bin pitch.
         let schema = Arc::new(Schema::new(vec![
             Field::new("px", DataType::Float64, false),
             Field::new("py", DataType::Float64, false),

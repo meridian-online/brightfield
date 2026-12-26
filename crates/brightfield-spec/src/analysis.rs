@@ -1133,10 +1133,11 @@ fn collect_inline_filter_by_marks(
 /// source is not inline (schema not statically knowable) or is malformed.
 ///
 /// Mirrors the SQL layer's inline-view construction (`inline_rows_table`):
-/// object rows take the union of keys across every row in first-seen insertion
-/// order; array rows synthesise `c0, c1, …`. Mixed row shapes, zero-column
-/// rows, or scalar rows are malformed (the SQL layer errors on them) and yield
-/// `None` here — no schema to check against.
+/// object rows take the union of keys across their rows in first-seen insertion
+/// order (`inline_crossfilter_validation_unions_keys_across_heterogeneous_rows`);
+/// array rows synthesise `c0, c1, …`. Mixed row shapes, zero-column rows, or
+/// scalar rows are malformed (the SQL layer errors on them) and yield `None`
+/// here — no schema to check against.
 fn inline_source_columns(spec: &Spec, source: &str) -> Option<Vec<String>> {
     let ds = spec.data.get(source)?;
     let crate::ast::DataSourceKind::InlineRows(rows) = &ds.kind else {

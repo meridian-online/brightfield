@@ -804,16 +804,16 @@ pub(super) fn compose_from_results(
                 // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
                 // carries no entry for any of its marks) — keeps its frame when
-                // either a navigated extent is in force OR a grid mark in the
+                // either a navigated extent is in force or a grid mark in the
                 // plot declared explicit numeric `xDomain`/`yDomain` ends that
-                // excluded all rows. A countries backdrop (`geo` over the
-                // bundled countries source) still returns polygons when every
-                // data mark returns zero rows, so a map whose non-backdrop marks
-                // all came back empty takes this same path while keeping the
-                // drawn backdrop underneath. An unnavigated plot with no
-                // explicit grid domain and no marks to draw keeps today's
-                // behaviour (dropped below), because there is no held frame for
-                // it to stay honest about.
+                // left zero rows (`standalone_raster_emptied_by_written_domain_keeps_frame_and_scales`).
+                // A countries backdrop (`geo` over the bundled countries source)
+                // still returns polygons when the data marks return zero rows,
+                // so a map whose non-backdrop marks came back empty takes this
+                // same path while keeping the drawn backdrop underneath. An
+                // unnavigated plot with no explicit grid domain and no marks to
+                // draw keeps today's behaviour (dropped below), because there
+                // is no held frame for it to stay honest about.
                 let no_faults = !group
                     .mark_indices
                     .iter()

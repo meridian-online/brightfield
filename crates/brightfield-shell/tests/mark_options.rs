@@ -561,8 +561,8 @@ vconcat:
 
 /// Panning a raster with written `xDomain`/`yDomain` past its declared domain
 /// includes rows in the navigated extent, resetting restores the declared
-/// domain, and navigating a plot that also has an inline text mark never
-/// reports a declined-navigation warning.
+/// domain, and navigating a plot that also has an inline text mark does not
+/// report a declined-navigation warning.
 #[test]
 fn panning_written_domain_raster_past_bounds_includes_outer_rows_and_inline_text_does_not_decline()
 {
@@ -751,7 +751,7 @@ yDomain: [0, 100]
     );
 }
 
-/// A standalone raster whose rows all lie outside its declared `xDomain`/`yDomain`
+/// A standalone raster whose rows lie outside its declared `xDomain`/`yDomain`
 /// still composes cleanly, keeps its X/Y scales, and does not claim to be empty
 /// from navigation.
 #[test]

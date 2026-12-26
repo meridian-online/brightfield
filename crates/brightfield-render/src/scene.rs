@@ -951,10 +951,10 @@ pub fn resolve_pinned_scales_and_rows_past(
     (scales, rows_past)
 }
 
-/// When an empty batch (e.g. a raster whose rows all fell outside explicit
-/// `xDomain` / `yDomain`) inferred no positional scale on an axis that has
-/// written numeric ends, seed the positional scale from those ends so the plot
-/// keeps its axes and frame.
+/// When an empty batch (e.g. a raster emptied by explicit `xDomain` /
+/// `yDomain`) inferred no positional scale on an axis that has written numeric
+/// ends, seed the positional scale from those ends so the plot keeps its axes
+/// and frame.
 fn seed_written_empty_scales(
     scales: &mut ScaleSet,
     entries: &[&ChartData<'_>],
