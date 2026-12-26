@@ -10,7 +10,7 @@ On the `main` branch, this README can describe changes that are not in a release
 
 ## Quick Start
 
-Install the released app on macOS with Homebrew. This puts the notarised `Brightfield.app` (`Brightfield Studio.app` from the first release after 0.1.11) in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
+Install the released app on macOS with Homebrew. This puts the notarised `Brightfield Studio.app` (`Brightfield.app` in v0.1.10 and earlier) in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
 
 ```sh
 brew install meridian-online/tap/brightfield
@@ -19,7 +19,7 @@ brew install meridian-online/tap/brightfield
 brightfield path/to/protocol/arcform.yaml
 ```
 
-The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from 0.1.11 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
+The same binary exports a Protocol with no window, for an agent or a script. In v0.1.10 `export-png` and `export-data` take a panel in `panels/`; from v0.1.12 they also find a chart or dashboard by name, as below, and `export-png` takes `--theme dark`. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
 
 ```sh
 # The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
