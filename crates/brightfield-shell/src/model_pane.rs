@@ -356,6 +356,8 @@ pub struct ModelPane {
     /// the Protocol database for writing (including the runs after an editor pause
     /// and after a discovery pass lands).
     before_run: Option<crate::join_profile_worker::JoinProfileDrainHandle>,
+    /// Optional pre-run drain handle for [`crate::reference_joins::ReferenceMatchWorker`].
+    before_run_reference: Option<crate::reference_joins::ReferenceMatchDrainHandle>,
 }
 
 /// What became of a [`ModelAction`] the pane dispatched.
@@ -454,6 +456,7 @@ impl ModelPane {
             landed: None,
             write_retry_due: None,
             before_run: None,
+            before_run_reference: None,
         };
         // A Protocol already run has silver tables to measure the joins over; one not yet run
         // has none, and nothing is measured.
@@ -1541,6 +1544,7 @@ impl ModelPane {
     /// not be written.
     pub fn run_whole(&mut self) -> Result<crate::run::Finished, String> {
         self.settle_file_edit()?;
+        self.drain_before_run();
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
         // The model window's run hands `arc` no secret, so a step that reads one waits for the
@@ -1582,8 +1586,19 @@ impl ModelPane {
         self.before_run = Some(handle);
     }
 
+    /// Register a pre-run drain handle for background reference-join scans.
+    pub fn set_before_run_reference(
+        &mut self,
+        handle: crate::reference_joins::ReferenceMatchDrainHandle,
+    ) {
+        self.before_run_reference = Some(handle);
+    }
+
     fn drain_before_run(&self) {
         if let Some(handle) = &self.before_run {
+            handle.drain_dir(&self.protocol.dir);
+        }
+        if let Some(handle) = &self.before_run_reference {
             handle.drain_dir(&self.protocol.dir);
         }
     }

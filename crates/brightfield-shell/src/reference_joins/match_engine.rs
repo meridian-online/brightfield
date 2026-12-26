@@ -364,7 +364,18 @@ pub fn match_column_values(
     col: &ReferenceColumnInput,
     raw_sample: &[String],
 ) -> Vec<ReferenceSuggestion> {
-    if raw_sample.is_empty() {
+    let cancel = MatchCancelToken::default();
+    match_column_values_stoppable(index, source_table, col, raw_sample, &cancel)
+}
+
+fn match_column_values_stoppable(
+    index: &ReferenceIndex,
+    source_table: &str,
+    col: &ReferenceColumnInput,
+    raw_sample: &[String],
+    cancel: &MatchCancelToken,
+) -> Vec<ReferenceSuggestion> {
+    if raw_sample.is_empty() || cancel.is_cancelled() {
         return Vec::new();
     }
     let source_ft = col.finetype_label.as_deref().filter(|s| !s.is_empty());
@@ -372,7 +383,13 @@ pub fn match_column_values(
     let mut suggestions = Vec::new();
 
     for dataset in &index.datasets {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
         for key in &dataset.keys {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
             let Some(suggestion) = evaluate_dataset_key(
                 index,
                 dataset,
@@ -382,6 +399,7 @@ pub fn match_column_values(
                 source_ft,
                 raw_sample,
                 &mut decoded_filters,
+                cancel,
             ) else {
                 continue;
             };
@@ -403,6 +421,7 @@ fn evaluate_dataset_key<'a>(
     source_ft: Option<&str>,
     raw_sample: &[String],
     decoded_filters: &mut BTreeMap<&'a str, (BloomFilter, Option<PrefixRule>)>,
+    cancel: &MatchCancelToken,
 ) -> Option<ReferenceSuggestion> {
     // Stage 1: classify whether this key is admitted via specific FineType leaf
     // match or guarded generic recall.
@@ -474,13 +493,18 @@ fn evaluate_dataset_key<'a>(
     let cached_locally = !dataset.bundled && cached_path.is_some();
 
     let (matched_distinct, verification) = if let Some(local_path) = cached_path.as_deref() {
+        if cancel.is_cancelled() {
+            return None;
+        }
         match exact_local_parquet_overlap(
             local_path,
             &key.column,
             key.normalisation,
             &normalised_set,
+            cancel,
         ) {
             Some(matched) => (matched, MatchVerification::ExactLocal),
+            None if cancel.is_cancelled() => return None,
             None => evaluate_filter_membership(index, key, &normalised_set, decoded_filters)?,
         }
     } else {
@@ -579,38 +603,48 @@ fn bundled_parquet_for(dataset_id: &str, key_column: &str) -> Option<PathBuf> {
     }
 }
 
-/// Measure exact membership of `normalised_set` against a local Parquet file
-/// using a strictly confined DuckDB connection.
+/// Measure exact membership of `normalised_set` (at most `SAMPLE_LIMIT` keys)
+/// against a local Parquet file using a strictly confined DuckDB connection.
+///
+/// Pushes the candidate filter into DuckDB so multi-million-row cached Parquet
+/// files return a single count row instead of materialising their keys into
+/// Rust memory, and wires `conn.interrupt_handle()` to `cancel` for prompt
+/// interruption on table switches.
 fn exact_local_parquet_overlap(
     parquet_path: &Path,
     key_column: &str,
     normalisation: NormalisationRule,
     normalised_set: &BTreeSet<String>,
+    cancel: &MatchCancelToken,
 ) -> Option<usize> {
+    if normalised_set.is_empty() || cancel.is_cancelled() {
+        return None;
+    }
     let spill = tempfile::tempdir().ok()?;
     let conn = open_confined_duckdb(spill.path(), &[parquet_path], &[spill.path()]).ok()?;
+    cancel.set_interrupt(conn.interrupt_handle());
     let quoted_col = quote_ident(key_column);
     let norm_expr = normalisation.duckdb_sql(&quoted_col);
     let escaped_path = sql_string(&parquet_path.to_string_lossy());
-    let sql = format!(
-        "SELECT DISTINCT {norm_expr} AS k FROM read_parquet({escaped_path}) \
-         WHERE {quoted_col} IS NOT NULL"
-    );
-    let mut stmt = conn.prepare(&sql).ok()?;
-    let mut rows = stmt.query([]).ok()?;
-    let mut local_keys: BTreeSet<String> = BTreeSet::new();
-    while let Ok(Some(row)) = rows.next() {
-        if let Ok(Some(val)) = row.get::<_, Option<String>>(0) {
-            if !val.is_empty() {
-                local_keys.insert(val);
-            }
-        }
-    }
-    let matched = normalised_set
+    let in_list = normalised_set
         .iter()
-        .filter(|v| local_keys.contains(*v))
-        .count();
-    Some(matched)
+        .map(|v| sql_string(v))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT CAST(COUNT(DISTINCT {norm_expr}) AS BIGINT) \
+         FROM read_parquet({escaped_path}) \
+         WHERE {quoted_col} IS NOT NULL AND ({norm_expr}) IN ({in_list})"
+    );
+    let result = conn
+        .query_row(&sql, [], |row| row.get::<_, i64>(0))
+        .ok()
+        .and_then(|n| usize::try_from(n).ok());
+    cancel.clear_interrupt();
+    if cancel.is_cancelled() {
+        return None;
+    }
+    result
 }
 
 /// Sort suggestions deterministically: `Likely` before `Possible`, then higher
@@ -797,7 +831,7 @@ pub fn match_table_in_db_stoppable(
         if cancel.is_cancelled() {
             return BTreeMap::new();
         }
-        let matched = match_column_values(index, table_name, col, &sample);
+        let matched = match_column_values_stoppable(index, table_name, col, &sample, cancel);
         if !matched.is_empty() {
             out.insert(col.column_name.clone(), matched);
         }
@@ -865,7 +899,7 @@ pub fn match_table_in_parquet(
         if sample.is_empty() {
             continue;
         }
-        let matched = match_column_values(index, table_name, col, &sample);
+        let matched = match_column_values_stoppable(index, table_name, col, &sample, cancel);
         if !matched.is_empty() {
             out.insert(col.column_name.clone(), matched);
         }

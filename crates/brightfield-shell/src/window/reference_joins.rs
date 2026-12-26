@@ -225,6 +225,11 @@ impl ReferenceJoinsHost {
         self.matcher.drain_dir(dir);
     }
 
+    /// Cloneable drain handle for [`crate::model_pane::ModelPane`].
+    pub(super) fn drain_handle(&self) -> crate::reference_joins::ReferenceMatchDrainHandle {
+        self.matcher.drain_handle()
+    }
+
     pub(super) fn bump_cache_generation(&mut self) {
         self.cache_generation = self.cache_generation.wrapping_add(1);
         self.matcher.clear();
@@ -470,34 +475,29 @@ impl MeridianApp {
         }
     }
 
-    fn reload_after_reference_change(&mut self, ctx: &egui::Context, dir: &Path) {
+    fn reload_after_reference_change(&mut self, _ctx: &egui::Context, dir: &Path) {
         self.step_values_revision = self.step_values_revision.wrapping_add(1);
         self.reference_joins.joined_cache = None;
-        if self
+        let has_open_model = self
             .model
             .as_ref()
-            .is_some_and(|m| same_protocol_dir(&m.doc.protocol.dir, dir))
-        {
+            .is_some_and(|m| same_protocol_dir(&m.doc.protocol.dir, dir));
+        let behind_grid = self.model_behind_grid();
+        if has_open_model {
             self.reload_open_model_from_disk(dir);
-            return;
         }
-        if self
-            .step_values_dir()
-            .as_deref()
-            .is_some_and(|open| same_protocol_dir(open, dir))
+        // Refresh the open Protocol Spine/Graph/Versions in-place via
+        // `adopt_saved_protocol` (no synchronous `arc` re-run on the UI thread,
+        // and preserves `last_written` for single-action Undo) both for
+        // non-Model Protocols and when a Model Protocol is currently viewed in
+        // Grid (`model_behind_grid`).
+        if (!has_open_model || behind_grid)
+            && self
+                .step_values_dir()
+                .as_deref()
+                .is_some_and(|open| same_protocol_dir(open, dir))
         {
-            // Keep `last_written` across the same-Protocol reload triggered
-            // here (`adopt_one_source_boot` / `land_protocol_open` call
-            // `documents_changed`), restoring it if it still targets `dir`.
-            let saved_undo = self
-                .reference_joins
-                .last_written
-                .clone()
-                .filter(|w| same_protocol_dir(&w.dir, dir));
-            let _ = self.reopen_stepped_back(ctx, dir);
-            if self.reference_joins.last_written.is_none() {
-                self.reference_joins.last_written = saved_undo;
-            }
+            self.adopt_saved_protocol();
         }
     }
 
@@ -909,23 +909,15 @@ impl MeridianApp {
 
     /// Populate `self.charts.inspector_reference_joins` for the selected column
     /// and return the per-column suggestion map for the Columns tab open cards.
+    ///
+    /// Pairs `table_name` and `cols` from the same table surface so an
+    /// inspected secondary step does not mix its table name with the held
+    /// table's columns.
     pub(super) fn declare_column_reference_joins(
         &mut self,
         ctx: &egui::Context,
     ) -> BTreeMap<String, Vec<ReferenceSuggestionItem>> {
-        let inspected = self.charts.inspector_inspected.get();
-        let table_name = inspected
-            .as_ref()
-            .map(|i| i.table.table.clone())
-            .or_else(|| self.charts.inspector_table.get().map(|t| t.table))
-            .or_else(|| self.protocol.doc.canvas_holds.node().cloned())
-            .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned));
-        let Some(table_name) = table_name else {
-            self.charts.inspector_reference_joins.set(Vec::new(), None);
-            return BTreeMap::new();
-        };
-
-        let mut cols: Vec<ReferenceColumnInput> = self
+        let model_cols: Vec<ReferenceColumnInput> = self
             .protocol
             .doc
             .model
@@ -937,29 +929,60 @@ impl MeridianApp {
                 storage_type: c.storage.clone(),
             })
             .collect();
-        if cols.is_empty() {
-            if let Some(insp) = &inspected {
-                if let crate::column_profiles::ProfileRead::Read(profiles) = &insp.columns {
-                    cols = profiles
-                        .iter()
-                        .map(|c| ReferenceColumnInput {
-                            column_name: c.column.clone(),
-                            finetype_label: c.label.clone(),
-                            storage_type: c.storage.clone(),
-                        })
-                        .collect();
-                }
+
+        let (table_name, cols) = if !model_cols.is_empty() {
+            let name = self
+                .charts
+                .inspector_table
+                .get()
+                .map(|t| t.table)
+                .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned));
+            (name, model_cols)
+        } else if let Some(insp) = self.charts.inspector_inspected.get() {
+            if let crate::column_profiles::ProfileRead::Read(profiles) = &insp.columns {
+                let insp_cols = profiles
+                    .iter()
+                    .map(|c| ReferenceColumnInput {
+                        column_name: c.column.clone(),
+                        finetype_label: c.label.clone(),
+                        storage_type: c.storage.clone(),
+                    })
+                    .collect();
+                (Some(insp.table.table), insp_cols)
+            } else {
+                (None, Vec::new())
             }
-        }
-        if cols.is_empty() {
-            if let Some(selected) = self.charts.doc.selected_column() {
-                cols.push(ReferenceColumnInput {
+        } else if let Some(selected) = self.charts.doc.selected_column() {
+            let name = self
+                .charts
+                .inspector_table
+                .get()
+                .map(|t| t.table)
+                .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned))
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .canvas_holds
+                        .node()
+                        .and_then(|node| self.protocol.doc.model.label_of(node))
+                        .map(str::to_owned)
+                });
+            (
+                name,
+                vec![ReferenceColumnInput {
                     column_name: selected.column.clone(),
                     finetype_label: selected.label.clone(),
                     storage_type: selected.storage.clone(),
-                });
-            }
-        }
+                }],
+            )
+        } else {
+            (None, Vec::new())
+        };
+
+        let Some(table_name) = table_name else {
+            self.charts.inspector_reference_joins.set(Vec::new(), None);
+            return BTreeMap::new();
+        };
         if cols.is_empty() {
             self.charts.inspector_reference_joins.set(Vec::new(), None);
             return BTreeMap::new();

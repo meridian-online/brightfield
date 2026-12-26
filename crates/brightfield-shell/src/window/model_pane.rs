@@ -1054,6 +1054,7 @@ impl MeridianApp {
         self.restricted = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
+        doc.set_before_run_reference(self.reference_joins.drain_handle());
         // The open wrote the sample pass's model; the full pass lands while it shows.
         if full_pass {
             let discoverer = crate::discovery::Dovetail::new(doc.runner());
@@ -2073,10 +2074,14 @@ impl MeridianApp {
     /// banner says how it went.
     pub(super) fn run_model_protocol(&mut self, ctx: &egui::Context) -> bool {
         let banner = NotificationId::new("run-protocol");
+        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
+            return false;
+        };
+        self.join_workbench.worker.drain_dir(&dir);
+        self.reference_joins.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return false;
         };
-        let dir = model.doc.protocol.dir.clone();
         let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
         let finished = match model.doc.run_whole() {
             Ok(finished) => finished,

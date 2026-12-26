@@ -40,5 +40,6 @@ pub use prefs::{
     save_to as save_online_pref_to, REFERENCE_INDEX_ONLINE_FIELD,
 };
 pub use worker::{
-    ReferenceMatchCacheKey, ReferenceMatchRequest, ReferenceMatchResult, ReferenceMatchWorker,
+    ReferenceMatchCacheKey, ReferenceMatchDrainHandle, ReferenceMatchRequest, ReferenceMatchResult,
+    ReferenceMatchWorker,
 };

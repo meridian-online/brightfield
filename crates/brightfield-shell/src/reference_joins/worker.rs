@@ -1,11 +1,12 @@
 //! Single-slot background worker running local reference-dataset matching off
 //! the UI thread, with full cache-key invalidation, DuckDB query interruption,
-//! and synchronous per-Protocol draining before writers open the database.
+//! and synchronous per-Protocol draining (including a cloneable drain handle
+//! for [`crate::model_pane::ModelPane`]) before writers open the database.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
@@ -29,15 +30,6 @@ pub enum ReferenceSampleSource {
         parquet_path: PathBuf,
         table_name: String,
     },
-}
-
-impl ReferenceSampleSource {
-    fn protocol_dir(&self) -> Option<&Path> {
-        match self {
-            Self::DuckDb { dir, .. } => Some(dir.as_path()),
-            Self::Parquet { .. } => None,
-        }
-    }
 }
 
 /// Complete cache key covering every input that affects match suggestions.
@@ -67,17 +59,82 @@ pub struct ReferenceMatchResult {
     pub suggestions_by_column: BTreeMap<String, Vec<ReferenceSuggestion>>,
 }
 
+struct TrackedDbRead {
+    dir: PathBuf,
+    cancel: Arc<MatchCancelToken>,
+    handle: JoinHandle<()>,
+}
+
+/// Cloneable drain handle handed to [`crate::model_pane::ModelPane`] so
+/// background silver/discovery runs and full Model runs synchronously drain
+/// any active read-only reference-join DuckDB scan on the same Protocol folder
+/// before opening the `.duckdb` file for writing.
+#[derive(Clone, Default)]
+pub struct ReferenceMatchDrainHandle {
+    active_reads: Arc<Mutex<Vec<TrackedDbRead>>>,
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+}
+
+impl ReferenceMatchDrainHandle {
+    fn register(&self, dir: PathBuf, cancel: Arc<MatchCancelToken>, handle: JoinHandle<()>) {
+        let mut guard = self
+            .active_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|r| !r.handle.is_finished());
+        guard.push(TrackedDbRead {
+            dir,
+            cancel,
+            handle,
+        });
+    }
+
+    fn prune_finished(&self) {
+        let mut guard = self
+            .active_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|r| !r.handle.is_finished());
+    }
+
+    /// Cancel and join active read-only reference scans targeting `dir`,
+    /// closing their `.duckdb` read handles before a writer starts.
+    pub fn drain_dir(&self, dir: &Path) {
+        let matching: Vec<TrackedDbRead> = {
+            let mut guard = self
+                .active_reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut take = Vec::new();
+            let mut keep = Vec::new();
+            for read in guard.drain(..) {
+                if same_dir(&read.dir, dir) {
+                    read.cancel.cancel();
+                    take.push(read);
+                } else if !read.handle.is_finished() {
+                    keep.push(read);
+                }
+            }
+            *guard = keep;
+            take
+        };
+        for read in matching {
+            let _ = read.handle.join();
+        }
+    }
+}
+
 struct InFlight {
     key: ReferenceMatchCacheKey,
     cancel: Arc<MatchCancelToken>,
     rx: Receiver<ReferenceMatchResult>,
-    handle: Option<JoinHandle<()>>,
-}
-
-struct DrainingJob {
-    dir: PathBuf,
-    cancel: Arc<MatchCancelToken>,
-    handle: JoinHandle<()>,
 }
 
 /// Manages one background reference-matching job and caches the latest answer
@@ -85,80 +142,57 @@ struct DrainingJob {
 #[derive(Default)]
 pub struct ReferenceMatchWorker {
     in_flight: Option<InFlight>,
-    draining: Vec<DrainingJob>,
+    drain: ReferenceMatchDrainHandle,
     cached: Option<ReferenceMatchResult>,
 }
 
 impl ReferenceMatchWorker {
-    fn retire_in_flight(&mut self, mut job: InFlight) {
-        job.cancel.cancel();
-        if let (Some(dir), Some(handle)) = (job.key.source.protocol_dir(), job.handle.take()) {
-            if !handle.is_finished() {
-                self.draining.push(DrainingJob {
-                    dir: dir.to_path_buf(),
-                    cancel: job.cancel,
-                    handle,
-                });
-            }
-        }
-    }
-
-    fn prune_finished_draining(&mut self) {
-        self.draining.retain(|j| !j.handle.is_finished());
+    /// Cloneable drain handle for components (such as `ModelPane`) that write
+    /// to a Protocol's DuckDB file outside `MeridianApp`.
+    #[must_use]
+    pub fn drain_handle(&self) -> ReferenceMatchDrainHandle {
+        self.drain.clone()
     }
 
     /// Drop any cached result and cancel any running job (called on document
     /// swaps, Protocol runs, cache clears, and index refreshes).
     pub fn clear(&mut self) {
         if let Some(job) = self.in_flight.take() {
-            self.retire_in_flight(job);
+            job.cancel.cancel();
         }
         self.cached = None;
-        self.prune_finished_draining();
+        self.drain.prune_finished();
     }
 
     /// Cancel any in-flight or retiring read-only matching query targeting
     /// `dir` (interrupting DuckDB immediately) and block until its thread
     /// exits and releases the `.duckdb` file handle.
     pub fn drain_dir(&mut self, dir: &Path) {
-        let same_dir = |a: &Path, b: &Path| {
-            a == b
-                || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-                    (Ok(ca), Ok(cb)) => ca == cb,
-                    _ => false,
-                }
-        };
         if self
             .in_flight
             .as_ref()
-            .and_then(|j| j.key.source.protocol_dir())
+            .and_then(|j| match &j.key.source {
+                ReferenceSampleSource::DuckDb { dir: d, .. } => Some(d.as_path()),
+                ReferenceSampleSource::Parquet { .. } => None,
+            })
             .is_some_and(|d| same_dir(d, dir))
         {
-            if let Some(mut job) = self.in_flight.take() {
+            if let Some(job) = self.in_flight.take() {
                 job.cancel.cancel();
-                if let Some(handle) = job.handle.take() {
-                    let _ = handle.join();
-                }
             }
         }
         if self
             .cached
             .as_ref()
-            .and_then(|c| c.key.source.protocol_dir())
+            .and_then(|c| match &c.key.source {
+                ReferenceSampleSource::DuckDb { dir: d, .. } => Some(d.as_path()),
+                ReferenceSampleSource::Parquet { .. } => None,
+            })
             .is_some_and(|d| same_dir(d, dir))
         {
             self.cached = None;
         }
-        let mut remaining = Vec::new();
-        for job in self.draining.drain(..) {
-            if same_dir(&job.dir, dir) {
-                job.cancel.cancel();
-                let _ = job.handle.join();
-            } else if !job.handle.is_finished() {
-                remaining.push(job);
-            }
-        }
-        self.draining = remaining;
+        self.drain.drain_dir(dir);
     }
 
     /// Whether a background matching job is currently running for `key`.
@@ -182,7 +216,7 @@ impl ReferenceMatchWorker {
     /// Ensure matching for `req` is either cached or running on a background
     /// thread, cancelling any superseded job.
     pub fn ensure(&mut self, req: ReferenceMatchRequest, wake: impl Fn() + Send + 'static) {
-        self.prune_finished_draining();
+        self.drain.prune_finished();
         if self.cached.as_ref().is_some_and(|c| c.key == req.key) {
             return;
         }
@@ -190,11 +224,15 @@ impl ReferenceMatchWorker {
             return;
         }
         if let Some(old) = self.in_flight.take() {
-            self.retire_in_flight(old);
+            old.cancel.cancel();
         }
         let cancel = Arc::new(MatchCancelToken::default());
         let worker_cancel = Arc::clone(&cancel);
         let key = req.key.clone();
+        let db_dir = match &req.key.source {
+            ReferenceSampleSource::DuckDb { dir, .. } => Some(dir.clone()),
+            ReferenceSampleSource::Parquet { .. } => None,
+        };
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let suggestions_by_column = match &req.key.source {
@@ -229,18 +267,16 @@ impl ReferenceMatchWorker {
                 wake();
             }
         });
-        self.in_flight = Some(InFlight {
-            key,
-            cancel,
-            rx,
-            handle: Some(handle),
-        });
+        if let Some(dir) = db_dir {
+            self.drain.register(dir, Arc::clone(&cancel), handle);
+        }
+        self.in_flight = Some(InFlight { key, cancel, rx });
     }
 
     /// Poll for a completed background match, returning `true` when new results
     /// landed so the caller can repaint.
     pub fn poll(&mut self) -> bool {
-        self.prune_finished_draining();
+        self.drain.prune_finished();
         let Some(job) = &self.in_flight else {
             return false;
         };
