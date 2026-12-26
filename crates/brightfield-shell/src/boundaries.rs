@@ -693,7 +693,9 @@ fn record_relationship(dir: &Path, join: &CountryJoin, column: &str) -> Result<(
         extras: Default::default(),
         other_extensions: Vec::new(),
     });
-    crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))
+    crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))?;
+    brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
+    Ok(())
 }
 
 /// A model with nothing in it, named for the Protocol folder `dir`.
@@ -915,6 +917,7 @@ pub fn undo(runner: &Runner, dir: &Path, written: &Written) -> Result<(), String
             } else {
                 crate::discovery::write_model_file(dir, &text)?;
             }
+            brightfield_protocol::HistoryStore::Arcform.refresh_latest_model(dir);
         }
     }
     let added = |name: &str| written.steps.iter().any(|s| s == name);

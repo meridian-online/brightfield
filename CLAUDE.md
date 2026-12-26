@@ -91,6 +91,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/copy-paste-marks.md` says how the grid's cells are copied, how a table is pasted in as a source, how rows are marked, and what a mark is kept against and where; read it before changing `grid_copy.rs`, `paste_table.rs` or `row_marks.rs`.
 
+`docs/protocol-versions.md` says how the Versions panel lists a Protocol's own versions and switches with the chart's, how each version records its step SQL and `model.ossie.yaml` beside the manifest snapshot, why versions without recorded SQL are refused, what blocks a step back while writers are active, and how a failed preview reopen rolls the folder back; read it before changing `brightfield-protocol`'s `protocol_history.rs`, `versions.rs`, or `window/protocol_versions.rs`.
+
 `docs/column-formats.md` says how a column's FineType type chooses the number and date format its tiles, the grid and the tooltip print it in, the column record kept on `datapackage.json` fields and what it holds, and the inspector's format drop-down that sets a column's preferred format; read it before changing the representation rule, the column record, or that drop-down.
 
 `docs/column-profiles.md` says how a column's profile is measured and kept, and how the Columns tab orders its columns; read it before changing the profiler or that tab's figures.

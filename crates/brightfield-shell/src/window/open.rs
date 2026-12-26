@@ -617,9 +617,11 @@ impl MeridianApp {
         self.own_protocol = own_protocol;
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
-        let label = opened_name.unwrap_or_else(|| self.title());
-        self.toasts
-            .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        if !self.suppress_open_toast {
+            let label = opened_name.unwrap_or_else(|| self.title());
+            self.toasts
+                .push(Toast::new(Severity::Success, format!("Opened {label}")));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }
@@ -1561,6 +1563,119 @@ impl MeridianApp {
         self.open_protocol_path_then(ctx, path, telemetry, None);
     }
 
+    /// **Open the Protocol in `dir` again after it was stepped back to an
+    /// earlier version**, synchronously, and report whether it actually opened.
+    ///
+    /// Returns `Err` without mutating the window's open document or pushing any
+    /// success toast when reopening (including the preview run of an own-files
+    /// Protocol) fails, so [`Self::step_protocol_back`] can roll the folder
+    /// back and report the failure plainly.
+    pub(super) fn reopen_stepped_back(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), String> {
+        let prev_suppress = std::mem::replace(&mut self.suppress_open_toast, true);
+        let result = self.reopen_stepped_back_inner(ctx, dir);
+        self.suppress_open_toast = prev_suppress;
+        result
+    }
+
+    fn reopen_stepped_back_inner(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), String> {
+        self.drop_opening();
+        self.join_workbench.worker.drain_dir(dir);
+        if let Some(beyond) = crate::beyond_edition::of_folder(dir, crate::edition::current()) {
+            self.try_open_restricted(ctx, dir, Some(beyond))?;
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let path = manifest.to_string_lossy().into_owned();
+        if crate::own_files::empty_protocol_dir(dir).is_some() {
+            let protocol = crate::own_files::OwnProtocol {
+                dir: dir.to_path_buf(),
+                sources: Default::default(),
+                profiles: Vec::new(),
+            };
+            let said = format!("Opened {}", display_name(&protocol.dir));
+            self.adopt_empty_protocol(ctx, protocol, said);
+            return Ok(());
+        }
+        if crate::own_files::one_source_protocol_dir(dir).is_some() {
+            let runner = self
+                .runner
+                .clone()
+                .or_else(crate::run::Runner::this_binary)
+                .ok_or_else(|| "Brightfield cannot run Protocols in this window.".to_string())?;
+            let read = Boot::reopen_one_source(dir, &runner, self.mode)?;
+            self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::Reload);
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        if crate::own_files::own_protocol_dir(dir).is_some() {
+            let runner = self
+                .runner
+                .clone()
+                .or_else(crate::run::Runner::this_binary)
+                .ok_or_else(|| "Brightfield cannot run Protocols in this window.".to_string())?;
+            let prev_grid = self
+                .model
+                .as_ref()
+                .filter(|m| !m.shown())
+                .map(|m| m.grid_table.clone());
+            let crate::own_files::Reopened { protocol, refused } =
+                crate::own_files::reopen_preserving_tables(dir, &runner)?;
+            let doc = crate::model_pane::ModelPane::open(protocol, runner)?;
+            let fallback_table = doc
+                .model
+                .datasets
+                .iter()
+                .find(|d| crate::model_inspector::materialised(&doc.model, &d.name))
+                .map(|d| d.name.clone());
+            self.adopt_model_pane(ctx, doc, false, false);
+            if let Some(refused_path) = refused {
+                self.note_refused_step_file(refused_path);
+            }
+            if let Some(prev_table) = prev_grid {
+                let declared_in_manifest = |name: &str| {
+                    arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
+                        manifest.steps.iter().any(|s| {
+                            s.name.eq_ignore_ascii_case(name)
+                                || s.produces.iter().any(|p| p.eq_ignore_ascii_case(name))
+                        })
+                    })
+                };
+                let target = prev_table
+                    .filter(|name| {
+                        self.model.as_ref().is_some_and(|m| {
+                            crate::model_inspector::materialised(&m.doc.model, name)
+                                || (declared_in_manifest(name)
+                                    && crate::model_inspector::table_exists(dir, name)
+                                        .unwrap_or(false))
+                        })
+                    })
+                    .or(fallback_table);
+                if let Some(table) = target {
+                    let _ = self.open_model_in_grid(
+                        ctx,
+                        &brightfield_render::model_scene::Selection::Dataset(table),
+                    );
+                }
+            }
+            self.join_workbench.invalidate_dir(dir);
+            return Ok(());
+        }
+        let flow = self.protocol.doc.model.flow();
+        let boot = Boot::open_in_mode(&path, flow, None, self.mode)?;
+        self.land_protocol_open(ctx, &path, ProtocolOpenTelemetry::Internal, Ok(boot));
+        self.join_workbench.invalidate_dir(dir);
+        Ok(())
+    }
+
     /// [`Self::open_protocol_path`], with the read of a Protocol's data file and chart on a
     /// worker when `then` is given and [`Self::opening_protocols_on_a_worker`] is on. Answers
     /// whether the open is under way there: the caller then leaves what it does after an open to
@@ -1857,7 +1972,7 @@ impl MeridianApp {
 
     /// Whether `named`, a Protocol's folder or a file in it, is in a folder sources are being
     /// added to, by the name it had before the add or has since, however either path is spelt.
-    fn being_added_to(&self, named: &std::path::Path) -> bool {
+    pub(super) fn being_added_to(&self, named: &std::path::Path) -> bool {
         let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         self.adds_left
             .iter()
@@ -2282,10 +2397,12 @@ impl MeridianApp {
                 grid_sort: self.grid_sort,
                 opened_at: now_secs(),
             });
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!("Opened {}", self.title()),
-        ));
+        if !self.suppress_open_toast {
+            self.toasts.push(Toast::new(
+                Severity::Success,
+                format!("Opened {}", self.title()),
+            ));
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }

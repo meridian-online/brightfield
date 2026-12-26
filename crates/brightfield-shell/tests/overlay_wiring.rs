@@ -1359,6 +1359,7 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "mark-row-selected" | "mark-row-flagged" | "mark-row-starred" => mark_goes_on_the_row,
         "mark-rows-shown" | "show-marked-rows" => marks_list_opens,
         "paste-table" => paste_asks_for_the_clipboard,
+        "open-protocol-versions" => protocol_versions_are_listed,
         "add-check" => add_check_opens_the_form,
         "derive-by-example" => derive_by_example_opens_the_form,
         _ => return None,
@@ -1381,7 +1382,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        37,
+        38,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1438,6 +1439,17 @@ fn paste_asks_for_the_clipboard(verb: &str) {
         win.viewport_commands
             .contains(&egui::ViewportCommand::RequestPaste),
         "{verb} did not ask for the clipboard"
+    );
+}
+
+fn protocol_versions_are_listed(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    win.settle();
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL) && win.app.chart_doc().versions().lists_protocol(),
+        "{verb} did not list the Protocol's versions: {:?}",
+        win.app.chart_doc().versions().listing()
     );
 }
 

@@ -1107,17 +1107,19 @@ impl MeridianApp {
             }
             self.note_first_file_opened();
         }
-        // The folder's name and not its path: a toast is as wide as its text and takes the clicks
-        // that land on it, so a long path covered the workbench's Quick Normalise buttons.
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!(
-                "Opened {} table{} as a Protocol in {}",
-                tables,
-                if tables == 1 { "" } else { "s" },
-                crate::data_grid::truncate(&display_name(&dir), OPENED_NAME_CHARS)
-            ),
-        ));
+        if !self.suppress_open_toast {
+            // The folder's name and not its path: a toast is as wide as its text and takes the clicks
+            // that land on it, so a long path covered the workbench's Quick Normalise buttons.
+            self.toasts.push(Toast::new(
+                Severity::Success,
+                format!(
+                    "Opened {} table{} as a Protocol in {}",
+                    tables,
+                    if tables == 1 { "" } else { "s" },
+                    crate::data_grid::truncate(&display_name(&dir), OPENED_NAME_CHARS)
+                ),
+            ));
+        }
         ctx.request_repaint();
     }
 

@@ -2423,6 +2423,7 @@ impl MeridianApp {
                                         let _ = model_doc.doc.adopt_model_update(updated);
                                     }
                                     model_doc.invalidate_spine();
+                                    self.charts.doc.versions_mut().invalidate();
                                     self.join_workbench.invalidate_dir(&dir);
                                     self.open_model_in_grid(
                                         ctx,
@@ -2536,9 +2537,9 @@ impl MeridianApp {
                     .clone()
                     .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                 let dir = self.model.as_ref().map(|m| m.doc.protocol.dir.clone());
-                if let (Some(runner), Some(dir)) = (runner, dir) {
-                    self.join_workbench.worker.drain_dir(&dir);
-                    if let Err(err) = remove_materialised_join_steps(&runner, &dir, &confirm.plan) {
+                if let (Some(runner), Some(dir)) = (runner, dir.as_ref()) {
+                    self.join_workbench.worker.drain_dir(dir);
+                    if let Err(err) = remove_materialised_join_steps(&runner, dir, &confirm.plan) {
                         self.toasts.push(Toast::new(
                             Severity::Error,
                             crate::app::ended_as_a_sentence(&err),
@@ -2546,7 +2547,8 @@ impl MeridianApp {
                         ctx.request_repaint();
                         return;
                     }
-                    self.join_workbench.invalidate_dir(&dir);
+                    self.charts.doc.versions_mut().invalidate();
+                    self.join_workbench.invalidate_dir(dir);
                 }
                 if let (Some(model_doc), Some(updated)) = (self.model.as_mut(), updated) {
                     if let Err(e) = model_doc.doc.adopt_model_update(updated) {
@@ -2555,6 +2557,9 @@ impl MeridianApp {
                             crate::app::ended_as_a_sentence(&e),
                         ));
                     } else {
+                        if let (Some(store), Some(dir)) = (&self.history, dir.as_deref()) {
+                            store.refresh_latest_model(dir);
+                        }
                         model_doc.doc.focus.selected = None;
                         model_doc.invalidate_spine();
                         self.toasts.push(Toast::new(
@@ -3233,6 +3238,7 @@ impl MeridianApp {
                     let _ = model_doc.doc.adopt_model_update(updated);
                     model_doc.invalidate_spine();
                 }
+                self.charts.doc.versions_mut().invalidate();
                 self.join_workbench.invalidate_dir(&dir);
                 self.join_workbench.committed_initial_cfg = Some(next_initial_cfg);
                 if let Some(JoinWorkbenchMode::GridCommitted {
