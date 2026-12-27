@@ -688,7 +688,7 @@ fn reopening_hand_edited_materialised_join_sql_preserves_file_untouched() {
     // Replace the materialised join SQL file with custom hand-edited SQL (no brightfield header).
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("load manifest");
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(&step_name))
         .expect("join step in manifest");
@@ -742,7 +742,7 @@ fn reopening_stale_materialised_join_with_column_drop_asks_for_confirmation() {
     let manifest = arc::spec::Manifest::load(&proto_dir).expect("load manifest");
     let join_sql_path = proto_dir.join(
         manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(&step_name))
             .and_then(|s| s.sql.as_deref())
@@ -1141,9 +1141,9 @@ fn saving_cleaned_grid_join_with_corrupt_model_yaml_records_once_clears_draft_an
     let proto_dir = win.dir().to_path_buf();
     let steps_after_first: Vec<String> = arc::spec::Manifest::load(&proto_dir)
         .expect("manifest after first save")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert!(
         steps_after_first.iter().any(|n| n.contains("_clean")),
@@ -1159,9 +1159,9 @@ fn saving_cleaned_grid_join_with_corrupt_model_yaml_records_once_clears_draft_an
     win.settle();
     let steps_after_second: Vec<String> = arc::spec::Manifest::load(&proto_dir)
         .expect("manifest after second save")
-        .steps
-        .into_iter()
-        .map(|s| s.name)
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
         .collect();
     assert_eq!(
         steps_after_second, steps_after_first,

@@ -299,6 +299,11 @@ impl EditOverlay {
         self.edited.is_empty()
     }
 
+    /// Names of steps currently recorded as edited since the adopted run.
+    pub fn edited_steps(&self) -> impl Iterator<Item = &str> {
+        self.edited.iter().map(String::as_str)
+    }
+
     /// The overlay's verdict for `step`, given the contract's `recorded` one.
     ///
     /// Precedence, most-recent-fact first: the user's own edit to this step

@@ -22,12 +22,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use arc::spec::{
-    Connection, ConnectionType, Manifest, ProtocolReading, Step, StepKind, IMPLICIT_ENGINE_ALIAS,
+    Connection, ConnectionType, Manifest, ProtocolReading, StatementForm, StatementReading, Step,
+    StepKind, StepReading, IMPLICIT_ENGINE_ALIAS,
 };
-use brightfield_protocol::sql_assets::{
-    extract_statement_assets, file_writes, mentions, split_statements, string_literals,
-    StatementAssets,
-};
+use brightfield_protocol::sql_assets::{mentions, split_statements, string_literals, tokenises};
 use serde_yaml::Value;
 
 /// Whether `conn` is a local database file on this machine (`sqlite` or a
@@ -175,7 +173,7 @@ pub(crate) fn op_name(op: &str) -> &str {
 /// Whether `step` is a pipeline step declared in `manifest.steps` (as opposed
 /// to a lifecycle hook).
 fn is_pipeline_step(manifest: &Manifest, step: &Step) -> bool {
-    manifest.steps.iter().any(|candidate| {
+    manifest.top_level_steps().iter().any(|candidate| {
         candidate.name == step.name
             && candidate.sql == step.sql
             && candidate.check == step.check
@@ -217,7 +215,7 @@ fn sql_mentions_connection(sql: &str, connections: &BTreeMap<String, String>) ->
     if connections.is_empty() || sql.trim().is_empty() {
         return None;
     }
-    if file_writes(sql).is_none() {
+    if !tokenises(sql) {
         // SQL did not tokenise as DuckDB SQL; fail closed with a word-boundary scan.
         for (lower, orig) in connections {
             if contains_word_ci(sql, lower) {
@@ -336,50 +334,63 @@ fn fragment_may_write(fragment: &str) -> bool {
     false
 }
 
-/// The connection a SQL fragment writes to, when a statement creates, alters,
-/// drops, or modifies an asset on a declared connection.
-fn sql_written_to(
+/// The connection one of `statements`, arc's reading of `sql`, writes to: one it
+/// creates, changes or drops an asset on. A statement arc read whole that names
+/// no such asset only reads; one it could not read, or that changes something it
+/// names no asset for (a `CALL`, an `ALTER` of a database), falls back to the
+/// word scan of [`sql_mentioned_write`] over its own text.
+fn statements_written_to(
     sql: &str,
+    statements: &[StatementReading],
     all_conns: &BTreeMap<String, String>,
     local_paths: &BTreeMap<String, String>,
 ) -> Option<String> {
-    if (all_conns.is_empty() && local_paths.is_empty()) || sql.trim().is_empty() {
-        return None;
-    }
-    for fragment in split_statements(sql) {
-        let parsed = extract_statement_assets(&fragment.text);
-        if let [StatementAssets::Parsed {
-            produced,
-            changed,
-            degraded: None,
-            ..
-        }] = parsed.as_slice()
-        {
-            if produced.is_some() || !changed.is_empty() {
-                for asset in produced.iter().chain(changed) {
-                    if let Some(orig) = asset_connection(asset, all_conns) {
-                        return Some(orig);
-                    }
-                    if let Some(orig) = local_paths.get(&plain_path(asset).to_ascii_lowercase()) {
-                        return Some(orig.clone());
-                    }
-                }
-                // The statement parsed cleanly with an explicit Protocol-local
-                // write target, so any connection referenced in its FROM clause
-                // is only read, not written.
-                continue;
-            }
-        }
-        // `extract_statement_assets` does not extract targets for UPDATE,
-        // DELETE, MERGE, DROP, ALTER, TRUNCATE, CALL, or degraded/opaque
-        // fragments; fall back to keyword + connection mention on this fragment.
-        if fragment_may_write(&fragment.text) {
-            if let Some(orig) = sql_mentions_connection(&fragment.text, all_conns) {
+    for statement in statements {
+        let targets: Vec<&String> = statement
+            .creates
+            .iter()
+            .chain(&statement.changes)
+            .chain(&statement.destroys)
+            .collect();
+        for asset in &targets {
+            if let Some(orig) = asset_connection(asset, all_conns) {
                 return Some(orig);
             }
+            if let Some(orig) = local_paths.get(&plain_path(asset).to_ascii_lowercase()) {
+                return Some(orig.clone());
+            }
+        }
+        let read_whole = statement.read_by != "nothing" && statement.form != StatementForm::Other;
+        let only_reads = matches!(
+            statement.form,
+            StatementForm::Query
+                | StatementForm::Session
+                | StatementForm::CopyTo
+                | StatementForm::ExportDatabase
+        );
+        if read_whole && (only_reads || !targets.is_empty()) {
+            continue;
+        }
+        let text = statement
+            .byte_range
+            .and_then(|(start, end)| sql.get(start..end))
+            .unwrap_or(sql);
+        if let Some(orig) = sql_mentioned_write(text, all_conns) {
+            return Some(orig);
         }
     }
     None
+}
+
+/// The connection a statement of `sql` may write to by words alone: one that
+/// opens with a word that may modify a database and names the connection. Fails
+/// closed, for SQL arc has not read: a statement that reads from a connection
+/// and writes a table of the Protocol's own is taken as writing to it.
+fn sql_mentioned_write(sql: &str, all_conns: &BTreeMap<String, String>) -> Option<String> {
+    split_statements(sql)
+        .iter()
+        .filter(|fragment| fragment_may_write(&fragment.text))
+        .find_map(|fragment| sql_mentions_connection(&fragment.text, all_conns))
 }
 
 /// The server connection a step or hook uses, by its `connection:`, an
@@ -478,13 +489,17 @@ pub fn server_reached(
     None
 }
 
-/// The connection a lifecycle hook writes to, a local file included.
-/// `ProtocolReading` leaves hook statements empty, so this inspects the hook's
-/// `op:`, `produces:`, and SQL directly without colliding with pipeline steps
-/// that share the hook's name.
+/// The connection the lifecycle hook `hook`, under `hook_key` (`on_init`,
+/// `on_success`, `on_failure` or `on_exit`) of `manifest`, writes to, a local
+/// file included: by its `op:` and `produces:`, then by arc's reading of its
+/// SQL `sql` in `reading` ([`statements_written_to`]). A hook arc's reading does
+/// not carry, as when the Protocol could not be read, is scanned by its words
+/// ([`sql_mentioned_write`]).
 #[must_use]
 pub(crate) fn hook_written_to(
     manifest: &Manifest,
+    reading: &ProtocolReading,
+    hook_key: &str,
     hook: &Step,
     sql: Option<&str>,
 ) -> Option<String> {
@@ -492,7 +507,46 @@ pub(crate) fn hook_written_to(
     if let Some(conn) = step_declared_write(hook, &all_conns, &local_paths) {
         return Some(conn);
     }
-    sql.and_then(|text| sql_written_to(text, &all_conns, &local_paths))
+    let sql = sql.filter(|sql| !sql.trim().is_empty())?;
+    if all_conns.is_empty() && local_paths.is_empty() {
+        return None;
+    }
+    match hook_reading(manifest, reading, hook_key).filter(|read| !read.statements.is_empty()) {
+        Some(read) => statements_written_to(sql, &read.statements, &all_conns, &local_paths),
+        None => sql_mentioned_write(sql, &all_conns),
+    }
+}
+
+/// arc's reading of the lifecycle hook under `hook_key` of `manifest`: arc lists
+/// the hooks among its steps, `on_init` first and the rest after the pipeline,
+/// each as a [`StepKind::Hook`], in the order `manifest` declares them. `None`
+/// when `reading` holds a different number of hooks, or names the hook otherwise.
+fn hook_reading<'a>(
+    manifest: &Manifest,
+    reading: &'a ProtocolReading,
+    hook_key: &str,
+) -> Option<&'a StepReading> {
+    let hooks = &manifest.hooks;
+    let declared: Vec<(&str, &Step)> = [
+        ("on_init", hooks.on_init.as_ref()),
+        ("on_success", hooks.on_success.as_ref()),
+        ("on_failure", hooks.on_failure.as_ref()),
+        ("on_exit", hooks.on_exit.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, hook)| Some((key, hook?)))
+    .collect();
+    let read: Vec<&StepReading> = reading
+        .steps
+        .iter()
+        .filter(|step| step.kind == StepKind::Hook)
+        .collect();
+    if read.len() != declared.len() {
+        return None;
+    }
+    let at = declared.iter().position(|(key, _)| *key == hook_key)?;
+    let step = read[at];
+    (step.name == declared[at].1.name).then_some(step)
 }
 
 fn connection_maps(manifest: &Manifest) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
@@ -556,7 +610,7 @@ fn step_declared_write(
 pub fn written_to(manifest: &Manifest, reading: &ProtocolReading, step: &str) -> Option<String> {
     let (all_conns, local_paths) = connection_maps(manifest);
 
-    if let Some(manifest_step) = manifest.steps.iter().find(|s| s.name == step) {
+    if let Some(manifest_step) = manifest.top_level_steps().iter().find(|s| s.name == step) {
         if let Some(conn) = step_declared_write(manifest_step, &all_conns, &local_paths) {
             return Some(conn);
         }
@@ -798,7 +852,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[0],
+                &manifest.top_level_steps()[0],
                 Some("SELECT 1 AS id;")
             ),
             Some("shop_db".to_string())
@@ -807,7 +861,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[1],
+                &manifest.top_level_steps()[1],
                 Some("CREATE TABLE t AS SELECT * FROM postgres_query('shop_db', 'SELECT 1');")
             ),
             Some("shop_db".to_string())
@@ -816,7 +870,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[2],
+                &manifest.top_level_steps()[2],
                 Some("-- mentions shop_db in a comment only\nCREATE TABLE ok AS SELECT 1 AS n;")
             ),
             None
@@ -825,7 +879,7 @@ steps:
             server_reached(
                 &manifest,
                 &reading,
-                &manifest.steps[3],
+                &manifest.top_level_steps()[3],
                 Some("SELECT 1 AS id;")
             ),
             None
@@ -934,7 +988,7 @@ with:
 "#,
         )
         .unwrap();
-        manifest.steps.push(step);
+        manifest.top_level_steps_mut().push(step);
         assert_eq!(
             written_to(&manifest, &empty_reading(), "send"),
             Some("app".to_string())
@@ -981,53 +1035,83 @@ steps: []
             None
         );
 
+        // A hook is read by arc's reading of the Protocol it closes.
+        let hook_writes = |sql: &str| -> Option<String> {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("models")).unwrap();
+            std::fs::write(dir.path().join("models/q.sql"), "SELECT 1 AS n;").unwrap();
+            std::fs::write(dir.path().join("models/audit.sql"), sql).unwrap();
+            std::fs::write(
+                dir.path().join("arcform.yaml"),
+                "name: p\nengine: duckdb\nconnections:\n  shop_db:\n    type: postgres\n    \
+                 host: 127.0.0.1\n    database: shop\n  app:\n    type: sqlite\n    path: \
+                 app.sqlite\n    read_only: false\nhooks:\n  on_exit:\n    name: audit\n    \
+                 sql: models/audit.sql\nsteps:\n  - name: q\n    sql: models/q.sql\n",
+            )
+            .unwrap();
+            let manifest = Manifest::load(dir.path()).expect("arc loads it");
+            let reading = arc::spec::read_protocol(
+                dir.path(),
+                &arc::spec::ReadOptions {
+                    duckdb: crate::run::reading_duckdb(),
+                },
+            )
+            .expect("arc reads it");
+            let hook = manifest.hooks.on_exit.as_ref().unwrap();
+            assert!(
+                hook_reading(&manifest, &reading, "on_exit")
+                    .is_some_and(|r| !r.statements.is_empty()),
+                "arc reads the hook's SQL: {sql}"
+            );
+            hook_written_to(&manifest, &reading, "on_exit", hook, Some(sql))
+        };
+        let app = Some("app".to_string());
+        for (sql, expected) in [
+            ("INSERT INTO app.audit VALUES (1);", app.clone()),
+            ("CREATE TABLE app.audit AS SELECT 1 AS n;", app.clone()),
+            ("UPDATE app.audit SET id = 2;", app.clone()),
+            ("SELECT count(*) FROM app.items;", None),
+            // A hook that reads from a local database and writes only the
+            // Protocol's own tables (or calls DuckDB's `replace()` inside a WITH
+            // query) does not write to `app`.
+            (
+                "CREATE OR REPLACE TABLE cached AS SELECT * FROM app.items;",
+                None,
+            ),
+            (
+                "INSERT INTO local_log SELECT count(*) FROM app.items;",
+                None,
+            ),
+            (
+                "WITH c AS (SELECT replace(name, 'a', 'b') FROM app.items) SELECT * FROM c;",
+                None,
+            ),
+        ] {
+            assert_eq!(hook_writes(sql), expected, "{sql}");
+        }
+
+        // Without arc's reading of the hook, its words decide, and a statement
+        // that may write and names the connection is taken as writing to it.
         let hook: Step = serde_yaml::from_str("name: audit\nsql: models/audit.sql\n").unwrap();
         assert_eq!(
-            hook_written_to(&manifest, &hook, Some("INSERT INTO app.audit VALUES (1);")),
-            Some("app".to_string())
-        );
-        assert_eq!(
             hook_written_to(
                 &manifest,
-                &hook,
-                Some("CREATE TABLE app.audit AS SELECT 1 AS n;")
-            ),
-            Some("app".to_string())
-        );
-        assert_eq!(
-            hook_written_to(&manifest, &hook, Some("SELECT count(*) FROM app.items;")),
-            None
-        );
-        // Hooks that read from a local DB and write only to Protocol-local
-        // DuckDB tables (or call DuckDB's `replace()` inside a WITH query)
-        // must not be treated as writing to `app`.
-        assert_eq!(
-            hook_written_to(
-                &manifest,
+                &empty_reading(),
+                "on_exit",
                 &hook,
                 Some("CREATE OR REPLACE TABLE cached AS SELECT * FROM app.items;")
             ),
-            None
+            app
         );
         assert_eq!(
             hook_written_to(
                 &manifest,
+                &empty_reading(),
+                "on_exit",
                 &hook,
-                Some("INSERT INTO local_log SELECT count(*) FROM app.items;")
+                Some("SELECT count(*) FROM app.items;")
             ),
             None
-        );
-        assert_eq!(
-            hook_written_to(
-                &manifest,
-                &hook,
-                Some("WITH c AS (SELECT replace(name, 'a', 'b') FROM app.items) SELECT * FROM c;")
-            ),
-            None
-        );
-        assert_eq!(
-            hook_written_to(&manifest, &hook, Some("UPDATE app.audit SET id = 2;")),
-            Some("app".to_string())
         );
 
         // A `sql:` hook with no explicit `connection:` under a server top-level

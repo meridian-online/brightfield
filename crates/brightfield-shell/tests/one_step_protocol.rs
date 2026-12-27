@@ -1461,14 +1461,14 @@ fn save_writes_a_spec_the_loader_accepts_and_reopening_it_regenerates_the_dashbo
     let text = std::fs::read_to_string(&saved).expect("the manifest reads back");
     let manifest = brightfield_protocol::parse_manifest_str(&text)
         .expect("the spec Save wrote has to load through arc's own gate");
-    assert_eq!(manifest.steps.len(), 1);
+    assert_eq!(manifest.top_level_steps().len(), 1);
     assert_eq!(
-        manifest.steps[0].depends_on,
+        manifest.top_level_steps()[0].depends_on,
         vec!["./harbour.csv".to_string()],
         "the step declares the file it reads"
     );
     assert_eq!(
-        manifest.steps[0].produces,
+        manifest.top_level_steps()[0].produces,
         vec!["harbour".to_string()],
         "…and the table it produces"
     );

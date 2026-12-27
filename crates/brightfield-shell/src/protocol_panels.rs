@@ -2311,14 +2311,14 @@ pub(crate) fn raw_load_tables(dir: &Path) -> BTreeSet<String> {
         }
     }
     if let Ok(manifest) = arc::spec::Manifest::load(dir) {
-        for step in manifest.steps {
+        for step in manifest.top_level_steps() {
             let lower_step = step.name.to_ascii_lowercase();
             if let Some(suffix) = lower_step.strip_prefix("load_") {
                 if suffix.is_empty() {
                     continue;
                 }
                 let expected = format!("raw_{suffix}");
-                for produced in step.produces {
+                for produced in &step.produces {
                     if produced.to_ascii_lowercase() == expected {
                         raw.insert(expected.clone());
                     }

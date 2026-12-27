@@ -124,8 +124,12 @@ pub(super) struct OpenCheck {
 /// has an operator step, the only kind that declares one. A manifest that does not load is left
 /// to `arc`, which says what is wrong with it.
 fn may_need_packs(dir: &Path) -> bool {
-    crate::unknown_operator::load_manifest(dir)
-        .is_ok_and(|manifest| manifest.steps.iter().any(|step| step.op.is_some()))
+    crate::unknown_operator::load_manifest(dir).is_ok_and(|manifest| {
+        manifest
+            .top_level_steps()
+            .iter()
+            .any(|step| step.op.is_some())
+    })
 }
 
 impl MeridianApp {

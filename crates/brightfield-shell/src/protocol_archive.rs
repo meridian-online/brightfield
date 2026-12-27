@@ -414,7 +414,7 @@ fn check_contents(
         refuse("report", report)?;
     }
     for step in manifest
-        .steps
+        .top_level_steps()
         .iter()
         .chain(&manifest.hooks.on_init)
         .chain(&manifest.hooks.on_success)

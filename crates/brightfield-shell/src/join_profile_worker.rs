@@ -11,7 +11,6 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use arrow::array::RecordBatch;
 use brightfield_engine::join_profile::{
     compute_join_profile_on_conn_stoppable, describe_query_columns,
     diagnostic_subgrid_query_for_tab, explain_join_error, JoinGridTab, JoinKind, JoinProfile,
@@ -418,8 +417,8 @@ pub fn query_subgrid_in_db(
 }
 
 fn query_sql_page_on_conn(conn: &duckdb::Connection, sql: &str) -> Result<GridPage, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let batches: Vec<RecordBatch> = stmt.query_arrow([]).map_err(|e| e.to_string())?.collect();
+    let (_, batches) =
+        brightfield_engine::query_arrow_batches(conn, sql).map_err(|e| e.to_string())?;
     if !batches.is_empty() {
         return Ok(page_of(&batches, &Shown::new()));
     }

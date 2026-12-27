@@ -348,7 +348,11 @@ fn load_manifest(dir: &Path) -> Result<arc::spec::Manifest, String> {
 }
 
 fn manifest_step_names(manifest: &arc::spec::Manifest) -> BTreeSet<String> {
-    manifest.steps.iter().map(|s| s.name.clone()).collect()
+    manifest
+        .top_level_steps()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect()
 }
 
 fn attach_read_only(dir: &Path) -> Result<Option<duckdb::Connection>, String> {
@@ -509,7 +513,7 @@ fn step_readers_in_manifest(
     target: &str,
 ) -> Vec<String> {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .filter(|s| step_reads_table(dir, s, target))
         .map(|s| s.name.clone())
@@ -518,7 +522,7 @@ fn step_readers_in_manifest(
 
 fn step_is_clean_keys(dir: &Path, manifest: &arc::spec::Manifest, name: &str) -> bool {
     manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
         .and_then(|s| s.sql.as_deref())
@@ -533,7 +537,7 @@ fn find_existing_clean_steps(
     step_name: &str,
 ) -> (Option<String>, Option<String>) {
     let parsed_meta = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))
         .and_then(|s| s.sql.as_deref())
@@ -774,7 +778,7 @@ pub fn materialise_model_join(
     // If this relationship already points to an existing manifest step, rewrite it in place.
     if let Some(existing) = rel.meta.materialised_step.as_deref() {
         if manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(existing))
         {
@@ -1050,7 +1054,7 @@ pub fn check_rewrite_schema_guard(
 
     let manifest = load_manifest(dir)?;
     let mut affected_steps = Vec::new();
-    for step in &manifest.steps {
+    for step in manifest.top_level_steps() {
         if !step_reads_table(dir, step, step_name) {
             continue;
         }
@@ -1124,7 +1128,7 @@ fn prepare_clean_side(
     if let Some(existing) = old_clean.as_deref() {
         let existing_step = ctx
             .manifest
-            .steps
+            .top_level_steps()
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(existing));
         let other_readers = step_readers_in_manifest(ctx.dir, ctx.manifest, existing)
@@ -1142,12 +1146,12 @@ fn prepare_clean_side(
             }
             let pos_clean = ctx
                 .manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(existing));
             let pos_join = ctx
                 .manifest
-                .steps
+                .top_level_steps()
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(ctx.step_name));
             if let (Some(c), Some(j)) = (pos_clean, pos_join) {
@@ -1310,7 +1314,7 @@ where
     cfg.validate()?;
     let manifest = load_manifest(dir)?;
     if !manifest
-        .steps
+        .top_level_steps()
         .iter()
         .any(|s| s.name.eq_ignore_ascii_case(step_name))
     {
@@ -1565,7 +1569,7 @@ fn read_clean_keys_header(
     step_name: &str,
 ) -> Option<BrightfieldCleanKeysHeader> {
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
     let rel = step.sql.as_deref()?;
@@ -1583,7 +1587,7 @@ fn read_clean_keys_header(
 pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<BrightfieldJoinHeader> {
     let manifest = arc::spec::Manifest::load(dir).ok()?;
     let step = manifest
-        .steps
+        .top_level_steps()
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
     let rel = step.sql.as_deref()?;
@@ -1817,7 +1821,7 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
 
     let materialised_step = rel.meta.materialised_step.clone().filter(|step| {
         manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(step))
     });
@@ -1852,7 +1856,7 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
             continue;
         }
         if !manifest
-            .steps
+            .top_level_steps()
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(candidate))
         {
