@@ -135,8 +135,6 @@ pub mod brand;
 pub mod by_example;
 pub mod canvas;
 pub mod capture;
-/// The Inspector's Change section: a part of the chart, and what it could
-/// become.
 pub mod change_pane;
 pub mod chart_files;
 pub mod chart_item;
@@ -227,8 +225,6 @@ pub mod operator_form;
 pub mod operator_ui;
 pub mod organise_joins;
 pub mod organise_joins_view;
-/// What a part of a chart could become, as data the Inspector's Change section
-/// draws.
 pub mod outcomes;
 pub mod overlays;
 pub mod own_files;
