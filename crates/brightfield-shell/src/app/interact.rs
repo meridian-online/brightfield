@@ -361,7 +361,32 @@ impl ChartDoc {
         // The explorer's condition is one of the gestures retired here.
         self.explorer_filter.clear();
         for (name, contributor) in to_clear {
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
+        }
+    }
+
+    /// Reconcile a retracted selection slider's UI handle back to its resting
+    /// default without arming a fresh dispatch.
+    fn reconcile_retracted_slider(&mut self, contributor: &ComponentPath) {
+        if let Some(model) = self
+            .page_inputs
+            .sliders
+            .values_mut()
+            .find(|m| &m.contributor == contributor)
+        {
+            let resting = model.resting_default();
+            model.value = resting;
+            self.interval_drags.seed_settled(model.key(), resting);
+        } else if let Some(ctrl) = self
+            .composed
+            .intervals
+            .iter()
+            .find(|c| &c.contributor == contributor)
+        {
+            let (lo, hi) = (ctrl.min.min(ctrl.max), ctrl.min.max(ctrl.max));
+            let resting = ctrl.value.clamp(lo, hi);
+            self.interval_drags.seed_settled(ctrl.key(), resting);
         }
     }
 
@@ -499,30 +524,7 @@ impl ChartDoc {
         self.active_selections = grid;
         self.explorer_filter.clear();
         for (name, contributor) in gestures {
-            // Reconcile any retracted selection slider's UI handle back to its
-            // resting default without arming a fresh dispatch.
-            if let Some(model) = self
-                .page_inputs
-                .sliders
-                .values_mut()
-                .find(|m| m.contributor == contributor)
-            {
-                let resting = model.resting_default();
-                model.value = resting;
-                self.interval_drags.seed_settled(model.key(), resting);
-            } else if let Some(ctrl) = self
-                .composed
-                .intervals
-                .iter()
-                .find(|c| c.key() == contributor.0)
-            {
-                let resting = if ctrl.is_point {
-                    (ctrl.min + ctrl.max) / 2.0
-                } else {
-                    ctrl.max
-                };
-                self.interval_drags.seed_settled(ctrl.key(), resting);
-            }
+            self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
     }

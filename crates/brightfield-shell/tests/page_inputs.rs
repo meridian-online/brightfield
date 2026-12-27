@@ -996,3 +996,85 @@ vconcat:
         "slider handle resets to resting upper bound after clear_selection"
     );
 }
+
+/// A selection slider declared inside a `plot:` (not a composition-level page
+/// input) still preserves its restored session clause across the first rail
+/// frame and resets its handle when retracted.
+#[test]
+fn plot_nested_selection_slider_preserves_restored_clause_and_resets_on_clear() {
+    const SPEC: &str = r#"
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { v: 10, y: 1 }
+    - { v: 40, y: 2 }
+    - { v: 100, y: 3 }
+plot:
+  - mark: dot
+    data: { from: t, filterBy: $q }
+    x: v
+    y: y
+  - input: slider
+    select: interval
+    as: $q
+    column: v
+    min: 10
+    max: 100
+    step: 1
+width: 360
+height: 180
+"#;
+    let mut restored_live = LiveDashboard::load_str(SPEC, None).expect("spec loads");
+    let initial = restored_live.present().expect("initial present");
+    assert_eq!(
+        initial.intervals.len(),
+        1,
+        "plot-nested slider is present in composed.intervals"
+    );
+    let ctrl = initial.intervals[0].clone();
+    let _ = restored_live
+        .apply(brightfield_engine::coordinator::Interaction::Select {
+            name: "q".to_string(),
+            contributor: ctrl.contributor.clone(),
+            predicate: brightfield_sql::ir::Predicate::Interval {
+                column: "\"v\"".to_string(),
+                lo: brightfield_sql::ir::ScalarValue::Float(10.0),
+                hi: brightfield_sql::ir::ScalarValue::Float(40.0),
+                meta: None,
+            },
+        })
+        .expect("seed held plot-nested slider clause");
+    let restored_composed = restored_live.present().expect("restored present");
+    let mut boot = Boot::charts(restored_composed);
+    boot.live = Some(restored_live);
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    assert!(
+        app.chart_doc().page_inputs.sliders.is_empty(),
+        "plot-nested slider has no composition-level PageSliderModel"
+    );
+    assert_eq!(
+        mark_rows(&mut app, 0),
+        2,
+        "first rail frame must preserve the restored plot-nested slider clause"
+    );
+    assert_eq!(
+        app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(40.0),
+        "restored plot-nested slider handle keeps the held bound"
+    );
+
+    // Retracting via Clear Selection resets the handle back to resting max.
+    app.chart_doc_mut().clear_selection();
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(mark_rows(&mut app, 0), 3, "all rows restored after clear");
+    assert_eq!(
+        app.chart_doc().interval_drags.peek(ctrl.key()),
+        Some(100.0),
+        "plot-nested slider handle resets to resting upper bound after clear"
+    );
+}

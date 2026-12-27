@@ -451,7 +451,10 @@ impl PageSliderModel {
     }
 }
 
-fn slider_value_from_predicate(pred: &Predicate) -> Option<f64> {
+/// Extract a numeric slider handle value from a held interval or point
+/// selection predicate.
+#[must_use]
+pub fn slider_value_from_predicate(pred: &Predicate) -> Option<f64> {
     let scalar_f64 = |v: &ScalarValue| match v {
         ScalarValue::Float(f) if f.is_finite() => Some(*f),
         ScalarValue::Int(i) => Some(*i as f64),

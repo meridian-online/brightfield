@@ -351,3 +351,66 @@ vconcat:
         "dismissing by clicking outside preserves the query"
     );
 }
+
+/// When a narrow `input: search` with a long label clips its `×` clear button
+/// past the widget's allocated rect beside a plot, the clipped clear button
+/// must not register an invisible hit rect over the adjacent sibling.
+#[test]
+fn narrow_page_search_does_not_register_clipped_clear_button_over_sibling() {
+    const SPEC: &str = r#"
+params:
+  q: { select: intersect }
+data:
+  t:
+    - { name: "Michael Phelps", x: 1, y: 10 }
+    - { name: "Usain Bolt", x: 2, y: 20 }
+hconcat:
+  - input: search
+    label: "Very Long Search Label That Pushes Clear Past Width"
+    as: $q
+    from: t
+    column: name
+    width: 140
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $q }
+        x: x
+        y: y
+    width: 300
+    height: 180
+"#;
+    let mut app = open_window(SPEC);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    let search_path = "root/hconcat[0]";
+    let search_key = "root/hconcat[0]/input[search]";
+    // Seed a non-empty query so draw_search renders the `×` clear button.
+    {
+        let model = app
+            .chart_doc_mut()
+            .page_inputs
+            .searches
+            .get_mut(search_path)
+            .expect("search model");
+        model.query = "phelps".to_string();
+    }
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+
+    assert!(
+        app.chart_doc()
+            .page_inputs
+            .rect_for(&format!("{search_key}/clear"))
+            .is_none(),
+        "clear button pushed past widget width must not register a hit rect over the sibling plot"
+    );
+    assert!(
+        !app.chart_doc()
+            .controls
+            .iter()
+            .any(|c| c.name == "Clear search"),
+        "clipped clear button must not register an unclickable NamedControl"
+    );
+}

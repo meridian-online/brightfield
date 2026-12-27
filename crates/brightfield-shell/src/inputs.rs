@@ -116,6 +116,7 @@ struct SliderSyncUpdate {
     value: f64,
     value_changed: bool,
     seed_settled: bool,
+    update_control: bool,
 }
 
 /// Ensure page-input models exist for `doc`'s live spec and are refreshed
@@ -237,7 +238,58 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                             value: model.value,
                             value_changed,
                             seed_settled,
+                            update_control: true,
                         });
+                    }
+                }
+                // Plot-nested selection sliders appear in `doc.composed.intervals`
+                // without a `PageSliderModel` in `state.sliders`; keep their
+                // `interval_drags` handles synchronised with live session clauses
+                // on restore and after external retractions.
+                for ctrl in &doc.composed.intervals {
+                    if state.sliders.values().any(|m| m.key() == ctrl.key()) {
+                        continue;
+                    }
+                    let (lo, hi) = (ctrl.min.min(ctrl.max), ctrl.min.max(ctrl.max));
+                    let held = session
+                        .current_selections()
+                        .get(&ctrl.selection)
+                        .and_then(|entries| entries.iter().find(|(c, _)| c == &ctrl.contributor))
+                        .and_then(|(_, pred)| {
+                            brightfield_model::inputs::slider::slider_value_from_predicate(pred)
+                        })
+                        .map(|v| v.clamp(lo, hi));
+                    if needs_build {
+                        if let Some(val) = held {
+                            slider_updates.push(SliderSyncUpdate {
+                                key: ctrl.key().to_string(),
+                                min: ctrl.min,
+                                max: ctrl.max,
+                                step: ctrl.step,
+                                value: val,
+                                value_changed: false,
+                                seed_settled: true,
+                                update_control: false,
+                            });
+                        }
+                    } else if !doc.interval_drags.is_pending(ctrl.key()) {
+                        let target = held.unwrap_or_else(|| ctrl.value.clamp(lo, hi));
+                        let changed = doc
+                            .interval_drags
+                            .peek(ctrl.key())
+                            .is_some_and(|shown| (shown - target).abs() > f64::EPSILON);
+                        if changed {
+                            slider_updates.push(SliderSyncUpdate {
+                                key: ctrl.key().to_string(),
+                                min: ctrl.min,
+                                max: ctrl.max,
+                                step: ctrl.step,
+                                value: target,
+                                value_changed: true,
+                                seed_settled: false,
+                                update_control: false,
+                            });
+                        }
                     }
                 }
                 for model in state.searches.values_mut() {
@@ -281,16 +333,18 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
             } else if update.value_changed {
                 doc.interval_drags.sync_shown(&update.key, update.value);
             }
-            if let Some(ctrl) = doc
-                .composed
-                .intervals
-                .iter_mut()
-                .find(|c| c.key() == update.key)
-            {
-                ctrl.min = update.min;
-                ctrl.max = update.max;
-                ctrl.step = update.step;
-                ctrl.value = update.value;
+            if update.update_control {
+                if let Some(ctrl) = doc
+                    .composed
+                    .intervals
+                    .iter_mut()
+                    .find(|c| c.key() == update.key)
+                {
+                    ctrl.min = update.min;
+                    ctrl.max = update.max;
+                    ctrl.step = update.step;
+                    ctrl.value = update.value;
+                }
             }
         }
 
@@ -538,7 +592,7 @@ pub(crate) fn draw_page_inputs(
         if let Some(model) = doc.page_inputs.searches.get_mut(&item.path) {
             let key = model.contributor.0.clone();
             let outcome = search::draw_search(ui, screen_rect, clip, model, mode);
-            let hit_rect = outcome.rect.intersect(clip);
+            let hit_rect = outcome.rect.intersect(visible);
             if hit_rect.width() > 0.0 && hit_rect.height() > 0.0 {
                 doc.page_inputs.rects.push((key.clone(), hit_rect));
                 doc.page_inputs.rects.push((item.path.clone(), hit_rect));
@@ -547,7 +601,7 @@ pub(crate) fn draw_page_inputs(
                     .push(chrome::NamedControl::labelled(hit_rect, label));
             }
             if let Some(clear_rect) = outcome.clear_rect {
-                let clear_vis = clear_rect.intersect(clip);
+                let clear_vis = clear_rect.intersect(visible);
                 if clear_vis.width() > 0.0 && clear_vis.height() > 0.0 {
                     doc.page_inputs
                         .rects
