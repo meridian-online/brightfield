@@ -83,8 +83,8 @@ fn single_file_drop_opens_calm_two_surface_screen1_at_1440x900() {
         .region_rect(INSPECTOR_RAIL)
         .expect("the open right rail should draw");
     assert!(
-        (inspector.width() - 348.0).abs() < 1.0,
-        "right rail drew at {}pt instead of ~348pt (declared {})",
+        (inspector.width() - 357.0).abs() < 1.0,
+        "right rail drew at {}pt instead of ~357pt (declared {})",
         inspector.width(),
         arrangement::INSPECTOR_RAIL_WIDTH
     );

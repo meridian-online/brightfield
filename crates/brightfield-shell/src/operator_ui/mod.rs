@@ -8,8 +8,12 @@
 //! [`OperatorUi`] slot is registered in [`OPERATORS`]. End-to-end tests may
 //! also register scoped slots on the current thread via [`with_test_slots`].
 
+pub mod archive_extract;
 pub mod convert_charset;
 pub mod encrypt_column;
+pub mod evtx_read;
+pub mod pdf_read;
+pub mod statistics_read;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -174,7 +178,22 @@ pub struct OperatorUi {
     pub field_widget: Option<fn(&str, &mut OperatorFieldCx<'_>, &mut egui::Ui) -> bool>,
     /// Default slugged lower-case step name derived from the draft.
     pub name_rule: fn(&OperatorDraft) -> String,
+    /// Optional hook the shared form runs after each change to a step being
+    /// made: it names one `with:` key and the value that key should hold for
+    /// the draft as it stands. The form writes the value only while the key
+    /// still holds the value the hook last gave, so a value the reader typed
+    /// is left alone. The value is a string, which the form's text fields read
+    /// from the draft on every frame. The key names a table the step makes:
+    /// the form adds `_2`, `_3` and so on to a value the Protocol already has
+    /// as a table or a step, so the step does not replace another's table,
+    /// and following is off while a kept step is corrected or a saved one
+    /// edited.
+    pub follow: Option<Follow>,
 }
+
+/// An [`OperatorUi::follow`] hook: the `with:` key that follows the rest of the
+/// draft and the value it should hold now, or `None` when no key follows.
+pub type Follow = fn(&OperatorDraft) -> Option<(&'static str, String)>;
 
 impl std::fmt::Debug for OperatorUi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -193,8 +212,12 @@ pub type Slot = fn() -> Option<&'static OperatorUi>;
 
 /// Production operator slots registered in Brightfield's window.
 pub const OPERATORS: &[(&str, Slot)] = &[
+    ("archive_extract", archive_extract::slot),
     ("convert_charset", convert_charset::slot),
     ("encrypt_column", encrypt_column::slot),
+    ("statistics_read", statistics_read::slot),
+    ("pdf_read", pdf_read::slot),
+    ("evtx_read", evtx_read::slot),
 ];
 
 thread_local! {
@@ -352,6 +375,38 @@ pub fn slug_step_name(raw: &str) -> String {
     }
 }
 
+/// The slugged stem of the file `path` names: its last segment without its
+/// last extension. `None` while `path` names no file (it is empty, ends in a
+/// separator, or its stem holds no letter or digit).
+#[must_use]
+pub fn file_stem_slug(path: &str) -> Option<String> {
+    let separator = |c: char| c == '/' || c == '\\';
+    let path = path.trim();
+    if path.is_empty() || path.ends_with(separator) {
+        return None;
+    }
+    let name = path.rsplit(separator).next().unwrap_or(path);
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    };
+    stem.chars()
+        .any(|c| c.is_ascii_alphanumeric())
+        .then(|| slug_step_name(stem))
+}
+
+/// The table a file reader's `output` follows: the slugged stem of the file
+/// the draft's `path_key` names, or `default` while it names no file.
+#[must_use]
+pub fn output_from_file(draft: &OperatorDraft, path_key: &str, default: &str) -> String {
+    draft
+        .with
+        .get(path_key)
+        .and_then(serde_json::Value::as_str)
+        .and_then(file_stem_slug)
+        .unwrap_or_else(|| default.to_string())
+}
+
 /// Deduplicate `base` against `existing` step names using `_2`, `_3`, ...
 /// suffixes (compared case-insensitively).
 #[must_use]
@@ -402,12 +457,28 @@ mod tests {
         defaults: empty_defaults,
         field_widget: None,
         name_rule: export_name,
+        follow: None,
     };
 
     #[test]
     fn default_production_built_slots_match_registered_operators() {
         let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
-        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            names,
+            vec![
+                "archive_extract",
+                "convert_charset",
+                "encrypt_column",
+                "statistics_read",
+                "pdf_read",
+                "evtx_read",
+            ]
+        );
+        for (name, _) in OPERATORS {
+            let verb = format!("op-{}", name.replace('_', "-"));
+            assert_eq!(by_verb(&verb).map(|u| u.op_name), Some(*name));
+            assert_eq!(by_op_name(name).map(|u| u.verb), Some(verb.as_str()));
+        }
         assert_eq!(
             by_verb("op-convert-charset").map(|u| u.op_name),
             Some("convert_charset")
@@ -456,5 +527,41 @@ mod tests {
             "export_orders_3"
         );
         assert_eq!(unique_step_name("fresh", &existing), "fresh");
+    }
+
+    #[test]
+    fn a_files_stem_is_slugged_and_a_path_naming_no_file_has_none() {
+        assert_eq!(
+            file_stem_slug("raw/Annual Report.pdf").as_deref(),
+            Some("annual_report")
+        );
+        assert_eq!(
+            file_stem_slug("raw\\new-user-security.evtx").as_deref(),
+            Some("new_user_security")
+        );
+        assert_eq!(file_stem_slug("survey").as_deref(), Some("survey"));
+        assert_eq!(
+            file_stem_slug("raw/access.log.gz").as_deref(),
+            Some("access_log")
+        );
+        assert_eq!(file_stem_slug(".hidden").as_deref(), Some("hidden"));
+        assert_eq!(file_stem_slug(""), None);
+        assert_eq!(file_stem_slug("   "), None);
+        assert_eq!(file_stem_slug("raw/"), None);
+        assert_eq!(file_stem_slug("raw/---.pdf"), None);
+    }
+
+    #[test]
+    fn a_readers_output_is_its_files_stem_or_the_default() {
+        let mut draft = OperatorDraft::empty("pdf_read", "pdf_read@1");
+        assert_eq!(output_from_file(&draft, "path", "pdf_pages"), "pdf_pages");
+        draft
+            .with
+            .insert("path".to_string(), serde_json::json!("raw/"));
+        assert_eq!(output_from_file(&draft, "path", "pdf_pages"), "pdf_pages");
+        draft
+            .with
+            .insert("path".to_string(), serde_json::json!("raw/report.pdf"));
+        assert_eq!(output_from_file(&draft, "path", "pdf_pages"), "report");
     }
 }

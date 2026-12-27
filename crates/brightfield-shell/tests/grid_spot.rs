@@ -53,9 +53,10 @@ fn housing() -> std::path::PathBuf {
 /// is clicked at.
 const LEDGER_NAMES: [&str; 4] = ["Run log", "Problems", "Versions", "Editor"];
 
-/// The height every ledger pane opens at. A number and not the constant it
-/// came from, so a floor read off the declaration does not move with it.
-const LEDGER_OPENED_AT: f32 = 180.0;
+/// The height every ledger pane opens at: 180 for its sheet and 6 for the gap
+/// above and below it. A number and not the constant it came from, so a floor
+/// read off the declaration does not move with it.
+const LEDGER_OPENED_AT: f32 = 186.0;
 
 struct Window {
     app: MeridianApp,
@@ -144,8 +145,16 @@ impl Window {
         self.settle();
     }
 
-    /// Click the ledger strip's name at `index`, where the last frame drew it.
+    /// Click the ledger strip's name at `index`, where the last frame drew it,
+    /// with the console opened first where it is put away.
     fn pick_ledger_name(&mut self, index: usize) {
+        crate::support::harness::open_console(
+            self,
+            |w| &w.app,
+            |w, e| {
+                w.run(e);
+            },
+        );
         let at = self
             .app
             .rail_name_rect(LEDGER_RAIL, index)

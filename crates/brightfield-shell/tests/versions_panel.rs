@@ -56,9 +56,6 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the third.
-const VERSIONS_AT: usize = 2;
-
 /// 2026-10-05 00:00 UTC, in seconds from the epoch.
 const DAY: i64 = 20_731 * 86_400;
 
@@ -397,14 +394,15 @@ impl Session {
         self.app.chart_doc_mut().versions_mut().invalidate();
     }
 
-    /// Click the ledger strip's Versions name, and settle.
+    /// Open the console where it is put away, click its strip's Versions
+    /// name, and settle.
     fn show_versions(&mut self) {
-        let at = self
-            .app
-            .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew its Versions name")
-            .center();
-        self.click(at);
+        crate::support::harness::open_console_tab(
+            self,
+            crate::support::harness::ConsoleTab::Versions,
+            |w| &w.app,
+            |w, e| w.run(e),
+        );
         self.settle();
         assert_eq!(
             self.app.rail_pane_title(LEDGER_RAIL).as_deref(),
@@ -553,11 +551,13 @@ fn record_texts() -> Texts {
 
 /// The strip names four panels, Run log, Problems, Versions and Editor, in
 /// that order, with no Rows among them, since the grid lives on the canvas; and
-/// a click on Versions opens the rail on it at the ledger's own extents, 180 by
-/// default and 120 at least.
+/// a click on Versions opens the rail on it at the ledger's own extents, 186 by
+/// default and 126 at least: 180 and 120 for its sheet, and the gap above and
+/// below it.
 #[test]
 fn the_ledger_strip_names_four_panels() {
     let mut s = Session::open("names");
+    crate::support::harness::open_console(&mut s, |w| &w.app, |w, e| w.run(e));
     assert!(
         s.app.rail_name_rect(LEDGER_RAIL, 4).is_none(),
         "the strip drew a fifth name"
@@ -580,8 +580,8 @@ fn the_ledger_strip_names_four_panels() {
 
     s.show_versions();
     assert!(
-        (s.rail().height() - 180.0).abs() < 1.0,
-        "the rail opened on Versions at {}pt, not the ledger's 180",
+        (s.rail().height() - 186.0).abs() < 1.0,
+        "the rail opened on Versions at {}pt, not the ledger's 186",
         s.rail().height()
     );
     let Extent::Rail { default, min } = arrangement::default_arrangement()
@@ -592,8 +592,8 @@ fn the_ledger_strip_names_four_panels() {
     };
     assert_eq!(
         (default, min),
-        (180.0, 120.0),
-        "the ledger's own extents are no longer 180 by default and 120 at least"
+        (186.0, 126.0),
+        "the ledger's own extents are no longer 186 by default and 126 at least"
     );
 }
 
@@ -1102,17 +1102,9 @@ fn the_unsaved_row_after_the_rail_was_collapsed_names_the_edit_held_now() {
             s.seed(&[(false, &recorded_texts().x_moved)]);
         },
         |s| {
-            let at = s
-                .app
-                .rail_collapse_rect(LEDGER_RAIL)
-                .expect("the collapsed ledger rail drew an expand control")
-                .center();
-            s.click(at);
+            // Put away, the console draws nothing to click: its key opens it.
+            crate::support::harness::open_console(s, |w| &w.app, |w, e| w.run(e));
             s.settle();
-            assert!(
-                !s.app.rail_is_collapsed(LEDGER_RAIL),
-                "a click on the collapsed ledger rail's control did not open it"
-            );
         },
     );
     assert_eq!(

@@ -492,7 +492,7 @@ fn the_choice_survives_a_brush_on_a_sibling_plot() {
         .composed
         .plots
         .iter()
-        .position(|p| p.gesture.is_some())
+        .position(|p| !p.gestures.is_empty())
         .expect("the fixture has a brushable sibling");
     assert_ne!(scatter, control.plot, "the brush is on the OTHER plot");
     live.brush(scatter, 0.2, 0.6);
@@ -651,7 +651,7 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         "fixture check: no column is selected, so the press below could select none and pass"
     );
     assert!(
-        live.doc().composed.plots[control.plot].gesture.is_some(),
+        !live.doc().composed.plots[control.plot].gestures.is_empty(),
         "fixture check: the grouped plot carries a live brush binding"
     );
 

@@ -1,10 +1,12 @@
-//! The status band: its leading line, the entries it carries for the grid,
-//! the shelf, a shown version and a held selection, the command it teaches
-//! after a pointer use, and its trailing count.
+//! The status band, the window's foot: the count it leads with, its line
+//! naming where the window is, the entries it carries for the grid, the shelf,
+//! a shown version and a held selection, the command it teaches after a
+//! pointer use, and at its right end the run's status and where the keys are
+//! listed.
 
 use brightfield_workbench::{
-    chrome, Activity, ActivityIndicator, HideAffordance, Request, StatusEntry, StatusSide, Subject,
-    Tone, Verb,
+    arrangement, chrome, Activity, ActivityIndicator, HideAffordance, Request, RunState,
+    StatusControl, StatusEntry, StatusSide, Subject, Tone, Verb,
 };
 
 use crate::app::ChartDoc;
@@ -167,8 +169,77 @@ pub(super) struct TeachingShown {
 /// The stable id for a transient graph yank confirmation in the status band.
 const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
 
-/// The stable id for the status band's trailing count and idle line.
-const IDLE_STATUS_ID: &str = "chart-idle";
+/// The stable id for the count the status band leads with while the engine is at rest. While it
+/// works the count is the merged activity entry's ([`ActivityIndicator::ID`]).
+pub const COUNT_STATUS_ID: &str = "status-count";
+
+/// The stable id of the status band's run status, its control for the console: the id the
+/// arrangement names as what brings the console back while it is away
+/// ([`arrangement::LEDGER_REOPENER`]). `the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot`
+/// finds the control by the arrangement's name, which holds the two to one word.
+pub const RUN_STATUS_ID: &str = "run-status";
+
+/// The stable id of the status band's line saying where the keys are listed.
+pub const KEYS_HINT_STATUS_ID: &str = "keys-hint";
+
+/// What the status band's last entry says: the key that lists every key.
+pub const KEYS_HINT: &str = "Press ? for keys";
+
+/// The command a click on the run status runs over a Protocol.
+const OPEN_RUN_LOG: &str = "open-run-log";
+
+/// The run status's words while a run is under way. How far it has got is the title band's to
+/// say.
+pub const RUN_STATUS_RUNNING: &str = "Running";
+
+/// The run status's words over a document with no Protocol to run, where it is the console's
+/// control and nothing more.
+pub const RUN_STATUS_CONSOLE: &str = "Console";
+
+/// What the run status offers on hover over such a document while the console is away.
+pub const OPEN_CONSOLE_CONTROL_NAME: &str = "Open the console";
+
+/// What it offers there while the console is open.
+pub const CLOSE_CONSOLE_CONTROL_NAME: &str = "Close the console";
+
+/// The word on the open console's strip that puts it away.
+pub const CLOSE_CONSOLE_LABEL: &str = "Close";
+
+/// The run status's words for the Protocol's last run: "Ran just now, 1.9 s" inside its first
+/// minute and "Ran 23 Oct, 1.9 s" after it, with the duration left out where no record holds
+/// one, and "Failed 23 Oct" for a run that failed, whose steps' times are not a run's length.
+/// "Not run yet" for a record that says the Protocol has not run.
+#[must_use]
+pub fn run_status_words(last: &crate::run::LastRun) -> String {
+    // `describe_ran` writes the day as "ran 23 Oct" and the first minute as "just now".
+    let day = last.when.strip_prefix("ran ").unwrap_or(&last.when);
+    let when = if last.age == "just now" {
+        "just now"
+    } else {
+        day
+    };
+    match last.state {
+        RunState::NeverRun => super::NOT_RUN_YET.to_string(),
+        RunState::Failed => format!("Failed {when}"),
+        RunState::Fresh
+        | RunState::Previewed
+        | RunState::StaleOwnEdit
+        | RunState::StaleUpstream => match last.duration_ms {
+            Some(ms) => format!("Ran {when}, {}", crate::run::run_duration_words(ms)),
+            None => format!("Ran {when}"),
+        },
+    }
+}
+
+/// The mark the run status draws before its words: a failed run's and a stale one's, the two
+/// states the words alone do not tell from a good run.
+fn run_status_mark(state: RunState) -> Option<meridian_egui::StepMark> {
+    match state {
+        RunState::Failed => Some(meridian_egui::StepMark::Failed),
+        RunState::StaleOwnEdit | RunState::StaleUpstream => Some(meridian_egui::StepMark::Stale),
+        RunState::Fresh | RunState::Previewed | RunState::NeverRun => None,
+    }
+}
 
 /// The stable id for the status band's active report PDF export indicator.
 const REPORT_EXPORT_STATUS_ID: &str = "report-pdf-export";
@@ -429,17 +500,17 @@ impl MeridianApp {
         }
     }
 
-    /// The count the status band's trailing entry opens with this frame, such
-    /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
-    /// painted rather than kept.
+    /// The count the status band leads with this frame, such as
+    /// `8,831 of 16,640 rows`: a test hook, since the band's text is painted
+    /// rather than kept.
     #[doc(hidden)]
     #[must_use]
     pub fn status_count_words(&self) -> Option<String> {
         self.status_count(self.graph_on_canvas())
     }
 
-    /// The count clause the status band's right end carries beside `idle` or
-    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    /// The count the status band leads with, such as `"19,028 rows"` or
+    /// `"5 nodes · 3 steps"`.
     ///
     /// Chosen from what the canvas holds so a grid view of one table does not
     /// inherit a stale row count from a chart composed over another table.
@@ -501,9 +572,97 @@ impl MeridianApp {
         }
     }
 
-    /// The status band: a fixed bottom band naming where the window is at the
-    /// left, optional key grammar or teaching message in the centre, and
-    /// counts plus whether the engine is idle or working at the right.
+    /// Whether this frame draws the rails round the canvas, the console among them. The front
+    /// door, the model pane and a Protocol with no sources each draw the canvas alone, in the
+    /// order the frame asks after them.
+    pub(super) fn draws_the_rails(&self) -> bool {
+        !self.front_door_is_live()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && self.empty_protocol.is_none()
+    }
+
+    /// The status band's run status: how the Protocol's last run went, and the control that
+    /// opens the console on the run log. Over a document with no Protocol to run it reads
+    /// "Console" and opens the console on the tab it last showed. `None` where the window
+    /// draws no console ([`Self::draws_the_rails`]), or where the command the click runs
+    /// cannot act now, since a control the band shows must act.
+    fn run_status_entry(&self) -> Option<StatusEntry> {
+        if !self.draws_the_rails() {
+            return None;
+        }
+        let can = |longname: &str| {
+            matches!(
+                self.availability_of(longname),
+                Some(brightfield_keys::Availability::Available)
+            )
+        };
+        let (text, verb, hover, mark) = if self.run_progress().is_some() {
+            (
+                RUN_STATUS_RUNNING.to_string(),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                None,
+            )
+        } else if let Some(last) = self.last_run() {
+            (
+                run_status_words(&last),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                run_status_mark(last.state),
+            )
+        } else if self.holds_protocol_to_run() {
+            (
+                super::NOT_RUN_YET.to_string(),
+                OPEN_RUN_LOG,
+                super::ACTIVITY_CONTROL_NAME,
+                None,
+            )
+        } else {
+            let hover = if self.collapsed.contains(&arrangement::LEDGER_RAIL) {
+                OPEN_CONSOLE_CONTROL_NAME
+            } else {
+                CLOSE_CONSOLE_CONTROL_NAME
+            };
+            (
+                RUN_STATUS_CONSOLE.to_string(),
+                super::TOGGLE_CONSOLE,
+                hover,
+                None,
+            )
+        };
+        can(verb).then(|| StatusEntry {
+            id: RUN_STATUS_ID,
+            side: StatusSide::Trailing,
+            text,
+            tone: Tone::Neutral,
+            hide: HideAffordance::Control(StatusControl {
+                verb: Verb::new(verb),
+                hover,
+                mark,
+            }),
+        })
+    }
+
+    /// Whether `?` would open the Keys sheet on this frame: the key is bound, no overlay is
+    /// open, and no owner listed here takes the typing. An egui text field takes it, and so do three
+    /// owners that are not egui fields and that the frame hands the keys to before
+    /// `overlay_open_keys` reads them: an operation's field in place on a header, the
+    /// shelf's column list, and the mark's open menus. A folder panel standing over the
+    /// window has the frame's keys cleared.
+    pub(super) fn question_mark_opens_the_keys_sheet(&self, ctx: &egui::Context) -> bool {
+        self.overlay_keys.help.is_some()
+            && self.overlay.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
+            && self.mark_menu_drawn.is_empty()
+            && !self.folder_panel_active()
+    }
+
+    /// The status band, the window's foot: at the left the count, then where
+    /// the window is and what it holds; an optional key grammar or teaching
+    /// message in the centre; at the right the run's status, then where the
+    /// keys are listed.
     ///
     /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
     /// [`chrome::status_band`]. Dismissal verbs the band's entries declare are
@@ -574,15 +733,19 @@ impl MeridianApp {
                 );
             }
         }
+        // The count leads the band. While the engine works it says so after the count, and at
+        // rest it says the count alone: an engine at rest is not a thing to be told.
         let count = self.status_count(graph_on_canvas);
-        if let Some(mut indicator) =
+        let working = |count: Option<String>| match count {
+            Some(c) => format!("{c} \u{b7} working"),
+            None => "working".to_string(),
+        };
+        let count_entry = if let Some(mut indicator) =
             ActivityIndicator::compose(chart_subjects.iter().chain(protocol_subjects.iter()))
         {
-            indicator.text = match count {
-                Some(c) => format!("{c} \u{b7} working"),
-                None => "working".to_string(),
-            };
-            entries.push(indicator);
+            indicator.text = working(count);
+            indicator.side = StatusSide::Leading;
+            Some(indicator)
         } else {
             if !graph_on_canvas {
                 // While a selection is held and no activity is in flight, keep
@@ -600,24 +763,18 @@ impl MeridianApp {
                 }
             }
             let text = if self.report_export_in_progress() {
-                match count {
-                    Some(c) => format!("{c} \u{b7} working"),
-                    None => "working".to_string(),
-                }
+                Some(working(count))
             } else {
-                match count {
-                    Some(c) => format!("{c} \u{b7} idle"),
-                    None => "idle".to_string(),
-                }
+                count
             };
-            entries.push(StatusEntry {
-                id: IDLE_STATUS_ID,
-                side: StatusSide::Trailing,
+            text.map(|text| StatusEntry {
+                id: COUNT_STATUS_ID,
+                side: StatusSide::Leading,
                 text,
                 tone: Tone::Neutral,
                 hide: HideAffordance::WithRail,
-            });
-        }
+            })
+        };
         if self.report_export_in_progress() {
             entries.insert(
                 0,
@@ -689,6 +846,24 @@ impl MeridianApp {
                     hide: HideAffordance::WithRail,
                 },
             );
+        }
+        if let Some(count) = count_entry {
+            entries.insert(0, count);
+        }
+        // The right end: the run's status, then where the keys are listed, against the
+        // window's edge.
+        if let Some(run) = self.run_status_entry() {
+            entries.push(run);
+        }
+        // The band names the key where `question_mark_opens_the_keys_sheet` says it acts.
+        if self.question_mark_opens_the_keys_sheet(ui.ctx()) {
+            entries.push(StatusEntry {
+                id: KEYS_HINT_STATUS_ID,
+                side: StatusSide::Trailing,
+                text: KEYS_HINT.to_string(),
+                tone: Tone::Neutral,
+                hide: HideAffordance::WithRail,
+            });
         }
 
         let now = self.now();

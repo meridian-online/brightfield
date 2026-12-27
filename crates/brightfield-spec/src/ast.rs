@@ -318,6 +318,37 @@ pub struct Interactor {
     pub options: IndexMap<String, ValueOrParamRef<SpecValue>>,
 }
 
+impl Interactor {
+    /// This interactor as it reads a plot whose x and y have changed places:
+    /// its kind on the other axis, and each `x` or `y` it names under
+    /// `channels:` the other. `None` where neither has an axis to change.
+    #[must_use]
+    pub fn turned(&self) -> Option<Self> {
+        let mut turned = self.clone();
+        if let Some(kind) = self.kind.on_the_other_axis() {
+            turned.kind = kind;
+            turned.status = kind.status();
+        }
+        let turn = |name: &mut SpecValue| {
+            if let SpecValue::String(name) = name {
+                match name.as_str() {
+                    "x" => *name = "y".to_string(),
+                    "y" => *name = "x".to_string(),
+                    _ => {}
+                }
+            }
+        };
+        match turned.options.get_mut("channels") {
+            Some(ValueOrParamRef::Value(SpecValue::Array(names))) => {
+                names.iter_mut().for_each(turn);
+            }
+            Some(ValueOrParamRef::Value(name)) => turn(name),
+            _ => {}
+        }
+        (turned != *self).then_some(turned)
+    }
+}
+
 /// An input widget node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {

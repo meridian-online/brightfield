@@ -260,7 +260,9 @@ pub enum ChartEdit {
     },
     /// Give each interactor of the focused plot that reads one axis the same
     /// kind on the other: `select: toggleX` becomes `toggleY`, and `intervalY`
-    /// becomes `intervalX`. Count-stable, and targets no mark. The edit that
+    /// becomes `intervalX`. One that names its channels, as a `toggle` or a
+    /// `region` does, has each `x` and `y` among them changed for the other.
+    /// Count-stable, and targets no mark. The edit that
     /// goes with a plot whose x and y change places, so a click or a sweep
     /// still picks out the column it did. An interactor on neither axis alone,
     /// such as `highlight`, stays as it is, and the same edit twice leaves the
@@ -661,9 +663,8 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
         ChartEdit::TurnSelections { .. } => {
             for item in &mut p.items {
                 if let Component::Interactor(i) = item {
-                    if let Some(turned) = i.kind.on_the_other_axis() {
-                        i.kind = turned;
-                        i.status = turned.status();
+                    if let Some(turned) = i.turned() {
+                        *i = turned;
                     }
                 }
             }

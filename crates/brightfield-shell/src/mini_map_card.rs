@@ -212,13 +212,8 @@ impl Palette {
     fn of(mode: Mode) -> Self {
         let dark = mode.is_dark();
         let sem = semantic(dark);
-        let ink = if dark {
-            meridian_design::chrome::INK_DARK
-        } else {
-            meridian_design::chrome::INK_LIGHT
-        };
         Self {
-            ground: ink.page,
+            ground: sem.surfaces.raised,
             preview_surface: sem.surfaces.raised,
             primary: sem.text.primary,
             secondary: sem.text.secondary,

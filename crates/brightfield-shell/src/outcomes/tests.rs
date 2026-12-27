@@ -190,27 +190,27 @@ fn each_outcome_of_bars_that_are_clicked_holds() {
     each_outcome_holds(CLICKED);
 }
 
-/// A click on a bar selects its category whichever way the bars lie.
+/// A click on a bar selects its category whichever way the bars lie, whether
+/// the file names the axis in the selection's kind or under `channels:`.
 #[test]
 fn bars_turned_on_their_side_are_still_selected_by_category() {
-    use brightfield_spec::analysis::BrushKind;
-    let mut chart = Chart::open(CLICKED);
-    let reads = |chart: &Chart| {
+    let reads = |chart: &Chart| -> Vec<String> {
         let hero = &chart.doc.composed.plots[0];
-        let gesture = hero.gesture.as_ref().expect("a click selects");
-        match gesture.kind {
-            BrushKind::PointX => gesture.x_field.as_ref(),
-            BrushKind::PointY => gesture.y_field.as_ref(),
-            other => panic!("{other:?} is not a click"),
-        }
-        .map(|field| field.clause(crate::sql_ident::quote))
+        let pick = hero.gestures.iter().find_map(|g| g.pick.as_ref());
+        let pick = pick.expect("a click selects");
+        pick.source
+            .fields
+            .iter()
+            .map(|field| field.column.clone())
+            .collect()
     };
-    let before = reads(&chart);
-    assert!(before.is_some());
-    assert!(chart.keep(&chart.named("turn")));
-    let hero = &chart.doc.composed.plots[0];
-    assert_eq!(hero.gesture.as_ref().unwrap().kind, BrushKind::PointY);
-    assert_eq!(reads(&chart), before);
+    let named = CLICKED.replace("toggleX", "toggle\n    channels: [x]");
+    for marks in [CLICKED, &named] {
+        let mut chart = Chart::open(marks);
+        assert_eq!(reads(&chart), ["region"], "{marks}");
+        assert!(chart.keep(&chart.named("turn")));
+        assert_eq!(reads(&chart), ["region"], "{}", chart.saved());
+    }
 }
 
 #[test]

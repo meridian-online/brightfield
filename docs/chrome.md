@@ -16,17 +16,19 @@ The chrome's job is context. When the analyst looks away from the content for a 
 
 Two further aims shape it:
 
-- **The keyboard is learnable from the screen.** Hugh's reason: the best grid explorer he has used took a long time to learn, because its keys are not shown. Brightfield shows every key where its command is.
+- **The keyboard is learnable from the screen.** Hugh's reason: the best grid explorer he has used took a long time to learn, because its keys are not shown. Brightfield shows a command's key in each place an analyst goes to look for one: its menu item, its palette row, a hover on its control, the Keys sheet that `?` opens and the ribbon's row. A control on the resting screen draws its name alone, and the status band says where the keys are listed.
 - **The window responds to what the analyst does.** The measure Hugh set is how far the window recognises and responds to the analyst's choices and actions. The status band naming a command's key after a mouse use is the plainest case.
 
 ## Goals
 
 1. **Context at a glance.** The frame always shows which node of the Protocol is in focus and what is being done to it, what is running or when the Protocol last ran, and what can be done next.
 2. **Commands are discoverable.** Every command lives in a visible taxonomy. A command the selection cannot take shows greyed, with a sentence naming what it needs.
-3. **The keys are learnable from the screen.** Every visible command shows its key, holding ⌥ puts a key tip on every ribbon tab and command, and a command used with the mouse has its key named in the status band.
+3. **The keys are learnable from the screen.** A command's key is shown in its menu item, its palette row, the hover on its control, the Keys sheet (`?`) and the ribbon's row, and beside the window's one filled button. A control at rest draws its name alone, and the status band says `Press ? for keys`. Holding ⌥ puts a key tip on every ribbon tab and command, and a command used with the mouse has its key named in the status band.
 4. **Focus is the resting state, and composition comes on request.** One activity fills the canvas. A second pane, and several open places, are there when asked for.
 5. **Consistency.** Each part of the chrome is in the same place in every activity, so what is learned once keeps working.
-6. **Both kinds of analyst are met.** One arriving from spreadsheets and business-intelligence tools finds a ribbon. One arriving from a code editor can collapse it to a one-row header and work from keys and the palette.
+6. **Both kinds of analyst are met.** One arriving from spreadsheets and business-intelligence tools finds a ribbon, which drops from a stage's name and can be left open. One arriving from a code editor leaves it collapsed to a one-row header and works from keys and the palette.
+7. **The content is brighter than the frame.** The window is two tones: the frame, and the sheets the content stands on. The step between the two separates the regions, so no line is drawn between them.
+8. **The next move is plain.** At most one button on a screen is filled, and it is the next move.
 
 ## What would make it a failure
 
@@ -37,33 +39,50 @@ These hold even when everything works, and a change that breaks one is wrong wha
 - **Chrome that comes and goes unpredictably.** Anything hidden comes back by one reliable key or click, in the same place each time.
 - **Rows of tabs that look alike.** The ribbon's tabs, the activity switcher and the open places must not be mistaken for one another. They are three different components: line tabs in the title band, a segmented control in the pane header, and vertical tabs above the spine.
 - **A greyed command that does not say why.** Greyed means a missing input and never a missing feature.
+- **A frame louder than the content.** A key drawn on every control at rest, a line between two regions or a second filled button each put the chrome ahead of the data it frames.
 
 ## What holds it together
 
 - **Four kinds of region:** bands, rails, one canvas and overlays. A band has a fixed height and full width and is never resized. A rail has a default and a minimum extent, resizes, and collapses. The canvas takes what remains. An overlay floats over the canvas. `brightfield_workbench::arrangement` declares each region once, and the draw path and the arithmetic that sizes the window both read that declaration.
+- **Two tones, and no line between regions.** The bands and the ground between regions are the frame tone, and content stands on that ground as sheets a gap apart ("The frame and its sheets", below).
 - **One command list.** The menu bar, the ribbon, the palette and the keymap all read the key registry (`crates/brightfield-keys`), so the four cannot disagree. A command declares what it needs, and each place greys it with the same sentence. The README's "Commands, menus and keys" says how.
 - **Every key is a registry default.** No key is bound outside the registry, so a keymap file can change any of them. The keymap file itself is separate work.
-- **The look comes from `meridian-online/design`:** its tokens, square chrome, its icon set, line tabs, keycaps, and hard shadows on overlays only. Brightfield draws no stand-in for a component the design system does not have yet, since a stand-in tends to stay. The shell builds no floating layer of its own, and Brightfield's own chrome drawing stays in `crates/brightfield-workbench/src/chrome.rs`.
+- **The look comes from `meridian-online/design`:** its tokens, the frame and sheet tones, its icon set, line tabs, keycaps, the loading cue, and hard shadows on overlays only. Brightfield draws no stand-in for a component the design system does not have yet, since a stand-in tends to stay. The shell builds no floating layer of its own, and Brightfield's own chrome drawing stays in `crates/brightfield-workbench/src/chrome.rs`.
+- **The title band's progress readout and the Downloaded assets sheet's waits are drawn with the design system's loading cue** (`meridian_egui::loading`), in place of a stock spinner. Other waits do not draw it yet: a preview being read, charts loading and a join's diagnostic rows say so in words alone, and the sheet shown while sources are added and the remote storage browser's listing draw a stock spinner beside their words. Each cue is named for what is waited for, and it is drawn still while the system's reduced-motion setting is on (`appearance::reduce_motion`).
+- **The window is never smaller than 960 by 640 points** (`brightfield_workbench::MIN_WINDOW_SIZE`). The window takes no smaller drag, and a saved size, or one a document asks for, is raised to it before the window is made (`at_least_min_window_size`). At that size the title band still draws the mark, the name, every stage tab, Share and Run with none on another, the regions tile the window, the grid shows four columns and the status band's run status and keys hint stand apart; `tests/minimum_size.rs` draws a dropped file and a saved Protocol there.
 - **The Protocol is the document,** and its graph is the spine for every view: sources lead to views, then grids and charts, then dashboards, then Panels.
 - **macOS is the validated platform.** Linux and Windows have no global menu bar, so the same menus open in the window there, from the mark in the title band.
 
 ## The regions as they stand
 
 ```
-┌ ● ● ●  ≡ brewtrend   Connect · Shape · Model · Publish │ Grid · ranking    ◐ ran 23 Oct · 29 days ago    ▶ Run ⌘↩ ┐  title band
-│ [command key] [command key] [command key] │ [command key] [command key]                                    │  command row
-├ open places ───────┬ rank › ranking   [Grid ⌥⌘G] Chart ⌥⌘C        table · 19,028 rows ┬ Columns · Inspector ───┤
-│ ranking · Grid     │                                                                 │ installs_30d   0..41k  │
-│ measures · Chart   │            one activity, full attention                         │ rating         1..5    │
-├ spine ─────────────┤                                                                 │                        │
-│ ● fetch ×6   2.3s  │                                                                 │                        │
-│ ● load      1.4s   │                                                                 │                        │
-│ ▪ ranking 19,028   │                                                                 │                        │
-├────────────────────┴ Run log · Problems · Versions · Editor ─ rank · ok · 1.2s ──────┴──────────── ⌘J ────────┤  console
-└ ranking · Grid · column installs_30d    Split · next time, press ⌘\          19,028 rows · idle ───────────────┘  status band
+  ● ● ●  ≡  brewtrend   Connect · Shape · Model · Publish │ Grid · ranking                            Share   ▶ Run     title band
+ ┌ open places ───────┐ ┌ rank › ranking   [Grid] Chart        table · 19,028 rows ┐ ┌ Columns · Inspector ───┐
+ │ ranking · Grid     │ │                                                          │ │ installs_30d   0..41k  │
+ │ measures · Chart   │ │            one activity, full attention                  │ │ rating         1..5    │
+ ├ spine ─────────────┤ │                                                          │ │                        │
+ │ ● fetch ×6         │ │                                                          │ │                        │
+ │ ● load             │ │                                                          │ │                        │
+ │ ▪ ranking 19,028   │ │                                                          │ │                        │
+ └────────────────────┘ └──────────────────────────────────────────────────────────┘ └────────────────────────┘
+  19,028 rows   ranking · Grid · column installs_30d    Split · next time, press ⌘\      Ran 23 Oct, 1.9 s   Press ? for keys     status band
 ```
 
+The drawing is the window at rest: the ribbon collapsed to its tabs and the console put away. The ribbon's command row, when it is open, is a band under the title band, and the console, when it is open, is a sheet the window's width between the rails and the status band.
+
 The shipped arrangement declares seven regions: the title band, the ribbon band, the status band, the console (the ledger rail), the navigator rail, the inspector rail and the canvas. The front door draws the title band alone of the bands: no ribbon and no status band.
+
+### The frame and its sheets
+
+- **The frame is one tone and the content another.** The title band, the status band and the ground between regions are the frame tone (`surfaces.frame`), the darker of the two in light and in dark. Content stands on it as sheets of the raised tone (`surfaces.raised`) with 3-point corners (`radius::PANEL`), 6 points apart (`chrome::region_gap`). The window's clear colour, and a headless capture's, is the frame tone.
+- **No line is drawn between two regions at rest, and a sheet has no outline.** The step in tone does the separating. The one exception is the ribbon's command row when the ribbon is left open: it fills its band with the raised tone and draws a rule along the band's foot, so the row reads as part of its tabs. Rules stay inside a sheet: the divider under a pane header or a rail's strip, and a row's hairline. A rail's resize edge still shows a line under the pointer and while it is dragged, which is feedback on an action and no division at rest.
+- **A gap is inside a region's own rectangle.** Each rail and the canvas fill their rectangle with the frame tone and inset their sheet by half the gap (3 points) on a side shared with a neighbour, and by the whole gap on a side that is the window's own edge (`chrome::sheet_margin`). So two neighbouring sheets stand 6 points apart, a sheet stands 6 points in from the window's edge, and the declared regions still tile the window (`the_declared_regions_account_for_the_whole_window` in `tests/region_gate.rs`). The two sheets of the canvas's split stand the whole gap apart.
+- **A rail's extents count its gaps,** so its sheet keeps the width its rows were laid out for. A side rail is 9 points wider than its sheet and the console 6 points taller than its own (`chrome::side_rail_gaps`, `chrome::bottom_rail_gaps`).
+- **The bands keep their height,** 32 points each, and the title band's and the status band's rows of chrome are drawn straight on the frame.
+- **The thin spine and a collapsed side rail's stub stand straight on the frame.** Neither holds content, so neither is a sheet. The spine's list and graph widths, the open places, the right rail's tabs and the console stand on a sheet.
+- **A control on the frame takes the frame's own fills,** since a change of ink alone is faint on the darker tone. The mark and the document's name take the hover fill and, while pressed, the pressed fill (`surfaces.frame_hover`, `surfaces.frame_active`). Share and Run are the design system's buttons drawn for the frame (`Button::on_frame`). The status band's run status and the two marks the thin spine paints itself, a quarantine diamond and a pending cell, take the hover fill alone. An ordinary step mark on the thin spine keeps the design system's hover fill for a row on a sheet, which is faint on the frame.
+- **The front door stands on sheets too.** Its navigator rail opens at a width of its own (`DOOR_NAVIGATOR_WIDTH`), and its column keeps a narrower padding at its sides (`DOOR_SIDE_PADDING`), so the row of six Datasets cards stands on one row of the default window (`the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen`). The door's rail is a panel of its own, so a width dragged over a document is not narrowed by a visit to the door.
+- `tests/two_tones.rs` reads part of this off the pixels of one captured window, a dropped data file at rest with the ribbon collapsed and the console put away, in light and in dark: the first row of pixels of the title band and of the status band in the frame tone, the gaps round the canvas's and the right rail's sheets in the frame tone with the frame showing at their corners, and no pixel in a separator's ink along an edge two regions share. It does not read the hover and pressed fills, the front door, the split, the console's sheet or the open ribbon.
 
 ### The menu bar
 
@@ -71,17 +90,30 @@ Eight menus built from the command list: Brightfield, File, Edit, View, Protocol
 
 ### The title band
 
-One band that is also the window's top edge on macOS, where the system's title bar is hidden and the band moves the window when dragged and zooms it on a double click. From left to right it holds:
+One band that is also the window's top edge on macOS, where the system's title bar is hidden and the band moves the window when dragged and zooms it on a double click. It is quiet: its controls are drawn straight on the frame, with no key at rest. From left to right it holds:
 
 1. **The window's controls,** on macOS.
 2. **The mark,** which leads home to the front door, or opens the menus where there is no menu bar.
-3. **The document's name.** The file a chart was composed from is a hover on it.
+3. **The document's name,** in the titles' weight at 14 points. Over a Protocol kept in a folder it is a quiet button: a press on it, or F2, opens the Name and Location fields in the band, left of Share, on a ground of the raised tone. Enter in a field enters it, and Esc or a press elsewhere closes both unchanged. Another document arriving closes them too. Its hover says `Rename or move` with the key, and names the file a chart was composed from.
 4. **The ribbon's stage tabs, then the contextual tab** (`docs/ribbon.md`).
-5. **The activity area.** During a run it says the step running, how many steps are done of how many, and draws a progress bar, read from arc's live stream. Otherwise it says when the Protocol last ran and how long ago, with a fresh, stale or failed mark, or "Not run yet". A click opens the Run log.
-6. **Where the Protocol is kept,** as Name and Location fields, with rename on F2.
-7. **Share** (`docs/share.md`), **then Run with its key ⌘↩** at the band's right end. Run is drawn on every Protocol window so that it is always in the same place, and greyed with its sentence where it cannot act: "The Protocol is running. Wait for the run to finish." during a run.
+5. **Share** (`docs/share.md`), **then Run,** at the band's right end. Each is quiet on the frame and draws no key at rest; its hover names the command and its key. Run is drawn on every Protocol window so that it is always in the same place, and greyed with its sentence where it cannot act. Run is drawn solid, with its key ⌘↩ beside it, only while it is the window's filled button ("Which button is filled", below).
 
-On a narrow window Run and the name field keep their room. The Location field and the activity area give way first, and the last tabs are cut before the name field goes.
+**Progress stands where Run stands.** While the Protocol's run, or a download that run waits on, is under way, a progress readout is drawn in Run's place and Run is not drawn until it ends. For a run the readout is the loading cue, the step's name when arc's live stream gives one (it gives none today), and how many steps are done of how many, as `3 of 7`. For a download it is the cue, the pack's label, how much has arrived and a Cancel (`docs/downloaded-assets.md`). A click on a run's readout opens the Run log, and on a download's the Downloaded assets sheet. A refused Run key's sentence, "The Protocol is running. Wait for the run to finish.", is shown under the readout. A download that holds no run back, one started from the Downloaded assets sheet with no run waiting on it, leaves Run drawn, and its readout stands left of Run. A Protocol's run has no Cancel: arc offers none, so Cancel is a download's alone. When the run ends Run returns, and the status band's run status says how it went. At rest the band says nothing of the last run.
+
+On a narrow window the name, Share and Run keep their room (`on_a_narrow_window_the_name_share_and_run_stay_and_the_tabs_are_cut`). The contextual tab gives up its node's name first, which the pane header says too, and only then are the last tabs cut (`the_contextual_tab_gives_up_its_nodes_name_before_a_tab_is_cut`). The progress readout is drawn whole only where the tabs are whole beside it. Short of that it gives way in steps, to the cue with the count or share, then to the cue alone, and it is not drawn where even the cue has no room, so it never covers the name or Share. While the Name and Location fields are open the Name field keeps its room and the Location field gives way first.
+
+### Which button is filled
+
+At most one button on a screen is filled, and it is the next move. `window/filled.rs` holds the rule as a pure function over what the window holds (`filled` over `Screen`), the first of these lines that applies:
+
+1. A filter not yet kept fills the button that keeps it as a step.
+2. A step or change the analyst has made and not saved fills Save. The step made by opening a file does not count, so a file just opened fills nothing.
+3. A saved step that has not run, or has changed since it ran, fills Run.
+4. Otherwise no button is filled.
+
+A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws.
+
+Run is the one of the three the window draws filled today. The status band's `Keep as filter` and Save are not yet drawn as filled buttons, and the rule is built with all four lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill while the title band's Run is filled, so the screen shows one.
 
 ### The ribbon's command row
 
@@ -91,7 +123,7 @@ A band of its own under the title band, for the selected tab, the only band that
 
 - **The spine stays on screen.** It has three widths, which ⇧⌘B (`cycle-spine-width`) cycles:
   - **Thin:** a column of state marks, one per step, with the focused step marked. It is the rail's collapsed extent, so a hidden spine still shows every step's state regardless of stage or plumbing-drawer fold state. A click on a mark focuses its step and routes tabular steps directly to their table's Grid when the Protocol offers views. Each uncommitted exploratory move (an unrecorded grid-footer filter or sort, a kept summary or SQL step, or an uncommitted chart tweak) renders as a dashed pending draft mark beneath its parent table (with matching unsaved draft rows in List width and a compact pending strip in Graph width) until Save (`⌘S`) records it as a solid step, clearing removes it, or `Step back` (`⌥⌘Z`) peels off the latest move without touching the saved Protocol. A fresh (`ok`) failed-rows quarantine step (`<table>__failed` with rows) renders as a warning-ink outlined diamond mark with a centre dot (distinct in shape from a failed step's solid filled diamond); if that step becomes stale, failed, running, or unrun, its real state mark stays visible instead. Raw single-file drops (`Boot::data_file`, `Boot::of_one_source` with no saved chart and no recorded steps) and multi-panel Protocol tile galleries start in Thin width.
-  - **List:** uniform left stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, plus any custom stages) over merged 1:1 `(Step, Asset)` rows, optional group headers, and collapsible outcome-first plumbing drawers, with no redundant `grid` sub-row beneath a table and no bespoke model-first join curves or unjoined heading (`docs/protocol-grouping-and-filtering.md`). Defaults to 248 pt wide (minimum 160 pt). Authored and saved Protocols (saved charts, agent-authored dashboards and charts, single-panel Protocols, and multi-step Protocols) open in List width. Each row carries the five-glyph state mark (not run, running, ok, failed, stale), what it produced (a row count for a table, a table count for a multi-output step), and trailing amber badges for warnings or quarantine rows; step duration and timing appear in row hover, the Step pane header, and the Run log. The Spine header carries `Compact` and `Expand all` controls alongside the `graph` chip, plus a compact `Filter` toggle chip when the canvas holds a Protocol's Grid, Chart, or Step view (absent in the Model view and in a Grid opened from the Model view). Folding shares one `FoldState` across Spine, Graph, and Model view (`SpineOverride`). Clicking a step row picks that step (`Pick::Step`), unfolds the Inspector's Step section, and opens `StepPane` on the canvas (`CanvasHolds::Step`): SQL steps open in the vertical split editor with live DuckDB preview (or read-only with no preview when the Protocol is untrusted), `op:` steps show their parameter values, `check:` steps show pass/fail status, and `measure:` steps show deltas. Over a Protocol of several files it opens over the waiting model pane (`docs/open-places.md`). Clicking a table row opens its Grid directly when the Protocol offers views (and selects it on the graph otherwise). A click on a row of the Steps sheet puts the sheet's cursor on that row and picks the step.
+  - **List:** uniform left stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, plus any custom stages) over merged 1:1 `(Step, Asset)` rows, optional group headers, and collapsible outcome-first plumbing drawers, with no redundant `grid` sub-row beneath a table and no bespoke model-first join curves or unjoined heading (`docs/protocol-grouping-and-filtering.md`). Its sheet is 248 pt wide by default and 160 pt at its narrowest (the rail, with the 9 pt of gaps round its sheet, 257 pt and 169 pt). Authored and saved Protocols (saved charts, agent-authored dashboards and charts, single-panel Protocols, and multi-step Protocols) open in List width. Each row carries the five-glyph state mark (not run, running, ok, failed, stale), what it produced (a row count for a table, a table count for a multi-output step), and trailing amber badges for warnings or quarantine rows; step duration and timing appear in row hover, the Step pane header, and the Run log. The Spine header carries `Compact` and `Expand all` controls alongside the `graph` chip, plus a compact `Filter` toggle chip when the canvas holds a Protocol's Grid, Chart, or Step view (absent in the Model view and in a Grid opened from the Model view). Folding shares one `FoldState` across Spine, Graph, and Model view (`SpineOverride`). Clicking a step row picks that step (`Pick::Step`), unfolds the Inspector's Step section, and opens `StepPane` on the canvas (`CanvasHolds::Step`): SQL steps open in the vertical split editor with live DuckDB preview (or read-only with no preview when the Protocol is untrusted), `op:` steps show their parameter values, `check:` steps show pass/fail status, and `measure:` steps show deltas. Over a Protocol of several files it opens over the waiting model pane (`docs/open-places.md`). Clicking a table row opens its Grid directly when the Protocol offers views (and selects it on the graph otherwise). A click on a row of the Steps sheet puts the sheet's cursor on that row and picks the step.
   - **Graph:** the asset graph drawn in the rail, at a wider default, with a compact pending draft strip beneath the DAG while an unrecorded grid-footer filter or sort is active. Clicking a table opens its Grid directly when the Protocol offers views.
 - **Picking a node or step in the spine makes it the focus,** and the activity switcher then acts on it; when the Protocol offers table views (including panel-tile Protocols such as the bundled gallery starts), clicking a table node (in Thin, List, or Graph width) or double-clicking a table node on the full-canvas workflow graph opens its standalone Grid directly, clicking a step row in List width opens `StepPane`, pressing `s` (`pick-step`) in the `Protocol` context picks the selected asset's producing step (or earliest reading step for an external input) to highlight its part nodes and edges on the Graph and unfold the Step section, and clicking the SPINE `graph` chip toggles between the workflow graph and the view it left (including an open panel, panel gallery, or `StepPane`). On a panel-tile Protocol, leaving an open panel for a standalone Grid preserves any unsaved edits quietly without blocking, puts the right rail on its Columns tab, which describes that grid's table as it does any grid's (`docs/column-explorer.md`; clicking a grid column header selects that column, untiled columns included, for the Inspector tab's Column section), and `View -> Chart` (`⌥⌘C`) or `Esc` releases the held table and returns to the panel.
 - **New chart has a chip in the spine.** While New chart can act on the table or view in focus, a `+ new chart` chip on its own row under the SPINE caption starts a chart over it (`docs/charts-and-dashboards.md`).
@@ -104,37 +136,53 @@ A band of its own under the title band, for the selected tab, the only band that
 
 - **One pane by default.**
 - **The pane header names the node and the step that made it,** as `rank › ranking`. A dashboard has no step, so its crumbs are the table it reads and then itself. On a narrow header the general crumbs give way before the last one.
-- **The activity switcher follows the crumbs,** each activity with its key: Grid (⌥⌘G), Chart (⌥⌘C) and Model (⌥⌘M, `relate`). It is a segmented control, and an activity the node cannot take is greyed with the sentence its command declares. When a table in Grid view has a companion failed-rows quarantine table with rows, a clickable `<N> failed rows` warning pill sits beside the switcher and switches directly to that table (where a `← Back to <table>` link returns to the parent table). While at least one uncommitted exploratory move (a pending filter, sort, kept summary/step, or chart tweak) sits on the exploration stack, a visible `Step back` button with its keycap (`⌥⌘Z`, `step-back`, also in the Edit menu, palette, and Grid/Chart contextual ribbon tabs) sits beside the switcher and peels off the latest exploratory move without modifying the saved Protocol. Whenever New chart can act on the table or view in focus and the suggestion four-square is not on the canvas, a `+ New chart` button with its keycap (`⌥⌘N`) stands beside the switcher, before any `Step back`, in the room the header leaves it: only `Step back`'s width is held back from the title, so on a narrow header New chart drops its keycap and then itself, after the title, `Step back` and the grid's column note (`docs/charts-and-dashboards.md`). This in-memory `Step back` is distinct from `step-back-to-version` inside the console's Versions panel, which restores an earlier saved chart version as an unsaved edit.
+- **The activity switcher follows the crumbs:** Grid, Chart and Model (`relate`). It is a segmented control whose options draw their names alone. A hover on an option names it and its key (⌥⌘G, ⌥⌘C, ⌥⌘M), and an activity the node cannot take is greyed with the sentence its command declares.
   - **Grid and Chart are the activities of a table or view.** Grid shows its rows, and Chart shows or starts a chart that reads it (`docs/charts-and-dashboards.md`). On a chart, Grid shows the rows it reads.
   - **The model step's activity is the model view.**
   - **Dashboards and Panels are nodes, not activities.** They sit later in the graph and open from the spine as places of their own.
   - **The switcher belongs to the node.** Switching keeps the node, the selected column and the grid's cursor, so going from a chart to the grid to find a field and back loses neither.
+- **A `<N> failed rows` pill** sits beside the switcher when a table in Grid view has a companion failed-rows quarantine table with rows. It is a clickable warning pill that switches directly to that table, where a `← Back to <table>` link returns to the parent table.
+- **`Step back`** sits beside the switcher while at least one uncommitted exploratory move (a pending filter, sort, kept summary/step, or chart tweak) is on the exploration stack. It draws its name alone, and its hover says the move it peels off and its key (⌥⌘Z, `step-back`, also in the Edit menu, the palette and the Grid and Chart contextual ribbon tabs). It peels off the latest exploratory move without modifying the saved Protocol. This in-memory `Step back` is distinct from `step-back-to-version` inside the console's Versions panel, which restores an earlier saved chart version as an unsaved edit.
+- **`+ New chart`** stands beside the switcher, before any `Step back`, whenever New chart can act on the table or view in focus and the suggestion four-square is not on the canvas. It draws its name alone, and its hover names the table the chart would read and its key (⌥⌘N). It takes the room the header leaves it: only `Step back`'s width is held back from the title, and where the title, `Step back` and the grid's column note leave New chart no room it is not drawn. Its key, the spine's chip, the menu and the palette still reach it (`docs/charts-and-dashboards.md`).
+- **The header's controls draw no key at rest.** A key is shown in the menus, the palette, the hover on a control, the ribbon's row when it is dropped or open, and the Keys sheet, and beside the window's filled button. The reason is in "The window's two tones and its quiet frame" under the rulings: a key on every control made the frame louder than the content, and an analyst looks for a key in those places.
 - **The header's right end** carries the node's kind and size, such as `table · 19,028 rows`, and is dropped before it would crowd the switcher.
 - **The split, ⌘\ (`split-canvas`),** puts a chart and the rows it reads side by side, each pane with its own header and switcher. A press in a pane gives it focus, the activity keys act on the pane with focus, and ⌘\ again closes the pane without focus. Where it would change nothing, Split is greyed and says what it needs.
 - The panel tiles draw no pane header. The Workflow Graph draws no standard pane header, and instead mounts a bounded quick-chip filter header inside the top band of the Graph canvas (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` / `Show all` / `Clear` lineage strip) whenever the Graph itself is visible (hidden while the Steps sheet or an empty-Protocol placeholder is shown). `/` focuses search when the header is visible, `Escape` unwinds search focus then active filters then the Steps sheet before yielding to outer window handlers, and ultra-narrow viewports suppress clipped inputs or chips rather than registering off-screen hit rects (`docs/protocol-grouping-and-filtering.md`).
 
 ### The right rail
 
-The right rail has two tabs, defaulting to 348 pt wide (minimum 220 pt). `Columns (N)` is the column explorer, one row and an optional card for each column of the table the grid shows (`docs/column-explorer.md`); `Inspector` is the stacked sections that describe the selection (`docs/inspector.md`). The rail is on Columns over a grid, alone or in the split, and on Inspector over anything else and while an operation asks. Raw single-file drops open onto a calm two-surface layout: the compact Data Grid beside the open right rail, with the ribbon collapsed, the spine thin, and the console collapsed (while keeping the generated auto-chart live for Chart `⌥⌘C` and Split `⌘\`). Authored and saved Protocols open onto their authored dashboard or panel with the ribbon and console collapsed, the spine in List width, and the right rail collapsed on non-Grid views. ⌘⌥B hides the right rail and brings it back.
+The right rail has two tabs, on a sheet 348 pt wide by default and 220 pt at its narrowest (the rail, with the 9 pt of gaps round its sheet, 357 pt and 229 pt). `Columns (N)` is the column explorer, one row and an optional card for each column of the table the grid shows (`docs/column-explorer.md`); `Inspector` is the stacked sections that describe the selection (`docs/inspector.md`). The rail is on Columns over a grid, alone or in the split, and on Inspector over anything else and while an operation asks. Raw single-file drops open onto a calm two-surface layout: the compact Data Grid beside the open right rail, with the ribbon collapsed, the spine thin, and the console put away (while keeping the generated auto-chart live for Chart `⌥⌘C` and Split `⌘\`). Authored and saved Protocols open onto their authored dashboard or panel with the ribbon collapsed and the console put away, the spine in List width, and the right rail collapsed on non-Grid views. ⌘⌥B hides the right rail and brings it back.
 
 ### The console
 
-The bottom rail, with four tabs: Run log, Problems, Versions and Editor. Collapsed, it is one line showing the latest entry. ⌘J opens and closes it. The README's "The console" has the detail.
+The bottom rail, with four tabs: Run log, Problems, Versions and Editor. Open, it is a sheet the window's width, 180 pt tall by default and 120 pt at its shortest, with its tabs on a strip at its head and `Close` at the strip's trailing end, whose hover names the console's key. The README's "The console" has the detail.
 
-A chart spec opened on its own stays a chart with no Protocol behind it: it is no place, and Save writes the chart's own file. So the navigator, the Run log and Problems do not speak of a Protocol's missing tables or runs. They name the chart's file, the navigator lists the data sources it reads, and each says that opening a data file or a Protocol is what fills it (`crates/brightfield-shell/src/protocol/bare_chart.rs`).
+- **Put away, it draws nothing.** Its region goes away whole, no rectangle is recorded for it, and the canvas and the side rails reach the status band (`collapsed_the_console_draws_nothing_and_the_canvas_reaches_the_foot`).
+- **It comes back from the status band's run status,** from ⌘J, from Console on the Window menu, and from the keys and palette rows that open it on a tab. The arrangement names the run status as the control that reopens the rail (`Collapse::AwayReopenedBy`, `LEDGER_REOPENER`), and `the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot` finds the control by that name.
+- **A dropped data file and an authored or saved Protocol's picture open with the console put away,** as does any Protocol of one step, since a list of one row under the data reads as ceremony.
+
+A chart spec opened on its own stays a chart with no Protocol behind it: it is no place, and Save writes the chart's own file. So the navigator, the Run log and Problems do not speak of a Protocol's missing tables or runs. They name the chart's file, the navigator lists the data sources it reads, and each says that opening a data file or a Protocol is what fills it (`crates/brightfield-shell/src/protocol/bare_chart.rs`). It has no run to tell of, so the status band's entry there reads `Console` and opens the console on the tab it last showed (`the_status_bands_console_entry_reopens_a_bare_charts_console`).
 
 ### The status band
 
-A band that is always drawn over an open document.
+The window's foot: a band that is always drawn over an open document.
 
-- **The left end** names the focused node, the activity and the selected column.
+- **The left end** leads with the count for what the canvas holds (`19,028 rows`, or `12 of 19,028 rows` under a selection), then names the focused node, the activity and the selected column. While the engine works the count says so (`19,028 rows · working`); an engine at rest is not said. A chart with no row count says, when it is sampled, how many rows it drew of those its query returns under the current filter and zoom (`500 of 19028 rows sampled`, the first sampled plot's on a dashboard), and otherwise its marks (`3 marks`), counting only the plots drawn: a dashboard tile the page skipped is left out.
 - **The centre** teaches. After a command is chosen with the pointer, from the ribbon, a menu, the activity switcher, an open place or the inspector, it shows the command's name and "next time, press" with its key for four seconds, the length of the window's toasts. A command run from its key or from the palette teaches nothing, and neither does one that was refused. While the graph holds the canvas, the centre carries the graph's key grammar (including `s step` for `pick-step`), and a teaching message takes its place for its four seconds.
-- **The right end** carries the count for what the canvas holds (`19,028 rows`, or `12 of 19,028 rows` under a selection) and whether the engine is idle or working. A chart with no row count says, when it is sampled, how many rows it drew of those its query returns under the current filter and zoom (`500 of 19028 rows sampled`, the first sampled plot's on a dashboard), and otherwise its marks (`3 marks`), counting only the plots drawn: a dashboard tile the page skipped is left out.
-- **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as filter` after it are pushed out of the band, and no left-end line runs into the row count. The whole line is the cut line's hover text.
+- **The right end** is the run status, then `Press ? for keys` against the window's edge.
+  - **The run status says how the Protocol's last run went:** `Not run yet`, `Ran just now, 1.9 s` inside the run's first minute, `Ran 23 Oct, 1.9 s` after it, or `Failed 23 Oct`, and `Running` while a run is under way, when how far it has got is the title band's to say. A failed run and a stale one carry their state's mark before the words. The duration is the sum of the durations the run's record holds for its steps, and is left out where no record holds one and for a failed run, whose steps' times are not a run's length.
+  - **It is a control.** A click opens the console on the Run log, and its hover says `Open the run log` (`a_click_on_the_run_status_opens_the_console_on_the_run_log`). Over a chart spec opened on its own it reads `Console` and opens or closes the console.
+  - **It is drawn only where it can act:** not over the model pane or a Protocol with no sources, where the window draws no console, and not while the command its click runs cannot act.
+  - **`Press ? for keys` is drawn only where `?` opens the Keys sheet.** It is not drawn while a text field has the keyboard, since `?` types there, or while an overlay is open (`the_keys_hint_is_not_drawn_while_a_field_or_an_overlay_takes_the_keys`).
+- **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as filter` after it are pushed out of the band, and no left-end line runs into the right end. The whole line is the cut line's hover text.
 
 ### The palette
 
 Space still opens every command. On an empty query its rows read under the ribbon's stage headings, in the ribbon's order, and a greyed row is drawn greyed with its sentence. `docs/palette-search.md` covers its matching and ranking. The palette is the fallback for whatever a collapsed ribbon hides.
+
+### The Keys sheet
+
+`?` opens a sheet titled `Keys` that lists every built command with its keys and its help line, grouped by where each applies, with a filter. A row names its command by its label, the words a menu and the palette use, and the filter also finds a command by its long name (`the_keys_sheet_is_titled_keys_and_names_commands_by_their_labels`).
 
 ## The rulings, and why
 
@@ -199,9 +247,51 @@ He agreed these looked right, and each can be changed without undoing the rest.
 - **Only the ribbon's collapsed state is kept between sessions.** The design asked only for that. The spine's width, the open places and whether the split is open are not saved. The split's divider is saved as before.
 - **What the canvas shows before a node is focused did not change:** the graph, when the Protocol has no chart.
 
+### The window's two tones and its quiet frame
+
+The parts were right, but the window read as a workbench: panels of equal weight on one near-white ground, with small headings, lines between them and a key on every control. Hugh's words for what was wanted were "more simple and compelling".
+
+Hugh's, from the design of the look:
+
+- **The frame is darker than the content, and tone replaces the lines between regions.** The data should be brighter than what surrounds it, and the step between two tones separates two regions without a line.
+- **At most one button on a screen is filled, and it is the next move,** so the next move is plain. A screen with no obvious next move fills none.
+- **Detail arrives when asked for, and keys leave the resting screen.** Hugh: "I often find keys in software through a menu bar or command palette, long hover tooltip and pressing `?` for a help modal." So a key is shown in the menus, the palette, a hover, the Keys sheet and the ribbon's row, and beside the filled button, and no other control on a resting screen draws one. The status band says `Press ? for keys`, holding ⌥ still shows key tips, and the status band still names a command's key after a mouse use. This narrows the earlier rule that every visible command shows its key. The aim behind that rule stands: the keyboard is learnable from the screen, from the places an analyst looks for a key and not from a key on every control.
+- **Waiting is drawn with the design system's loading cue,** in place of a stock spinner.
+
+Made on Hugh's behalf in that design, each of which can be changed without undoing the rest:
+
+- **The order that decides which button is filled:** keeping a filter, then Save, then Run, the first that applies, so there is never more than one.
+- **Where each control went.** The console opens from the run status in the status band. A run's progress stands where Run was, and the status band takes over when the run ends. The name stays in the title band and opens both of its fields when pressed. The ribbon is collapsed at rest and drops from a stage's name.
+- **The window has a smallest size, 960 by 640 points,** the size every screen is held to.
+- **Dark follows the same rules,** with its values chosen in the design system.
+
+Made on Hugh's behalf in the build, each of which can be changed without undoing the rest:
+
+- **The bands keep their height.** The macOS window controls keep their inset, and the window's size arithmetic changes only by the gaps.
+- **A gap is inside a region's own rectangle,** half to each neighbour, so the declared regions still tile the window and the draw path and the size arithmetic go on reading one declaration.
+- **A rail's extents count its gaps.** The rows were fitted to the sheet's width: nine points under 248, a measure step's row with unsaved work drops the word that says it is unsaved.
+- **A sheet has no outline,** for the reason no line is drawn between regions: the step in tone does the separating.
+- **The thin spine is drawn on the frame,** as the design's pictures show it. It holds marks and no content, so it is no sheet.
+- **A resize edge still shows a line under the pointer and while dragged.** That line is feedback on an action and not a division at rest.
+- **The console stays the window's width when open.** The design's picture draws it under the canvas alone and its text does not say. The narrower shape would change the arrangement's order for every rail.
+- **The console's region goes away whole.** The arrangement's audit allowed that for a band only, since a band's reopening control is drawn elsewhere. The status band's run status is now that control for the console, so the audit allows it for a rail that names the control that brings it back, and refuses one that names none (`the_audit_refuses_a_rail_that_goes_away_and_names_no_control`).
+- **The count stands first in the status band, and the band does not say "idle".** An engine at rest is not a thing to be told. "working" still is.
+- **The run status's duration is the sum of its steps' recorded durations,** left out where no record holds one. arc's record times each step and gives the run's own start and finish in whole seconds only.
+- **A document with no Protocol to run still has the control.** Over a chart spec opened on its own the entry reads `Console`, since `Not run yet` would promise a run that document cannot have. Every document with a console so has a drawn control that reopens it.
+- **The run status is drawn only where its click can act,** and `Press ? for keys` only where `?` opens the sheet. A key or a control the chrome shows must act.
+- **Run's progress replaces Run for the length of the run.** Run cannot act while its run is under way, so its place is free to say how far the run has got. A download that holds no run back leaves Run drawn, so that Run can still be taken.
+- **The readout gives way before the name and Share do,** so a narrow band never draws it over a control. The cue alone still says that something is under way.
+- **The contextual tab gives up its node's name before any tab is cut,** since the pane header says the name too and a tab cut away cannot be chosen.
+- **The Name and Location fields stand on a ground of the raised tone.** A field's outline is too faint against the frame to be found there.
+- **The `?` sheet is titled "Keys" and names each command by its label,** not its long name, since the label is the name the menus and the palette have taught. Its grouping and filter stay.
+- **The system's reduced-motion setting is read on macOS alone, once a second at most.** The cue asks on every frame it is drawn. No other platform's setting is read, and there the cue moves.
+- **The front door keeps its Datasets cards on one row of the default window.** The gaps round the door's sheet came off the room the row had, so the door's navigator rail opens narrower than a document's and its column keeps a narrower side padding.
+
+Left to later pieces of the same look, and unchanged here: the chart shelf's cell keys, the graph's key grammar in the status band and the Inspector's command list still draw their keys; the button that keeps a filter keeps its name, `Keep as filter`, and neither it nor Save is drawn filled.
+
 ### The first screen on a dropped file
 
-A single data file opens onto two surfaces: its rows in the grid, and its columns in the right rail's Columns tab. The spine is thin, and the ribbon and the console are collapsed. These are the choices behind that screen, with what each was chosen over.
+A single data file opens onto two surfaces: its rows in the grid, and its columns in the right rail's Columns tab. The spine is thin, the ribbon is collapsed and the console is put away. These are the choices behind that screen, with what each was chosen over.
 
 Hugh's:
 
@@ -217,7 +307,7 @@ Made on Hugh's behalf, each of which can be changed without undoing the rest:
 
 - **The Columns tab is painted from the column profile,** not by moving the dashboard's tiles into the rail. One painter serves every table (the opened file, a ran step, a failed-rows table, an unrun step's preview and a filtered profile), and the rail does not compete with the canvas for the frame's one hero plot in the split.
 - **The card hides while the chart itself is on the canvas,** in the split or the Chart activity, so one picture is never drawn twice.
-- **A saved or authored Protocol still opens on its authored picture, with the spine as a list,** so a reader following a curated workflow sees its steps. It takes the same collapsed ribbon and console.
+- **A saved or authored Protocol still opens on its authored picture, with the spine as a list,** so a reader following a curated workflow sees its steps. It takes the same collapsed ribbon and its console is put away too.
 - **A filter over a source too large to profile on the preview connection keeps the whole table's figures and says so,** since figures that silently described other rows would be wrong (`docs/column-explorer.md`).
 
 ## Left out on purpose

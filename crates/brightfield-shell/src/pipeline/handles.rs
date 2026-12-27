@@ -38,8 +38,10 @@ pub struct PlotHandle {
     /// The mark kinds drawn on this plot, in declaration order. The first is
     /// the plot's presenting kind — the parameter the chart item reads.
     pub marks: Vec<MarkKind>,
-    /// The plot's brush/point gesture binding, when its spec declares one.
-    pub gesture: Option<GestureBinding>,
+    /// The brushes and clicks the plot's spec declares, in file order. One
+    /// release of the button is put to each of them, so a plot with a brush and
+    /// a click on a bar answers both.
+    pub gestures: Vec<GestureBinding>,
     /// **This plot's own committed selection, as its raster-local pixel
     /// rectangle** — the same box `ink_committed_selections` washes,
     /// resolved through the *displayed* scales at compose time rather than
@@ -55,7 +57,7 @@ pub struct PlotHandle {
     /// The x channel's column on this plot's first mark — the column a
     /// navigation extent over its x axis names. Carried here rather than
     /// re-derived at gesture time because a plot with no brush interactor is
-    /// still navigable, so `gesture` cannot be the only place columns live.
+    /// still navigable, so `gestures` cannot be the only place columns live.
     pub x_column: Option<String>,
     /// The y channel's column on this plot's first mark. See
     /// [`PlotHandle::x_column`].
@@ -440,19 +442,16 @@ pub(super) fn dead_shape_toggles(
                     .is_some_and(|t| source_columns.contains_key(t))
         })
     };
-    let dead = plots.iter().any(|plot| {
-        plot.gesture
-            .as_ref()
-            .is_some_and(|g| g.kind == BrushKind::Shape)
-            && !selects(plot)
-    });
+    let dead = plots
+        .iter()
+        .any(|plot| plot.gestures.iter().any(|g| g.kind == BrushKind::Shape) && !selects(plot));
     if dead {
         vec![ParseWarning::Unimplemented {
             name: brightfield_spec::vocab::InteractorKind::Toggle
                 .wire_name()
                 .to_string(),
             surface: brightfield_spec::error::NameSurface::Interactor,
-            status: brightfield_spec::vocab::InteractorKind::Toggle.status(),
+            status: brightfield_spec::vocab::ImplStatus::Unimplemented,
         }]
     } else {
         Vec::new()

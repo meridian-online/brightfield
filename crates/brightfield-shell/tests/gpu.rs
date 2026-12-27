@@ -76,6 +76,7 @@ mod sorted_bar_ink;
 mod split_charts;
 mod step_pane_baseline;
 mod surfaces;
+mod two_tones;
 mod versions_panel;
 mod versions_step_back;
 mod workflow_graph_baseline;

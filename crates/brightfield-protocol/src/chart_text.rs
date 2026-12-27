@@ -88,7 +88,8 @@
 //!
 //! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
 //!   their side. The `select:` value of each interactor that reads one axis is
-//!   rewritten in place, as a retyped mark's is
+//!   rewritten in place, as a retyped mark's is, and so are the channels one
+//!   names under `channels:`
 //!   (`turning_the_selections_rewrites_each_one_in_place`).
 //!
 //! Add mark is refused by kind until it has a writer of its own.
@@ -123,6 +124,7 @@
 use std::fmt;
 
 use arc::spec::{apply_yaml_edits, PathPart, SpecEdit};
+use brightfield_spec::ast::ValueOrParamRef;
 use brightfield_spec::edit::{
     apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, concat_has_title,
     mark_item_index, plan_unnamed_colour_legend_removal, plot_at_path, plot_route,
@@ -478,12 +480,25 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 let Component::Interactor(interactor) = item else {
                     continue;
                 };
-                let Some(turned) = interactor.kind.on_the_other_axis() else {
+                let Some(turned) = interactor.turned() else {
                     continue;
                 };
                 let mut item = route.clone();
                 item.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
-                let wire = turned.wire_name().to_string();
+                if let Some(ValueOrParamRef::Value(channels)) = turned
+                    .options
+                    .get("channels")
+                    .filter(|named| interactor.options.get("channels") != Some(*named))
+                {
+                    let spelled = one_line("channels", channels)?;
+                    let named = set_key(text, item.clone(), "channels", spelled);
+                    in_place.push(named.clone());
+                    rewritten.push(named);
+                }
+                if turned.kind == interactor.kind {
+                    continue;
+                }
+                let wire = turned.kind.wire_name().to_string();
                 let spelled = one_line("select", &SpecValue::String(wire.clone()))?;
                 let mut path = item.clone();
                 path.push(PathPart::from("select"));

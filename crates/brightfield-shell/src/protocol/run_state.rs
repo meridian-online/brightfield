@@ -659,8 +659,8 @@ impl ProtocolModel {
         self.run_log.is_some() && self.run_log_unrecorded
     }
 
-    /// **The console's latest entry**: the one line its strip carries, open
-    /// or collapsed.
+    /// **The console's latest entry**: the one line its strip carries while
+    /// it is open.
     ///
     /// While a run is streaming step lines, the newest step line (`load · ok`,
     /// or `load · ok · 1.2s` when the stream supplies a duration).
@@ -772,8 +772,8 @@ impl ProtocolModel {
     /// spine's step rows through `status_word`; it does not reach here. A
     /// document can therefore hold a run whose outcome differs from any one
     /// step's status without the two contradicting each other on the screen,
-    /// which is what `the_strip_reads_the_run_and_the_spine_reads_the_step`
-    /// asserts.
+    /// which is what `the_status_band_reads_the_run_and_the_spine_reads_the_step`
+    /// holds apart for a Protocol that has not run.
     #[must_use]
     pub fn last_run_word(&self) -> &'static str {
         self.run

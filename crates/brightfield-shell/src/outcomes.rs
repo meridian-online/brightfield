@@ -607,9 +607,11 @@ fn on_its_side(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
             });
         }
     }
-    if plot.items.iter().any(
-        |item| matches!(item, Component::Interactor(i) if i.kind.on_the_other_axis().is_some()),
-    ) {
+    if plot
+        .items
+        .iter()
+        .any(|item| matches!(item, Component::Interactor(i) if i.turned().is_some()))
+    {
         edits.push(ChartEdit::TurnSelections {
             plot: facts.path.clone(),
         });

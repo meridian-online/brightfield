@@ -98,6 +98,9 @@ plot:
   - select: toggleX # a click picks a bar
     as: $picked
   - { select: 'intervalY', as: $picked }
+  - select: toggle
+    channels: [x, fill] # and its colour
+    as: $picked
   - select: highlight
     by: $picked
 width: 300
@@ -116,6 +119,10 @@ width: 300
             (
                 Some("  - { select: 'intervalY', as: $picked }".to_string()),
                 Some("  - { select: 'intervalX', as: $picked }".to_string()),
+            ),
+            (
+                Some("    channels: [x, fill] # and its colour".to_string()),
+                Some("    channels: [y, fill] # and its colour".to_string()),
             ),
         ]
     );

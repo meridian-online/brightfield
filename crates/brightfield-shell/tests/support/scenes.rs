@@ -286,6 +286,16 @@ impl Window {
         self.settle();
     }
 
+    /// Open the console where it is put away, by its key.
+    pub fn open_console(&mut self) {
+        super::harness::open_console(self, |w| &w.app, |w, e| w.run(vec![e]));
+    }
+
+    /// Put the console on `tab`, opened first where it is put away.
+    pub fn console_tab(&mut self, tab: super::harness::ConsoleTab) {
+        super::harness::open_console_tab(self, tab, |w| &w.app, |w, e| w.run(vec![e]));
+    }
+
     /// Two frames with no input.
     pub fn settle(&mut self) {
         self.run(vec![Vec::new(), Vec::new()]);
@@ -1060,14 +1070,12 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         BindingContext::Grid => {
             click_a_grid_cell(win);
         }
-        // The Versions panel's: a version saved, the ledger turned to the
+        // The Versions panel's: a version saved, the console opened on the
         // panel, a press inside it, and its cursor on a row.
         BindingContext::Versions => {
             keep_a_column(win);
             win.press("cmd-s");
-            if let Some(name) = win.app.rail_name_rect(LEDGER_RAIL, VERSIONS_AT) {
-                win.click(name.center());
-            }
+            win.console_tab(super::harness::ConsoleTab::Versions);
             if let Some(rail) = win.app.region_rect(LEDGER_RAIL) {
                 win.click(rail.center());
             }
@@ -1085,11 +1093,9 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         // pick's own tests (`tests/spine_pick.rs`,
         // `every_spine_pick_key_is_answered`).
         BindingContext::SpinePick => {}
-        // The Editor's: the ledger turned to the editor and a click in its text.
+        // The Editor's: the console opened on the editor and a click in its text.
         BindingContext::Editor => {
-            if let Some(name) = win.app.rail_name_rect(LEDGER_RAIL, EDITOR_AT) {
-                win.click(name.center());
-            }
+            win.console_tab(super::harness::ConsoleTab::Editor);
             win.app
                 .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR));
             win.settle();
@@ -1134,10 +1140,6 @@ fn type_in_the_editor(win: &mut Window) -> bool {
     win.settle();
     win.app.chart_doc().editor_buffer().is_some()
 }
-
-/// Where the ledger strip names the editor and the Versions panel.
-const EDITOR_AT: usize = 3;
-const VERSIONS_AT: usize = 2;
 
 /// The front door: nothing open.
 pub fn door() -> Window {

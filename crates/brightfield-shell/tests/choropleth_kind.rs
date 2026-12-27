@@ -625,7 +625,7 @@ fn the_note_ignores_a_brush() {
         .as_ref()
         .and_then(|s| s.unmatched_note());
     assert!(note.is_some(), "a note before the toggle");
-    let gesture = before.plots[BAR].gesture.clone().expect("the bar toggles");
+    let gesture = before.plots[BAR].gestures[0].clone();
 
     let after = live
         .apply(Interaction::Select {

@@ -180,19 +180,33 @@ struct Without {
 }
 
 /// The operators that write a file or publish one for others to read, each with
-/// the `with:` keys that say where on this machine: the operators arc stages as
-/// `publish`, less those that only check a file
+/// the `with:` keys that say where, on this machine or at an address: the
+/// operators arc stages as `publish`, less those that only check a file
 /// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
 ///
 /// An operator that fetches, unpacks or models writes a file too, but as a step
 /// on the way to a table, and a preview runs it.
-const PUBLISHERS: [(&str, &[&str]); 5] = [
+const PUBLISHERS: [(&str, &[&str]); 9] = [
     ("parquet_export", &["dest", "descriptor_out"]),
     ("datapackage_describe", &["out"]),
     ("ducklake_write", &["local_catalog"]),
     ("ducklake_publish", &["catalog"]),
     ("lake_descriptor", &["out", "all"]),
+    ("opendal_put", &["to"]),
+    ("archive_create", &["dest"]),
+    ("stata_write", &["dest"]),
+    ("google_sheets_write", &["spreadsheet"]),
 ];
+
+/// Whether the operator `op` may write somewhere other than this machine,
+/// whatever its `with:` keys name: a lake, whose catalogue may be on a server,
+/// a remote store, or a Google Sheets spreadsheet. A preview leaves such a
+/// step out even where it runs in a copy of the Protocol's folder
+/// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
+fn writes_elsewhere(op: &str) -> bool {
+    let name = op_name(op);
+    name.starts_with("ducklake_") || matches!(name, "opendal_put" | "google_sheets_write")
+}
 
 /// The operators arc refuses to run where a folder they write under is a link
 /// out of the Protocol's, as `build/` is in the stand-in.
@@ -240,6 +254,40 @@ fn names(read: &str, file: &str) -> bool {
             .is_some_and(|glob| !read[..glob].is_empty() && file.starts_with(&read[..glob]))
 }
 
+/// The schemes of a store that keeps folders, where a listing's `from` names a
+/// folder: arc's own list of them at the revision `Cargo.toml` pins. In a
+/// bucket, `from` is the start of a key.
+const FOLDER_SCHEMES: [&str; 4] = ["ftp", "sftp", "webhdfs", "swebhdfs"];
+
+/// Whether `step` lists a place in a store that one of `files`, an address a
+/// left-out step sends a file to, falls under: an `opendal_list` whose `from`
+/// is the start of that address in a bucket, or a folder above it on a server
+/// that keeps folders
+/// (`a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy`).
+fn lists_above(step: &Value, files: &[String]) -> bool {
+    let lists = step
+        .get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| op_name(op) == "opendal_list");
+    let from = step
+        .get("with")
+        .and_then(|with| with.get("from"))
+        .and_then(Value::as_str)
+        .filter(|_| lists);
+    let Some((scheme, _)) = from.and_then(|from| from.split_once("://")) else {
+        return false;
+    };
+    let from = from.unwrap_or_default();
+    if !FOLDER_SCHEMES.contains(&scheme) {
+        return files.iter().any(|to| to.starts_with(from));
+    }
+    let folder = from.trim_end_matches('/');
+    files.iter().any(|to| {
+        to.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
 /// Each string in `value`, at any depth.
 fn strings(value: &Value, out: &mut Vec<String>) {
     match value {
@@ -282,9 +330,8 @@ impl Without {
                     .iter()
                     .filter_map(|key| with?.get(key)?.as_str())
                     .collect();
-                // A lake may be on a server, whatever its catalogue is named.
-                let lake = op.is_some_and(|op| op_name(op).starts_with("ducklake_"));
-                if a_copy && !lake && to.iter().all(|to| stays(to)) {
+                let elsewhere = op.is_some_and(writes_elsewhere);
+                if a_copy && !elsewhere && to.iter().all(|to| stays(to)) {
                     return Ok(true);
                 }
                 writes_a_file = true;
@@ -383,6 +430,7 @@ impl Without {
             }
             read.iter()
                 .any(|read| files.iter().any(|to| names(read, to)))
+                || lists_above(step, files)
         };
         let waits = |step: &Value| reads_one_of(step, &unwritten);
         let mut unmade = BTreeSet::new();
@@ -1015,6 +1063,64 @@ mod tests {
             .expect("it writes files");
         StandIn::make(dir.path(), &without).unwrap();
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_step_that_sends_or_publishes_elsewhere_is_left_out_of_a_copy() {
+        let dir = protocol(
+            "steps:\n  - name: a\n    sql: models/a.sql\n  - name: send\n    \
+             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+             to: s3://example-bucket/published/a.sql\n  - name: share\n    \
+             op: google_sheets_write@1\n    with:\n      input: a\n      \
+             spreadsheet: book\n      sheet: Totals\n      \
+             credentials_env: GOOGLE_SHEETS_KEY\n  - name: pack\n    \
+             op: archive_create@1\n    with:\n      files:\n        - models/a.sql\n      \
+             dest: out/a.zip\n  - name: back\n    sql: models/back.sql\n  - name: list\n    \
+             op: opendal_list@1\n    with:\n      from: s3://example-bucket/published/\n      \
+             to: out/files.parquet\n  - name: other\n    \
+             op: opendal_list@1\n    with:\n      from: s3://example-bucket/raw/\n      \
+             to: out/raw.parquet\n  - name: put\n    \
+             op: opendal_put@1\n    with:\n      from: models/a.sql\n      \
+             to: ftp://files.example/pub/a.sql\n  - name: folder\n    \
+             op: opendal_list@1\n    with:\n      from: ftp://files.example/pub\n      \
+             to: out/pub.parquet\n  - name: beside\n    \
+             op: opendal_list@1\n    with:\n      from: ftp://files.example/pu\n      \
+             to: out/pu.parquet\n",
+            &[
+                ("a.sql", "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;"),
+                (
+                    "back.sql",
+                    "CREATE OR REPLACE TABLE back AS \
+                     SELECT * FROM read_text('s3://example-bucket/published/a.sql');",
+                ),
+            ],
+        );
+        arc::spec::Manifest::load(dir.path()).expect("arc loads it");
+        let copy = Without::of(dir.path(), true).unwrap().expect("it writes");
+        assert_eq!(
+            copy.left_out,
+            BTreeSet::from([
+                "back".to_string(),
+                "folder".to_string(),
+                "list".to_string(),
+                "put".to_string(),
+                "send".to_string(),
+                "share".to_string()
+            ])
+        );
+        let own = Without::of(dir.path(), false).unwrap().expect("it writes");
+        assert_eq!(
+            own.left_out,
+            BTreeSet::from([
+                "back".to_string(),
+                "folder".to_string(),
+                "list".to_string(),
+                "pack".to_string(),
+                "put".to_string(),
+                "send".to_string(),
+                "share".to_string()
+            ])
+        );
     }
 
     #[test]

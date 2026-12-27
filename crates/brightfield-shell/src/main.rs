@@ -630,8 +630,14 @@ impl eframe::App for BrightfieldApp {
         self.frame(ui);
     }
 
+    /// The frame tone, which is what each band and the ground between
+    /// regions are filled with, so nothing of another tone shows where no
+    /// region paints.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.panel_fill.to_normalized_gamma_f32()
+        brightfield_workbench::chrome::colour(
+            meridian_design::semantic(visuals.dark_mode).surfaces.frame,
+        )
+        .to_normalized_gamma_f32()
     }
 
     /// Write the layout on the way out, debounce or not.
@@ -1688,15 +1694,18 @@ fn main() -> Result<(), String> {
     // `window::fit_window_to_display` for why it cannot be read before then.
     let mut fit = None;
     if cap_applies(startup::kept_window_geometry(outcome), boot.is_empty()) {
-        let (w, h) = boot.window_size();
+        let [w, h] = brightfield_workbench::at_least_min_window_size(boot.window_size().into());
         layout.window.size = [w, h];
         fit = Some((w, h));
     }
+    // A size saved below the window's minimum, by a build that had none, is raised to it.
+    layout.window.size = brightfield_workbench::at_least_min_window_size(layout.window.size);
     // An empty icon tells eframe to leave the application icon alone. Without
     // it eframe sets its own egui logo as the app icon once the window opens,
     // which on a Mac replaces Brightfield.icns from the app bundle in the Dock.
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(layout.window.size)
+        .with_min_inner_size(brightfield_workbench::MIN_WINDOW_SIZE)
         .with_icon(std::sync::Arc::new(egui::IconData::default()));
     if let Some([x, y]) = layout.window.position {
         viewport = viewport.with_position([x, y]);

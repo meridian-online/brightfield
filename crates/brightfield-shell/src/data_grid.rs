@@ -2858,8 +2858,9 @@ struct PreviewKey {
     /// The modified time and length (or directory digest) of each file, folder,
     /// or glob a [`brightfield_engine::PreviewOp::ReadFile`],
     /// [`brightfield_engine::PreviewOp::ReadDelimited`],
-    /// [`brightfield_engine::PreviewOp::ListFiles`], or
-    /// [`brightfield_engine::PreviewOp::ReadColumnar`] step of the chain reads,
+    /// [`brightfield_engine::PreviewOp::ListFiles`],
+    /// [`brightfield_engine::PreviewOp::ReadColumnar`], or
+    /// [`brightfield_engine::PreviewOp::ReadLocal`] step of the chain reads,
     /// in the chain's order; `None` for one that is not there.
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,

@@ -679,3 +679,29 @@ fn an_idle_window_pictures_the_rows_and_comes_to_rest() {
     win.run(vec![vec![egui::Event::Text("grid".to_string())]]);
     wait(&mut win);
 }
+
+/// A click beside a bar is one on the empty space, as it is for the chart's
+/// own selection, which such a click clears.
+#[test]
+fn a_click_above_a_short_bar_is_on_the_space() {
+    let mut win = weather_bars("changebeside");
+    let (tile, area) = (hero(&win).rect, hero(&win).data_area());
+    let found: Vec<Option<Part>> = [0.1, 0.3, 0.5, 0.7, 0.9]
+        .into_iter()
+        .map(|across| {
+            let above = at(
+                &win,
+                area.x - tile.x + area.width * across,
+                area.y - tile.y + 3.0,
+            );
+            win.click(above);
+            win.settle();
+            part(&win)
+        })
+        .collect();
+    assert!(found.contains(&Some(Part::Space)), "{found:?}");
+    let bar = on_a_bar(&win);
+    win.click(bar);
+    win.settle();
+    assert_eq!(part(&win), Some(Part::Marks));
+}

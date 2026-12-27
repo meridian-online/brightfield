@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::form::{
     caption, choice_row, free_column_name, note, scroll_form, stepped_int_field, text_field,
-    SteppedIntField,
+    typed_columns, SteppedIntField,
 };
 use super::{Begin, By, Draft, FormCx, FormEvent, Keeps, NameRule, OperationUi, Stage, Start};
 use crate::protocol::ui_font;
@@ -56,14 +56,6 @@ const DELIMITED_ONLY_KEYS: [&str; 9] = [
     "columns",
 ];
 
-/// One explicit output column entry in `read-delimited`'s `columns` JSON array.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct ColumnEntry {
-    name: String,
-    #[serde(rename = "type")]
-    ty: String,
-}
-
 /// One 1-based slice entry in `read-delimited`'s `fields` JSON array.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FieldEntry {
@@ -82,18 +74,6 @@ const fn default_true() -> bool {
 
 const fn is_true(value: &bool) -> bool {
     *value
-}
-
-fn parse_columns(text: &str) -> Vec<ColumnEntry> {
-    serde_json::from_str::<Vec<ColumnEntry>>(text).unwrap_or_default()
-}
-
-fn format_columns(entries: &[ColumnEntry]) -> String {
-    if entries.is_empty() {
-        String::new()
-    } else {
-        serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_string())
-    }
 }
 
 fn parse_fields(text: &str) -> Vec<FieldEntry> {
@@ -135,9 +115,6 @@ fn begin(_b: &Begin<'_>) -> Result<Draft, String> {
 
 fn draw_delimited_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> bool {
     let mut changed = false;
-    let sem = semantic(cx.mode.is_dark());
-    let primary = chrome::colour(sem.text.primary);
-    let muted = chrome::colour(sem.text.muted);
     let font = ui_font();
 
     ui.add_space(spacing::SPACE_4);
@@ -273,79 +250,11 @@ fn draw_delimited_options(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>)
 
     ui.add_space(spacing::SPACE_4);
     caption(ui, cx, "EXPLICIT COLUMNS (OPTIONAL)");
-    let mut columns = parse_columns(draft.value("columns").unwrap_or_default());
-    let mut cols_changed = false;
-    let mut remove_at = None;
-    if !columns.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("read-delimited-columns")
-            .max_height(SCHEMA_LIST_MAX_HEIGHT)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (idx, col) in columns.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("#{}", idx + 1))
-                                .font(font.clone())
-                                .color(muted),
-                        );
-                        let mut name = col.name.clone();
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut name)
-                                    .id(egui::Id::new(format!("read-delimited-col-name-{idx}")))
-                                    .font(font.clone())
-                                    .text_color(primary)
-                                    .hint_text("name")
-                                    .desired_width(96.0),
-                            )
-                            .changed()
-                        {
-                            col.name = name;
-                            cols_changed = true;
-                        }
-                        let mut ty = col.ty.clone();
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut ty)
-                                    .id(egui::Id::new(format!("read-delimited-col-type-{idx}")))
-                                    .font(font.clone())
-                                    .hint_text("VARCHAR")
-                                    .desired_width(80.0),
-                            )
-                            .changed()
-                        {
-                            col.ty = ty;
-                            cols_changed = true;
-                        }
-                        if ui
-                            .small_button(egui::RichText::new("\u{00d7}").font(font.clone()))
-                            .clicked()
-                        {
-                            remove_at = Some(idx);
-                        }
-                    });
-                }
-            });
-    }
-    if let Some(idx) = remove_at {
-        columns.remove(idx);
-        cols_changed = true;
-    }
-    if ui
-        .button(egui::RichText::new("+ Add column").font(font))
-        .clicked()
-    {
-        let existing: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
-        columns.push(ColumnEntry {
-            name: free_column_name("col", &existing),
-            ty: "VARCHAR".to_string(),
-        });
-        draft.set("all_varchar", String::new());
-        cols_changed = true;
-    }
-    if cols_changed {
-        draft.set("columns", format_columns(&columns));
+    if let Some(next) = typed_columns(ui, cx, draft, "columns", "read-delimited") {
+        if !next.is_empty() {
+            draft.set("all_varchar", String::new());
+        }
+        draft.set("columns", next);
         changed = true;
     }
 
