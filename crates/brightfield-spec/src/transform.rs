@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 
 use crate::ast::{Mark, ParamRef, SpecValue, ValueOrParamRef};
 use crate::expr::tokenise;
-use crate::vocab::MarkKind;
+use crate::vocab::{is_colour_literal, is_picture_address, MarkKind};
 
 /// A channel computed from the mark's source.
 #[derive(Debug, Clone, PartialEq)]
@@ -742,6 +742,83 @@ pub fn channel_output(mark: &Mark, channel: &str) -> Option<ChannelOutput> {
         _ => None,
     }
 }
+
+/// The options that hold a column when they hold a string, in the order the
+/// grouped rows are sorted by. `symbol` is left out while no renderer draws it:
+/// most hold a shape's name, which is no column to group by.
+pub const FIELD_CHANNELS: &[&str] = &[
+    "x",
+    "x1",
+    "x2",
+    "y",
+    "y1",
+    "y2",
+    "fx",
+    "fy",
+    "z",
+    "fill",
+    "stroke",
+    "r",
+    "size",
+    "text",
+    "title",
+    "opacity",
+    "fillOpacity",
+    "strokeOpacity",
+    "strokeWidth",
+    "rotate",
+    "length",
+    "weight",
+    "src",
+    "width",
+    "height",
+];
+
+/// Whether a string on `key` names a column, and not a constant.
+#[must_use]
+pub fn names_a_column(key: &str, value: &str) -> bool {
+    match key {
+        "fill" | "stroke" => !is_colour_literal(value),
+        "src" => !is_picture_address(value),
+        // A size or an opacity written as text is still a number, and `2px` a width.
+        _ if key.to_ascii_lowercase().ends_with("opacity")
+            || matches!(
+                key,
+                "r" | "size" | "strokeWidth" | "rotate" | "length" | "width" | "height"
+            ) =>
+        {
+            let number = value.trim().trim_end_matches('%').trim_end_matches("px");
+            number.trim().parse::<f64>().is_err()
+        }
+        _ => true,
+    }
+}
+
+/// The channels that split each bin of a `rectY` or `rectX` into segments, in
+/// the order the segments are stacked: `fill` first, then the rest. A channel
+/// splits when it holds a column or a value worked out for each row, and a split
+/// plot's `fx` and `fy` make panels and not segments.
+///
+/// The SQL, the renderer and the hover readout each ask this, so a bar is
+/// stacked, drawn and read the same way.
+#[must_use]
+pub fn splitting_channels(mark: &Mark) -> Vec<&str> {
+    let splits = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
+            FIELD_CHANNELS.contains(&key) && names_a_column(key, name)
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => !t.expr.aggregates(),
+        _ => false,
+    };
+    let mut keys: Vec<&str> = mark.options.keys().map(String::as_str).collect();
+    keys.retain(|key| !PLACING_CHANNELS.contains(key) && splits(key));
+    let place = |key: &str| FIELD_CHANNELS.iter().position(|k| *k == key);
+    keys.sort_by_key(|key| (*key != "fill", place(key).unwrap_or(usize::MAX)));
+    keys
+}
+
+/// The channels that say where a mark is drawn, and in which panel.
+pub(crate) const PLACING_CHANNELS: &[&str] = &["x", "x1", "x2", "y", "y1", "y2", "fx", "fy"];
 
 // ---------------------------------------------------------------------------
 // Reading a channel's map

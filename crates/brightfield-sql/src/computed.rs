@@ -24,10 +24,10 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::transform::{
-    bin_high_column, computed_column, draws_bin_span, takes_aggregate, BinOptions, ChannelExpr,
-    ComputedChannel, TransformCall, TransformKind, TransformName,
+    bin_high_column, channel_output, computed_column, draws_bin_span, names_a_column,
+    splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
+    TransformKind, TransformName, FIELD_CHANNELS,
 };
-use brightfield_spec::vocab::{is_colour_literal, is_picture_address};
 
 use indexmap::IndexMap;
 
@@ -35,45 +35,14 @@ use crate::bins::{bin, lifted_bin, lifted_date_bin, Bin, Binned};
 use crate::error::EmitError;
 use crate::ir::{AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SortDir};
 use crate::lower::{
-    aggregate_output_column, apply_split_sort, data_filter_sql, grouping_fill, label_aggregate,
-    opt_aggregate, opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
+    aggregate_output_column, apply_split_sort, data_filter_sql, label_aggregate, opt_aggregate,
+    opt_sort, quoted_name, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
     POSITIONAL_CHANNEL_KEYS,
 };
 
 /// The name a rewritten mark reads its source under while it is lowered. Each
 /// place it turns up in the plan is then given the computed relation.
 const COMPUTED_SOURCE: &str = "__bf_computed_source";
-
-/// The options that hold a column when they hold a string, in the order the
-/// grouped rows are sorted by. `symbol` is left out while no renderer draws it:
-/// most hold a shape's name, which is no column to group by.
-const FIELD_CHANNELS: &[&str] = &[
-    "x",
-    "x1",
-    "x2",
-    "y",
-    "y1",
-    "y2",
-    "fx",
-    "fy",
-    "z",
-    "fill",
-    "stroke",
-    "r",
-    "size",
-    "text",
-    "title",
-    "opacity",
-    "fillOpacity",
-    "strokeOpacity",
-    "strokeWidth",
-    "rotate",
-    "length",
-    "weight",
-    "src",
-    "width",
-    "height",
-];
 
 /// Lower `mark` when any of its channels is computed, or `None` when each is a
 /// plain column or a value and `lowerer` takes the mark as it stands.
@@ -491,8 +460,13 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
             _ => {}
         }
     }
-    // A dot's extra tooltip channels are read by name, so they are keys too.
-    if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = mark.options.get("channels") {
+    // A dot's extra tooltip channels are read by name, so they are keys too. A
+    // binned rect reads none, and one would split its bars.
+    let extra = mark
+        .options
+        .get("channels")
+        .filter(|_| !mark.kind.bins_positionally());
+    if let Some(ValueOrParamRef::Value(SpecValue::Object(extra))) = extra {
         for value in extra.values() {
             if let SpecValue::String(name) = value {
                 keys.push(plain_key(quoted_name(name)));
@@ -574,8 +548,8 @@ fn as_grouped(keys: &[Key], column: String) -> String {
     }
 }
 
-/// Where each segment of a binned rect sits in its bin's stack, for a rect
-/// split by its `fill` and for any rect on a plot whose stacks are measured
+/// Where each segment of a binned rect sits in its bin's stack, for a rect that
+/// [`splitting_channels`] splits and for any rect on a plot whose stacks are measured
 /// against their own totals. Empty for every other mark.
 fn stacked(
     mark: &Mark,
@@ -602,13 +576,14 @@ fn stacked(
     if !mark.kind.bins_positionally() || !aggregates.contains(&measured) {
         return Vec::new();
     }
-    let order = match mark.options.get("fill") {
-        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
-            Some(as_grouped(keys, quoted_name(&computed_column("fill"))))
-        }
-        _ => grouping_fill(&mark.options).map(quoted_name),
-    };
-    let Some(order) = order else {
+    // Every column that splits a bin, so no two of its segments tie.
+    let order = splitting_channels(mark)
+        .into_iter()
+        .filter_map(|key| channel_output(mark, key))
+        .map(|output| as_grouped(keys, quoted_name(&output.column)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if order.is_empty() {
         if ctx.stack_offset != StackOffset::Normalize {
             return Vec::new();
         }
@@ -617,7 +592,7 @@ fn stacked(
             AggregateExpr::Raw(format!("CAST(0.0 AS DOUBLE) AS {from}")),
             AggregateExpr::Raw(format!("CAST(1.0 AS DOUBLE) AS {to}")),
         ];
-    };
+    }
     // The measure without its alias.
     let written = measured.to_string();
     let measure = crate::cube::find_top_level_as(&written).map_or(&*written, |at| &written[..at]);
@@ -645,8 +620,7 @@ fn ranked(mark: &Mark, ctx: &LowerCtx<'_>, plan: &QueryPlan) -> Option<QueryPlan
     let (value, band) = mark.kind.band_aggregate_axes()?;
     let column = |key: &str| match opt_aggregate(&mark.options, key) {
         Some(aggregate) => Some(aggregate_output_column(&aggregate)),
-        None => brightfield_spec::transform::channel_output(mark, key)
-            .map(|output| quoted_name(&output.column)),
+        None => channel_output(mark, key).map(|output| quoted_name(&output.column)),
     };
     Some(apply_split_sort(
         plan.clone(),
@@ -655,25 +629,6 @@ fn ranked(mark: &Mark, ctx: &LowerCtx<'_>, plan: &QueryPlan) -> Option<QueryPlan
         sort,
         &ctx.facet_keys(&[]),
     ))
-}
-
-/// Whether a string on `key` names a column, and not a constant.
-fn names_a_column(key: &str, value: &str) -> bool {
-    match key {
-        "fill" | "stroke" => !is_colour_literal(value),
-        "src" => !is_picture_address(value),
-        // A size or an opacity written as text is still a number, and `2px` a width.
-        _ if key.to_ascii_lowercase().ends_with("opacity")
-            || matches!(
-                key,
-                "r" | "size" | "strokeWidth" | "rotate" | "length" | "width" | "height"
-            ) =>
-        {
-            let number = value.trim().trim_end_matches('%').trim_end_matches("px");
-            number.trim().parse::<f64>().is_err()
-        }
-        _ => true,
-    }
 }
 
 /// An aggregating channel as an output of the grouping. One a cube can work

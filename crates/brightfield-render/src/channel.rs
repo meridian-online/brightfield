@@ -16,7 +16,7 @@ use brightfield_spec::layout::{
     MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::transform::{
-    bin_high_column, computed_column, draws_bin_span, takes_aggregate,
+    bin_high_column, computed_column, draws_bin_span, splitting_channels, takes_aggregate,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -231,6 +231,8 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    /// Whether `fill` is one of the channels that split a binned rect's bars.
+    fill_splits: bool,
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
     facets: MarkFacets,
@@ -1299,7 +1301,7 @@ impl ChannelMap {
     }
 
     /// Bind the value axis's INTERVAL channels to the reserved stack-offset
-    /// columns, for a binned rect whose `fill:` splits each bin into groups —
+    /// columns, for a binned rect that [`splitting_channels`] says is split —
     /// and, when `include_ungrouped` is set (under a plot's
     /// `stackOffset: normalize`), for an ungrouped constant-fill binned count
     /// rect too so it shares the normalised `[0, 1]` value axis with its
@@ -1315,11 +1317,9 @@ impl ChannelMap {
     /// emits `[0.0, 1.0]` stack edges for ungrouped binned rects and
     /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
-        let fill_is_measured = matches!(
-            mark.options.get("fill"),
-            Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.aggregates()
-        );
-        if !include_ungrouped && (self.get(Channel::Fill).is_none() || fill_is_measured) {
+        let splits = splitting_channels(mark);
+        self.fill_splits = splits.contains(&"fill");
+        if !include_ungrouped && splits.is_empty() {
             return;
         }
         for (bin_key, count_key, lo, hi, lo_col, hi_col) in [
@@ -1567,7 +1567,9 @@ impl ChannelMap {
         let stacked = [(Channel::Y1, STACK_LO_Y_COL), (Channel::X1, STACK_LO_X_COL)]
             .iter()
             .any(|(ch, col)| self.get(*ch) == Some(*col));
-        stacked.then(|| self.get(Channel::Fill)).flatten()
+        (stacked && self.fill_splits)
+            .then(|| self.get(Channel::Fill))
+            .flatten()
     }
 
     /// Iterator over all mapped channels.
@@ -1930,6 +1932,41 @@ mod tests {
             !cm.has(Channel::X1) && !cm.has(Channel::X2),
             "a rectX binds no x interval — its x is the counted value"
         );
+    }
+
+    /// A binned rect split by `stroke` or `z` is drawn from its stack's edges, as
+    /// one split by `fill` is.
+    #[test]
+    fn a_binned_rect_split_by_any_channel_is_drawn_stacked() {
+        for (split, stacks, group) in [
+            ("fill: c", true, Some("c")),
+            ("stroke: c", true, None),
+            ("z: c", true, None),
+            ("fill: { avg: v }, stroke: c", true, None),
+            ("fill: steelblue, stroke: red", false, None),
+            ("fill: { avg: v }", false, None),
+        ] {
+            let yaml = format!(
+                "data:\n  t: [{{ v: 1, c: a }}]\nplot:\n  - {{ mark: rectY, data: {{ from: t }}, x: {{ bin: v }}, y: {{ count: }}, {split} }}\n"
+            );
+            let spec =
+                brightfield_spec::parse::parse_spec(&yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let cm = ChannelMap::from_mark(mark);
+            assert_eq!(
+                cm.get(Channel::Y1) == Some(STACK_LO_Y_COL),
+                stacks,
+                "{split}"
+            );
+            assert_eq!(cm.stacked_group(), group, "{split}");
+        }
     }
 
     #[test]

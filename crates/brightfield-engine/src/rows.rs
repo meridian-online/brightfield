@@ -450,7 +450,7 @@ fn binned_rect(
 ) -> Option<BinnedRect> {
     use brightfield_spec::ast::{AggregateFunc, ValueOrParamRef};
     use brightfield_spec::transform::{
-        channel_output, computed_column, ChannelExpr, TransformName,
+        channel_output, computed_column, splitting_channels, ChannelExpr, TransformName,
     };
     if !mark.kind.bins_positionally() {
         return None;
@@ -498,11 +498,11 @@ fn binned_rect(
         },
         _ => return None,
     };
-    let group = match value("fill") {
-        Some(SpecValue::String(s)) if brightfield_spec::vocab::is_colour_literal(s) => None,
-        Some(SpecValue::Transform(t)) if t.expr.aggregates() => None,
-        _ => channel_output(mark, "fill").map(|fill| (fill.column, fill.label)),
-    };
+    // The first channel that splits the bars names the segment.
+    let group = splitting_channels(mark)
+        .first()
+        .and_then(|key| channel_output(mark, key))
+        .map(|split| (split.column, split.label));
     Some(BinnedRect {
         axis,
         low,

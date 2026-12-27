@@ -4,6 +4,7 @@
 
 use crate::ast::{AggregateFunc, BinOperand, SpecValue};
 use crate::layout::NumberOrColumn;
+use crate::transform::{names_a_column, FIELD_CHANNELS, PLACING_CHANNELS};
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -126,10 +127,8 @@ pub(super) struct BandedAggregate {
 /// - **No grouping channel the lowerer cannot carry**
 ///   ([`binned_grouping_is_unsupported`]). A `fill:` naming a column is
 ///   carried: `RectLowerer` adds it to the GROUP BY and stacks the segments it
-///   produces. `z` and `stroke` are not, and lifting a mark that binds either
-///   would collapse its groups into one bar per bin — the right TOTAL, with the
-///   composition the author asked for silently gone. A different chart, drawn
-///   confidently.
+///   produces. Lifting a mark split by any other channel would collapse its
+///   groups into one bar per bin, so its two halves are read as transforms.
 pub(super) fn binned_histogram(
     kind: MarkKind,
     parent: &serde_yaml::Mapping,
@@ -582,18 +581,11 @@ fn mark_source_name(parent: &serde_yaml::Mapping) -> Option<&str> {
 /// Whether a mark binds a grouping channel the binned-rect lowerer does not
 /// carry — the refusal [`binned_histogram`] turns on.
 ///
-/// `fill: species`, a field name on the one grouping channel with a renderer
-/// behind it, is carried and so is NOT a refusal: the lowerer groups by it and
-/// the rect stacks the segments. The other bindings in
-/// `GROUPING_CHANNEL_FIELDS` still refuse, each for its own reason:
-///
-/// - **`z`**, whatever its value. `brightfield-render`'s `Channel` has no `z`
-///   variant, so no colour, no stack order and no legend could be recovered
-///   from it downstream.
-/// - **`stroke`** naming a field. A rect is drawn as a fill and reads no
-///   per-row stroke column, so a split on it would be invisible.
-/// - **A non-string binding on a colour channel** (a map, a `$param`, a
-///   number) — not a colour constant, and not a column name either.
+/// `fill: species` is carried and so is NOT a refusal: the lowerer groups by it
+/// and the rect stacks the segments. Any other channel holding a column splits
+/// the bars too ([`crate::transform::splitting_channels`]), and so does a value
+/// that is not a string on `z`, `fill` or `stroke`. A mark refused here is read
+/// as two transforms, whose grouping takes every channel.
 ///
 /// A name that is BOTH a colour keyword and a column classifies as a colour
 /// constant here, and is reported one level up by `shadowed_colour` rather
@@ -606,6 +598,13 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
             Some(serde_yaml::Value::String(s)) => *field != "fill" && !is_colour_literal(s),
             Some(_) => true,
         }
+    }) || parent.iter().any(|(key, value)| {
+        matches!((key.as_str(), value.as_str()), (Some(key), Some(name))
+            if key != "fill"
+                && FIELD_CHANNELS.contains(&key)
+                && !PLACING_CHANNELS.contains(&key)
+                && dollar_ident(name).is_none()
+                && names_a_column(key, name))
     })
 }
 

@@ -708,6 +708,70 @@ plot:
     assert_eq!(tops.last(), Some(&max_bin(&drawn)));
 }
 
+/// A histogram split by any channel stacks its segments, however many channels
+/// split it, and the pointer reads the segment it is over.
+#[test]
+fn a_histogram_split_by_any_channel_is_stacked() {
+    for split in [
+        "stroke: kind",
+        "z: kind",
+        "stroke: { sql: 'upper(kind)' }",
+        "opacity: v",
+        "fill: { sql: 'v % 2' }\n    stroke: kind",
+        "fill: { avg: v }\n    stroke: kind",
+        "fill: kind\n    fx: kind\n    stroke: v",
+    ] {
+        for offset in ["", "stackOffset: normalize\n"] {
+            let mut session = session(&format!(
+                "
+plot:
+  - mark: rectY
+    data: {{ from: t }}
+    x: {{ bin: v, step: 10 }}
+    y: {{ count: }}
+    {split}
+{offset}"
+            ));
+            let drawn = session
+                .execute_mark(0)
+                .unwrap_or_else(|e| panic!("{split}: {e}"));
+            assert!(rows(&drawn) > 1, "{split}: one segment is no stack");
+            let (low, high) = (
+                numbers(&drawn, "__bf_stack_y1"),
+                numbers(&drawn, "__bf_stack_y2"),
+            );
+            let panels = if split.contains("fx") { 3.0 } else { 1.0 };
+            let top = match offset {
+                "" => 6.0 / panels,
+                _ => 1.0,
+            };
+            assert_eq!(low.first(), Some(&0.0), "{split} {offset}");
+            assert_eq!(high.last(), Some(&top), "{split} {offset}");
+            // No two segments overlap: together they are as long as the stacks.
+            let length = high.iter().sum::<f64>() - low.iter().sum::<f64>();
+            assert!((length - top * panels).abs() < 1e-9, "{split} {offset}");
+        }
+    }
+    let mut session = session(
+        "
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v, step: 10 }
+    y: { count: }
+    stroke: kind
+",
+    );
+    let probe = BinProbe {
+        bin_at: 3.0,
+        value_at: 5.5,
+    };
+    let read = session.bin_at(0, &probe).expect("the read runs");
+    let read = read.expect("a segment is there");
+    assert_eq!(read.count, 2);
+    assert_eq!(read.group, Some(("kind".to_string(), "c".to_string())));
+}
+
 /// The most rows any one bin of `drawn` holds, over all its segments.
 fn max_bin(drawn: &[RecordBatch]) -> f64 {
     let mut held = std::collections::BTreeMap::new();

@@ -752,12 +752,8 @@ pub enum ParseWarning {
     /// does not say so; see `shadowed_colour` for why that is a warning and
     /// not a refusal.
     ///
-    /// **It offers no remedy, because there is none.** The obvious one —
-    /// `z: {name}` to mean the column — is dead advice: `z` is in
-    /// `GROUPING_CHANNEL_FIELDS`, so it refuses the lift, and nothing
-    /// downstream reads it either (`brightfield-render`'s `Channel` has no `z`
-    /// variant and no `"z"` arm in `from_wire`). A spec that takes the advice
-    /// draws a blank frame.
+    /// **It offers no remedy.** `z: {name}` splits the bars by the column, and
+    /// cannot colour them by it.
     ///
     /// **The bars are painted the named colour.** `brightfield_render`'s
     /// `ChannelMap::from_mark` binds a colour-channel string this module

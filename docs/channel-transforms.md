@@ -18,6 +18,7 @@ The reference is `uwdata/mosaic` at `17bdd86` (vgplot spec 0.36.0).
 
 - **`SpecValue::Transform`** holds a computed channel and the map as the file wrote it, so saving a chart changes nothing. `Aggregate` and `Bin` stay for the shapes they already served, so the SQL and pictures of charts drawn before did not move.
 - **`channel_output(mark, channel)`** says which column a channel is read from and what a person is shown. A computed channel is returned as `__bf_ch_<channel>`, and a bin's high edge as `__bf_bin_<channel>2`. The name is fixed by the channel, so it cannot meet a column of the source or change when a param does. Print the label, never the column.
+- **A split histogram.** Any channel that holds a column or a value for each row splits a binned rect's bars, and the segments stack, `fill` first. `splitting_channels` says which, and the SQL, the renderer and the hover readout each ask it.
 - **The label** is the file's `label:`, else the expression's own text, else the transform in words.
 
 ## The SQL
