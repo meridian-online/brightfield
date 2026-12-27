@@ -2465,7 +2465,7 @@ vconcat:
 
     #[test]
     fn column_min_max_cache_skips_repeat_scans_during_slider_drag() {
-        let session = distinct_fixture_session();
+        let mut session = distinct_fixture_session();
         let src = TableSource::plain("t");
         let first = session
             .column_min_max(&src, "n", None, "root/slider")
@@ -2484,5 +2484,18 @@ vconcat:
             "unchanged source and filter must hit the bounds cache with zero scans"
         );
         assert!(tally.statements.is_empty());
+
+        // Mutating the underlying table and calling `observe_data_fingerprint`
+        // (which calls `invalidate_derived_state`) clears the bounds cache so
+        // the next read observes the updated bounds.
+        session
+            .conn
+            .execute_batch("CREATE OR REPLACE VIEW t AS SELECT 10 AS n UNION ALL SELECT 99 AS n;")
+            .expect("replace view");
+        session.observe_data_fingerprint("v2");
+        let after = session
+            .column_min_max(&src, "n", None, "root/slider")
+            .expect("post-invalidation query");
+        assert_eq!(after, Some((10.0, 99.0)));
     }
 }

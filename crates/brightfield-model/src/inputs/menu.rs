@@ -325,13 +325,28 @@ impl PageMenuModel {
                 match held {
                     Some(pred) => {
                         self.cleared = false;
-                        if let Some(val) = spec_value_from_menu_predicate(pred) {
+                        if let Some(idx) = self.options.iter().position(|opt| {
+                            matches!(
+                                self.action_for_option(opt),
+                                Some(InputAction::Select { ref predicate, .. }) if predicate == pred
+                            )
+                        }) {
+                            self.selected = idx;
+                        } else if let Some(val) = spec_value_from_menu_predicate(pred) {
                             self.select_matching_value(&val, self.derived);
                         }
                     }
                     None => {
                         if self.derived {
                             self.selected = 0;
+                            self.cleared = false;
+                        } else if let Some(idx) = self.options.iter().position(|opt| {
+                            matches!(
+                                self.action_for_option(opt),
+                                Some(InputAction::ClearSelect { .. })
+                            )
+                        }) {
+                            self.selected = idx;
                             self.cleared = false;
                         } else {
                             self.cleared = true;
@@ -619,11 +634,28 @@ fn scalar_to_spec_value(v: &ScalarValue) -> SpecValue {
 
 fn spec_value_from_menu_predicate(pred: &Predicate) -> Option<SpecValue> {
     match pred {
-        Predicate::Point { values, .. } => match values.as_slice() {
-            [single] => Some(scalar_to_spec_value(single)),
-            many if !many.is_empty() => Some(SpecValue::Array(
-                many.iter().map(scalar_to_spec_value).collect(),
-            )),
+        Predicate::Point { values, .. } | Predicate::ListContains { values, .. } => {
+            match values.as_slice() {
+                [single] => Some(scalar_to_spec_value(single)),
+                many if !many.is_empty() => Some(SpecValue::Array(
+                    many.iter().map(scalar_to_spec_value).collect(),
+                )),
+                _ => None,
+            }
+        }
+        Predicate::PointSet { fields, tuples } if fields.len() == 1 => match tuples.as_slice() {
+            [single] if single.len() == 1 => Some(
+                single[0]
+                    .as_ref()
+                    .map_or(SpecValue::Null, scalar_to_spec_value),
+            ),
+            many if !many.is_empty() && many.iter().all(|t| t.len() == 1) => {
+                Some(SpecValue::Array(
+                    many.iter()
+                        .map(|t| t[0].as_ref().map_or(SpecValue::Null, scalar_to_spec_value))
+                        .collect(),
+                ))
+            }
             _ => None,
         },
         _ => None,
@@ -1118,5 +1150,75 @@ vconcat:
         assert!(item.truncated);
         assert_eq!(clear, None, "valid choice past cap must not be retracted");
         assert_eq!(item.current_label(), "v1049");
+    }
+
+    #[test]
+    fn literal_menu_clearing_option_and_list_or_null_predicates_sync_cleanly() {
+        let yaml = r#"
+params:
+  f: { select: intersect }
+data:
+  t:
+    - { tag: ["a", "b"], kind: null }
+    - { tag: ["b"], kind: "x" }
+vconcat:
+  - input: menu
+    as: $f
+    field: tag
+    listMatch: any
+    options:
+      - { label: "All tags", value: [] }
+      - { label: "Tag A", value: "a" }
+  - input: menu
+    as: $f
+    field: kind
+    options:
+      - { label: "All kinds", value: "" }
+      - { label: "Missing", value: null }
+      - { label: "Missing or X", value: [null, "x"] }
+"#;
+        let (spec, mut session) = load(yaml);
+        let nodes = collect_input_nodes(&spec);
+
+        // With no clause held, literal menus declaring a clearing option select
+        // that option rather than setting `cleared = true`.
+        let mut list_menu = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        list_menu.sync_from_session(&session);
+        assert!(!list_menu.cleared);
+        assert_eq!(list_menu.current_label(), "All tags");
+
+        let mut null_menu = PageMenuModel::from_input(&spec, &nodes[1].0, nodes[1].1).unwrap();
+        null_menu.sync_from_session(&session);
+        assert!(!null_menu.cleared);
+        assert_eq!(null_menu.current_label(), "All kinds");
+
+        // Choose Tag A (`ListContains`) and Missing (`PointSet` with Null),
+        // push both into the session, and verify rebuilt models recover both.
+        let Some(InputAction::Select {
+            name: n1,
+            contributor: c1,
+            predicate: p1,
+        }) = list_menu.choose(1)
+        else {
+            panic!("list select");
+        };
+        session.propagate_selection(&n1, c1, p1);
+        let Some(InputAction::Select {
+            name: n2,
+            contributor: c2,
+            predicate: p2,
+        }) = null_menu.choose(1)
+        else {
+            panic!("null select");
+        };
+        session.propagate_selection(&n2, c2, p2);
+
+        let mut rebuilt_list = PageMenuModel::from_input(&spec, &nodes[0].0, nodes[0].1).unwrap();
+        rebuilt_list.sync_from_session(&session);
+        assert_eq!(rebuilt_list.current_label(), "Tag A");
+
+        let mut rebuilt_null = PageMenuModel::from_input(&spec, &nodes[1].0, nodes[1].1).unwrap();
+        rebuilt_null.sync_from_session(&session);
+        assert_eq!(rebuilt_null.current_label(), "Missing");
     }
 }

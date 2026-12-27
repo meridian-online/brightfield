@@ -626,6 +626,7 @@ impl Session {
         self.sql_cache.invalidate();
         self.facts_cache.clear();
         self.bar_sums.borrow_mut().clear();
+        self.column_min_max_cache.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
     }
